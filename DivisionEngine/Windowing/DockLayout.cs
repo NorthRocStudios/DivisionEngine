@@ -67,11 +67,6 @@ namespace DivisionEngine.Editor.Windowing
         /// <summary>Creates a copy of this size with another value.</summary>
         public DockSize WithValue(double value) => new(value, IsPixel);
 
-        /// <summary>Halves this size, keeping its unit, with a sensible minimum.</summary>
-        public DockSize Half() => IsPixel
-            ? Pixels(Math.Max(24, Value / 2))
-            : Star(Math.Max(0.02, Value / 2));
-
         /// <inheritdoc/>
         public bool Equals(DockSize other) => IsPixel == other.IsPixel && Math.Abs(Value - other.Value) < 0.0001;
 
@@ -629,16 +624,12 @@ namespace DivisionEngine.Editor.Windowing
             bool before = zone is DockZone.Left or DockZone.Top;
 
             split = new DockSplitNode(orientation);
-            DockSize newGroupSize;
-            DockSize targetSize;
             bool wasRoot = target.Parent == null;
 
             if (wasRoot)
             {
                 // Splitting the root: two equal shares of the window.
                 split.Size = DockSize.Star(1);
-                targetSize = DockSize.Star(1);
-                newGroupSize = DockSize.Star(1);
             }
             else
             {
@@ -646,17 +637,24 @@ namespace DivisionEngine.Editor.Windowing
                 int index = parent.Children.IndexOf(target);
                 DockSize oldSize = target.Size;
 
-                targetSize = oldSize.Half();
-                newGroupSize = oldSize.Half();
-                split.Size = oldSize;
+                // oldSize belongs to the parent's axis. When the new split runs along
+                // that same axis, a fixed pixel size would lock the new groups to that
+                // narrow width (100px halves of a 200px panel). Make the split flexible
+                // so the groups share the available space. When the split runs across
+                // the parent's axis (for example a horizontal split of the 250px-tall
+                // bottom row) the old size is the orthogonal extent and must be kept.
+                bool sameAxis = parent.Orientation == orientation;
+                split.Size = sameAxis && oldSize.IsPixel ? DockSize.Star(1) : oldSize;
                 split.Parent = parent;
                 parent.Children[index] = split;
                 target.Parent = null;
             }
 
+            // The two groups always share the new split evenly. The old pixel size is
+            // deliberately not halved into pixel widths/heights on the new axis.
             DockGroupNode newGroup = new(target.Zone);
-            target.Size = targetSize;
-            newGroup.Size = newGroupSize;
+            target.Size = DockSize.Star(1);
+            newGroup.Size = DockSize.Star(1);
 
             if (before)
             {

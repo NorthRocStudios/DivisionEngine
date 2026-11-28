@@ -39,6 +39,8 @@ namespace DivisionEngine.Editor
             Check("split right group above", SplitAbove);
             Check("split left group to the left", SplitLeft);
             Check("split centre group below", SplitBelowCentre);
+            Check("split bottom group left/right uses flexible columns", SplitBottomHorizontally);
+            Check("split a pixel-width side panel vertically keeps its width", SplitSidePanelVertically);
             Check("move tabs between groups", MoveTabsBetweenGroups);
             Check("reorder tabs within a group", ReorderWithinGroup);
             Check("closing tabs collapses empty groups", CloseCollapsesGroups);
@@ -247,9 +249,9 @@ namespace DivisionEngine.Editor
                 return "right group should now be in a vertical split";
             if (!ReferenceEquals(split.Children[0], newGroup) || !ReferenceEquals(split.Children[1], right))
                 return "new group should be above the original group";
-            if (!newGroup.Size.Equals(DockSize.Pixels(150)) || !right.Size.Equals(DockSize.Pixels(150)))
-                return $"split halves should each be 150px, got {newGroup.Size}/{right.Size}";
-            if (!split.Size.Equals(DockSize.Pixels(300))) return $"split should keep the old 300px size, got {split.Size}";
+            if (!newGroup.Size.Equals(DockSize.Star(1)) || !right.Size.Equals(DockSize.Star(1)))
+                return $"split rows should be flexible, got {newGroup.Size}/{right.Size}";
+            if (!split.Size.Equals(DockSize.Pixels(300))) return $"split should keep the old 300px width, got {split.Size}";
             return Invariants(layout);
         }
 
@@ -265,7 +267,10 @@ namespace DivisionEngine.Editor
                 return "split should be horizontal";
             if (!ReferenceEquals(split.Children[0], newGroup) || !ReferenceEquals(split.Children[1], left))
                 return "new group should be to the left";
-            if (!newGroup.Size.Equals(DockSize.Pixels(100))) return $"new group should be 100px, got {newGroup.Size}";
+            if (!newGroup.Size.Equals(DockSize.Star(1)) || !left.Size.Equals(DockSize.Star(1)))
+                return $"split columns should be flexible, got {newGroup.Size}/{left.Size}";
+            if (!split.Size.Equals(DockSize.Star(1)))
+                return $"a pixel side panel should become flexible when split, got {split.Size}";
             return Invariants(layout);
         }
 
@@ -280,7 +285,57 @@ namespace DivisionEngine.Editor
                 return "centre group should now be in a vertical split";
             if (!ReferenceEquals(split.Children[0], center) || !ReferenceEquals(split.Children[1], newGroup))
                 return "new group should be below the centre";
-            if (!center.Size.Equals(DockSize.Star(0.5))) return $"star halves expected, got {center.Size}";
+            if (!center.Size.Equals(DockSize.Star(1)) || !newGroup.Size.Equals(DockSize.Star(1)))
+                return $"split rows should be flexible, got {center.Size}/{newGroup.Size}";
+            return Invariants(layout);
+        }
+
+        private static string? SplitBottomHorizontally()
+        {
+            foreach ((DockZone zone, bool newGroupFirst) in
+                     new[] { (DockZone.Right, false), (DockZone.Left, true) })
+            {
+                DockLayout layout = NewLayout();
+                DockGroupNode bottom = Zone(layout, "bottom");
+                EditorWindowViewModel console = bottom.Tabs[1];
+
+                DockGroupNode newGroup = layout.SplitGroupWithTab(bottom, zone, console);
+
+                if (bottom.Parent is not DockSplitNode split || split.Orientation != Orientation.Horizontal)
+                    return $"the bottom group should be split horizontally ({zone})";
+                int newIndex = newGroupFirst ? 0 : 1;
+                int oldIndex = newGroupFirst ? 1 : 0;
+                if (!ReferenceEquals(split.Children[newIndex], newGroup) ||
+                    !ReferenceEquals(split.Children[oldIndex], bottom))
+                    return $"unexpected group order after a {zone} split";
+                if (!bottom.Size.Equals(DockSize.Star(1)) || !newGroup.Size.Equals(DockSize.Star(1)))
+                    return $"the new columns must be flexible ({zone}), got {bottom.Size}/{newGroup.Size} " +
+                           "(a 250px row was halved into fixed 125px columns)";
+                if (!split.Size.Equals(DockSize.Pixels(250)))
+                    return $"the bottom row must keep its 250px height ({zone}), got {split.Size}";
+                if (split.Parent is not DockSplitNode rows || rows.Orientation != Orientation.Vertical)
+                    return $"the horizontal split should remain the bottom row of the vertical region ({zone})";
+
+                string? invariant = Invariants(layout);
+                if (invariant != null) return invariant;
+            }
+            return null;
+        }
+
+        private static string? SplitSidePanelVertically()
+        {
+            DockLayout layout = NewLayout();
+            DockGroupNode left = Zone(layout, "left");
+            EditorWindowViewModel world = left.Tabs[0];
+
+            DockGroupNode newGroup = layout.SplitGroupWithTab(left, DockZone.Top, world);
+
+            if (left.Parent is not DockSplitNode split || split.Orientation != Orientation.Vertical)
+                return "the left group should be split vertically";
+            if (!left.Size.Equals(DockSize.Star(1)) || !newGroup.Size.Equals(DockSize.Star(1)))
+                return $"vertical rows should be flexible, got {left.Size}/{newGroup.Size}";
+            if (!split.Size.Equals(DockSize.Pixels(200)))
+                return $"the left panel should keep its 200px width when split vertically, got {split.Size}";
             return Invariants(layout);
         }
 
