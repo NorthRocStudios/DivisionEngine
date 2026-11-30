@@ -372,37 +372,86 @@ namespace DivisionEngine.Systems
         /// <param name="pixels">Packed RGBA pixels, row-major, top-left origin.</param>
         /// <param name="width">Texture width in texels.</param>
         /// <param name="height">Texture height in texels.</param>
+        /// <param name="cubemapLayout">Cubemap layout flag.</param>
+        /// <param name="generateMips">When true a full mip chain is generated, so the
+        /// texture behaves like an imported asset at distance.</param>
         /// <returns>The texture metadata index, or -1 for invalid input.</returns>
         public static int InstallTestTexture(string assetId, uint[] pixels, int width, int height,
-            int cubemapLayout = 0)
+            int cubemapLayout = 0, bool generateMips = false)
         {
-            if (string.IsNullOrEmpty(assetId) || pixels == null || width < 1 || height < 1 ||
-                pixels.Length != width * height)
-                return -1;
+            int[] indices = InstallTestTextures(
+                [(assetId, pixels, width, height, cubemapLayout)], generateMips);
+            return indices.Length > 0 ? indices[0] : -1;
+        }
 
-            _allTextureData = pixels;
-            _allTextureMetadata =
-            [
-                new TextureMetadata
-                {
-                    bufferOffset = 0,
-                    resolution = new int2(width, height),
-                    mipCount = 1,
-                    cubemapLayout = cubemapLayout,
-                }
-            ];
+        /// <summary>
+        /// Test/CLI hook: installs several synthetic textures in one go. Each call appends
+        /// to the textures already installed, so a test can set up a whole material (for
+        /// example a terrain's ground, cliff and snow layers) without a project.
+        /// </summary>
+        /// <param name="textures">Textures to append, as (asset id, RGBA pixels, width, height,
+        /// cubemap layout).</param>
+        /// <param name="generateMips">When true every texture gets a full mip chain.</param>
+        /// <returns>One metadata index per input texture (-1 for invalid entries).</returns>
+        public static int[] InstallTestTextures(
+            IReadOnlyList<(string AssetId, uint[] Pixels, int Width, int Height, int CubemapLayout)> textures,
+            bool generateMips = false)
+        {
+            if (textures == null || textures.Count == 0) return [];
+
+            List<uint> pixelData = _allTextureData != null ? [.. _allTextureData] : [];
+            List<TextureMetadata> metas = _allTextureMetadata != null ? [.. _allTextureMetadata] : [];
+            int[] indices = new int[textures.Count];
 
             lock (textureLock)
             {
-                textureOrder = [assetId];
-                textureIdToIndex.Clear();
-                textureIdToIndex[assetId] = 0;
+                for (int i = 0; i < textures.Count; i++)
+                {
+                    (string assetId, uint[] pixels, int width, int height, int layout) = textures[i];
+                    if (string.IsNullOrEmpty(assetId) || pixels == null || width < 1 || height < 1 ||
+                        pixels.Length != width * height)
+                    {
+                        indices[i] = -1;
+                        continue;
+                    }
+
+                    int index = metas.Count;
+
+                    // Same chain the asset loader builds, so tests exercise the real mip
+                    // selection and trilinear filtering paths.
+                    List<uint[]> mips = generateMips
+                        ? BuildMipChain(pixels, width, height, math.clamp(
+                            (int)math.floor(math.log2(math.max(width, height))) + 1, 1, 16))
+                        : [pixels];
+
+                    metas.Add(new TextureMetadata
+                    {
+                        bufferOffset = pixelData.Count,
+                        resolution = new int2(width, height),
+                        mipCount = mips.Count,
+                        cubemapLayout = layout,
+                    });
+                    foreach (uint[] level in mips) pixelData.AddRange(level);
+
+                    if (!textureOrder.Contains(assetId)) textureOrder.Add(assetId);
+                    textureIdToIndex[assetId] = index;
+                    indices[i] = index;
+                }
             }
 
-            LastLoadedTextureCount = 1;
-            LastLoadedTextureBufferSize = pixels.Length;
-            Debug.Info($"Texture System: installed synthetic test texture '{assetId}' ({width}x{height})");
-            return 0;
+            if (metas.Count == 0) return indices;
+
+            _allTextureData = [.. pixelData];
+            _allTextureMetadata = [.. metas];
+            LastLoadedTextureCount = metas.Count;
+            LastLoadedTextureBufferSize = pixelData.Count;
+
+            Debug.Info($"Texture System: installed {textures.Count} synthetic test texture(s), " +
+                $"{metas.Count} total ({pixelData.Count} pixels)");
+
+            // A pipeline that already uploaded its texture buffer has to rebuild it.
+            UpdatedTextureData?.Invoke();
+            return indices;
         }
 
         /// <summary>

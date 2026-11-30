@@ -331,6 +331,33 @@ namespace DivisionEngine
             return minDist;
         }
 
+        /// <summary>
+        /// Exact world SDF that ignores refractive bodies. Used by refraction rays so they
+        /// travel through glass to the surface behind it instead of re-hitting the glass.
+        /// </summary>
+        private float ExactWorldSDFTransmission(float3 pt, out int closest)
+        {
+            float minDist = MIN_TRAVERSE_DIST;
+            float cullDist = 1e9f;
+            closest = -1;
+            for (int i = 0; i < sdfObjects.Length; i++)
+            {
+                SDFObjectDTO obj = sdfObjects[i];
+                if (obj.hasRefraction == 1) continue;
+                if (math.length(pt - obj.bounds.xyz) - obj.bounds.w > cullDist) continue;
+
+                float dist = ObjectSDF(pt, obj);
+                float absDist = math.abs(dist);
+                if (absDist < cullDist) cullDist = absDist;
+                if (absDist < minDist)
+                {
+                    closest = i;
+                    minDist = dist;
+                }
+            }
+            return minDist;
+        }
+
         private int ResolveClosestObject(float3 pt)
         {
             float minDist = MIN_TRAVERSE_DIST;
@@ -917,6 +944,14 @@ namespace DivisionEngine
                 float worldDist;
                 if (lodHint == -2)
                     worldDist = WorldSDFAtDistance(hitPoint, depth, out closestObj);
+                else if (lodHint == -3)
+                {
+                    // Secondary rays (refraction): exact world SDF with refractive bodies left
+                    // out, so the ray passes through glass and lands on the surface behind it.
+                    // The clipmap path also re-hit the glass straight away, which is why the
+                    // transmitted image showed the glass's own grey surface.
+                    worldDist = ExactWorldSDFTransmission(hitPoint, out closestObj);
+                }
                 else if (lodHint >= 0)
                     worldDist = WorldSDFAtLevel(hitPoint, lodHint, out closestObj);
                 else
@@ -982,60 +1017,115 @@ namespace DivisionEngine
 
         private float3 ShadeRefractedHit(float3 hitPoint, float3 rayDir, SDFObjectDTO sdf)
         {
-            float3 normal = SceneNormal(hitPoint);
+            // Exact surface normal: the clipmap normal is quantised by the cell grid and is
+            // unreliable in creases, which shows up as hard black lines in the transmitted
+            // image. The transmitted ray already evaluates the exact field, so the normal is
+            // consistent with the surface it landed on.
+            float3 normal = FastNormalSingleObject(hitPoint, sdf);
+            // Degenerate/NaN gradient (grazing crease): fall back to facing the ray. The
+            // negated comparison also catches NaN.
+            if (!(math.length(normal) > 0.5f)) normal = -rayDir;
             if (math.dot(normal, rayDir) > 0f) normal = -normal;
 
             SampleSurfaceMaterial(hitPoint, normal, sdf,
                 out float3 albedo, out float metallic, out float roughness, out float3 finalNormal);
             float roughAlpha = roughness * roughness;
+
+            // No shadow term for surfaces seen through glass, exactly like the exact path.
+            // The transmitted hit points sit on the quantised clipmap surface, so a shallow
+            // sun and a self-shadow march turn that quantisation into regular bands across
+            // the transmitted image.
             float3 directLight = CalculateLighting(hitPoint, normal, finalNormal, -rayDir,
-                sdf.shadowEffects, sdf.specular, sdf.reflectance, albedo, metallic, roughAlpha);
+                new int2(sdf.shadowEffects.x, 0), sdf.specular, sdf.reflectance, albedo, metallic, roughAlpha);
             float3 ambientBase = math.lerp(albedo, worldData[0].skyColor.rgb, worldData[0].ambientStrength) * worldData[0].ambientStrength;
             return directLight + ambientBase;
         }
 
         private float3 TraceRefractionRay(float3 startDir, float3 startOrigin,
-            float3 normal, SDFObjectDTO startMat, out int steps)
+            float3 normal, SDFObjectDTO startMat, bool entering, out int steps)
         {
             steps = 0;
+            float ior = math.max(startMat.ior, EPSILON);
+
+            // Entry or exit face comes from the caller (outward normal vs ray direction): a
+            // camera inside a large glass body hits the *exit* face first.
+            float eta = entering ? 1.0f / ior : ior;
             float3 refracted;
-            if (!Refract(startDir, normal, 1.0f / math.max(startMat.ior, EPSILON), out refracted))
+            if (!Refract(startDir, normal, eta, out refracted))
                 return GetSkyColor(startDir);
 
-            float3 p = startOrigin - normal * EPSILON * 2f;
-            float3 exitPoint = new float3(0f);
-            float3 exitNormal = new float3(0f);
+            float3 exitPoint = startOrigin;
+            float3 exitNormal = normal;
+            float3 exitDir = refracted;
             float travel = 0f;
-            bool foundExit = false;
 
-            for (int i = 0; i < startMat.refractionMaxSteps; i++)
+            if (!entering)
             {
-                float d = ObjectSDF(p, startMat);
-                if (d >= 0f)
+                // Already outside again after this face: everything before it was inside the
+                // glass, which is the camera-to-surface distance.
+                travel = math.length(startOrigin - worldData[0].cameraOrigin);
+            }
+            else
+            {
+                float3 p = startOrigin;
+                // Start guaranteed inside: the raymarcher returns points a hair outside the
+                // surface, and starting outside makes the exit search "find" the entry face.
+                for (int s = 0; s < 8 && ObjectSDF(p, startMat) >= 0f; s++)
+                    p -= normal * (EPSILON * 40f);
+
+                bool foundExit = false;
+                float3 previous = p;
+                for (int i = 0; i < startMat.refractionMaxSteps; i++)
                 {
-                    exitPoint = p;
-                    exitNormal = FastNormalSingleObject(p, startMat);
-                    foundExit = true;
-                    break;
+                    float d = ObjectSDF(p, startMat);
+                    if (d >= 0f)
+                    {
+                        // Bisect onto the surface: summing whole march steps overshoots the
+                        // exit by up to one step, so neighbouring pixels absorb different
+                        // amounts and the transmitted image gets hard tinted bands that shift
+                        // with the refraction step budget.
+                        float3 inside = previous;
+                        float3 outside = p;
+                        for (int b = 0; b < 10; b++)
+                        {
+                            float3 mid = (inside + outside) * 0.5f;
+                            if (ObjectSDF(mid, startMat) < 0f) inside = mid;
+                            else outside = mid;
+                        }
+                        exitPoint = inside;
+                        travel += math.length(exitPoint - previous);
+                        exitNormal = FastNormalSingleObject(exitPoint, startMat);
+                        foundExit = true;
+                        break;
+                    }
+                    float stepSize = math.max(math.abs(d), EPSILON * 4f);
+                    previous = p;
+                    p += refracted * stepSize;
                 }
-                float stepSize = math.max(math.abs(d), EPSILON * 4f);
-                p += refracted * stepSize;
-                travel += stepSize;
+
+                if (!foundExit)
+                {
+                    // Budget exhausted inside the glass: continue along the interior direction
+                    // with the exact path length accumulated so far.
+                    exitPoint = p;
+                    exitDir = refracted;
+                    exitNormal = normal;
+                }
+
+                if (math.dot(exitNormal, refracted) > 0f) exitNormal = -exitNormal;
+                if (!Refract(refracted, exitNormal, ior, out exitDir))
+                    exitDir = math.reflect(refracted, exitNormal);
             }
 
             float3 absorb = math.exp(math.log(math.max(startMat.absorptionColor.rgb, 0.001f)) *
                 travel * startMat.absorptionColor.a * 5f);
 
-            if (!foundExit) return GetSkyColor(refracted) * absorb;
-            if (math.dot(exitNormal, refracted) > 0f) exitNormal = -exitNormal;
-
-            float3 exitDir;
-            if (!Refract(refracted, exitNormal, math.max(startMat.ior, EPSILON), out exitDir))
-                exitDir = math.reflect(refracted, exitNormal);
-
-            float3 rayStart = exitPoint + exitNormal * EPSILON * 2f;
+            float3 rayStart = exitPoint + exitDir * (EPSILON * 8f);
+            // Camera-distance LOD (lodHint -3): the transmitted surface must be the same
+            // clipmap level the primary ray would use at that world position, otherwise the
+            // view through glass switches levels against the direct view (rippling bands).
             float3 hitPoint = Raymarch(rayStart, exitDir, worldData[0].maxRaySteps, worldData[0].farPlane,
-                out int nextObjIndex, out _, out int tracedSteps, LevelAt(rayStart));
+                out int nextObjIndex, out _, out int tracedSteps, -3);
             steps += tracedSteps;
 
             float3 color = nextObjIndex >= 0 && nextObjIndex < sdfObjects.Length
@@ -1082,7 +1172,13 @@ namespace DivisionEngine
                 }
 
                 SDFObjectDTO sdf = sdfObjects[closestObjIndex];
-                float3 normal = SceneNormal(hitPoint);
+                // Refractive surfaces need an accurate normal: the clipmap's interpolated
+                // normal is quantised by the cell grid, and a quantised glass normal ripples
+                // the whole transmitted view (very visible through a large thin slab). Glass
+                // is small on screen, so evaluating the exact SDF gradient for it is cheap.
+                float3 normal = sdf.hasRefraction == 1
+                    ? FastNormalSingleObject(hitPoint, sdf)
+                    : SceneNormal(hitPoint);
                 if (math.dot(normal, rayDir) > 0f) normal = -normal;
                 float3 viewDir = -rayDir;
 
@@ -1109,7 +1205,12 @@ namespace DivisionEngine
                     if (sdf.hasRefraction == 1)
                     {
                         isRefractive = true;
-                        refractedLight = TraceRefractionRay(rayDir, hitPoint, normal, sdf, out int refractionSteps);
+                        // Entry or exit face from the outward geometric normal against the ray:
+                        // stable at any distance, unlike probing an epsilon past the hit point.
+                        float3 geometricNormal = FastNormalSingleObject(hitPoint, sdf);
+                        bool enteringGlass = math.dot(geometricNormal, rayDir) < 0f;
+                        refractedLight = TraceRefractionRay(rayDir, hitPoint, normal, sdf, enteringGlass,
+                            out int refractionSteps);
                         steps += refractionSteps;
                     }
                     firstHit = false;

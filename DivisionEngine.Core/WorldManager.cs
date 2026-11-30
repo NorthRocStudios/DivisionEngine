@@ -150,12 +150,16 @@ namespace DivisionEngine
                 height = 45f,
                 frequency = 0.0008f,
             });
-            newDefaultWorld.AddComponent(terrainEntity, new SDFMaterial
+            // Terrains are shaded by their own layered material (ground, cliff, snow);
+            // without a project there are no textures, so the layer colors are the look.
+            newDefaultWorld.AddComponent(terrainEntity, new SDFTerrainMaterial
             {
-                albedoColor = ColorPalette.ForestGreen,
-                stepBias = 0.85f,
-                metallic = 0f,
-                roughness = 1f,
+                groundColor = new float4(0.20f, 0.40f, 0.13f, 1f),
+                cliffColor = new float4(0.30f, 0.30f, 0.31f, 1f),
+                snowColor = new float4(0.93f, 0.95f, 0.98f, 1f),
+                groundTiling = 14f,
+                cliffTiling = 10f,
+                snowTiling = 8f,
             });
             newDefaultWorld.AddComponent(terrainEntity, new Shadows { maxDistance = 500f, penumbraDistance = 90f });
 

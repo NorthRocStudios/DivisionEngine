@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -377,7 +377,7 @@ namespace DivisionEngine.Editor
             }
             uint sdf = W.CreateTransformEntity(name);
             W.AddComponent(sdf, new SDFTerrain());
-            W.AddComponent(sdf, new SDFMaterial());
+            W.AddComponent(sdf, new SDFTerrainMaterial());
             W.AddComponent(sdf, new Shadows());
             var components = WorldManager.CurrentWorld!.GetClonedComponents(sdf);
             AddEntityCommand command = new AddEntityCommand(sdf, components, name);

@@ -34,12 +34,17 @@ DivisionEngine.Editor.exe --cli selftest      # the broad one
 DivisionEngine.Editor.exe --cli ctsstest      # cone-traced supersampling
 DivisionEngine.Editor.exe --cli denoisetest   # reflection/refraction denoiser
 DivisionEngine.Editor.exe --cli arealighttest # area light soft shadows
-DivisionEngine.Editor.exe --cli terraintest   # terrain bake + streaming
 DivisionEngine.Editor.exe --cli voxeltest     # voxel SDF clipmap
 DivisionEngine.Editor.exe --cli shadowtest
 DivisionEngine.Editor.exe --cli nodetest      # node graph evaluation
 DivisionEngine.Editor.exe --cli bench         # timings
 DivisionEngine.Editor.exe --cli compare       # diff against a reference
+# Terrain (bake + streaming, textures, reference images):
+DivisionEngine.Editor.exe --cli terrain unit
+DivisionEngine.Editor.exe --cli terrain gputest
+DivisionEngine.Editor.exe --cli terrain textures
+DivisionEngine.Editor.exe --cli terrain glass
+DivisionEngine.Editor.exe --cli terrain shot --textures procedural
 ```
 
 If you change anything in `DivisionEngine.Core/Rendering`, run the matching scene before

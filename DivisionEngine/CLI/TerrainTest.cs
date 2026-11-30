@@ -24,6 +24,8 @@ using DivisionEngine.Components.SDFs.Primitives;
 using DivisionEngine.MathUtilities;
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
+using DivisionEngine.Projects.Assets;
+using DivisionEngine.Projects;
 using DivisionEngine.Rendering;
 using DivisionEngine.Rendering.Terrain;
 using DivisionEngine.Systems;
@@ -51,6 +53,10 @@ namespace DivisionEngine.Editor
                     case "gputest": return RunGpuTest(args);
                     case "preview": return RunPreview(args);
                     case "shot": return RunShot(args);
+                    case "textures": return RunTextures(args);
+                    case "glass": return RunGlass(args);
+                    case "project": return RunProject(args);
+                    case "default": return RunDefaultWorld(args);
                     case "help":
                     case "--help":
                     case "-h":
@@ -97,11 +103,25 @@ namespace DivisionEngine.Editor
                                     --terrain-size N --terrain-height N
                                     --terrain-frequency F --heightmap-size N
                                     --interpolation bilinear|hermite
+                                    --textures procedural|flat|none  (terrain material layers)
+                                    --no-normal-maps --no-roughness-maps
+                                    --legacy-material  (classic SDFMaterial palette instead)
+                                    --glass --glass-radius F --glass-roughness F --glass-absorption F
+                                    --glass-box  (opaque box behind the glass)
+                                    --ground-tiling N --cliff-tiling N --snow-tiling N
+                                    --cliff-start F --cliff-end F --snow-start F --snow-end F
                                     --infinite --no-erosion --pos x,y,z --look x,y,z
                                     --no-post --voxel (use the voxel clipmap renderer)
                                     --no-shadows  (disable terrain shadow casting)
                                     --no-prewarm  (infinite: capture mid-streaming)
                                     --diagnostics  (print GPU metadata / buffer diagnostics)
+                  textures Render the terrain with textured ground/cliff/snow layers and verify
+                           numerically that every layer lands and samples correctly
+                           Options: --out <dir> --width N --height N
+                  glass    Verify a refractive object in front of the terrain transmits the
+                           terrain instead of rendering it black
+                           Options: --out <dir> --width N --height N --glass-radius F
+                                    --glass-roughness F --glass-absorption F
                   help     Show this message
                 """);
         }
@@ -800,6 +820,199 @@ namespace DivisionEngine.Editor
                     && TerrainRendering.LodLevel(100000f, 60f, 8) == 7;
             });
 
+            Check("Terrain layer weights place ground, cliffs and snow", () =>
+            {
+                float4 cliffMask = new float4(0.3f, 0.6f, 0f, 0f);
+                float4 snowMask = new float4(0.7f, 0.9f, 0.45f, 0.2f);
+
+                float3 flatGround = TerrainRendering.TerrainLayerWeights(1f, 0.3f, cliffMask, snowMask);
+                float3 cliff = TerrainRendering.TerrainLayerWeights(0.1f, 0.3f, cliffMask, snowMask);
+                float3 peak = TerrainRendering.TerrainLayerWeights(1f, 1f, cliffMask, snowMask);
+                float3 steepPeak = TerrainRendering.TerrainLayerWeights(0.05f, 1f, cliffMask, snowMask);
+
+                bool normalized = math.abs(flatGround.x + flatGround.y + flatGround.z - 1f) < 1e-4f
+                    && math.abs(cliff.x + cliff.y + cliff.z - 1f) < 1e-4f
+                    && math.abs(peak.x + peak.y + peak.z - 1f) < 1e-4f
+                    && math.abs(steepPeak.x + steepPeak.y + steepPeak.z - 1f) < 1e-4f;
+
+                Console.WriteLine($"        flat={flatGround} cliff={cliff} peak={peak} steepPeak={steepPeak}");
+
+                return normalized
+                    && flatGround.x > 0.99f && flatGround.y < 0.01f && flatGround.z < 0.01f
+                    && cliff.y > 0.99f && cliff.z < 0.01f
+                    && peak.z > 0.99f && peak.y < 0.01f
+                    && steepPeak.y > 0.5f && steepPeak.z > 0.1f && steepPeak.z < peak.z;
+            });
+
+            Check("Terrain layer weights stay finite for degenerate masks", () =>
+            {
+                // Equal and reversed edges must not divide by zero, and a missing mask
+                // (all zeros) must still produce finite, normalized weights.
+                float4[] cliffMasks =
+                [
+                    new float4(0.5f, 0.5f, 0f, 0f),
+                    new float4(0.6f, 0.3f, 0f, 0f),
+                    new float4(0f, 0f, 0f, 0f),
+                ];
+                float4[] snowMasks =
+                [
+                    new float4(0.5f, 0.5f, 0.5f, 0.5f),
+                    new float4(0.9f, 0.2f, 0.95f, 1f),
+                    new float4(0f, 0f, 0f, 0f),
+                ];
+
+                foreach (float4 cliffMask in cliffMasks)
+                {
+                    foreach (float4 snowMask in snowMasks)
+                    {
+                        for (int i = 0; i <= 8; i++)
+                        {
+                            float normalY = i / 8f;
+                            float3 w = TerrainRendering.TerrainLayerWeights(normalY, normalY, cliffMask, snowMask);
+                            if (!float.IsFinite(w.x) || !float.IsFinite(w.y) || !float.IsFinite(w.z))
+                                return false;
+                            if (w.x < -1e-4f || w.y < -1e-4f || w.z < -1e-4f) return false;
+                            if (math.abs(w.x + w.y + w.z - 1f) > 1e-3f) return false;
+                        }
+                    }
+                }
+
+                // Reversed edges describe the same range as ordered ones.
+                float3 ordered = TerrainRendering.TerrainLayerWeights(0.4f, 0.6f,
+                    new float4(0.3f, 0.6f, 0f, 0f), new float4(0.6f, 0.9f, 0.45f, 0.2f));
+                float3 reversed = TerrainRendering.TerrainLayerWeights(0.4f, 0.6f,
+                    new float4(0.6f, 0.3f, 0f, 0f), new float4(0.9f, 0.6f, 0.45f, 0.2f));
+                return math.abs(ordered.y - reversed.y) < 1e-4f && math.abs(ordered.z - reversed.z) < 1e-4f;
+            });
+
+            Check("Cliff projection keeps strata horizontal on every face", () =>
+            {
+                // A wall facing +X must map U along Z, a wall facing +Z must map U along X,
+                // and V must always be world height (that is what keeps strata horizontal).
+                float scale = 0.1f, strata = 1f;
+                float2 wallX = TerrainRendering.TerrainCliffUv(new float3(3f, 5f, 7f), new float3(1f, 0f, 0f), scale, strata);
+                float2 wallZ = TerrainRendering.TerrainCliffUv(new float3(3f, 5f, 7f), new float3(0f, 0f, 1f), scale, strata);
+                float2 slope = TerrainRendering.TerrainCliffUv(new float3(3f, 5f, 7f), new float3(0.6f, 0.8f, 0f), scale, strata);
+                float2 thin = TerrainRendering.TerrainCliffUv(new float3(3f, 5f, 7f), new float3(1f, 0f, 0f), scale, 2f);
+
+                bool vertical = math.abs(wallX.y - 5f * scale) < 1e-5f
+                    && math.abs(wallZ.y - 5f * scale) < 1e-5f
+                    && math.abs(slope.y - 5f * scale) < 1e-5f
+                    && math.abs(thin.y - 5f * scale * 2f) < 1e-5f;
+                bool horizontal = math.abs(wallX.x - 7f * scale) < 1e-5f
+                    && math.abs(wallZ.x - 3f * scale) < 1e-5f;
+
+                Console.WriteLine($"        wallX={wallX} wallZ={wallZ} slope={slope} strata2={thin}");
+                return vertical && horizontal;
+            });
+
+            Check("Terrain normal maps leave a neutral map and tilt a lit one", () =>
+            {
+                float3 up = new float3(0f, 1f, 0f);
+                float3 flat = new float3(0.5f, 0.5f, 1f);
+                float3 tilted = new float3(1f, 0.5f, 1f); // U axis pushed outwards
+
+                float3 neutralPlanar = TerrainRendering.TerrainPlanarNormal(up, new float4(flat, 1f), 1f);
+                float3 neutralCliff = TerrainRendering.TerrainCliffNormal(up, new float4(flat, 1f), 1f);
+                float3 tiltedPlanar = TerrainRendering.TerrainPlanarNormal(up, new float4(tilted, 1f), 1f);
+
+                // A 45-degree wall: the cliff projection must tilt along world X (its U axis
+                // for a Z-facing wall) and keep the normal unit length.
+                float3 wall = math.normalize(new float3(1f, 1f, 0f));
+                float3 wallNormal = TerrainRendering.TerrainCliffNormal(wall, new float4(flat, 1f), 1f);
+
+                // Degenerate frame: a vertical face whose normal lies exactly on the U axis
+                // diagonal used to collapse the tangent. It must stay finite and unit length.
+                float3 degenerate = math.normalize(new float3(1f, 0f, 1f));
+                float3 degenerateNormal = TerrainRendering.TerrainCliffNormal(degenerate, new float4(tilted, 1f), 1f);
+
+                Console.WriteLine($"        neutral planar={neutralPlanar} cliff={neutralCliff}, " +
+                    $"tilted planar={tiltedPlanar}, wall={wallNormal}, degenerate={degenerateNormal}");
+
+                return math.length(neutralPlanar - up) < 1e-4f
+                    && math.length(neutralCliff - up) < 1e-4f
+                    && math.abs(math.length(wallNormal) - 1f) < 1e-4f
+                    && math.abs(math.length(tiltedPlanar) - 1f) < 1e-4f
+                    && tiltedPlanar.x > 0.5f
+                    && math.abs(tiltedPlanar.y - 0.70710678f) < 0.05f
+                    && float.IsFinite(degenerateNormal.x) && float.IsFinite(degenerateNormal.y)
+                    && float.IsFinite(degenerateNormal.z)
+                    && math.abs(math.length(degenerateNormal) - 1f) < 1e-4f;
+            });
+
+            Check("Terrain material converts to GPU metadata", () =>
+            {
+                SDFTerrainMaterial material = new SDFTerrainMaterial
+                {
+                    groundColor = new float4(0.1f, 0.2f, 0.3f, 1f),
+                    cliffColor = new float4(0.4f, 0.5f, 0.6f, 1f),
+                    snowColor = new float4(0.7f, 0.8f, 0.9f, 1f),
+                    groundTiling = 8f,
+                    cliffTiling = 4f,
+                    snowTiling = 2f,
+                    groundNormalStrength = 1.5f,
+                    groundRoughness = 0.7f,
+                    cliffRoughness = 0.6f,
+                    snowRoughness = 0.5f,
+                    cliffStart = 0.2f,
+                    cliffEnd = 0.5f,
+                    snowStart = 0.6f,
+                    snowEnd = 0.9f,
+                    snowOnCliff = 0.3f,
+                    snowSlopeStart = 0.4f,
+                    cliffStrataScale = 1.5f,
+                    macroVariation = 0.2f,
+                    macroScale = 100f,
+                };
+
+                TerrainDTO meta = TerrainSystem.CreateMetadata(MakeTerrain(args), default, material);
+                Console.WriteLine($"        groundParams={meta.groundParams} cliffMask={meta.cliffMask} snowMask={meta.snowMask}");
+
+                return meta.hasTerrainMaterial == 1
+                    && math.abs(meta.groundParams.x - 0.125f) < 1e-5f
+                    && math.abs(meta.cliffParams.x - 0.25f) < 1e-5f
+                    && math.abs(meta.snowParams.x - 0.5f) < 1e-5f
+                    && math.abs(meta.groundParams.y - 1.5f) < 1e-5f
+                    && math.abs(meta.groundParams.z - 0.7f) < 1e-5f
+                    && math.abs(meta.cliffMask.x - 0.2f) < 1e-5f
+                    && math.abs(meta.cliffMask.y - 0.5f) < 1e-5f
+                    && math.abs(meta.snowMask.x - 0.6f) < 1e-5f
+                    && math.abs(meta.snowMask.y - 0.9f) < 1e-5f
+                    && math.abs(meta.snowMask.z - 0.4f) < 1e-5f
+                    && math.abs(meta.snowMask.w - 0.3f) < 1e-5f
+                    && math.abs(meta.detailParams.x - 0.2f) < 1e-5f
+                    && math.abs(meta.detailParams.y - 0.01f) < 1e-6f
+                    && math.abs(meta.detailParams.z - 1.5f) < 1e-5f
+                    && math.abs(meta.groundColor.x - 0.1f) < 1e-5f
+                    && math.abs(meta.cliffColor.z - 0.6f) < 1e-5f
+                    && math.abs(meta.snowColor.y - 0.8f) < 1e-5f
+                    && meta.groundAlbedoTex == -1 && meta.cliffNormalTex == -1 && meta.snowRoughTex == -1;
+            });
+
+            Check("A terrain without a material keeps the classic palette", () =>
+            {
+                SDFTerrainMaterial legacy = new SDFTerrainMaterial { groundColor = new float4(0.2f, 0.5f, 0.2f, 1f) };
+                SDFMaterial oldMaterial = new SDFMaterial { albedoColor = new float4(0.13f, 0.55f, 0.13f, 1f), roughness = 0.8f };
+                TerrainDTO meta = TerrainSystem.CreateMetadata(MakeTerrain(args), default, null, oldMaterial);
+
+                // The classic palette blends the material color toward the mossy olive,
+                // which is what existing scenes were tuned against.
+                float4 expected = new float4(
+                    math.lerp(0.13f, 0.26f, 0.55f),
+                    math.lerp(0.55f, 0.30f, 0.55f),
+                    math.lerp(0.13f, 0.12f, 0.55f), 1f);
+
+                Console.WriteLine($"        legacy groundColor={meta.groundColor} (expected {expected}), " +
+                    $"roughness={meta.groundParams.z}");
+
+                return meta.hasTerrainMaterial == 0
+                    && math.abs(meta.groundColor.x - expected.x) < 1e-5f
+                    && math.abs(meta.groundColor.y - expected.y) < 1e-5f
+                    && math.abs(meta.groundColor.z - expected.z) < 1e-5f
+                    && math.abs(meta.groundParams.z - 0.8f) < 1e-5f
+                    && math.abs(meta.cliffMask.y - SDFTerrainMaterial.Default.cliffEnd) < 1e-5f;
+            });
+
             Console.WriteLine();
             Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed}}}");
             Console.WriteLine(failed == 0 ? "terrain unit: PASS" : "terrain unit: FAIL");
@@ -1146,14 +1359,44 @@ namespace DivisionEngine.Editor
             world.AddComponent(terrainEntity, new Transform { position = new float3(0f, 0f, 0f) });
             SDFTerrain terrain = MakeTerrain(args);
             world.AddComponent(terrainEntity, terrain);
-            world.AddComponent(terrainEntity, new SDFMaterial
+            if (HasFlag(args, "--legacy-material"))
             {
-                albedoColor = ColorPalette.ForestGreen,
-                roughness = 1f,
-                metallic = 0f,
-            });
+                // Reproduces a scene from before terrain materials: the terrain only has
+                // an SDFMaterial, so the engine falls back to the classic palette.
+                world.AddComponent(terrainEntity, new SDFMaterial
+                {
+                    albedoColor = ParseColor(args, "--ground-color", ColorPalette.ForestGreen),
+                    roughness = 1f,
+                    metallic = 0f,
+                    stepBias = 0.85f,
+                });
+            }
+            else
+            {
+                world.AddComponent(terrainEntity, MakeTerrainMaterial(args));
+            }
             if (!HasFlag(args, "--no-shadows"))
                 world.AddComponent(terrainEntity, new Shadows { maxDistance = 500f, penumbraDistance = 90f });
+
+            // Regression scene for refraction: a glass sphere between the camera and the
+            // terrain. Whatever is seen through it (terrain, sky) must stay correct.
+            if (HasFlag(args, "--glass"))
+            {
+                float glassExtent = terrain.infinite ? 1200f : terrain.size;
+                float glassRadius = glassExtent * GetFloat(args, "--glass-radius", 0.16f);
+                // Float the sphere above the surface so the transmitted rays cross the terrain
+                // instead of starting inside it.
+                TerrainDTO glassMeta = TerrainSystem.CreateMetadata(terrain, new float3(0f, 0f, 0f),
+                    world.GetComponent<SDFTerrainMaterial>(terrainEntity));
+                float4 glassGround = TerrainRendering.Heightmap(
+                    new float2(glassExtent * 0.42f, glassExtent * 0.42f), glassMeta, out _, out _);
+                AddGlassSphere(world, glassExtent,
+                    glassGround.x + glassRadius * GetFloat(args, "--glass-clearance", 1.4f), glassRadius,
+                    GetFloat(args, "--glass-roughness", 0.03f),
+                    GetFloat(args, "--glass-absorption", 0.02f),
+                    HasFlag(args, "--glass-box"),
+                    GetFloat(args, "--glass-ior", 1.5f));
+            }
 
             // Frame it like the reference renders: a 3/4 aerial view of the slab.
             float extent = terrain.infinite ? 1200f : terrain.size;
@@ -1302,6 +1545,81 @@ namespace DivisionEngine.Editor
             return true;
         }
 
+        /// <summary>
+        /// Adds the refractive "glass sphere" regression object in front of the terrain.
+        /// </summary>
+        /// <param name="world">World to add it to</param>
+        /// <param name="extent">Terrain half extent (world units)</param>
+        /// <param name="centerY">World height of the sphere centre. It must sit above the
+        /// surface: a sphere half buried in the terrain refracts into solid ground.</param>
+        /// <param name="radius">Sphere radius</param>
+        /// <param name="roughness">Glass roughness</param>
+        /// <param name="absorption">Absorption alpha of the glass</param>
+        /// <param name="addBox">Also place an opaque box behind the glass</param>
+        /// <param name="ior">Glass index of refraction</param>
+        /// <returns>The glass sphere entity id</returns>
+        private static uint AddGlassSphere(World world, float extent, float centerY, float radius,
+            float roughness, float absorption, bool addBox, float ior = 1.5f, bool thinBox = false,
+            float3 absorbTint = default, int raySteps = 196, float3 slabSize = default)
+        {
+            float3 glassPosition = new float3(extent * 0.42f, centerY, extent * 0.42f);
+            uint glassEntity = world.CreateTransformEntity("Glass Sphere");
+            world.AddComponent(glassEntity, new Transform { position = glassPosition });
+            if (thinBox)
+            {
+                // A large, thin glass slab: the common "window" case. Seen from above it
+                // refracts almost nothing, so anything rippling in the transmitted image is
+                // an artifact rather than refraction.
+                world.AddComponent(glassEntity, new SDFBox
+                {
+                    size = math.length(slabSize) > 1e-3f
+                        ? slabSize
+                        : new float3(extent * 0.42f, extent * 0.004f, extent * 0.42f),
+                });
+            }
+            else
+            {
+                world.AddComponent(glassEntity, new SDFSphere { radius = radius });
+            }
+            world.AddComponent(glassEntity, new SDFMaterial
+            {
+                albedoColor = new float4(0.90f, 0.94f, 0.98f, 1f),
+                metallic = 0f,
+                roughness = roughness,
+                ior = ior,
+                specular = 1f,
+                reflectance = 1.5f,
+            });
+            world.AddComponent(glassEntity, new Shadows());
+            world.AddComponent(glassEntity, new Reflections());
+            world.AddComponent(glassEntity, new Refractions
+            {
+                absorptionColor = new float4(absorbTint.x, absorbTint.y, absorbTint.z, absorption),
+                maxRaySteps = raySteps,
+            });
+
+            // Optional bright opaque box right behind the glass: separates "glass over any
+            // opaque surface" from "glass over terrain" when debugging.
+            if (addBox)
+            {
+                uint boxEntity = world.CreateTransformEntity("Opaque Box");
+                world.AddComponent(boxEntity, new Transform
+                {
+                    position = glassPosition + new float3(extent * 0.08f, 0f, extent * 0.08f),
+                });
+                world.AddComponent(boxEntity, new SDFBox { size = new float3(extent * 0.09f) });
+                world.AddComponent(boxEntity, new SDFMaterial
+                {
+                    albedoColor = new float4(0.95f, 0.25f, 0.15f, 1f),
+                    metallic = 0f,
+                    roughness = 0.6f,
+                });
+                world.AddComponent(boxEntity, new Shadows());
+            }
+
+            return glassEntity;
+        }
+
         private static float3 ParseVector(string text, float3 fallback)
         {
             string[] parts = text.Split(',');
@@ -1336,6 +1654,1262 @@ namespace DivisionEngine.Editor
             using SKData data = image.Encode(SKEncodedImageFormat.Png, 95);
             using FileStream stream = File.Create(path);
             data.SaveTo(stream);
+        }
+
+        #endregion
+
+        #region terrain textures
+
+        // Asset ids of the synthetic textures the terrain texture tests install.
+        private const string GroundAlbedoId = "terrain/ground_albedo";
+        private const string GroundNormalId = "terrain/ground_normal";
+        private const string GroundRoughnessId = "terrain/ground_roughness";
+        private const string CliffAlbedoId = "terrain/cliff_albedo";
+        private const string CliffNormalId = "terrain/cliff_normal";
+        private const string CliffRoughnessId = "terrain/cliff_roughness";
+        private const string SnowAlbedoId = "terrain/snow_albedo";
+        private const string SnowNormalId = "terrain/snow_normal";
+        private const string SnowRoughnessId = "terrain/snow_roughness";
+
+        /// <summary>
+        /// Builds the terrain material for a capture from the command line. The
+        /// <c>--textures</c> mode selects what the layers are textured with:
+        /// <c>procedural</c> (default, generated seamless textures), <c>none</c> (colors
+        /// only) or <c>flat</c> (single-color textures matching the tints).
+        /// </summary>
+        private static SDFTerrainMaterial MakeTerrainMaterial(string[] args)
+        {
+            SDFTerrainMaterial material = new SDFTerrainMaterial
+            {
+                groundColor = ParseColor(args, "--ground-color", new float4(0.20f, 0.34f, 0.12f, 1f)),
+                cliffColor = ParseColor(args, "--cliff-color", new float4(0.30f, 0.30f, 0.31f, 1f)),
+                snowColor = ParseColor(args, "--snow-color", new float4(0.93f, 0.95f, 0.98f, 1f)),
+                groundTiling = GetFloat(args, "--ground-tiling", 12f),
+                cliffTiling = GetFloat(args, "--cliff-tiling", 9f),
+                snowTiling = GetFloat(args, "--snow-tiling", 7f),
+                groundRoughness = GetFloat(args, "--ground-roughness", 0.92f),
+                cliffRoughness = GetFloat(args, "--cliff-roughness", 0.85f),
+                snowRoughness = GetFloat(args, "--snow-roughness", 0.45f),
+                groundNormalStrength = GetFloat(args, "--ground-normal-strength", 1f),
+                cliffNormalStrength = GetFloat(args, "--cliff-normal-strength", 1f),
+                snowNormalStrength = GetFloat(args, "--snow-normal-strength", 0.8f),
+                cliffStart = GetFloat(args, "--cliff-start", 0.15f),
+                cliffEnd = GetFloat(args, "--cliff-end", 0.40f),
+                snowStart = GetFloat(args, "--snow-start", 0.62f),
+                snowEnd = GetFloat(args, "--snow-end", 0.82f),
+                snowOnCliff = GetFloat(args, "--snow-on-cliff", 0.25f),
+                snowSlopeStart = GetFloat(args, "--snow-slope-start", 0.45f),
+                macroVariation = GetFloat(args, "--macro-variation", 0.3f),
+                macroScale = GetFloat(args, "--macro-scale", 140f),
+            };
+
+            string mode = GetString(args, "--textures", "procedural").ToLowerInvariant();
+            switch (mode)
+            {
+                case "none":
+                    TextureSystem.ClearTestTextures();
+                    break;
+                case "flat":
+                    InstallFlatTerrainTextures(new float3(0.20f, 0.34f, 0.12f), new float3(0.30f, 0.30f, 0.31f),
+                        new float3(0.93f, 0.95f, 0.98f));
+                    AssignTerrainMaps(material, normalMaps: false, roughnessMaps: false);
+                    break;
+                case "procedural":
+                    InstallProceduralTerrainTextures();
+                    AssignTerrainMaps(material,
+                        normalMaps: !HasFlag(args, "--no-normal-maps"),
+                        roughnessMaps: !HasFlag(args, "--no-roughness-maps"));
+                    break;
+                default:
+                    throw new ArgumentException(
+                        $"--textures must be procedural, flat or none (got '{mode}').");
+            }
+
+            return material;
+        }
+
+        private static float4 ParseColor(string[] args, string name, float4 fallback)
+        {
+            string text = GetString(args, name, "");
+            if (string.IsNullOrWhiteSpace(text)) return fallback;
+            string[] parts = text.Split(',');
+            if (parts.Length < 3) return fallback;
+            if (!float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float r) ||
+                !float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float g) ||
+                !float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float b))
+                return fallback;
+            float a = 1f;
+            if (parts.Length > 3)
+                float.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out a);
+            return new float4(r, g, b, a);
+        }
+
+        /// <summary>
+        /// Installs the nine procedural terrain textures (albedo, normal and roughness for
+        /// the ground, cliff and snow layers) with full mip chains.
+        /// </summary>
+        private static void InstallProceduralTerrainTextures()
+        {
+            const int size = TerrainTextureLab.Size;
+            TextureSystem.ClearTestTextures();
+            TextureSystem.InstallTestTextures(
+            [
+                (GroundAlbedoId, TerrainTextureLab.GroundAlbedo(size), size, size, 0),
+                (GroundNormalId, TerrainTextureLab.GroundNormal(size), size, size, 0),
+                (GroundRoughnessId, TerrainTextureLab.GroundRoughness(size), size, size, 0),
+                (CliffAlbedoId, TerrainTextureLab.CliffAlbedo(size), size, size, 0),
+                (CliffNormalId, TerrainTextureLab.CliffNormal(size), size, size, 0),
+                (CliffRoughnessId, TerrainTextureLab.CliffRoughness(size), size, size, 0),
+                (SnowAlbedoId, TerrainTextureLab.SnowAlbedo(size), size, size, 0),
+                (SnowNormalId, TerrainTextureLab.SnowNormal(size), size, size, 0),
+                (SnowRoughnessId, TerrainTextureLab.SnowRoughness(size), size, size, 0),
+            ], generateMips: true);
+        }
+
+        /// <summary>
+        /// Installs flat single-color layer textures. A flat texture is worth testing with
+        /// because it must render exactly like the tint fallback, which proves the texture
+        /// path and the color path agree.
+        /// </summary>
+        private static void InstallFlatTerrainTextures(float3 ground, float3 cliff, float3 snow,
+            float groundRoughness = 0.2f, float cliffRoughness = 0.35f, float snowRoughness = 0.9f)
+        {
+            const int size = 16;
+            float3 neutralNormal = new float3(0.5f, 0.5f, 1f);
+            TextureSystem.ClearTestTextures();
+            TextureSystem.InstallTestTextures(
+            [
+                (GroundAlbedoId, TerrainTextureLab.Flat(ground, size), size, size, 0),
+                (GroundNormalId, TerrainTextureLab.Flat(neutralNormal, size), size, size, 0),
+                (GroundRoughnessId, TerrainTextureLab.FlatScalar(groundRoughness, size), size, size, 0),
+                (CliffAlbedoId, TerrainTextureLab.Flat(cliff, size), size, size, 0),
+                (CliffNormalId, TerrainTextureLab.Flat(neutralNormal, size), size, size, 0),
+                (CliffRoughnessId, TerrainTextureLab.FlatScalar(cliffRoughness, size), size, size, 0),
+                (SnowAlbedoId, TerrainTextureLab.Flat(snow, size), size, size, 0),
+                (SnowNormalId, TerrainTextureLab.Flat(neutralNormal, size), size, size, 0),
+                (SnowRoughnessId, TerrainTextureLab.FlatScalar(snowRoughness, size), size, size, 0),
+            ], generateMips: true);
+        }
+
+        /// <summary>Points a terrain material at the synthetic layer textures.</summary>
+        private static void AssignTerrainMaps(SDFTerrainMaterial material, bool normalMaps, bool roughnessMaps)
+        {
+            material.groundAlbedoMap = new AssetRef<TextureAsset>(GroundAlbedoId);
+            material.cliffAlbedoMap = new AssetRef<TextureAsset>(CliffAlbedoId);
+            material.snowAlbedoMap = new AssetRef<TextureAsset>(SnowAlbedoId);
+
+            material.groundNormalMap = normalMaps ? new AssetRef<TextureAsset>(GroundNormalId) : default;
+            material.cliffNormalMap = normalMaps ? new AssetRef<TextureAsset>(CliffNormalId) : default;
+            material.snowNormalMap = normalMaps ? new AssetRef<TextureAsset>(SnowNormalId) : default;
+
+            material.groundRoughnessMap = roughnessMaps ? new AssetRef<TextureAsset>(GroundRoughnessId) : default;
+            material.cliffRoughnessMap = roughnessMaps ? new AssetRef<TextureAsset>(CliffRoughnessId) : default;
+            material.snowRoughnessMap = roughnessMaps ? new AssetRef<TextureAsset>(SnowRoughnessId) : default;
+        }
+
+        /// <summary>
+        /// A terrain capture scene: one fixed terrain with a terrain material, framed by the
+        /// world's camera, plus the helpers the checks need to re-render variants.
+        /// </summary>
+        private sealed class TerrainScene : IDisposable
+        {
+            public World World = null!;
+            public RenderPipeline Pipeline = null!;
+            public SDFTerrain Terrain = null!;
+            public SDFTerrainMaterial Material = null!;
+            public Transform CameraTransform = null!;
+            public Camera Camera = null!;
+            public int Width;
+            public int Height;
+
+            private float3 initialCameraPosition;
+            private float4 initialCameraRotation = Quaternion.Identity;
+            private float initialFieldOfView;
+
+            /// <summary>Renders the scene and returns the colour buffer.</summary>
+            /// <param name="debugMode">Pipeline debug view (0 = shaded)</param>
+            /// <param name="frames">Frames to advance before reading back</param>
+            /// <remarks>The pipeline reuses one colour buffer, so the pixels are copied
+            /// before they can be overwritten by the next render.</remarks>
+            public float4[] Render(int debugMode = 0, int frames = 3)
+            {
+                Pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)debugMode;
+                float4[]? pixels = Pipeline.RenderFixedFrames(Width, Height, frames, 1.0 / 60.0);
+                if (pixels is null) throw new InvalidOperationException("Render produced no pixels.");
+                return [.. pixels];
+            }
+
+            /// <summary>Remembers the capture camera so a test can restore it.</summary>
+            public void CaptureCamera()
+            {
+                initialCameraPosition = CameraTransform.position;
+                initialCameraRotation = CameraTransform.rotation;
+                initialFieldOfView = Camera.fieldOfView;
+            }
+
+            /// <summary>Restores the capture camera saved by <see cref="CaptureCamera"/>.</summary>
+            public void ResetCamera()
+            {
+                CameraTransform.position = initialCameraPosition;
+                CameraTransform.rotation = initialCameraRotation;
+                Camera.fieldOfView = initialFieldOfView;
+            }
+
+            /// <summary>Points the camera at a target, using the engine's Euler convention.</summary>
+            public void SetCamera(float3 position, float3 target, float fieldOfView)
+            {
+                float3 dir = math.normalize(target - position);
+                float pitch = MathF.Asin(System.Math.Clamp(dir.y, -1f, 1f));
+                float yaw = MathF.Atan2(-dir.x, -dir.z);
+                CameraTransform.position = position;
+                CameraTransform.rotation = new float3(pitch, yaw, 0f).EulerToQuaternion().Normalize();
+                Camera.fieldOfView = fieldOfView;
+            }
+
+            /// <summary>Points the camera straight down from <paramref name="height"/>.</summary>
+            public void SetTopDownCamera(float height, float fieldOfView)
+            {
+                CameraTransform.position = new float3(0f, height, 0f);
+                CameraTransform.rotation = new float3(-(float)System.Math.PI * 0.5f, 0f, 0f).EulerToQuaternion().Normalize();
+                Camera.fieldOfView = fieldOfView;
+            }
+
+            /// <summary>
+            /// Places the camera just above a terrain shoulder looking across the surface.
+            /// One screen pixel then covers only a few centimetres in the near field, which
+            /// is where texture and normal-map detail actually shows up. Points above
+            /// <paramref name="maxAltitude"/> are skipped so the camera sits below the snow
+            /// line and sees ground, rock and distant snow rather than only a white peak.
+            /// </summary>
+            public void SetSurfaceCamera(TerrainDTO meta, float eyeHeight, float lookDistance,
+                float fieldOfView, float maxAltitude = 0.55f)
+            {
+                float best = float.MinValue;
+                float3 bestPoint = new float3(0f);
+                for (int z = -16; z <= 16; z++)
+                {
+                    for (int x = -16; x <= 16; x++)
+                    {
+                        float wx = x / 16f * meta.size * 0.8f;
+                        float wz = z / 16f * meta.size * 0.8f;
+                        float4 sample = TerrainRendering.Heightmap(new float2(wx, wz), meta, out _, out _);
+                        float altitude = TerrainRendering.TerrainAltitude(sample.x, meta.heightScale);
+                        if (altitude > maxAltitude) continue;
+                        if (sample.x > best)
+                        {
+                            best = sample.x;
+                            bestPoint = new float3(wx, sample.x, wz);
+                        }
+                    }
+                }
+
+                float3 eye = bestPoint + new float3(0f, eyeHeight, 0f);
+                float3 target = bestPoint + new float3(lookDistance * 0.7f, -lookDistance * 0.15f, lookDistance * 0.7f);
+                SetCamera(eye, target, fieldOfView);
+            }
+
+            public void Dispose()
+            {
+                WorldManager.ClearAllWorlds();
+                RenderPipeline.DeterministicCapture = false;
+                RenderPipeline.ForceCenteredSampling = false;
+                RenderPipeline.SampleCountOverride = null;
+                RenderPipeline.VoxelModeOverride = null;
+                TextureSystem.ClearTestTextures();
+            }
+        }
+
+        /// <summary>
+        /// Builds the deterministic terrain capture scene used by the texture checks.
+        /// </summary>
+        private static TerrainScene CreateTerrainScene(string[] args, int width, int height)
+        {
+            RenderPipeline.DeterministicCapture = true;
+            RenderPipeline.ForceCenteredSampling = true;
+            RenderPipeline.SampleCountOverride = GetInt(args, "--spp", 1);
+            RenderPipeline.VoxelModeOverride = HasFlag(args, "--voxel");
+            RenderPipeline.VoxelResolutionOverride = GetInt(args, "--voxel-resolution", 96);
+            // Debug hook: 1 = reflection channel, 2 = refraction channel, 3 = base shading.
+            int denoiseChannel = GetInt(args, "--denoise-channel", 0);
+            if (denoiseChannel > 0) RenderPipeline.DenoiseChannelDebug = denoiseChannel;
+            MathUtilities.Random.Seed(GetInt(args, "--seed", 12345));
+
+            WorldManager.CreateDefaultWorld(makeCurrent: true);
+            World world = WorldManager.CurrentWorld!;
+
+            // Keep only what frames the terrain: camera, environment, sun and post setup.
+            List<uint> remove = [];
+            foreach (uint id in new List<uint>(world.entities))
+            {
+                if (world.HasComponent<Camera>(id) || world.HasComponent<Environment>(id) ||
+                    world.HasComponent<DirectionalLight>(id) || world.HasComponent<PostProcessing>(id))
+                    continue;
+                remove.Add(id);
+            }
+            foreach (uint id in remove) world.DestroyEntity(id);
+
+            uint terrainEntity = world.CreateTransformEntity("Terrain");
+            world.AddComponent(terrainEntity, new Transform { position = new float3(0f, 0f, 0f) });
+            SDFTerrain terrain = MakeTerrain(args);
+            world.AddComponent(terrainEntity, terrain);
+            SDFTerrainMaterial material = new SDFTerrainMaterial();
+            world.AddComponent(terrainEntity, material);
+            world.AddComponent(terrainEntity, new Shadows { maxDistance = 500f, penumbraDistance = 90f });
+
+            TerrainScene scene = new()
+            {
+                World = world,
+                Terrain = terrain,
+                Material = material,
+                Width = width,
+                Height = height,
+            };
+
+            // Frame it like the reference captures: a 3/4 aerial view of the slab.
+            float extent = terrain.infinite ? 1200f : terrain.size;
+            foreach ((uint id, Transform transform, Camera camera) in world.QueryData<Transform, Camera>())
+            {
+                if (id == EditorCamera.EditorCameraId) continue;
+
+                float3 camPos = new float3(extent * 1.9f, extent * 1.25f, extent * 1.9f);
+                float3 target = new float3(0f, -terrain.height * 0.1f, 0f);
+                string position = GetString(args, "--pos", "");
+                string look = GetString(args, "--look", "");
+                if (position.Length > 0) camPos = ParseVector(position, camPos);
+                if (look.Length > 0) target = ParseVector(look, target);
+
+                float3 dir = math.normalize(target - camPos);
+                float pitch = MathF.Asin(System.Math.Clamp(dir.y, -1f, 1f));
+                float yaw = MathF.Atan2(-dir.x, -dir.z);
+
+                transform.position = camPos;
+                transform.rotation = new float3(pitch, yaw, 0f).EulerToQuaternion().Normalize();
+                camera.fieldOfView = GetFloat(args, "--fov", terrain.infinite ? 50f : 42f);
+                camera.nearClip = 0.5f;
+                camera.farClip = 20000f;
+                camera.maxRaySteps = 320;
+                camera.maxShadowRaySteps = 256;
+                camera.antiAliasing = Camera.AntiAliasingMode.None;
+                camera.enableDenoise = false;
+                scene.CameraTransform = transform;
+                scene.Camera = camera;
+                break;
+            }
+
+            foreach ((uint _, Environment environment) in world.QueryData<Environment>())
+            {
+                environment.skyType = Environment.SkyType.Gradient;
+                environment.bottomSkyColor = new float4(0.20f, 0.24f, 0.29f, 1f);
+                environment.middleSkyColor = new float4(0.32f, 0.38f, 0.46f, 1f);
+                environment.topSkyColor = new float4(0.25f, 0.32f, 0.43f, 1f);
+                environment.skyIntensity = 1f;
+                environment.ambientStrength = 0.44f;
+                break;
+            }
+
+            foreach ((uint _, DirectionalLight light) in world.QueryData<DirectionalLight>())
+            {
+                light.intensity = 1.45f;
+                break;
+            }
+
+            foreach ((uint _, PostProcessing postProcess) in world.QueryData<PostProcessing>())
+            {
+                postProcess.enableDepthOfField = false;
+                postProcess.enableBlur = false;
+                postProcess.enableBloom = false;
+                postProcess.enableChromaticAberration = false;
+                postProcess.enableVignette = false;
+                postProcess.hueShift = 0f;
+                postProcess.saturation = 1f;
+                postProcess.lightness = 1f;
+                postProcess.contrast = 1f;
+                break;
+            }
+
+            RenderPipeline pipeline = new();
+            if (!pipeline.BindCurrentWorld())
+                throw new InvalidOperationException("Failed to bind the terrain texture world.");
+            scene.Pipeline = pipeline;
+            scene.CaptureCamera();
+
+            WarnIfShaderCacheCold();
+            return scene;
+        }
+
+        /// <summary>
+        /// <c>terrain textures</c>: renders the terrain with each layer textured and verifies
+        /// numerically that the layers land where they should, that the textures reach the
+        /// shading, and that the tiling and normal maps work.
+        /// </summary>
+        private static bool RunTextures(string[] args)
+        {
+            int width = GetInt(args, "--width", 640);
+            int height = GetInt(args, "--height", 360);
+            string outputDirectory = GetString(args, "--out",
+                Path.Combine(System.Environment.CurrentDirectory, "artifacts", "terrain-textures"));
+            Directory.CreateDirectory(outputDirectory);
+
+            int passed = 0, failed = 0;
+            void Gate(string name, Func<(bool Pass, string Detail)> check)
+            {
+                string detail = "";
+                try
+                {
+                    (bool pass, string text) = check();
+                    detail = text;
+                    if (pass) { passed++; Console.WriteLine($"  PASS  {name}"); }
+                    else { failed++; Console.WriteLine($"  FAIL  {name}"); }
+                }
+                catch (Exception ex)
+                {
+                    failed++;
+                    Console.WriteLine($"  FAIL  {name} ({ex.GetType().Name}: {ex.Message})");
+                    Console.WriteLine(ex.StackTrace);
+                }
+                if (detail.Length > 0) Console.WriteLine($"        {detail}");
+            }
+
+            Console.WriteLine("Terrain texture checks");
+
+            float4[]? weightsImage = null;
+            float4[]? masksImage = null;
+            float4[]? roughnessImage = null;
+            float4[]? shadedImage = null;
+            float4[]? tintImage = null;
+            float4[]? flatNormalImage = null;
+            float4[]? noNormalImage = null;
+
+            TerrainScene scene = CreateTerrainScene(args, width, height);
+            try
+            {
+                SDFTerrainMaterial material = scene.Material;
+
+                // ------------------------------------------------------------------
+                // Phase 1: flat layer colors with distinct hues, plus flat roughness
+                // maps whose values differ from the layer scalars, so the images can
+                // prove which texture each layer samples.
+                // ------------------------------------------------------------------
+                InstallFlatTerrainTextures(new float3(1f, 0f, 0f), new float3(0f, 0f, 1f), new float3(1f, 1f, 1f),
+                    groundRoughness: 0.2f, cliffRoughness: 0.35f, snowRoughness: 0.9f);
+
+                AssignTerrainMaps(material, normalMaps: false, roughnessMaps: true);
+                material.groundColor = new float4(1f, 0f, 0f, 1f);
+                material.cliffColor = new float4(0f, 0f, 1f, 1f);
+                material.snowColor = new float4(1f, 1f, 1f, 1f);
+                material.groundRoughness = 0.95f;
+                material.cliffRoughness = 0.95f;
+                material.snowRoughness = 0.95f;
+                material.cliffStart = 0.28f;
+                material.cliffEnd = 0.60f;
+                material.snowStart = 0.45f;
+                material.snowEnd = 0.70f;
+                material.macroVariation = 0.25f;
+
+                weightsImage = scene.Render(14);
+                masksImage = scene.Render(15);
+                roughnessImage = scene.Render(11);
+                shadedImage = scene.Render(0);
+
+                SavePng(Path.Combine(outputDirectory, "layers_weights.png"), width, height, weightsImage);
+                SavePng(Path.Combine(outputDirectory, "layers_masks.png"), width, height, masksImage);
+                SavePng(Path.Combine(outputDirectory, "layers_roughness.png"), width, height, roughnessImage);
+                SavePng(Path.Combine(outputDirectory, "layers_flat_colors.png"), width, height, shadedImage);
+
+                float4[] weights = weightsImage;
+                float4[] masks = masksImage;
+                float4[] roughness = roughnessImage;
+
+                Gate("Layer weights reach the GPU and stay normalized", () =>
+                {
+                    int terrain = 0, badSum = 0;
+                    for (int i = 0; i < weights.Length; i++)
+                    {
+                        float sum = weights[i].x + weights[i].y + weights[i].z;
+                        if (sum < 0.25f) continue;
+                        terrain++;
+                        if (math.abs(sum - 1f) > 0.02f) badSum++;
+                    }
+                    float fraction = terrain / (float)(width * height);
+                    return (fraction > 0.05f && badSum == 0,
+                        $"terrain={terrain}px ({fraction:P1}), non-normalized={badSum}");
+                });
+
+                Gate("Cliff layer follows surface steepness", () =>
+                {
+                    double steepSum = 0, flatSum = 0;
+                    int steepCount = 0, flatCount = 0;
+                    for (int i = 0; i < weights.Length; i++)
+                    {
+                        float4 m = masks[i];
+                        if (m.x + m.y + m.z <= 0f) continue;
+                        if (m.x > 0.45f) { steepSum += weights[i].y; steepCount++; }
+                        else if (m.x < 0.12f) { flatSum += weights[i].y; flatCount++; }
+                    }
+                    double steep = steepCount > 0 ? steepSum / steepCount : 0;
+                    double flat = flatCount > 0 ? flatSum / flatCount : 1;
+                    return (steepCount > 100 && flatCount > 100 && steep > 0.5 && flat < 0.15,
+                        $"mean cliff weight: steep={steep:F3} ({steepCount}px), flat={flat:F3} ({flatCount}px)");
+                });
+
+                Gate("Snow layer follows altitude and avoids cliffs", () =>
+                {
+                    double highFlatSum = 0, lowSum = 0, highSteepSum = 0;
+                    int highFlatCount = 0, lowCount = 0, highSteepCount = 0;
+                    float maxAltitude = 0f;
+                    for (int i = 0; i < weights.Length; i++)
+                    {
+                        float4 m = masks[i];
+                        if (m.x + m.y + m.z <= 0f) continue;
+                        float altitude = m.y;
+                        float normalY = m.z;
+                        maxAltitude = math.max(maxAltitude, altitude);
+                        if (altitude > 0.75f && normalY > 0.9f) { highFlatSum += weights[i].z; highFlatCount++; }
+                        if (altitude > 0.75f && normalY < 0.55f) { highSteepSum += weights[i].z; highSteepCount++; }
+                        if (altitude < 0.3f) { lowSum += weights[i].z; lowCount++; }
+                    }
+                    double highFlat = highFlatCount > 0 ? highFlatSum / highFlatCount : 0;
+                    double highSteep = highSteepCount > 0 ? highSteepSum / highSteepCount : 0;
+                    double low = lowCount > 0 ? lowSum / lowCount : 1;
+                    return (highFlatCount > 50 && lowCount > 100 && highFlat > 0.5 && low < 0.02
+                        && highSteep < highFlat,
+                        $"mean snow weight: high+flat={highFlat:F3} ({highFlatCount}px), " +
+                        $"high+steep={highSteep:F3} ({highSteepCount}px), low={low:F3} ({lowCount}px), " +
+                        $"max altitude={maxAltitude:F2}");
+                });
+
+                Gate("Each layer samples its own albedo texture", () =>
+                {
+                    double groundRed = 0, groundBlue = 0;
+                    double cliffRed = 0, cliffBlue = 0;
+                    int groundCount = 0, cliffCount = 0;
+                    for (int i = 0; i < weights.Length; i++)
+                    {
+                        float4 w = weights[i];
+                        float4 p = shadedImage![i];
+                        if (w.x > 0.95f) { groundRed += p.x; groundBlue += p.z; groundCount++; }
+                        if (w.y > 0.7f) { cliffRed += p.x; cliffBlue += p.z; cliffCount++; }
+                    }
+                    double groundRatio = groundBlue > 1e-6 ? groundRed / groundBlue : 0;
+                    double cliffRatio = cliffBlue > 1e-6 ? cliffRed / cliffBlue : 99;
+                    return (groundCount > 100 && cliffCount > 100 && groundRatio > 1.5 && cliffRatio < 0.66,
+                        $"ground layer red/blue={groundRatio:F2} ({groundCount}px), " +
+                        $"cliff layer red/blue={cliffRatio:F2} ({cliffCount}px)");
+                });
+
+                Gate("Roughness maps override the scalar layer roughness", () =>
+                {
+                    double groundSum = 0, cliffSum = 0, snowSum = 0;
+                    int groundCount = 0, cliffCount = 0, snowCount = 0;
+                    for (int i = 0; i < weights.Length; i++)
+                    {
+                        float4 w = weights[i];
+                        float value = roughness[i].x;
+                        if (w.x > 0.97f) { groundSum += value; groundCount++; }
+                        if (w.y > 0.95f) { cliffSum += value; cliffCount++; }
+                        if (w.z > 0.95f) { snowSum += value; snowCount++; }
+                    }
+                    double ground = groundCount > 0 ? groundSum / groundCount : -1;
+                    double cliff = cliffCount > 0 ? cliffSum / cliffCount : -1;
+                    double snow = snowCount > 0 ? snowSum / snowCount : -1;
+                    return (groundCount > 50 && math.abs(ground - 0.2) < 0.1
+                        && cliffCount > 50 && math.abs(cliff - 0.35) < 0.1
+                        && snowCount > 50 && math.abs(snow - 0.9) < 0.1,
+                        $"mean roughness (map): ground={ground:F3} ({groundCount}px), " +
+                        $"cliff={cliff:F3} ({cliffCount}px), snow={snow:F3} ({snowCount}px) " +
+                        "(scalars were 0.95)");
+                });
+
+                // ------------------------------------------------------------------
+                // Phase 2: the same flat colors as the tints, once through textures and
+                // once through the tint fallback. Both must render the same.
+                // ------------------------------------------------------------------
+                tintImage = scene.Render(0);
+                material.groundAlbedoMap = default;
+                material.cliffAlbedoMap = default;
+                material.snowAlbedoMap = default;
+                material.groundRoughnessMap = default;
+                material.cliffRoughnessMap = default;
+                material.snowRoughnessMap = default;
+                material.groundRoughness = 0.2f;
+                material.cliffRoughness = 0.35f;
+                material.snowRoughness = 0.9f;
+                float4[] untexturedImage = scene.Render(0);
+                SavePng(Path.Combine(outputDirectory, "layers_tint_fallback.png"), width, height, untexturedImage);
+
+                Gate("Flat textures render like the tint fallback", () =>
+                {
+                    double sum = 0;
+                    float max = 0f;
+                    int count = 0;
+                    for (int i = 0; i < tintImage!.Length; i++)
+                    {
+                        float4 a = tintImage[i];
+                        float4 b = untexturedImage[i];
+                        float diff = math.max(math.abs(a.x - b.x),
+                            math.max(math.abs(a.y - b.y), math.abs(a.z - b.z)));
+                        sum += diff;
+                        max = math.max(max, diff);
+                        count++;
+                    }
+                    double mean = count > 0 ? sum / count : 1;
+                    return (mean < 0.004 && max < 0.05,
+                        $"mean difference={mean:E2}, max={max:E3} (textures vs tints)");
+                });
+
+                // ------------------------------------------------------------------
+                // Phase 3: tiling. A bar pattern on the ground layer turns the world-space
+                // UV mapping into a measurable stripe count from straight above.
+                // ------------------------------------------------------------------
+                InstallBarTerrainTextures(bars: 4);
+                AssignTerrainMaps(material, normalMaps: false, roughnessMaps: false);
+                material.groundTiling = 40f;
+                material.groundColor = new float4(1f, 0f, 0f, 1f);
+                material.cliffColor = new float4(1f, 0f, 0f, 1f);
+                material.snowColor = new float4(1f, 0f, 0f, 1f);
+                material.cliffStart = 1f;
+                material.cliffEnd = 1f;
+                material.snowStart = 0.999f;
+                material.snowEnd = 1f;
+                scene.Terrain.height = 8f;
+                scene.SetTopDownCamera(300f, 30f);
+
+                float4[] bars40 = scene.Render(0);
+                SavePng(Path.Combine(outputDirectory, "tiling_40.png"), width, height, bars40);
+                int transitions40 = CountStripes(bars40, width, height);
+
+                material.groundTiling = 20f;
+                float4[] bars20 = scene.Render(0);
+                SavePng(Path.Combine(outputDirectory, "tiling_20.png"), width, height, bars20);
+                int transitions20 = CountStripes(bars20, width, height);
+
+                Gate("Ground texture tiling maps world space correctly", () =>
+                {
+                    // Halving the tiling must double the number of texture repeats.
+                    double ratio = transitions40 > 0 ? transitions20 / (double)transitions40 : 0;
+                    return (transitions40 >= 8 && math.abs(ratio - 2.0) < 0.3,
+                        $"stripes: tiling 40 -> {transitions40}, tiling 20 -> {transitions20} (ratio {ratio:F2}, expected 2)");
+                });
+
+                // ------------------------------------------------------------------
+                // Phase 4: the real procedural textures, rendered from the capture
+                // camera and from just above the ground (where texel- and normal-map
+                // detail is actually resolvable) for visual inspection.
+                // ------------------------------------------------------------------
+                InstallProceduralTerrainTextures();
+                AssignTerrainMaps(material, normalMaps: true, roughnessMaps: true);
+                material.groundColor = new float4(0.20f, 0.34f, 0.12f, 1f);
+                material.cliffColor = new float4(0.30f, 0.30f, 0.31f, 1f);
+                material.snowColor = new float4(0.93f, 0.95f, 0.98f, 1f);
+                material.groundRoughness = 0.92f;
+                material.cliffRoughness = 0.85f;
+                material.snowRoughness = 0.45f;
+                material.groundTiling = 12f;
+                material.cliffTiling = 9f;
+                material.snowTiling = 7f;
+                material.cliffStart = 0.15f;
+                material.cliffEnd = 0.40f;
+                material.snowStart = 0.62f;
+                material.snowEnd = 0.82f;
+                material.groundNormalStrength = 1f;
+                material.cliffNormalStrength = 1f;
+                material.snowNormalStrength = 0.8f;
+                material.macroVariation = 0.3f;
+                scene.Terrain.height = GetFloat(args, "--terrain-height", 90f);
+                scene.ResetCamera();
+
+                float4[] aerialImage = scene.Render(0);
+                SavePng(Path.Combine(outputDirectory, "procedural_aerial.png"), width, height, aerialImage);
+
+                // Ground-level camera: sits a few metres above the highest ridge so one
+                // screen pixel covers centimetres, which is where texture detail lives.
+                TerrainDTO shotMeta = TerrainSystem.CreateMetadata(scene.Terrain, new float3(0f, 0f, 0f), material);
+                scene.SetSurfaceCamera(shotMeta, GetFloat(args, "--closeup-height", 3f),
+                    GetFloat(args, "--closeup-distance", 26f), GetFloat(args, "--closeup-fov", 55f));
+
+                flatNormalImage = scene.Render(0);
+                SavePng(Path.Combine(outputDirectory, "procedural_closeup.png"), width, height, flatNormalImage);
+
+                material.groundNormalStrength = 0f;
+                material.cliffNormalStrength = 0f;
+                material.snowNormalStrength = 0f;
+                noNormalImage = scene.Render(0);
+                SavePng(Path.Combine(outputDirectory, "procedural_closeup_no_normals.png"), width, height, noNormalImage);
+
+                // Same camera with no albedo textures at all: the detail comparison
+                // must show that the textures, not the layer colors, carry the detail.
+                material.groundAlbedoMap = default;
+                material.cliffAlbedoMap = default;
+                material.snowAlbedoMap = default;
+                float4[] tintCloseup = scene.Render(0);
+                SavePng(Path.Combine(outputDirectory, "procedural_closeup_tints.png"), width, height, tintCloseup);
+
+                Gate("Normal maps change the shading", () =>
+                {
+                    double sum = 0;
+                    float max = 0f;
+                    int changed = 0;
+                    for (int i = 0; i < flatNormalImage!.Length; i++)
+                    {
+                        float4 a = flatNormalImage[i];
+                        float4 b = noNormalImage![i];
+                        float diff = math.max(math.abs(a.x - b.x),
+                            math.max(math.abs(a.y - b.y), math.abs(a.z - b.z)));
+                        sum += diff;
+                        max = math.max(max, diff);
+                        if (diff > 0.01f) changed++;
+                    }
+                    double mean = sum / flatNormalImage.Length;
+                    double changedFraction = changed / (double)flatNormalImage.Length;
+                    return (mean > 0.0015 && max > 0.05 && changedFraction > 0.05,
+                        $"mean difference={mean:E2}, max={max:F3}, pixels changed={changedFraction:P1}");
+                });
+
+                Gate("Procedural textures add surface detail", () =>
+                {
+                    // Geometry edges dominate a plain detail measure, so the comparison
+                    // only looks at pixels where the tint-only render is smooth: any
+                    // gradient there comes from the texture.
+                    (double texturedGradient, double tintGradient, int samples) =
+                        SmoothRegionGradient(flatNormalImage!, tintCloseup, width, height);
+                    double texturedDetail = MeanAbsoluteLaplacian(flatNormalImage!, width, height);
+                    double tintDetail = MeanAbsoluteLaplacian(tintCloseup, width, height);
+                    return (samples > 500 && texturedGradient > tintGradient * 1.5 && texturedGradient > 0.002,
+                        $"gradient in smooth regions: textured={texturedGradient:E2}, " +
+                        $"tint only={tintGradient:E2} ({samples}px); " +
+                        $"whole-image detail {texturedDetail:E2} vs {tintDetail:E2}");
+                });
+
+                Gate("Terrain material metadata matches on the GPU", () =>
+                {
+                    TerrainDTO meta = TerrainSystem.CreateMetadata(scene.Terrain, default, material);
+                    (bool pass, string detail) = ProbeTerrainMaterial(meta);
+                    return (pass, detail);
+                });
+            }
+            finally
+            {
+                scene.Dispose();
+            }
+
+            Console.WriteLine();
+            Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed}}}");
+            Console.WriteLine(failed == 0 ? "terrain textures: PASS" : "terrain textures: FAIL");
+            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            return true;
+        }
+
+        /// <summary>
+        /// Installs bar-pattern textures for the tiling test: the ground albedo is a red/blue
+        /// square wave, and the cliff/snow albedos are flat red so only the ground layer can
+        /// introduce stripes.
+        /// </summary>
+        private static void InstallBarTerrainTextures(int bars)
+        {
+            const int size = 256;
+            float3 red = new float3(1f, 0f, 0f);
+            float3 blue = new float3(0f, 0f, 1f);
+            TextureSystem.ClearTestTextures();
+            TextureSystem.InstallTestTextures(
+            [
+                (GroundAlbedoId, TerrainTextureLab.Bars(red, blue, bars, size), size, size, 0),
+                (CliffAlbedoId, TerrainTextureLab.Flat(red, 16), 16, 16, 0),
+                (SnowAlbedoId, TerrainTextureLab.Flat(red, 16), 16, 16, 0),
+            ], generateMips: true);
+        }
+
+        /// <summary>
+        /// Counts red/blue stripe transitions along the middle row of an image. Used to
+        /// measure the world-space repeat count of a tiled terrain texture.
+        /// </summary>
+        private static int CountStripes(float4[] image, int width, int height)
+        {
+            int row = height / 2;
+            int transitions = 0;
+            int lastSign = 0;
+            for (int x = 0; x < width; x++)
+            {
+                float4 p = image[row * width + x];
+                if (p.x + p.y + p.z < 0.01f) continue;
+                float difference = p.x - p.z;
+                int sign = difference > 0.01f ? 1 : (difference < -0.01f ? -1 : 0);
+                if (sign == 0) continue;
+                if (lastSign != 0 && sign != lastSign) transitions++;
+                lastSign = sign;
+            }
+            return transitions;
+        }
+
+        /// <summary>
+        /// Mean absolute Laplacian luminance of an image, a cheap high-frequency detail
+        /// measure used to prove textures add surface detail.
+        /// </summary>
+        private static double MeanAbsoluteLaplacian(float4[] image, int width, int height)
+        {
+            double sum = 0;
+            int count = 0;
+            for (int y = 1; y < height - 1; y++)
+            {
+                for (int x = 1; x < width - 1; x++)
+                {
+                    double center = Luminance(image[y * width + x]);
+                    double laplacian = center * 4
+                        - Luminance(image[y * width + x - 1]) - Luminance(image[y * width + x + 1])
+                        - Luminance(image[(y - 1) * width + x]) - Luminance(image[(y + 1) * width + x]);
+                    sum += System.Math.Abs(laplacian);
+                    count++;
+                }
+            }
+            return count > 0 ? sum / count : 0;
+        }
+
+        /// <summary>
+        /// Compares the local gradient of a textured image with a reference image in the
+        /// region where the reference is smooth. Geometry contributes little there, so the
+        /// measured gradient is the detail the textures add.
+        /// </summary>
+        /// <returns>(textured gradient, reference gradient, sample count)</returns>
+        private static (double Textured, double Reference, int Samples) SmoothRegionGradient(
+            float4[] textured, float4[] reference, int width, int height)
+        {
+            double texturedSum = 0;
+            double referenceSum = 0;
+            int samples = 0;
+            for (int y = 1; y < height - 1; y++)
+            {
+                for (int x = 1; x < width - 1; x++)
+                {
+                    int i = y * width + x;
+                    double referenceGradient = System.Math.Abs(Luminance(reference[i + 1]) - Luminance(reference[i]))
+                        + System.Math.Abs(Luminance(reference[i + width]) - Luminance(reference[i]));
+                    if (referenceGradient > 0.01) continue;
+
+                    double texturedGradient = System.Math.Abs(Luminance(textured[i + 1]) - Luminance(textured[i]))
+                        + System.Math.Abs(Luminance(textured[i + width]) - Luminance(textured[i]));
+                    texturedSum += texturedGradient;
+                    referenceSum += referenceGradient;
+                    samples++;
+                }
+            }
+            return samples > 0
+                ? (texturedSum / samples, referenceSum / samples, samples)
+                : (0, 0, 0);
+        }
+
+        private static double Luminance(float4 color)
+            => 0.2126 * color.x + 0.7152 * color.y + 0.0722 * color.z;
+
+        #endregion
+
+        #region glass
+
+        /// <summary>
+        /// <c>terrain glass</c>: regression check that a refractive object in front of the
+        /// terrain transmits the terrain instead of rendering it black.
+        /// </summary>
+        private static bool RunGlass(string[] args)
+        {
+            int width = GetInt(args, "--width", 640);
+            int height = GetInt(args, "--height", 360);
+            string outputDirectory = GetString(args, "--out",
+                Path.Combine(System.Environment.CurrentDirectory, "artifacts", "terrain-textures"));
+            Directory.CreateDirectory(outputDirectory);
+
+            int passed = 0, failed = 0;
+            void Gate(string name, Func<(bool Pass, string Detail)> check)
+            {
+                string detail = "";
+                try
+                {
+                    (bool pass, string text) = check();
+                    detail = text;
+                    if (pass) { passed++; Console.WriteLine($"  PASS  {name}"); }
+                    else { failed++; Console.WriteLine($"  FAIL  {name}"); }
+                }
+                catch (Exception ex)
+                {
+                    failed++;
+                    Console.WriteLine($"  FAIL  {name} ({ex.GetType().Name}: {ex.Message})");
+                }
+                if (detail.Length > 0) Console.WriteLine($"        {detail}");
+            }
+
+            Console.WriteLine("Terrain glass checks");
+
+            InstallProceduralTerrainTextures();
+            TerrainScene scene = CreateTerrainScene(args, width, height);
+            try
+            {
+                SDFTerrainMaterial material = scene.Material;
+                AssignTerrainMaps(material, normalMaps: true, roughnessMaps: true);
+                material.groundColor = new float4(0.20f, 0.34f, 0.12f, 1f);
+                material.cliffColor = new float4(0.30f, 0.30f, 0.31f, 1f);
+                material.snowColor = new float4(0.93f, 0.95f, 0.98f, 1f);
+                material.cliffStart = 0.15f;
+                material.cliffEnd = 0.40f;
+                material.snowStart = 0.62f;
+                material.snowEnd = 0.82f;
+
+                float extent = scene.Terrain.size;
+                float radius = extent * GetFloat(args, "--glass-radius", 0.16f);
+                // Absorption tint of the glass (their project uses a blue tint).
+                float4 absorbTintColor = ParseColor(args, "--glass-absorb-tint", new float4(0.9f, 0.96f, 1f, 1f));
+                float3 absorbTint = new float3(absorbTintColor.x, absorbTintColor.y, absorbTintColor.z);
+                // Float the sphere above the surface so the transmitted rays cross the terrain
+                // instead of starting inside it.
+                TerrainDTO heightMeta = TerrainSystem.CreateMetadata(scene.Terrain, new float3(0f), material);
+                float4 groundSample = TerrainRendering.Heightmap(
+                    new float2(extent * 0.42f, extent * 0.42f), heightMeta, out _, out _);
+                uint glassEntity = AddGlassSphere(scene.World, extent,
+                    groundSample.x + radius * GetFloat(args, "--glass-clearance", 1.4f), radius,
+                    GetFloat(args, "--glass-roughness", 0.03f),
+                    GetFloat(args, "--glass-absorption", 0.02f),
+                    HasFlag(args, "--glass-box"),
+                    GetFloat(args, "--glass-ior", 1.5f),
+                    HasFlag(args, "--glass-slab"),
+                    absorbTint,
+                    GetInt(args, "--glass-ray-steps", 196),
+                    ParseVector(GetString(args, "--glass-slab-size", ""), new float3(0f)));
+
+                float4[] glassImage = scene.Render(0);
+                SavePng(Path.Combine(outputDirectory, "glass_sphere.png"), width, height, glassImage);
+
+                // Same camera without the sphere: the ground truth for what the glass is
+                // supposed to transmit.
+                scene.World.DestroyEntity(glassEntity);
+                float4[] referenceImage = scene.Render(0);
+                SavePng(Path.Combine(outputDirectory, "glass_sphere_reference.png"), width, height, referenceImage);
+
+                // The pixels the glass covers are exactly the ones that changed.
+                List<int> coveredPixels = [];
+                for (int i = 0; i < glassImage.Length; i++)
+                {
+                    float4 a = glassImage[i];
+                    float4 b = referenceImage[i];
+                    float diff = math.max(math.abs(a.x - b.x),
+                        math.max(math.abs(a.y - b.y), math.abs(a.z - b.z)));
+                    if (diff > 0.02f) coveredPixels.Add(i);
+                }
+
+                Gate("The glass sphere actually changes the frame", () =>
+                {
+                    double fraction = coveredPixels.Count / (double)glassImage.Length;
+                    return (coveredPixels.Count > 500 && fraction > 0.002,
+                        $"{coveredPixels.Count} pixels covered ({fraction:P2})");
+                });
+
+                Gate("Glass transmits the terrain instead of rendering it black", () =>
+                {
+                    if (coveredPixels.Count == 0) return (false, "no glass pixels");
+
+                    double glassSum = 0, referenceSum = 0;
+                    int nearBlack = 0;
+                    foreach (int i in coveredPixels)
+                    {
+                        double glassLuma = Luminance(glassImage[i]);
+                        glassSum += glassLuma;
+                        referenceSum += Luminance(referenceImage[i]);
+                        if (glassLuma < 0.01) nearBlack++;
+                    }
+
+                    double glassMean = glassSum / coveredPixels.Count;
+                    double referenceMean = referenceSum / coveredPixels.Count;
+                    double blackFraction = nearBlack / (double)coveredPixels.Count;
+
+                    // The transmitted image may be darker or brighter than the direct view
+                    // (Fresnel mix, absorption, reflections), but it must carry a real
+                    // fraction of the terrain's radiance and must not be a black hole.
+                    bool pass = glassMean > 0.03
+                        && glassMean > referenceMean * 0.4
+                        && blackFraction < 0.35;
+                    return (pass, $"mean luminance: glass={glassMean:F4}, reference={referenceMean:F4} " +
+                        $"(ratio {glassMean / math.max(referenceMean, 1e-6):F2}), near-black={blackFraction:P1}");
+                });
+
+                Gate("Glass keeps terrain colour (not a grey/black plate)", () =>
+                {
+                    if (coveredPixels.Count == 0) return (false, "no glass pixels");
+                    double rSum = 0, gSum = 0, bSum = 0;
+                    foreach (int i in coveredPixels)
+                    {
+                        float4 p = glassImage[i];
+                        rSum += p.x;
+                        gSum += p.y;
+                        bSum += p.z;
+                    }
+                    double r = rSum / coveredPixels.Count;
+                    double g = gSum / coveredPixels.Count;
+                    double b = bSum / coveredPixels.Count;
+                    // The terrain behind the sphere is green (grass + rock), so the
+                    // transmitted light must not be dominated by a single non-green channel
+                    // the way a black or magenta failure would be.
+                    bool pass = g > 0.01 && g >= r * 0.9 && b <= g * 1.35;
+                    return (pass, $"mean transmitted colour=({r:F4},{g:F4},{b:F4})");
+                });
+
+                Gate("Glass keeps the terrain's surface detail", () =>
+                {
+                    // A flat fill (the reported symptom) has almost no local gradient.
+                    // The transmitted view must keep a good share of the reference's
+                    // detail instead of collapsing to one colour.
+                    (double glassGradient, double referenceGradient, int samples) =
+                        CoveredGradient(glassImage, referenceImage, [.. coveredPixels], width);
+                    double ratio = referenceGradient > 1e-6 ? glassGradient / referenceGradient : 0;
+                    return (samples > 500 && glassGradient > 0.004 && ratio > 0.4,
+                        $"gradient inside glass={glassGradient:E2}, reference={referenceGradient:E2} " +
+                        $"(ratio {ratio:F2}, {samples}px)");
+                });
+            }
+            finally
+            {
+                scene.Dispose();
+            }
+
+            Console.WriteLine();
+            Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed}}}");
+            Console.WriteLine(failed == 0 ? "terrain glass: PASS" : "terrain glass: FAIL");
+            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            return true;
+        }
+
+        /// <summary>
+        /// Mean absolute horizontal luminance gradient over a set of pixels. Used to tell a
+        /// rendered surface (visible detail) from a flat fill.
+        /// </summary>
+        private static (double Glass, double Reference, int Samples) CoveredGradient(
+            float4[] glassImage, float4[] referenceImage, HashSet<int> coveredPixels, int width)
+        {
+            double glassSum = 0;
+            double referenceSum = 0;
+            int samples = 0;
+            foreach (int i in coveredPixels)
+            {
+                int x = i % width;
+                if (x == width - 1) continue;
+                if (!coveredPixels.Contains(i + 1)) continue;
+
+                double glassGradient = System.Math.Abs(Luminance(glassImage[i + 1]) - Luminance(glassImage[i]));
+                double referenceGradient = System.Math.Abs(Luminance(referenceImage[i + 1]) - Luminance(referenceImage[i]));
+                glassSum += glassGradient;
+                referenceSum += referenceGradient;
+                samples++;
+            }
+            return samples > 0
+                ? (glassSum / samples, referenceSum / samples, samples)
+                : (0, 0, 0);
+        }
+
+        #endregion
+
+        #region project capture
+
+        /// <summary>
+        /// <c>terrain project</c>: renders a real project's world headlessly, so a reported
+        /// rendering artifact can be reproduced from the scene that shows it instead of a
+        /// synthetic test scene.
+        /// </summary>
+        /// <remarks>
+        /// Options: <c>--project &lt;dir&gt;</c> (required), <c>--out &lt;file&gt;</c>,
+        /// <c>--width</c>, <c>--height</c>, <c>--frames</c>, <c>--voxel</c>,
+        /// <c>--voxel-resolution</c>, <c>--refraction-steps N</c> (overrides every
+        /// Refractions component, for reproducing step-count dependent artifacts).
+        /// </remarks>
+        private static bool RunProject(string[] args)
+        {
+            string projectDirectory = GetString(args, "--project", "");
+            if (projectDirectory.Length == 0 || !Directory.Exists(projectDirectory))
+            {
+                Console.Error.WriteLine("terrain project: --project <directory> is required.");
+                DivisionCLI.SetExitCode(1);
+                return true;
+            }
+
+            int width = GetInt(args, "--width", 1280);
+            int height = GetInt(args, "--height", 720);
+            int frames = GetInt(args, "--frames", 3);
+            string outPath = GetString(args, "--out",
+                Path.Combine(System.Environment.CurrentDirectory, "artifacts", "terrain-textures", "project.png"));
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath))!);
+
+            RenderPipeline.DeterministicCapture = true;
+            RenderPipeline.ForceCenteredSampling = true;
+            RenderPipeline.SampleCountOverride = GetInt(args, "--spp", 1);
+            RenderPipeline.VoxelModeOverride = HasFlag(args, "--voxel");
+            RenderPipeline.VoxelResolutionOverride = GetInt(args, "--voxel-resolution", 96);
+            int denoiseChannel = GetInt(args, "--denoise-channel", 0);
+            if (denoiseChannel > 0) RenderPipeline.DenoiseChannelDebug = denoiseChannel;
+            MathUtilities.Random.Seed(GetInt(args, "--seed", 12345));
+
+            if (!ProjectManager.LoadProject(projectDirectory))
+            {
+                Console.Error.WriteLine($"terrain project: failed to load '{projectDirectory}'.");
+                DivisionCLI.SetExitCode(1);
+                return true;
+            }
+
+            World world = WorldManager.CurrentWorld!;
+            int refractionOverrides = 0;
+            int refractionSteps = GetInt(args, "--refraction-steps", -1);
+            float absorptionOverride = GetFloat(args, "--refraction-absorption", -1f);
+            if (refractionSteps >= 0 || absorptionOverride >= 0f)
+            {
+                foreach ((uint _, Refractions refractions) in world.QueryData<Refractions>())
+                {
+                    if (refractionSteps >= 0) refractions.maxRaySteps = math.clamp(refractionSteps, 1, 1024);
+                    if (absorptionOverride >= 0f)
+                    {
+                        float4 absorption = refractions.absorptionColor;
+                        absorption.w = absorptionOverride;
+                        refractions.absorptionColor = absorption;
+                    }
+                    refractionOverrides++;
+                }
+            }
+
+            // Optional camera override, otherwise the project's own camera is used.
+            string cameraPosition = GetString(args, "--pos", "");
+            string cameraLook = GetString(args, "--look", "");
+            if (cameraPosition.Length > 0 && cameraLook.Length > 0)
+            {
+                float3 position = ParseVector(cameraPosition, new float3(0f));
+                float3 target = ParseVector(cameraLook, new float3(0f));
+                float3 dir = math.normalize(target - position);
+                float pitch = MathF.Asin(System.Math.Clamp(dir.y, -1f, 1f));
+                float yaw = MathF.Atan2(-dir.x, -dir.z);
+                foreach ((uint _, Transform transform, Camera camera) in world.QueryData<Transform, Camera>())
+                {
+                    if (camera == null) continue;
+                    transform.position = position;
+                    transform.rotation = new float3(pitch, yaw, 0f).EulerToQuaternion().Normalize();
+                    camera.fieldOfView = GetFloat(args, "--fov", camera.fieldOfView);
+                    break;
+                }
+            }
+
+            RenderPipeline pipeline = new();
+            if (!pipeline.BindCurrentWorld())
+            {
+                Console.Error.WriteLine("terrain project: failed to bind the project world.");
+                DivisionCLI.SetExitCode(1);
+                return true;
+            }
+
+            // Texture loading is asynchronous: drive frames until the texture buffer reports
+            // loaded textures, then capture. Combined with --no-denoise the capture itself is
+            // deterministic, so two runs of the same command are comparable.
+            int maxWarmup = GetInt(args, "--warmup", 150);
+            for (int i = 0; i < maxWarmup; i++)
+            {
+                pipeline.RenderFixedFrames(width, height, 1, 1.0 / 60.0);
+                if (i > 2 && TextureSystem.LastLoadedTextureCount > 0) break;
+                System.Threading.Thread.Sleep(200);
+            }
+
+            if (HasFlag(args, "--no-denoise"))
+            {
+                foreach ((uint _, Camera camera) in world.QueryData<Camera>())
+                {
+                    camera.enableDenoise = false;
+                    camera.enableTemporalDenoise = false;
+                }
+                RenderPipeline.DeterministicCapture = true;
+            }
+
+            float4[]? pixels = pipeline.RenderFixedFrames(width, height, frames, 1.0 / 60.0);
+            if (pixels == null)
+            {
+                Console.Error.WriteLine("terrain project: render produced no pixels.");
+                DivisionCLI.SetExitCode(1);
+                return true;
+            }
+
+            SavePng(outPath, width, height, pixels);
+            Console.WriteLine($"terrain project: {outPath} ({width}x{height}, voxel={HasFlag(args, "--voxel")}, " +
+                $"textures={TextureSystem.LastLoadedTextureCount}, refraction steps overridden={refractionOverrides})");
+            DivisionCLI.SetExitCode(0);
+            return true;
+        }
+
+        #endregion
+
+        #region default world capture
+
+        /// <summary>
+        /// <c>terrain default</c>: renders the untouched default world, so artifacts that only
+        /// show up in the editor's startup scene can be reproduced headlessly.
+        /// </summary>
+        private static bool RunDefaultWorld(string[] args)
+        {
+            int width = GetInt(args, "--width", 1280);
+            int height = GetInt(args, "--height", 720);
+            int frames = GetInt(args, "--frames", 3);
+            string outPath = GetString(args, "--out",
+                Path.Combine(System.Environment.CurrentDirectory, "artifacts", "terrain-textures", "default.png"));
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath))!);
+
+            RenderPipeline.DeterministicCapture = true;
+            RenderPipeline.ForceCenteredSampling = true;
+            RenderPipeline.SampleCountOverride = GetInt(args, "--spp", 1);
+            RenderPipeline.VoxelModeOverride = HasFlag(args, "--voxel");
+            RenderPipeline.VoxelResolutionOverride = GetInt(args, "--voxel-resolution", 96);
+            int denoiseChannel = GetInt(args, "--denoise-channel", 0);
+            if (denoiseChannel > 0) RenderPipeline.DenoiseChannelDebug = denoiseChannel;
+            MathUtilities.Random.Seed(GetInt(args, "--seed", 12345));
+
+            World world = WorldManager.CreateDefaultWorld(makeCurrent: true);
+
+            if (HasFlag(args, "--no-denoise"))
+            {
+                foreach ((uint _, Camera camera) in world.QueryData<Camera>())
+                {
+                    camera.enableDenoise = false;
+                    camera.enableTemporalDenoise = false;
+                }
+            }
+
+            float3? position = null;
+            float3? target = null;
+            string positionArg = GetString(args, "--pos", "");
+            string lookArg = GetString(args, "--look", "");
+            if (positionArg.Length > 0) position = ParseVector(positionArg, new float3(0f));
+            if (lookArg.Length > 0) target = ParseVector(lookArg, new float3(0f));
+            float fov = GetFloat(args, "--fov", 0f);
+
+            foreach ((uint _, Transform transform, Camera camera) in world.QueryData<Transform, Camera>())
+            {
+                if (camera == null) continue;
+                if (position.HasValue && target.HasValue)
+                {
+                    transform.position = position.Value;
+                    float3 dir = math.normalize(target.Value - position.Value);
+                    float pitch = MathF.Asin(System.Math.Clamp(dir.y, -1f, 1f));
+                    float yaw = MathF.Atan2(-dir.x, -dir.z);
+                    transform.rotation = new float3(pitch, yaw, 0f).EulerToQuaternion().Normalize();
+                }
+                if (fov > 0f) camera.fieldOfView = fov;
+                break;
+            }
+
+            RenderPipeline pipeline = new();
+            if (!pipeline.BindCurrentWorld())
+            {
+                Console.Error.WriteLine("terrain default: failed to bind the world.");
+                DivisionCLI.SetExitCode(1);
+                return true;
+            }
+
+            float4[]? pixels = pipeline.RenderFixedFrames(width, height, frames, 1.0 / 60.0);
+            if (pixels == null)
+            {
+                Console.Error.WriteLine("terrain default: render produced no pixels.");
+                DivisionCLI.SetExitCode(1);
+                return true;
+            }
+
+            SavePng(outPath, width, height, pixels);
+            Console.WriteLine($"terrain default: {outPath} ({width}x{height})");
+            DivisionCLI.SetExitCode(0);
+            return true;
         }
 
         #endregion
@@ -1423,6 +2997,108 @@ namespace DivisionEngine.Editor
             catch (Exception ex)
             {
                 Console.WriteLine($"  gpu meta probe failed: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Reads the terrain material block of <see cref="TerrainDTO"/> back from the GPU.
+        /// The material fields were appended to a struct that is uploaded as a structured
+        /// buffer, so a packing difference between C# and HLSL would silently feed the
+        /// shader the wrong texture indices or masks; this compares every field.
+        /// </summary>
+        [Shader]
+        public struct TerrainMaterialProbe
+        {
+            [ShaderResource] public StructuredBuffer<TerrainDTO> terrainMetadata;
+            [ShaderResource] public RWBuffer<float4> output;
+
+            [Kernel(1, 1, 1)]
+            public void Execute(uint3 id)
+            {
+                TerrainDTO meta = terrainMetadata[0];
+                output[0] = new float4(meta.hasTerrainMaterial, meta.groundAlbedoTex,
+                    meta.cliffAlbedoTex, meta.snowAlbedoTex);
+                output[1] = new float4(meta.groundNormalTex, meta.groundRoughTex,
+                    meta.cliffNormalTex, meta.cliffRoughTex);
+                output[2] = new float4(meta.snowNormalTex, meta.snowRoughTex, 0f, 0f);
+                output[3] = meta.groundColor;
+                output[4] = meta.cliffColor;
+                output[5] = meta.snowColor;
+                output[6] = meta.groundParams;
+                output[7] = meta.cliffParams;
+                output[8] = meta.snowParams;
+                output[9] = meta.cliffMask;
+                output[10] = meta.snowMask;
+                output[11] = meta.detailParams;
+            }
+        }
+
+        /// <summary>
+        /// Compares the CPU-side terrain material metadata with what the GPU reads.
+        /// </summary>
+        /// <returns>Pass/fail plus a description of the first mismatch.</returns>
+        private static (bool Pass, string Detail) ProbeTerrainMaterial(TerrainDTO meta)
+        {
+            try
+            {
+                using DivisionComputeContext context = new();
+                using StructuredBuffer<TerrainDTO> metaBuffer = context.CreateStructuredBuffer([meta]);
+                using RWBuffer<float4> output = context.CreateRWBuffer<float4>(12);
+                using DivisionShader shader = context.CompileShader(typeof(TerrainMaterialProbe));
+                shader.SetStructuredBuffer("terrainMetadata", metaBuffer);
+                shader.SetRWBuffer("output", output);
+                shader.Dispatch2D(shader.FindKernel("Execute"), 1, 1);
+                float4[] gpu = output.GetData(context.Context);
+
+                List<(string Name, float Expected, float Actual)> fields = [];
+                void Add(string name, float expected, float actual) => fields.Add((name, expected, actual));
+
+                Add("hasTerrainMaterial", meta.hasTerrainMaterial, gpu[0].x);
+                Add("groundAlbedoTex", meta.groundAlbedoTex, gpu[0].y);
+                Add("cliffAlbedoTex", meta.cliffAlbedoTex, gpu[0].z);
+                Add("snowAlbedoTex", meta.snowAlbedoTex, gpu[0].w);
+                Add("groundNormalTex", meta.groundNormalTex, gpu[1].x);
+                Add("groundRoughTex", meta.groundRoughTex, gpu[1].y);
+                Add("cliffNormalTex", meta.cliffNormalTex, gpu[1].z);
+                Add("cliffRoughTex", meta.cliffRoughTex, gpu[1].w);
+                Add("snowNormalTex", meta.snowNormalTex, gpu[2].x);
+                Add("snowRoughTex", meta.snowRoughTex, gpu[2].y);
+
+                Add("groundColor.r", meta.groundColor.x, gpu[3].x);
+                Add("groundColor.g", meta.groundColor.y, gpu[3].y);
+                Add("groundColor.b", meta.groundColor.z, gpu[3].z);
+                Add("cliffColor.r", meta.cliffColor.x, gpu[4].x);
+                Add("snowColor.g", meta.snowColor.y, gpu[5].y);
+                Add("groundParams.x", meta.groundParams.x, gpu[6].x);
+                Add("groundParams.y", meta.groundParams.y, gpu[6].y);
+                Add("groundParams.z", meta.groundParams.z, gpu[6].z);
+                Add("cliffParams.x", meta.cliffParams.x, gpu[7].x);
+                Add("cliffParams.z", meta.cliffParams.z, gpu[7].z);
+                Add("snowParams.x", meta.snowParams.x, gpu[8].x);
+                Add("snowParams.y", meta.snowParams.y, gpu[8].y);
+                Add("snowParams.z", meta.snowParams.z, gpu[8].z);
+                Add("cliffMask.x", meta.cliffMask.x, gpu[9].x);
+                Add("cliffMask.y", meta.cliffMask.y, gpu[9].y);
+                Add("snowMask.x", meta.snowMask.x, gpu[10].x);
+                Add("snowMask.y", meta.snowMask.y, gpu[10].y);
+                Add("snowMask.z", meta.snowMask.z, gpu[10].z);
+                Add("snowMask.w", meta.snowMask.w, gpu[10].w);
+                Add("detailParams.x", meta.detailParams.x, gpu[11].x);
+                Add("detailParams.y", meta.detailParams.y, gpu[11].y);
+                Add("detailParams.z", meta.detailParams.z, gpu[11].z);
+
+                foreach ((string name, float expected, float actual) in fields)
+                {
+                    if (!float.IsFinite(actual)) return (false, $"{name}: GPU read a non-finite value");
+                    if (math.abs(expected - actual) > 1e-4f)
+                        return (false, $"{name}: CPU={expected} GPU={actual}");
+                }
+
+                return (true, $"{fields.Count} material fields match the CPU value");
+            }
+            catch (Exception ex)
+            {
+                return (false, $"probe failed: {ex.Message}");
             }
         }
 

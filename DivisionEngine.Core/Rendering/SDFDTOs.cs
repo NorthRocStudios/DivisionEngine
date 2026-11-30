@@ -221,6 +221,37 @@ namespace DivisionEngine.Rendering
         public float4 erosionOnset;      // (input onset, octave onset, ridge onset, ridge octave onset)
         public float2 erosionAssumedSlope;// (assumed slope, blend)
         public float2 terrainHeightOffset;// (offset, fade-target overrides offset)
+
+        // --- Terrain material (SDFTerrainMaterial) ----------------------------
+        // The layers' textures and parameters are carried here instead of in a
+        // separate buffer: there is exactly one material per terrain, and the
+        // height field and its shading are always read together.
+
+        /// <summary>1 when an authored <c>SDFTerrainMaterial</c> supplied these values,
+        /// 0 when they came from the classic color palette.</summary>
+        public int hasTerrainMaterial;
+        public int groundAlbedoTex;   // Texture metadata indices, -1 = unassigned
+        public int groundNormalTex;
+        public int groundRoughTex;
+        public int cliffAlbedoTex;
+        public int cliffNormalTex;
+        public int cliffRoughTex;
+        public int snowAlbedoTex;
+        public int snowNormalTex;
+        public int snowRoughTex;
+        public float4 groundColor;    // Tint, also the albedo fallback when the map is unassigned
+        public float4 cliffColor;
+        public float4 snowColor;
+        /// <summary>(texture repeats per world unit, normal strength, roughness, unused)</summary>
+        public float4 groundParams;
+        public float4 cliffParams;
+        public float4 snowParams;
+        /// <summary>(steepness where cliffs start, steepness where cliffs are full, 0, 0)</summary>
+        public float4 cliffMask;
+        /// <summary>(altitude where snow starts, altitude where snow is full, snow slope start, snow on cliffs)</summary>
+        public float4 snowMask;
+        /// <summary>(macro variation amount, 1 / macro scale, cliff strata scale, 0)</summary>
+        public float4 detailParams;
     }
 }
 

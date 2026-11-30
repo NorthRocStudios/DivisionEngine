@@ -10,6 +10,7 @@ using DivisionEngine.Graphics;
 using DivisionEngine.Components;
 using DivisionEngine.Components.SDFs;
 using DivisionEngine.MathLib;
+using DivisionEngine.MathUtilities;
 using DivisionEngine.Rendering;
 using DivisionEngine.Rendering.Terrain;
 
@@ -83,6 +84,8 @@ namespace DivisionEngine.Systems
         {
             public uint EntityId;
             public SDFTerrain Settings = null!;
+            public SDFTerrainMaterial? Material;
+            public SDFMaterial? LegacyMaterial;
             public TerrainDTO Meta;
             public int ParamHash = -1;
             public float4[] Data = [];
@@ -168,6 +171,13 @@ namespace DivisionEngine.Systems
                 }
 
                 state.Settings = terrain;
+
+                // Resolve the terrain's material every frame: an inspector edit (or a
+                // texture finishing loading) must reach the GPU without baking the
+                // heightmap again.
+                state.Material = W.GetComponent<SDFTerrainMaterial>(id);
+                state.LegacyMaterial = state.Material == null ? W.GetComponent<SDFMaterial>(id) : null;
+                ApplyTerrainMaterial(state);
 
                 int paramHash = ComputeParamHash(terrain);
                 bool moved = state.Meta.position.x != position.x
@@ -283,7 +293,7 @@ namespace DivisionEngine.Systems
             state.Desired.Clear();
             state.FixedBaked = false;
 
-            TerrainDTO meta = CreateMetadata(terrain, position);
+            TerrainDTO meta = CreateMetadata(terrain, position, state.Material, state.LegacyMaterial);
 
             if (terrain.infinite)
             {
@@ -320,10 +330,30 @@ namespace DivisionEngine.Systems
         }
 
         /// <summary>
+        /// Refreshes the material fields of a terrain's GPU-facing metadata from its
+        /// components. Only the material block is touched, so this never disturbs the
+        /// baked heightmap layout.
+        /// </summary>
+        private static void ApplyTerrainMaterial(TerrainState state)
+        {
+            SDFTerrainMaterial? material = state.Material;
+            SDFMaterial? legacy = state.LegacyMaterial;
+            if (material != null) material.ApplyTo(ref state.Meta);
+            else if (legacy != null) SDFTerrainMaterial.ApplyLegacy(ref state.Meta, legacy.albedoColor, legacy.roughness);
+            else SDFTerrainMaterial.ApplyLegacy(ref state.Meta, ColorPalette.ForestGreen, 1f);
+        }
+
+        /// <summary>
         /// Builds the GPU-facing metadata for a terrain component. Also used by the
         /// CLI terrain tests so they exercise the exact production parameters.
         /// </summary>
-        public static TerrainDTO CreateMetadata(SDFTerrain terrain, float3 position)
+        /// <param name="terrain">Terrain settings</param>
+        /// <param name="position">Terrain world position</param>
+        /// <param name="material">Terrain material, or null to use the classic palette</param>
+        /// <param name="legacyMaterial">Material used when no terrain material exists
+        /// (only its color and roughness are relevant)</param>
+        public static TerrainDTO CreateMetadata(SDFTerrain terrain, float3 position,
+            SDFTerrainMaterial? material = null, SDFMaterial? legacyMaterial = null)
         {
             TerrainDTO meta = new TerrainDTO
             {
@@ -388,6 +418,10 @@ namespace DivisionEngine.Systems
                 meta.lodBaseRadius = chunkSize * 0.5f;
                 meta.lodCenter = new float2(0f, 0f);
             }
+
+            if (material != null) material.ApplyTo(ref meta);
+            else if (legacyMaterial != null) SDFTerrainMaterial.ApplyLegacy(ref meta, legacyMaterial.albedoColor, legacyMaterial.roughness);
+            else SDFTerrainMaterial.ApplyLegacy(ref meta, ColorPalette.ForestGreen, 1f);
 
             return meta;
         }

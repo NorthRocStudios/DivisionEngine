@@ -1,5 +1,3 @@
-
-//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -726,12 +724,32 @@ namespace DivisionEngine
         }
 
         /// <summary>
+        /// Mip level for a terrain layer, derived from whichever of its textures is
+        /// assigned (their resolutions may differ).
+        /// </summary>
+        private float TerrainLayerMip(int primaryTex, float depth, float scale)
+        {
+            if (primaryTex < 0 || primaryTex >= textureMetadata.Length) return 0f;
+            return EstimateMipLevel(depth, scale, textureMetadata[primaryTex].resolution);
+        }
+
+        /// <summary>
         /// Terrain surface sample used for both shading and the analytic normal. It
         /// reads the height field exactly once per hit, which keeps the inlined
         /// shader graph (and its compile time) under control.
         /// </summary>
-        private void TerrainSurface(SDFObjectDTO sdf, TerrainDTO meta, float3 localPos,
-            out float3 albedo, out float3 normal, out float roughness, out float ambientOcclusion)
+        /// <param name="sdf">Terrain object</param>
+        /// <param name="meta">Terrain metadata (height field + material)</param>
+        /// <param name="localPos">Hit position in terrain-local space</param>
+        /// <param name="depth">Ray distance to the hit, used for texture mip selection</param>
+        /// <param name="albedo">Surface albedo</param>
+        /// <param name="normal">Geometric normal (world space)</param>
+        /// <param name="shadeNormal">Normal after normal mapping (world space)</param>
+        /// <param name="roughness">Surface roughness</param>
+        /// <param name="ambientOcclusion">Terrain self-occlusion</param>
+        private void TerrainSurface(SDFObjectDTO sdf, TerrainDTO meta, float3 localPos, float depth,
+            out float3 albedo, out float3 normal, out float3 shadeNormal, out float roughness,
+            out float ambientOcclusion)
         {
             // The clipped sides of a bounded terrain are a layered rock section.
             if (meta.worldSpace == 0)
@@ -744,17 +762,40 @@ namespace DivisionEngine
                         ? new float3(math.sign(localPos.x), 0f, 0f)
                         : new float3(0f, 0f, math.sign(localPos.z));
                     normal = math.normalize(ShaderMath.RotateVector(wallNormal, sdf.rotation));
+                    shadeNormal = normal;
 
                     // Wavy sedimentary bands: a slow horizontal warp on the layer
                     // frequency reads as tilted strata instead of ruler stripes.
                     float warp = math.sin(localPos.x * 0.011f + 1.3f) * 0.9f
                         + math.sin(localPos.z * 0.017f + 0.4f) * 0.7f;
                     float band = 0.5f + 0.5f * math.sin(localPos.y * 0.22f + warp);
-                    albedo = math.lerp(new float3(0.17f, 0.17f, 0.18f),
-                        new float3(0.38f, 0.36f, 0.33f), band);
-                    float depth = math.saturate((localPos.y + meta.heightScale * 3f) / (meta.heightScale * 6f));
-                    albedo *= 0.7f + 0.3f * depth;
-                    roughness = 0.95f;
+
+                    // The cut face is solid rock, so it uses the cliff layer with the
+                    // same strata-aligned projection the cliffs themselves use.
+                    float wallMip = TerrainLayerMip(meta.cliffAlbedoTex, depth, meta.cliffParams.x);
+                    float2 wallUV = TerrainRendering.TerrainCliffUv(localPos, wallNormal, meta.cliffParams.x, meta.detailParams.z);
+                    float3 wallBase = SampleTextureTrilinear(meta.cliffAlbedoTex, wallUV, wallMip,
+                        meta.cliffColor).rgb;
+                    albedo = wallBase * math.lerp(0.62f, 1.32f, band);
+                    float wallDepth = math.saturate((localPos.y + meta.heightScale * 3f) / (meta.heightScale * 6f));
+                    albedo *= 0.7f + 0.3f * wallDepth;
+
+                    // The cut face is the cliff layer, so it uses the cliff layer's
+                    // roughness too (a roughness map would otherwise only affect the
+                    // natural cliffs and leave the walls flat).
+                    roughness = meta.cliffParams.z;
+                    if (meta.cliffRoughTex >= 0)
+                        roughness = SampleTextureTrilinear(meta.cliffRoughTex, wallUV, wallMip,
+                            new float4(meta.cliffParams.z, meta.cliffParams.z, meta.cliffParams.z, 1f)).r;
+
+                    if (meta.cliffNormalTex >= 0)
+                    {
+                        float4 wallNormalMap = SampleTextureTrilinear(meta.cliffNormalTex, wallUV, wallMip,
+                            new float4(0.5f, 0.5f, 1f, 1f));
+                        float3 mappedWall = TerrainRendering.TerrainCliffNormal(wallNormal, wallNormalMap, meta.cliffParams.y);
+                        shadeNormal = math.normalize(ShaderMath.RotateVector(mappedWall, sdf.rotation));
+                    }
+
                     ambientOcclusion = 0.8f;
                     return;
                 }
@@ -763,58 +804,180 @@ namespace DivisionEngine
             float4 terrainSample = SampleTerrainData(meta, localPos.xz, out int found);
             if (found == 0)
             {
-                albedo = sdf.color.rgb;
+                albedo = meta.groundColor.rgb;
                 normal = new float3(0f, 1f, 0f);
+                shadeNormal = normal;
                 roughness = 1f;
                 ambientOcclusion = 1f;
                 return;
             }
 
-            normal = ShaderMath.RotateVector(TerrainRendering.HeightfieldNormal(terrainSample), sdf.rotation);
+            float3 localGeoNormal = TerrainRendering.HeightfieldNormal(terrainSample);
+            normal = ShaderMath.RotateVector(localGeoNormal, sdf.rotation);
+            shadeNormal = normal;
 
             float2 slope = new float2(terrainSample.y, terrainSample.z);
             float normalY = 1.0f / math.sqrt(1.0f + math.dot(slope, slope));
-            float altitude = math.saturate(terrainSample.x / math.max(meta.heightScale * 1.6f, 1e-3f) * 0.5f + 0.5f);
+            float altitude = TerrainRendering.TerrainAltitude(terrainSample.x, meta.heightScale);
 
             // The ridge map doubles as an occlusion/provenance term: ridges are
             // exposed, creases collect detritus. Using it instead of re-evaluating
             // the un-eroded base keeps the shader small.
-            float erosion = (terrainSample.w - 0.5f) * 2.0f;
-            float occlusion = math.saturate(terrainSample.w * 1.2f);
+            float ridge = terrainSample.w;
+            float erosion = (ridge - 0.5f) * 2.0f;
+            float occlusion = math.saturate(ridge * 1.2f);
 
-            // Blend the material tint toward the reference's mossy olive so the
-            // default forest-green material does not read as neon.
-            float3 grassColor = math.lerp(sdf.color.rgb, new float3(0.26f, 0.30f, 0.12f), 0.55f);
-            float grassMix = math.saturate((1.0f - terrainSample.w) * 1.4f + (0.5f - erosion) * 0.6f + occlusion * 0.2f);
-            float3 grass = math.lerp(grassColor * 0.55f, grassColor * 1.25f, grassMix);
+            // Ground / cliff / snow placement, shared with the CPU tools and tests.
+            float3 weights = TerrainRendering.TerrainLayerWeights(
+                normalY, altitude, meta.cliffMask, meta.snowMask);
 
-            float3 rock = math.lerp(new float3(0.14f, 0.16f, 0.20f), new float3(0.32f, 0.35f, 0.40f),
-                math.saturate(terrainSample.w * 1.3f - 0.15f));
-            float3 dirt = new float3(0.36f, 0.31f, 0.24f);
-            float3 snow = new float3(0.93f, 0.95f, 0.98f);
+            float groundScale = meta.groundParams.x;
+            float cliffScale = meta.cliffParams.x;
+            float snowScale = meta.snowParams.x;
+            float groundMip = TerrainLayerMip(meta.groundAlbedoTex, depth, groundScale);
+            float cliffMip = TerrainLayerMip(meta.cliffAlbedoTex, depth, cliffScale);
+            float snowMip = TerrainLayerMip(meta.snowAlbedoTex, depth, snowScale);
 
-            float steep = math.saturate((0.86f - normalY) * 3.2f);
-            float3 color = math.lerp(grass, dirt, math.saturate(steep * 0.55f));
-            color = math.lerp(color, rock, steep);
+            float2 groundUV = localPos.xz * groundScale;
+            float2 snowUV = localPos.xz * snowScale;
+            float2 cliffUV = TerrainRendering.TerrainCliffUv(localPos, localGeoNormal, cliffScale, meta.detailParams.z);
 
-            float snowLine = 0.72f;
-            float snowAmount = math.smoothstep(snowLine, snowLine + 0.1f, altitude + normalY * 0.05f - 0.02f);
-            color = math.lerp(color, snow, snowAmount);
+            // --- ground layer -------------------------------------------------
+            float3 ground = meta.groundColor.rgb;
+            float groundRoughness = meta.groundParams.z;
+            if (meta.groundAlbedoTex >= 0)
+                ground = SampleTextureTrilinear(meta.groundAlbedoTex, groundUV, groundMip, meta.groundColor).rgb;
+            if (meta.groundRoughTex >= 0)
+                groundRoughness = SampleTextureTrilinear(meta.groundRoughTex, groundUV, groundMip,
+                    new float4(meta.groundParams.z, meta.groundParams.z, meta.groundParams.z, 1f)).r;
 
-            float drainage = math.saturate((1.0f - math.saturate(terrainSample.w / 0.34f)) * 1.5f);
-            color = math.lerp(color, new float3(0.045f, 0.07f, 0.06f), drainage * 0.65f);
+            // Grass/dirt mix from the erosion output: creases are darker and damper,
+            // ridges drier and lighter.
+            float grassMix = math.saturate((1.0f - ridge) * 1.4f + (0.5f - erosion) * 0.6f + occlusion * 0.2f);
+            ground *= math.lerp(0.55f, 1.25f, grassMix);
 
+            // --- cliff layer --------------------------------------------------
+            float3 cliff = meta.cliffColor.rgb;
+            float cliffRoughness = meta.cliffParams.z;
+            if (weights.y > 0.002f)
+            {
+                if (meta.cliffAlbedoTex >= 0)
+                    cliff = SampleTextureTrilinear(meta.cliffAlbedoTex, cliffUV, cliffMip, meta.cliffColor).rgb;
+                if (meta.cliffRoughTex >= 0)
+                    cliffRoughness = SampleTextureTrilinear(meta.cliffRoughTex, cliffUV, cliffMip,
+                        new float4(meta.cliffParams.z, meta.cliffParams.z, meta.cliffParams.z, 1f)).r;
+                // Exposed rock on ridges, darker in the creases.
+                cliff *= math.lerp(0.50f, 1.18f, math.saturate(ridge * 1.3f - 0.15f));
+            }
+
+            // --- snow layer ---------------------------------------------------
+            float3 snow = meta.snowColor.rgb;
+            float snowRoughness = meta.snowParams.z;
+            if (weights.z > 0.002f)
+            {
+                if (meta.snowAlbedoTex >= 0)
+                    snow = SampleTextureTrilinear(meta.snowAlbedoTex, snowUV, snowMip, meta.snowColor).rgb;
+                if (meta.snowRoughTex >= 0)
+                    snowRoughness = SampleTextureTrilinear(meta.snowRoughTex, snowUV, snowMip,
+                        new float4(meta.snowParams.z, meta.snowParams.z, meta.snowParams.z, 1f)).r;
+                // Snow is brightest on exposed ridges, slightly grey in hollows.
+                snow *= math.lerp(0.88f, 1.06f, math.saturate(ridge * 1.1f - 0.05f));
+            }
+
+            // --- blend --------------------------------------------------------
+            // Low frequency variation breaks up obvious texture repetition without
+            // washing out the layer detail.
+            float macro = 1.0f;
+            if (meta.detailParams.x > 0.001f)
+            {
+                float macroNoise = TerrainRendering.Noised(localPos.xz * meta.detailParams.y).x;
+                macro = 1.0f + meta.detailParams.x * macroNoise;
+            }
+
+            float3 color = ground * (weights.x * macro) + cliff * (weights.y * macro) + snow * weights.z;
+
+            float drainage = math.saturate((1.0f - math.saturate(ridge / 0.34f)) * 1.5f);
+            color = math.lerp(color, new float3(0.045f, 0.07f, 0.06f), drainage * 0.55f);
             color *= 0.62f + 0.38f * occlusion;
 
             albedo = color;
-            roughness = math.lerp(math.max(sdf.roughness, 0.6f), 0.95f, snowAmount);
+            roughness = math.saturate(
+                groundRoughness * weights.x + cliffRoughness * weights.y + snowRoughness * weights.z);
+
+            // --- normal mapping ----------------------------------------------
+            // Each layer's normal map perturbs the geometric normal in its own
+            // projection; blending the perturbed normals by the same layer weights
+            // keeps the seams between layers smooth.
+            float3 mappedNormal = localGeoNormal;
+            if (weights.x > 0.002f && meta.groundNormalTex >= 0)
+            {
+                float4 map = SampleTextureTrilinear(meta.groundNormalTex, groundUV, groundMip,
+                    new float4(0.5f, 0.5f, 1f, 1f));
+                mappedNormal = math.lerp(mappedNormal,
+                    TerrainRendering.TerrainPlanarNormal(localGeoNormal, map, meta.groundParams.y), weights.x);
+            }
+            if (weights.y > 0.002f && meta.cliffNormalTex >= 0)
+            {
+                float4 map = SampleTextureTrilinear(meta.cliffNormalTex, cliffUV, cliffMip,
+                    new float4(0.5f, 0.5f, 1f, 1f));
+                mappedNormal = math.lerp(mappedNormal,
+                    TerrainRendering.TerrainCliffNormal(localGeoNormal, map, meta.cliffParams.y), weights.y);
+            }
+            if (weights.z > 0.002f && meta.snowNormalTex >= 0)
+            {
+                float4 map = SampleTextureTrilinear(meta.snowNormalTex, snowUV, snowMip,
+                    new float4(0.5f, 0.5f, 1f, 1f));
+                mappedNormal = math.lerp(mappedNormal,
+                    TerrainRendering.TerrainPlanarNormal(localGeoNormal, map, meta.snowParams.y), weights.z);
+            }
+            shadeNormal = ShaderMath.RotateVector(math.normalize(mappedNormal), sdf.rotation);
 
             // Terrain self-occlusion. The engine's screen-space AO estimates the
             // second-closest object and therefore cannot occlude an object with
             // itself; the baked ridge map is exactly the missing terrain
             // self-occlusion term (creases shadowed, ridges exposed).
-            ambientOcclusion = math.saturate(0.40f + 0.78f * terrainSample.w)
+            ambientOcclusion = math.saturate(0.40f + 0.78f * ridge)
                 * (0.78f + 0.22f * altitude);
+        }
+
+        /// <summary>
+        /// Reports the terrain layer weights plus the raw placement masks for the primary
+        /// hit of a pixel. Used by the terrain debug views, which also verify the masks
+        /// without relying on the shaded image.
+        /// </summary>
+        /// <remarks>
+        /// The values come from the stored hit normal and hit height, not from a second
+        /// height-field sample: that keeps the debug views cheap and makes them show the
+        /// exact inputs the shading used.
+        /// </remarks>
+        /// <param name="pixel">Pixel coordinate</param>
+        /// <param name="rayOrigin">Primary ray origin</param>
+        /// <param name="rayDir">Primary ray direction</param>
+        /// <param name="weights">(ground, cliff, snow) layer weights</param>
+        /// <param name="masks">(steepness, altitude, normal.y)</param>
+        private void TerrainDebugInfo(int2 pixel, float3 rayOrigin, float3 rayDir,
+            out float3 weights, out float3 masks)
+        {
+            weights = new float3(0f);
+            masks = new float3(0f);
+
+            uint2 idData = entityIdBuffer[pixel.x + pixel.y * (int)width];
+            if (idData.x == uint.MaxValue || (int)idData.x >= sdfObjects.Length) return;
+
+            SDFObjectDTO sdf = sdfObjects[(int)idData.x];
+            if (sdf.type != 9 || sdf.terrainDataIndex < 0 || sdf.terrainDataIndex >= terrainMetadata.Length) return;
+
+            TerrainDTO meta = terrainMetadata[sdf.terrainDataIndex];
+            float3 localNormal = ShaderMath.InverseRotateVector(depthNormals[pixel].gba, sdf.rotation);
+            float normalY = math.saturate(math.abs(localNormal.y));
+
+            float depth = depthNormals[pixel].r * (worldData[0].farPlane - worldData[0].nearPlane);
+            float3 hitPoint = rayOrigin + rayDir * depth;
+            float3 localPos = ShaderMath.InverseRotateVector(hitPoint - sdf.position, sdf.rotation);
+            float altitude = TerrainRendering.TerrainAltitude(localPos.y, meta.heightScale);
+
+            masks = new float3(1.0f - normalY, altitude, normalY);
+            weights = TerrainRendering.TerrainLayerWeights(normalY, altitude, meta.cliffMask, meta.snowMask);
         }
 
         #endregion normals
@@ -1732,163 +1895,285 @@ namespace DivisionEngine
             return true;
         }
 
-        private float3 TraceRefractionRay(float3 startDir, float3 startOrigin, float3 ambientBase, float3 backgroundCol,
-            float3 normal, SDFObjectDTO startMat, out int steps)
+        /// <summary>
+        /// Traces a ray that entered a refractive object and returns the radiance it carries.
+        /// </summary>
+        /// <remarks>
+        /// The loop is deliberately explicit: refract into the body, march only that body's
+        /// SDF to its exit, refract out, march the world, and then either shade the opaque
+        /// surface that was hit (terrain included, through <see cref="ShadeOpaqueHit"/>) or
+        /// continue through another refractive body. Two details matter and were previously
+        /// wrong:
+        /// <list type="bullet">
+        /// <item>the continuation ray starts along the <b>outgoing</b> direction, not along the
+        /// shading normal (which faces the incoming ray, so it started inside the body and the
+        /// march snapped straight back onto the glass);</item>
+        /// <item>a hit object is resolved even when the march reports none, because the
+        /// raymarcher reports "no object" for a near miss.</item>
+        /// </list>
+        /// </remarks>
+        /// <summary>
+        /// Like <see cref="WorldSDF"/> but ignores refractive bodies.
+        /// </summary>
+        /// <remarks>
+        /// Used by refraction rays: a ray inside glass has to reach the scene behind the glass,
+        /// and the glass itself would otherwise be the closest surface along it.
+        /// </remarks>
+        private float WorldSDFTransmission(float3 pt, out int closest)
         {
-            float3 totalTransmittance = new float3(1f);
-            float3 accumulatedColor = new float3(0f);
-
-            float3 currentOrigin = startOrigin;
-            float3 currentDir = startDir;
-            float3 currentNormal = normal;
-            SDFObjectDTO currentObj = startMat;
-            bool currentlyInsideObject = true;
-            steps = 0;
-            float camScreenDist = worldData[0].camScreenDist;
-            float farPlane = worldData[0].farPlane;
-            int maxRaySteps = worldData[0].maxRaySteps;
-
-            for (int transmit = 0; transmit < startMat.refractMaxRecursion; transmit++)
+            float minDist = MIN_TRAVERSE_DIST;
+            float cullDist = 1e9f;
+            closest = -1;
+            for (int i = 0; i < sdfObjects.Length; i++)
             {
-                float currentEta = currentlyInsideObject ? 1.0f / currentObj.ior : currentObj.ior;
+                SDFObjectDTO obj = sdfObjects[i];
+                if (obj.hasRefraction == 1) continue;
+                if (math.length(pt - obj.bounds.xyz) - obj.bounds.w > cullDist) continue;
 
-                if (Refract(currentDir, currentNormal, currentEta, out float3 refractDir))
+                float dist = ObjectSDF(pt, obj);
+                float absDist = math.abs(dist);
+                if (absDist < cullDist) cullDist = absDist;
+                if (absDist < minDist)
                 {
-                    float3 p = currentOrigin - currentNormal * EPSILON * 2f;
-                    float travelDistance = 0f;
-                    bool foundExit = false;
-                    float3 exitPt = new float3(0f);
-                    float3 exitNorm = new float3(0f);
-                    float3 absorptionCoefficient = math.log(math.max(currentObj.absorptionColor.rgb, 0.001f));
-
-                    for (int i = 0; i < currentObj.refractionMaxSteps; i++)
-                    {
-                        // Use ONLY the current refractive object's SDF
-                        float d = ObjectSDF(p, currentObj);
-                        bool nowInside = d < 0f;
-
-                        if (currentlyInsideObject != nowInside)
-                        {
-                            // Binary search for the exact surface of currentObj
-                            float3 tMin = p - refractDir * math.max(math.abs(d),
-                                ShaderMath.AdaptiveEpsilon(travelDistance, width, height, camScreenDist, EPSILON));
-                            float3 tMax = p;
-                            const float REFRACT_BISECT_EPS = EPSILON * 20f;
-
-                            for (int b = 0; b < 12; b++)
-                            {
-                                float3 mid = (tMin + tMax) * 0.5f;
-                                float dMid = ObjectSDF(mid, currentObj);   // use currentObj only
-
-                                if (math.abs(dMid) < REFRACT_BISECT_EPS)
-                                {
-                                    tMin = mid;
-                                    break;
-                                }
-                                if ((dMid < 0f) == currentlyInsideObject) tMin = mid;
-                                else tMax = mid;
-                            }
-
-                            exitPt = tMin;
-                            // Compute normal from currentObj only
-                            exitNorm = FastNormalSingleObject(exitPt, currentObj);
-                            if (math.dot(exitNorm, refractDir) > 0f) exitNorm = -exitNorm;
-                            foundExit = true;
-
-                            float3 segmentTransmittance = math.exp(
-                                absorptionCoefficient * travelDistance * currentObj.absorptionColor.a * 5f);
-                            totalTransmittance *= segmentTransmittance;
-                            break;
-                        }
-
-                        float stepSize = math.max(math.abs(d),
-                            ShaderMath.AdaptiveEpsilon(travelDistance, width, height, camScreenDist, EPSILON));
-                        p += refractDir * stepSize;
-                        travelDistance += stepSize;
-                    }
-
-                    if (!foundExit)
-                    {
-                        // Still inside? Apply final absorption and return background.
-                        float3 segmentTransmittance = math.exp(absorptionCoefficient * travelDistance * currentObj.absorptionColor.a * 5f);
-                        totalTransmittance *= segmentTransmittance;
-                        float3 bgColor = TraceRefractionExitRay(p, refractDir, ambientBase, backgroundCol, out _, out _, out int tracedSteps);
-                        accumulatedColor = bgColor;
-                        steps += tracedSteps;
-                        break;
-                    }
-
-                    // Found exit, now outside currentObj.
-                    currentDir = refractDir;
-                    currentNormal = exitNorm;
-
-                    // Now raymarch from the exit point to find the next surface (if any)
-                    float3 rayStart = exitPt + currentNormal * EPSILON;
-                    float3 hitPoint = Raymarch(rayStart, currentDir, maxRaySteps, farPlane,
-                        out int nextObjIndex, out _, out int tracedSteps2);
-                    steps += tracedSteps2;
-
-                    if (nextObjIndex >= 0 && nextObjIndex < sdfObjects.Length)
-                    {
-                        currentOrigin = hitPoint;
-                        currentNormal = FastNormalSingleObject(hitPoint, sdfObjects[nextObjIndex]);
-                        if (math.dot(currentNormal, currentDir) > 0) currentNormal = -currentNormal;
-                        currentObj = sdfObjects[nextObjIndex];
-                        currentlyInsideObject = true;
-                    }
-                    else
-                    {
-                        // Nothing hit, accumulate background
-                        float3 bgColor = TraceRefractionExitRay(rayStart, currentDir, ambientBase, backgroundCol, out _, out _, out int tracedSteps3);
-                        accumulatedColor = bgColor;
-                        steps += tracedSteps3;
-                        break;
-                    }
+                    closest = i;
+                    minDist = dist;
                 }
-                else break; // TIR
             }
-
-            return accumulatedColor * totalTransmittance;
+            return minDist;
         }
 
-        private float3 TraceRefractionExitRay(float3 rayOrigin, float3 rayDir, float3 ambientBase, float3 backgroundCol,
-            out float3 normal, out float totalDist, out int steps)
+        /// <summary>
+        /// March used by refraction rays: identical to <see cref="Raymarch"/> but the distance
+        /// field leaves refractive bodies out, so the ray travels through glass and lands on
+        /// the surface behind it.
+        /// </summary>
+        private float3 RaymarchTransmission(float3 rayOrigin, float3 rayDir, int maxSteps, float farClipPlane,
+            out int closestObj, out float depth, out int steps)
         {
-            float3 finalColor = new float3(0f);
-            normal = new float3(0f);
+            depth = worldData[0].nearPlane;
+            closestObj = -1;
+            float3 hitPoint = rayOrigin;
+            float lastSafeDepth = depth;
+            float camScreenDist = worldData[0].camScreenDist;
 
-            // Trace
-            float farPlane = worldData[0].farPlane;
-            float3 hitPoint = Raymarch(rayOrigin, rayDir, worldData[0].maxRaySteps, farPlane, out int closestObjIndex, out totalDist, out steps);
-
-            if (closestObjIndex == -1 || totalDist > farPlane)
+            for (steps = 0; steps < maxSteps && depth < farClipPlane; steps++)
             {
-                finalColor += backgroundCol;
-                return finalColor;
-            }
-            
-            SDFObjectDTO sdf = sdfObjects[closestObjIndex];
-            normal = FastNormalSingleObject(hitPoint, sdf);
-            float3 viewDir = -rayDir;
+                hitPoint = rayOrigin + rayDir * depth;
+                float worldDist = WorldSDFTransmission(hitPoint, out closestObj);
 
-            // Sample the surface material for the sdf that was hit
-            SampleSurfaceMaterial(hitPoint, normal, sdf, totalDist,
-                out _, out _, out float3 albedo, out float metallic, out float roughness, out float3 finalNormal);
+                if (worldDist > 0f)
+                {
+                    lastSafeDepth = depth;
+                }
+                else if (worldDist < 0f)
+                {
+                    float tMin = lastSafeDepth;
+                    float tMax = depth;
+                    const float BISECT_EPS = EPSILON * 10f;
+                    int maxRefine = depth < 100f ? 8 : 4;
+                    for (int refine = 0; refine < maxRefine; refine++)
+                    {
+                        float tMid = (tMin + tMax) * 0.5f;
+                        float3 refinePoint = rayOrigin + rayDir * tMid;
+                        float refineDist = WorldSDFTransmission(refinePoint, out int refinedObj);
+                        if (math.abs(refineDist) < BISECT_EPS)
+                        {
+                            depth = tMid;
+                            closestObj = refinedObj;
+                            return rayOrigin + rayDir * (tMid - BISECT_EPS);
+                        }
+                        if (refineDist > 0f)
+                        {
+                            tMin = tMid;
+                            closestObj = refinedObj;
+                        }
+                        else tMax = tMid;
+                    }
+                    depth = tMin;
+                    return rayOrigin + rayDir * tMin;
+                }
+
+                float hitEps = (depth < 10f) ? EPSILON : ShaderMath.AdaptiveEpsilon(depth, width, height, camScreenDist, EPSILON);
+                if (worldDist < hitEps) break;
+                depth += worldDist;
+            }
+            return hitPoint;
+        }
+
+        /// <summary>
+        /// Radiance carried by a ray that entered a refractive body.
+        /// </summary>
+        /// <remarks>
+        /// One refraction at the entry face, then the ray travels through glass (refractive
+        /// bodies are left out of the distance field) until it reaches the surface behind it.
+        /// That surface is shaded with the same code the primary ray uses — including the full
+        /// layered terrain shading — so what is seen through glass is the scene as it renders
+        /// normally, not a flat approximation. Absorption is integrated over the path length
+        /// inside the entered body.
+        /// </remarks>
+        private float3 TraceRefractionRay(float3 startDir, float3 startOrigin,
+            float3 normal, SDFObjectDTO startMat, bool entering, out int steps)
+        {
+            steps = 0;
+            float ior = math.max(startMat.ior, EPSILON);
+
+            // Entry or exit face comes from the caller (outward normal vs ray direction): a
+            // camera inside a large glass body hits the *exit* face first. Treating that as an
+            // entry refracts the wrong way and then marches the whole step budget inside the
+            // body, so the absorption path length varies per pixel.
+            float eta = entering ? 1.0f / ior : ior;
+            if (!Refract(startDir, normal, eta, out float3 refracted))
+                return GetSkyColor(startDir); // Total internal reflection at this face.
+
+            float3 exitPoint = startOrigin;
+            float3 exitDir = refracted;
+            float travel = 0f;
+
+            if (!entering)
+            {
+                // The camera is inside this body: the whole camera-to-surface path is glass.
+                travel = math.length(startOrigin - worldData[0].cameraOrigin);
+            }
+            else
+            {
+                // Step just inside the body: the raymarcher returns points a hair outside.
+                float3 p = startOrigin;
+                for (int s = 0; s < 8 && ObjectSDF(p, startMat) >= 0f; s++)
+                    p -= normal * (EPSILON * 40f);
+
+                // March to the exit face, integrating the path length exactly. Summing whole
+                // march steps overshoots the exit by up to one step, so neighbouring pixels
+                // got different path lengths: with absorption that turns into hard tinted
+                // bands across the transmitted image (the reported "rings").
+                float3 previous = p;
+                bool foundExit = false;
+                for (int i = 0; i < startMat.refractionMaxSteps; i++)
+                {
+                    float d = ObjectSDF(p, startMat);
+                    if (d >= 0f)
+                    {
+                        // Bisect onto the surface between the last inside point and this one.
+                        float3 inside = previous;
+                        float3 outside = p;
+                        for (int b = 0; b < 10; b++)
+                        {
+                            float3 mid = (inside + outside) * 0.5f;
+                            if (ObjectSDF(mid, startMat) < 0f) inside = mid;
+                            else outside = mid;
+                        }
+                        exitPoint = inside;
+                        travel += math.length(exitPoint - previous);
+                        foundExit = true;
+                        break;
+                    }
+
+                    float stepSize = math.max(math.abs(d), EPSILON * 4f);
+                    previous = p;
+                    p += refracted * stepSize;
+                }
+
+                if (foundExit)
+                {
+                    float3 exitNormal = FastNormalSingleObject(exitPoint, startMat);
+                    if (math.dot(exitNormal, refracted) > 0f) exitNormal = -exitNormal;
+                    if (!Refract(refracted, exitNormal, ior, out exitDir))
+                        exitDir = math.reflect(refracted, exitNormal);
+                }
+                else
+                {
+                    // Step budget exhausted while still inside: continue along the interior
+                    // direction and keep the exact path length accumulated so far. Grazing
+                    // rays through very large glass volumes land here, and by then the
+                    // absorption has saturated anyway.
+                    exitPoint = p;
+                    exitDir = refracted;
+                }
+            }
+
+            float3 absorptionCoefficient = math.log(math.max(startMat.absorptionColor.rgb, 0.001f));
+            float3 transmittance = math.exp(absorptionCoefficient * travel * startMat.absorptionColor.a * 5f);
+
+            // Continue through the glass to the scene behind it.
+            float3 rayStart = exitPoint + exitDir * (EPSILON * 8f);
+            float farPlane = worldData[0].farPlane;
+            float3 hitPoint = RaymarchTransmission(rayStart, exitDir, worldData[0].maxRaySteps, farPlane,
+                out int hitObjIndex, out float hitDepth, out int tracedSteps);
+            steps = tracedSteps;
+
+            // What the transmitted ray sees. On a miss the sky is sampled along the *refracted*
+            // direction, not the primary one: a glass ball inverts the image, so its lower half
+            // looks upward at the sky while the primary ray looks down at the ground. Reusing the
+            // primary ray's sky painted those pixels with the bottom of the gradient (a flat
+            // white band) instead of sky blue.
+            float3 color = GetSkyColor(exitDir);
+            if (hitObjIndex >= 0 && hitObjIndex < sdfObjects.Length && hitDepth <= farPlane)
+                color = ShadeOpaqueHit(hitPoint, hitDepth, sdfObjects[hitObjIndex], exitDir);
+
+            return color * transmittance;
+        }
+
+        /// <summary>
+        /// Shades an opaque surface seen behind a refractive object. Terrains use their
+        /// layered material; every other object uses its material. The shading is identical to
+        /// the primary hit path — including the ambient term, which has to be derived from the
+        /// surface that was hit rather than from the glass in front of it, otherwise everything
+        /// seen through glass is tinted by the glass's colour.
+        /// </summary>
+        private float3 ShadeOpaqueHit(float3 hitPoint, float depth, SDFObjectDTO sdf, float3 rayDir)
+        {
+            // Distance from the camera, not from where the transmission ray started: mip
+            // selection (and anything else distance driven) has to match the primary view,
+            // otherwise a large glass surface samples the far terrain at full texture
+            // resolution, which aliases into Moire rings through the glass.
+            float viewDistance = math.length(hitPoint - worldData[0].cameraOrigin);
+
+            float3 normal;
+            float3 finalNormal;
+            float3 albedo;
+            float metallic;
+            float roughness;
+            float aoValue = 1f;
+
+            if (sdf.type == 9 && sdf.terrainDataIndex >= 0 && sdf.terrainDataIndex < terrainMetadata.Length)
+            {
+                TerrainDTO meta = terrainMetadata[sdf.terrainDataIndex];
+                float3 localPoint = ShaderMath.InverseRotateVector(hitPoint - sdf.position, sdf.rotation);
+                TerrainSurface(sdf, meta, localPoint, viewDistance, out albedo,
+                    out float3 geoNormal, out finalNormal, out roughness, out float terrainAO);
+                normal = geoNormal;
+                if (math.dot(normal, rayDir) > 0f) normal = -normal;
+                if (math.dot(finalNormal, rayDir) > 0f) finalNormal = -finalNormal;
+                metallic = 0f;
+                aoValue = terrainAO;
+            }
+            else
+            {
+                normal = FastNormalSingleObject(hitPoint, sdf);
+                if (math.dot(normal, rayDir) > 0f) normal = -normal;
+                SampleSurfaceMaterial(hitPoint, normal, sdf, viewDistance,
+                    out _, out _, out albedo, out metallic, out roughness, out finalNormal);
+                if (sdf.aoValues.x > 0f)
+                    aoValue = math.lerp(1f, CalculateAO(hitPoint, normal, sdf.entityID, sdf.aoValues), sdf.aoValues.x);
+            }
+
             float roughAlpha = roughness * roughness;
 
-            // Calculate ambient occlusion for the hit point
-            float aoValue = 1f;
-            if (sdf.aoValues.x > 0f) aoValue = math.lerp(1f, CalculateAO(hitPoint, normal, sdf.entityID, sdf.aoValues), sdf.aoValues.x);
+            // Same ambient term the primary path builds for this surface.
+            float3 ambientBase = math.lerp(albedo, worldData[0].skyColor.rgb, worldData[0].ambientStrength)
+                * worldData[0].ambientStrength;
 
-            // Refracted pixels receive no shadows here (the second shadow flag is 0), so the
-            // area light sample pattern is deliberately pixel independent: one coherent set
-            // of rectangle samples behind glass instead of per-pixel noise.
-            float3 directLight = CalculateLighting(hitPoint, normal, finalNormal, viewDir,
+            // Terrains need the larger bias the primary path uses, otherwise the
+            // self-shadow march produces acne (a speckled, much darker surface) when the
+            // terrain is seen through glass.
+            float shadowBias = sdf.type == 9 ? 0.15f : EPSILON * REFLECTION_BIAS;
+
+            // Refracted pixels receive no shadows from other objects here, so the area light
+            // sample pattern is deliberately pixel independent: one coherent set of rectangle
+            // samples behind glass instead of per-pixel noise.
+            float3 directLight = CalculateLighting(hitPoint, normal, finalNormal, -rayDir,
                 new int2(sdf.shadowEffects.x, 0), sdf.shadowType, sdf.specular, sdf.reflectance, albedo, metallic, roughAlpha,
-                sdf.entityID, EPSILON * REFLECTION_BIAS, new int2(0, 0));
-            float3 ambientLight = ambientBase * aoValue;
-            finalColor += ambientLight + directLight;
-            return finalColor;
+                sdf.entityID, shadowBias, new int2(0, 0));
+            return ambientBase * aoValue + directLight;
         }
 
         /// <summary>
@@ -1971,12 +2256,13 @@ namespace DivisionEngine
                     // and the material from that sample.
                     TerrainDTO terrainMeta = terrainMetadata[sdf.terrainDataIndex];
                     float3 localPoint = ShaderMath.InverseRotateVector(hitPoint - sdf.position, sdf.rotation);
-                    TerrainSurface(sdf, terrainMeta, localPoint, out albedo, out normal, out roughness, out float terrainAO);
+                    TerrainSurface(sdf, terrainMeta, localPoint, depth, out albedo,
+                        out float3 geoNormal, out finalNormal, out roughness, out float terrainAO);
                     metallic = 0f;
                     hitTerrainAO = terrainAO;
-                    finalNormal = normal;
+                    normal = geoNormal;
                     if (math.dot(normal, rayDir) > 0f) normal = -normal;
-                    finalNormal = normal;
+                    if (math.dot(finalNormal, rayDir) > 0f) finalNormal = -finalNormal;
                 }
                 else
                 {
@@ -2017,7 +2303,14 @@ namespace DivisionEngine
                     {
                         isRefractive = true;
                         fresnelFactor = PBR.FresnelWithReflectance(cosTheta, mainMat.f0_dielectric, mainMat.reflectance, 1f);
-                        refractedLight = TraceRefractionRay(rayDir, hitPoint, ambientBase, sky, normal, sdf, out tracedSteps);
+                        // Entry or exit face from the outward geometric normal against the ray.
+                        // This is stable at any distance; probing a small epsilon past the hit is
+                        // not, because the raymarcher's hit point can sit well outside the surface
+                        // when the camera is far away, which misclassified the face and put a
+                        // bright sky band across distant glass.
+                        float3 geometricNormal = FastNormalSingleObject(hitPoint, sdf);
+                        bool enteringGlass = math.dot(geometricNormal, rayDir) < 0f;
+                        refractedLight = TraceRefractionRay(rayDir, hitPoint, normal, sdf, enteringGlass, out tracedSteps);
                         steps += tracedSteps;
                     }
                     firstHit = false;
@@ -2522,6 +2815,16 @@ namespace DivisionEngine
                         }
                     }
                     outputTexture[pixel] = new float4(objColor, 1);
+                }
+                else if (debugMode == 14) // Terrain layer weights: R = ground, G = cliff, B = snow
+                {
+                    TerrainDebugInfo(pixel, rayOrigin, rayDir, out float3 weights, out _);
+                    outputTexture[pixel] = new float4(weights, 1);
+                }
+                else if (debugMode == 15) // Terrain masks: R = steepness, G = altitude, B = normal.y
+                {
+                    TerrainDebugInfo(pixel, rayOrigin, rayDir, out _, out float3 masks);
+                    outputTexture[pixel] = new float4(masks, 1);
                 }
             }
         }

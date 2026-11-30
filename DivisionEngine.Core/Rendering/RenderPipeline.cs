@@ -765,6 +765,14 @@ namespace DivisionEngine.Rendering
         /// <returns>True when the shader is compiled and ready to dispatch.</returns>
         private bool EnsureShaderReady(Type shaderType, ShaderFlags flags)
         {
+            // Development hook: the voxel raymarch shader is the largest one in the engine and
+            // O3 costs tens of minutes to compile. Skipping optimization is much faster and is
+            // enough to inspect a frame; set DIVISION_VOXEL_SHADER_SKIP_OPT=1. The flag is part
+            // of the bytecode cache key, so this never replaces the optimized binary.
+            if (shaderType == typeof(VoxelSDFShader3D) &&
+                System.Environment.GetEnvironmentVariable("DIVISION_VOXEL_SHADER_SKIP_OPT") is "1" or "true")
+                flags = ShaderFlags.SkipOptimization;
+
             PendingShaderCompile pending;
             lock (SyncLock)
             {
@@ -990,12 +998,22 @@ namespace DivisionEngine.Rendering
             if (shaderType != typeof(VoxelSDFShader3D))
                 return Context!.CompileShader(shaderType);
 
+            // Development hook: the voxel raymarch shader is the largest one in the engine
+            // and O3 costs tens of minutes to compile. Skipping optimization is much faster
+            // and is enough to inspect a frame; set DIVISION_VOXEL_SHADER_SKIP_OPT=1. The
+            // flag participates in the bytecode cache key, so this never replaces the
+            // optimized binary used for measurements.
+            ShaderFlags voxelFlags =
+                System.Environment.GetEnvironmentVariable("DIVISION_VOXEL_SHADER_SKIP_OPT") is "1" or "true"
+                    ? ShaderFlags.SkipOptimization
+                    : ShaderFlags.OptimizationLevel3;
+
             HLSLTranslationResult translation = Context!.Compiler.TranslateShader(shaderType);
             if (!translation.IsSuccess)
                 throw new InvalidOperationException(translation.ErrorMessage);
 
             HLSLCompilationResult compilation = DivisionShaderCompiler.CompileHLSL(
-                translation, ShaderFlags.OptimizationLevel3);
+                translation, voxelFlags);
             if (!compilation.IsSuccess)
                 throw new InvalidOperationException(compilation.DebugMessage);
 

@@ -382,6 +382,152 @@ namespace DivisionEngine.Rendering.Terrain
             return math.normalize(new float3(-terrainSample.y, 1.0f, -terrainSample.z));
         }
 
+        /// <summary>
+        /// Cliff layer texture coordinates.
+        /// </summary>
+        /// <remarks>
+        /// A top-down projection smears a cliff along its slope and a full triplanar
+        /// projection cross-hatches it at 45 degrees. The cliff layer instead keeps its
+        /// V axis on world height, so sedimentary strata stay horizontal on every face,
+        /// and blends the X and Z projections for U by the surface normal, so a vertical
+        /// wall is never stretched along its slope.
+        /// </remarks>
+        /// <param name="localPos">Hit position in terrain-local space</param>
+        /// <param name="localNormal">Terrain-local surface normal</param>
+        /// <param name="scale">Texture repeats per world unit</param>
+        /// <param name="strataScale">Vertical frequency multiplier; higher = thinner strata</param>
+        public static float2 TerrainCliffUv(float3 localPos, float3 localNormal, float scale, float strataScale)
+        {
+            float ax = math.abs(localNormal.x);
+            float az = math.abs(localNormal.z);
+            float weight = ax / math.max(ax + az, 1e-5f);
+            float u = math.lerp(localPos.x, localPos.z, weight);
+            return new float2(u * scale, localPos.y * scale * math.max(strataScale, 1e-3f));
+        }
+
+        /// <summary>
+        /// Applies a tangent-space normal map sampled with the top-down (ground/snow)
+        /// projection. The tangent frame is the world XZ plane projected onto the surface,
+        /// so the map's U axis points along +X and its V axis along +Z.
+        /// </summary>
+        public static float3 TerrainPlanarNormal(float3 normal, float4 map, float strength)
+        {
+            float3 tangent = new float3(1f, 0f, 0f) - normal * normal.x;
+            float3 bitangent = new float3(0f, 0f, 1f) - normal * normal.z;
+            float tangentLength = math.length(tangent);
+            float bitangentLength = math.length(bitangent);
+            tangent = tangentLength > 1e-4f ? tangent / tangentLength : new float3(1f, 0f, 0f);
+            bitangent = bitangentLength > 1e-4f ? bitangent / bitangentLength : new float3(0f, 0f, 1f);
+
+            float3 tangentNormal = new float3(
+                (map.x * 2f - 1f) * strength,
+                (map.y * 2f - 1f) * strength,
+                map.z);
+            return math.normalize(tangent * tangentNormal.x + bitangent * tangentNormal.y + normal * tangentNormal.z);
+        }
+
+        /// <summary>
+        /// Applies a tangent-space normal map sampled with the cliff projection: U runs
+        /// horizontally around the face and V follows world height (see
+        /// <see cref="TerrainCliffUv"/>).
+        /// </summary>
+        public static float3 TerrainCliffNormal(float3 normal, float4 map, float strength)
+        {
+            float ax = math.abs(normal.x);
+            float az = math.abs(normal.z);
+            float weight = ax / math.max(ax + az, 1e-5f);
+            float3 uDir = math.normalize(new float3(1f - weight, 0f, weight));
+
+            float3 tangent = uDir - normal * math.dot(normal, uDir);
+            float tangentLength = math.length(tangent);
+            if (tangentLength > 1e-4f)
+            {
+                tangent = tangent / tangentLength;
+            }
+            else
+            {
+                // Degenerate: U came out parallel to the surface normal (a 45 degree face
+                // with no vertical component). Any perpendicular direction will do.
+                float3 axis = math.abs(normal.y) < 0.9f ? new float3(0f, 1f, 0f) : new float3(1f, 0f, 0f);
+                tangent = math.normalize(math.cross(axis, normal));
+            }
+
+            // Both inputs are unit length and perpendicular, so this is a safe normalize.
+            float3 bitangent = math.cross(tangent, normal);
+            float bitangentLength = math.length(bitangent);
+            bitangent = bitangentLength > 1e-4f ? bitangent / bitangentLength : tangent;
+
+            float3 tangentNormal = new float3(
+                (map.x * 2f - 1f) * strength,
+                (map.y * 2f - 1f) * strength,
+                map.z);
+            return math.normalize(tangent * tangentNormal.x + bitangent * tangentNormal.y + normal * tangentNormal.z);
+        }
+
+        // ---------------------------------------------------------------------
+        // Material layering
+        // ---------------------------------------------------------------------
+
+        /// <summary>
+        /// Smoothstep between two edges that is safe when they are equal or reversed
+        /// (HLSL's smoothstep divides by zero otherwise).
+        /// </summary>
+        public static float SmoothRange(float edge0, float edge1, float x)
+        {
+            float lo = math.min(edge0, edge1);
+            float hi = math.max(edge0, edge1);
+            return math.smoothstep(lo, hi + 1e-4f, x);
+        }
+
+        /// <summary>
+        /// Normalized altitude of a terrain sample: 0 at the bottom of the height range,
+        /// 1 near the top. Drives the snow line.
+        /// </summary>
+        public static float TerrainAltitude(float height, float heightScale)
+        {
+            return math.saturate(height / math.max(heightScale * 1.6f, 1e-3f) * 0.5f + 0.5f);
+        }
+
+        /// <summary>
+        /// Terrain layer blend weights for a surface normal and altitude.
+        /// </summary>
+        /// <param name="normalY">Y component of the unit surface normal (1 = flat, 0 = vertical)</param>
+        /// <param name="altitude">Normalized altitude from <see cref="TerrainAltitude"/></param>
+        /// <param name="cliffMask">(steepness where cliffs start, steepness where cliffs are full)</param>
+        /// <param name="snowMask">(snow start altitude, snow full altitude, snow slope start, snow on cliffs)</param>
+        /// <returns>(ground, cliff, snow) weights that always sum to one</returns>
+        /// <remarks>
+        /// This is shared by the GPU shaders and the CPU-side tools/tests, so the masks can
+        /// be verified without rendering.
+        /// </remarks>
+        public static float3 TerrainLayerWeights(float normalY, float altitude, float4 cliffMask, float4 snowMask)
+        {
+            float y = math.saturate(normalY);
+
+            // Cliffs: the steeper the surface, the more rock shows through.
+            float steepness = 1.0f - y;
+            float cliff = SmoothRange(cliffMask.x, cliffMask.y, steepness);
+
+            // Snow: accumulates with altitude, but steep faces shed most of it. The
+            // slope start is what decides how flat ground has to be for the snow to
+            // reach full coverage; on cliff faces only snowOnCliff of it survives.
+            float slopeStart = math.clamp(snowMask.z, 0.0f, 0.95f);
+            float snowSlope = SmoothRange(slopeStart, 0.95f, y);
+            snowSlope = math.lerp(math.saturate(snowMask.w), 1.0f, snowSlope);
+            float snow = SmoothRange(snowMask.x, snowMask.y, math.saturate(altitude)) * snowSlope;
+
+            // Snow and cliffs can both be full on the same peak; splitting the
+            // overlap keeps the weights normalized instead of letting them clip.
+            float total = cliff + snow;
+            if (total > 1.0f)
+            {
+                cliff /= total;
+                snow /= total;
+            }
+
+            return new float3(1.0f - cliff - snow, cliff, snow);
+        }
+
         // ---------------------------------------------------------------------
         // Interpolation
         // ---------------------------------------------------------------------

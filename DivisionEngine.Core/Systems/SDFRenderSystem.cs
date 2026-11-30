@@ -236,6 +236,11 @@ namespace DivisionEngine.Systems
                         math.max(1f / transform.scaling.z, EPSILON)),
                     color = new float4(1f, 0f, 1f, 1f), // Default render color if no material active
                     stepBias = 1f,
+                    // Air-like IOR by default. Refraction divides by this value, so a
+                    // zero default would turn every ray that leaves a refractive object
+                    // into total internal reflection (and render the world behind the
+                    // glass black) for objects that have no SDFMaterial.
+                    ior = 1f,
 
                     // Shadows
                     shadowType = 1,
@@ -419,6 +424,24 @@ namespace DivisionEngine.Systems
                     curSDF.terrainDataIndex = TerrainSystem.GetTerrainMetadataIndex(id);
                     curSDF.parameters = new float4(terrain.size, terrain.height, terrain.frequency, terrain.heightmapSize);
                     curSDF.bounds = Bounds(curSDF.position, 1e9f, transform.scaling);
+
+                    // A terrain material owns the terrain's shading. Its ground layer is
+                    // also published as the object material so paths that treat a terrain
+                    // like any other object (the voxel preview, object tinting) still get a
+                    // sensible color instead of the default magenta.
+                    if (W.HasComponent<SDFTerrainMaterial>(id))
+                    {
+                        SDFTerrainMaterial terrainMaterial = W.GetComponent<SDFTerrainMaterial>(id)!;
+                        curSDF.color = terrainMaterial.groundColor;
+                        curSDF.roughness = terrainMaterial.groundRoughness;
+                        curSDF.metallic = 0f;
+                        curSDF.albedoTexMetaID = GetTexMetaID(terrainMaterial.groundAlbedoMap);
+                        // Generic object shading (voxel preview, reflected/refracted views)
+                        // samples texTilingOffset the same way a material does: world units
+                        // per texture repeat.
+                        curSDF.texTilingOffset = new float4(terrainMaterial.groundTiling,
+                            terrainMaterial.groundTiling, 0f, 0f);
+                    }
                     sdfObjects.Add(curSDF);
                 }
 
