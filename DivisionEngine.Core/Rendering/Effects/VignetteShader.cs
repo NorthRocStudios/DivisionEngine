@@ -8,11 +8,6 @@
 
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
-using F2 = DivisionEngine.MathLib.float2;
-using F3 = DivisionEngine.MathLib.float3;
-using F4 = DivisionEngine.MathLib.float4;
-using I2 = DivisionEngine.MathLib.int2;
-using U3 = DivisionEngine.MathLib.uint3;
 
 namespace DivisionEngine.Rendering.Effects
 {
@@ -41,24 +36,24 @@ namespace DivisionEngine.Rendering.Effects
         public float vignetteRadius;
 
         /// <summary>Color of the vignette.</summary>
-        public F3 vignetteColor;
+        public float3 vignetteColor;
 
         /// <summary>Input render texture.</summary>
-        [ShaderResource] public RWTexture2D<F4> inputTexture;
+        [ShaderResource] public RWTexture2D<float4> inputTexture;
 
         /// <summary>Output texture with the vignette applied.</summary>
-        [ShaderResource] public RWTexture2D<F4> outputTexture;
+        [ShaderResource] public RWTexture2D<float4> outputTexture;
 
         /// <summary>Applies the vignette to one texel per thread.</summary>
         [Kernel(8, 8, 1)]
-        public void Execute(U3 id)
+        public void Execute(uint3 id)
         {
-            I2 pixel = new I2((int)id.x, (int)id.y);
+            int2 pixel = new int2((int)id.x, (int)id.y);
             if (pixel.x >= width || pixel.y >= height) return;
 
-            F2 uv = new F2(pixel.x / width, pixel.y / height);
-            F2 center = new F2(0.5f, 0.5f);
-            F2 distVec = uv - center;
+            float2 uv = new float2(pixel.x / width, pixel.y / height);
+            float2 center = new float2(0.5f, 0.5f);
+            float2 distVec = uv - center;
 
             // Calculate distance with roundness control
             float radialDistance;
@@ -73,7 +68,7 @@ namespace DivisionEngine.Rendering.Effects
             else
             {
                 float p = math.lerp(8f, 2f, vignetteRoundness); // Higher p = more rectangular
-                F2 absDist = math.abs(distVec);
+                float2 absDist = math.abs(distVec);
                 radialDistance = math.pow(math.pow(absDist.x, p) + math.pow(absDist.y, p), 1f / p);
             }
 
@@ -88,11 +83,11 @@ namespace DivisionEngine.Rendering.Effects
             vignetteFactor = math.clamp(vignetteFactor, 0f, 1f);
 
             // Apply vignette
-            F3 color = inputTexture[pixel].xyz;
-            F3 darkenedColor = color * vignetteFactor;
-            F3 finalColor = math.lerp(darkenedColor, color * vignetteColor, (1f - vignetteFactor) * 0.5f);
+            float3 color = inputTexture[pixel].xyz;
+            float3 darkenedColor = color * vignetteFactor;
+            float3 finalColor = math.lerp(darkenedColor, color * vignetteColor, (1f - vignetteFactor) * 0.5f);
 
-            outputTexture[pixel] = new F4(finalColor, 1f);
+            outputTexture[pixel] = new float4(finalColor, 1f);
         }
     }
 }

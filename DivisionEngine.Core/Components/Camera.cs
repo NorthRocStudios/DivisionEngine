@@ -113,7 +113,7 @@ namespace DivisionEngine.Components
         /// </summary>
         [Header("Anti-Aliasing")]
         [Tooltip("Anti-aliasing method (FXAA or cone-traced supersampling)")]
-        public AntiAliasingMode antiAliasing = AntiAliasingMode.FXAA;
+        public AntiAliasingMode antiAliasing = AntiAliasingMode.CTSS;
         /// <summary>
         /// FXAA edge detection luminance threshold.
         /// </summary>

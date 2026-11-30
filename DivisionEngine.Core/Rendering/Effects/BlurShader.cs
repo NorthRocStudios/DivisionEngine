@@ -9,9 +9,6 @@
 
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
-using F4 = DivisionEngine.MathLib.float4;
-using I2 = DivisionEngine.MathLib.int2;
-using U3 = DivisionEngine.MathLib.uint3;
 
 namespace DivisionEngine.Rendering.Effects
 {
@@ -34,13 +31,13 @@ namespace DivisionEngine.Rendering.Effects
         public int blurPasses;
 
         /// <summary>Input render texture.</summary>
-        [ShaderResource] public RWTexture2D<F4> inputTexture;
+        [ShaderResource] public RWTexture2D<float4> inputTexture;
 
         /// <summary>Output texture with the blurred result.</summary>
-        [ShaderResource] public RWTexture2D<F4> outputTexture;
+        [ShaderResource] public RWTexture2D<float4> outputTexture;
 
         /// <summary>Scratch texture, unused by the current implementation.</summary>
-        [ShaderResource] public RWTexture2D<F4> tempTexture;
+        [ShaderResource] public RWTexture2D<float4> tempTexture;
 
         /// <summary>
         /// Gaussian blur kernel weights for 5x5 kernel.
@@ -54,17 +51,17 @@ namespace DivisionEngine.Rendering.Effects
         /// <summary>
         /// Applies a 1D Gaussian blur along the X axis.
         /// </summary>
-        private F4 BlurHorizontal(I2 pixel, float sigma)
+        private float4 BlurHorizontal(int2 pixel, float sigma)
         {
             int kernelSize = (int)math.ceil(sigma * 3f);
             kernelSize = math.max(kernelSize, 1);
 
-            F4 result = new F4(0f);
+            float4 result = new float4(0f);
             float totalWeight = 0f;
 
             for (int x = -kernelSize; x <= kernelSize; x++)
             {
-                I2 samplePos = pixel + new I2(x, 0);
+                int2 samplePos = pixel + new int2(x, 0);
                 if (samplePos.x < 0 || samplePos.x >= (int)width ||
                     samplePos.y < 0 || samplePos.y >= (int)height)
                     continue;
@@ -80,17 +77,17 @@ namespace DivisionEngine.Rendering.Effects
         /// <summary>
         /// Applies a 1D Gaussian blur along the Y axis.
         /// </summary>
-        private F4 BlurVertical(I2 pixel, float sigma)
+        private float4 BlurVertical(int2 pixel, float sigma)
         {
             int kernelSize = (int)math.ceil(sigma * 3f);
             kernelSize = math.max(kernelSize, 1);
 
-            F4 result = new F4(0f);
+            float4 result = new float4(0f);
             float totalWeight = 0f;
 
             for (int y = -kernelSize; y <= kernelSize; y++)
             {
-                I2 samplePos = pixel + new I2(0, y);
+                int2 samplePos = pixel + new int2(0, y);
                 if (samplePos.x < 0 || samplePos.x >= (int)width ||
                     samplePos.y < 0 || samplePos.y >= (int)height)
                     continue;
@@ -105,19 +102,19 @@ namespace DivisionEngine.Rendering.Effects
 
         /// <summary>Blurs one texel per thread.</summary>
         [Kernel(8, 8, 1)]
-        public void Execute(U3 id)
+        public void Execute(uint3 id)
         {
-            I2 pixel = new I2((int)id.x, (int)id.y);
+            int2 pixel = new int2((int)id.x, (int)id.y);
             if (pixel.x >= width || pixel.y >= height) return;
 
             float sigma = math.max(blurRadius * 0.5f, 0.5f);
-            F4 finalColor = inputTexture[pixel];
+            float4 finalColor = inputTexture[pixel];
 
             // Apply multiple passes for stronger blur
             for (int passIndex = 0; passIndex < blurPasses; passIndex++)
             {
                 // Horizontal pass
-                F4 horizontal = BlurHorizontal(pixel, sigma);
+                float4 horizontal = BlurHorizontal(pixel, sigma);
 
                 // Vertical pass (using the horizontal result)
                 if (passIndex < blurPasses - 1) tempTexture[pixel] = horizontal;

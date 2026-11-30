@@ -8,9 +8,6 @@
 
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
-using F4 = DivisionEngine.MathLib.float4;
-using I2 = DivisionEngine.MathLib.int2;
-using U3 = DivisionEngine.MathLib.uint3;
 
 namespace DivisionEngine.Rendering.Effects
 {
@@ -34,10 +31,10 @@ namespace DivisionEngine.Rendering.Effects
         public int passIndex;
 
         /// <summary>Input render texture.</summary>
-        [ShaderResource] public RWTexture2D<F4> inputTexture;
+        [ShaderResource] public RWTexture2D<float4> inputTexture;
 
         /// <summary>Output texture with the blurred result.</summary>
-        [ShaderResource] public RWTexture2D<F4> outputTexture;
+        [ShaderResource] public RWTexture2D<float4> outputTexture;
 
         private static float GaussianWeight(float x, float sigma)
         {
@@ -47,24 +44,24 @@ namespace DivisionEngine.Rendering.Effects
 
         /// <summary>Blurs one texel per thread along the pass axis.</summary>
         [Kernel(8, 8, 1)]
-        public void Execute(U3 id)
+        public void Execute(uint3 id)
         {
-            I2 pixel = new I2((int)id.x, (int)id.y);
+            int2 pixel = new int2((int)id.x, (int)id.y);
             if (pixel.x >= width || pixel.y >= height) return;
 
             float sigma = math.max(blurRadius * 0.5f, 0.5f);
             int kernelSize = (int)math.ceil(sigma * 3f);
             kernelSize = math.max(kernelSize, 1);
 
-            F4 result = new F4(0f);
+            float4 result = new float4(0f);
             float totalWeight = 0f;
 
             // Horizontal or vertical pass
             for (int i = -kernelSize; i <= kernelSize; i++)
             {
-                I2 samplePos = passIndex == 0
-                    ? pixel + new I2(i, 0)
-                    : pixel + new I2(0, i);
+                int2 samplePos = passIndex == 0
+                    ? pixel + new int2(i, 0)
+                    : pixel + new int2(0, i);
 
                 if (samplePos.x < 0 || samplePos.x >= (int)width ||
                     samplePos.y < 0 || samplePos.y >= (int)height)

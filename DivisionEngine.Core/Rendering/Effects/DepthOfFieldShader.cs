@@ -8,10 +8,6 @@
 
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
-using F3 = DivisionEngine.MathLib.float3;
-using F4 = DivisionEngine.MathLib.float4;
-using I2 = DivisionEngine.MathLib.int2;
-using U3 = DivisionEngine.MathLib.uint3;
 
 namespace DivisionEngine.Rendering.Effects
 {
@@ -40,19 +36,19 @@ namespace DivisionEngine.Rendering.Effects
         public float focalLength;
 
         /// <summary>Input render texture.</summary>
-        [ShaderResource] public RWTexture2D<F4> inputTexture;
+        [ShaderResource] public RWTexture2D<float4> inputTexture;
 
         /// <summary>Output texture with depth of field applied.</summary>
-        [ShaderResource] public RWTexture2D<F4> outputTexture;
+        [ShaderResource] public RWTexture2D<float4> outputTexture;
 
         /// <summary>Depth (r) and world normals (gba) of the frame.</summary>
-        [ShaderResource] public RWTexture2D<F4> depthNormals;
+        [ShaderResource] public RWTexture2D<float4> depthNormals;
 
         /// <summary>Blurs one texel per thread based on its depth.</summary>
         [Kernel(8, 8, 1)]
-        public void Execute(U3 id)
+        public void Execute(uint3 id)
         {
-            I2 pixel = new I2((int)id.x, (int)id.y);
+            int2 pixel = new int2((int)id.x, (int)id.y);
             float normalizedDepth = depthNormals[pixel].x;
             float worldDepth = math.lerp(nearPlane, farPlane, normalizedDepth);
             float distanceFromFocal = math.abs(worldDepth - focusDistance);
@@ -66,13 +62,13 @@ namespace DivisionEngine.Rendering.Effects
             }
 
             int radius = (int)math.ceil(blurRadius);
-            F3 sumColor = new F3(0f);
+            float3 sumColor = new float3(0f);
             float totalWeight = 0f;
             for (int yy = -radius; yy <= radius; yy++)
             {
                 for (int xx = -radius; xx <= radius; xx++)
                 {
-                    I2 samplePixel = pixel + new I2(xx, yy);
+                    int2 samplePixel = pixel + new int2(xx, yy);
                     if (samplePixel.x < 0 || samplePixel.x >= (int)width ||
                         samplePixel.y < 0 || samplePixel.y >= (int)height) continue;
                     float dist = math.sqrt(xx * xx + yy * yy);
@@ -85,8 +81,8 @@ namespace DivisionEngine.Rendering.Effects
                 }
             }
 
-            F3 finalColor = totalWeight > 0f ? sumColor / totalWeight : inputTexture[pixel].xyz;
-            outputTexture[pixel] = new F4(finalColor, 1f);
+            float3 finalColor = totalWeight > 0f ? sumColor / totalWeight : inputTexture[pixel].xyz;
+            outputTexture[pixel] = new float4(finalColor, 1f);
         }
     }
 }

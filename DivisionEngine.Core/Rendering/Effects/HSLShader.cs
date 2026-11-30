@@ -8,10 +8,6 @@
 
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
-using F3 = DivisionEngine.MathLib.float3;
-using F4 = DivisionEngine.MathLib.float4;
-using I2 = DivisionEngine.MathLib.int2;
-using U3 = DivisionEngine.MathLib.uint3;
 
 namespace DivisionEngine.Rendering.Effects
 {
@@ -40,15 +36,15 @@ namespace DivisionEngine.Rendering.Effects
         public float contrast;
 
         /// <summary>Input render texture.</summary>
-        [ShaderResource] public RWTexture2D<F4> inputTexture;
+        [ShaderResource] public RWTexture2D<float4> inputTexture;
 
         /// <summary>Graded output texture.</summary>
-        [ShaderResource] public RWTexture2D<F4> outputTexture;
+        [ShaderResource] public RWTexture2D<float4> outputTexture;
 
         /// <summary>
         /// Converts RGB to HSL.
         /// </summary>
-        private static F3 RgbToHsl(F3 rgb)
+        private static float3 RgbToHsl(float3 rgb)
         {
             float high = math.max(rgb.x, math.max(rgb.y, rgb.z));
             float low = math.min(rgb.x, math.min(rgb.y, rgb.z));
@@ -72,7 +68,7 @@ namespace DivisionEngine.Rendering.Effects
                 h = h / 6f;
             }
 
-            return new F3(h, s, l);
+            return new float3(h, s, l);
         }
 
         private static float Hue2RGB(float p, float q, float t)
@@ -88,18 +84,18 @@ namespace DivisionEngine.Rendering.Effects
         /// <summary>
         /// Converts HSL to RGB.
         /// </summary>
-        private static F3 HslToRgb(F3 hsl)
+        private static float3 HslToRgb(float3 hsl)
         {
             float h = hsl.x;
             float s = hsl.y;
             float l = hsl.z;
 
-            if (s < 0.001f) return new F3(l, l, l);
+            if (s < 0.001f) return new float3(l, l, l);
 
             float q = l < 0.5f ? l * (1f + s) : l + s - l * s;
             float p = 2f * l - q;
 
-            return new F3(
+            return new float3(
                 Hue2RGB(p, q, h + 1f / 3f),
                 Hue2RGB(p, q, h),
                 Hue2RGB(p, q, h - 1f / 3f));
@@ -107,23 +103,23 @@ namespace DivisionEngine.Rendering.Effects
 
         /// <summary>Grades one texel per thread.</summary>
         [Kernel(8, 8, 1)]
-        public void Execute(U3 id)
+        public void Execute(uint3 id)
         {
-            I2 pixel = new I2((int)id.x, (int)id.y);
+            int2 pixel = new int2((int)id.x, (int)id.y);
             if (pixel.x >= width || pixel.y >= height) return;
 
-            F4 color = inputTexture[pixel];
-            F3 hsl = RgbToHsl(color.xyz); // Convert to HSL
+            float4 color = inputTexture[pixel];
+            float3 hsl = RgbToHsl(color.xyz); // Convert to HSL
 
             // Apply adjustments
             hsl.x = math.frac(hsl.x + hueShift / 360f); // Hue shift in degrees
             hsl.y = math.clamp(hsl.y * saturation, 0f, 1f);
             hsl.z = math.clamp(hsl.z * lightness, 0f, 1f);
-            F3 rgb = HslToRgb(hsl); // Convert back to RGB
-            F3 contrastColor = (rgb - 0.5f) * contrast + 0.5f; // Apply contrast
+            float3 rgb = HslToRgb(hsl); // Convert back to RGB
+            float3 contrastColor = (rgb - 0.5f) * contrast + 0.5f; // Apply contrast
             contrastColor = math.clamp(contrastColor, 0f, 1f);
 
-            outputTexture[pixel] = new F4(contrastColor, color.w);
+            outputTexture[pixel] = new float4(contrastColor, color.w);
         }
     }
 }

@@ -8,10 +8,6 @@
 
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
-using F3 = DivisionEngine.MathLib.float3;
-using F4 = DivisionEngine.MathLib.float4;
-using I2 = DivisionEngine.MathLib.int2;
-using U3 = DivisionEngine.MathLib.uint3;
 
 namespace DivisionEngine.Rendering.Effects
 {
@@ -43,25 +39,25 @@ namespace DivisionEngine.Rendering.Effects
         public int blurPasses;
 
         /// <summary>Input render texture.</summary>
-        [ShaderResource] public RWTexture2D<F4> inputTexture;
+        [ShaderResource] public RWTexture2D<float4> inputTexture;
 
         /// <summary>Output texture with bloom applied.</summary>
-        [ShaderResource] public RWTexture2D<F4> outputTexture;
+        [ShaderResource] public RWTexture2D<float4> outputTexture;
 
         /// <summary>Scratch texture holding the bright pass.</summary>
-        [ShaderResource] public RWTexture2D<F4> brightTexture;
+        [ShaderResource] public RWTexture2D<float4> brightTexture;
 
         /// <summary>Scratch texture for the horizontal blur pass.</summary>
-        [ShaderResource] public RWTexture2D<F4> blurTempTexture;
+        [ShaderResource] public RWTexture2D<float4> blurTempTexture;
 
-        private static float Luminance(F3 rgb)
+        private static float Luminance(float3 rgb)
         {
-            return math.dot(rgb, new F3(0.2126f, 0.7152f, 0.0722f));
+            return math.dot(rgb, new float3(0.2126f, 0.7152f, 0.0722f));
         }
 
-        private F4 BrightPass(F4 color)
+        private float4 BrightPass(float4 color)
         {
-            F3 rgb = color.xyz;
+            float3 rgb = color.xyz;
             float luminance = Luminance(rgb);
 
             // Soft knee threshold
@@ -71,19 +67,19 @@ namespace DivisionEngine.Rendering.Effects
             bright = (bright * bright) / (bright + knee2);
             bright = math.clamp(bright, 0f, 1f);
 
-            return new F4(rgb * bright, color.w);
+            return new float4(rgb * bright, color.w);
         }
 
-        private F4 BlurHorizontal(I2 pixel, float sigma)
+        private float4 BlurHorizontal(int2 pixel, float sigma)
         {
             int kernelSize = (int)math.ceil(sigma * 3f);
             kernelSize = math.max(kernelSize, 1);
 
-            F4 result = new F4(0f);
+            float4 result = new float4(0f);
             float totalWeight = 0f;
             for (int x = -kernelSize; x <= kernelSize; x++)
             {
-                I2 samplePos = pixel + new I2(x, 0);
+                int2 samplePos = pixel + new int2(x, 0);
                 if (samplePos.x < 0 || samplePos.x >= (int)width ||
                     samplePos.y < 0 || samplePos.y >= (int)height)
                     continue;
@@ -95,16 +91,16 @@ namespace DivisionEngine.Rendering.Effects
             return totalWeight > 0f ? result / totalWeight : brightTexture[pixel];
         }
 
-        private F4 BlurVertical(I2 pixel, float sigma)
+        private float4 BlurVertical(int2 pixel, float sigma)
         {
             int kernelSize = (int)math.ceil(sigma * 3f);
             kernelSize = math.max(kernelSize, 1);
 
-            F4 result = new F4(0f);
+            float4 result = new float4(0f);
             float totalWeight = 0f;
             for (int y = -kernelSize; y <= kernelSize; y++)
             {
-                I2 samplePos = pixel + new I2(0, y);
+                int2 samplePos = pixel + new int2(0, y);
                 if (samplePos.x < 0 || samplePos.x >= (int)width ||
                     samplePos.y < 0 || samplePos.y >= (int)height)
                     continue;
@@ -124,23 +120,23 @@ namespace DivisionEngine.Rendering.Effects
 
         /// <summary>Blooms one texel per thread.</summary>
         [Kernel(8, 8, 1)]
-        public void Execute(U3 id)
+        public void Execute(uint3 id)
         {
-            I2 pixel = new I2((int)id.x, (int)id.y);
+            int2 pixel = new int2((int)id.x, (int)id.y);
             if (pixel.x >= width || pixel.y >= height) return;
 
-            F4 originalColor = inputTexture[pixel];
-            F4 brightColor = BrightPass(originalColor); // Extract bright regions
+            float4 originalColor = inputTexture[pixel];
+            float4 brightColor = BrightPass(originalColor); // Extract bright regions
             brightTexture[pixel] = brightColor;
             float sigma = math.max(blurRadius * 0.5f, 0.5f); // Blur the bright texture
-            F4 blurred = brightColor;
+            float4 blurred = brightColor;
 
             // Blur passes
             for (int blurPass = 0; blurPass < blurPasses; blurPass++)
             {
-                F4 horizontal = BlurHorizontal(pixel, sigma);
+                float4 horizontal = BlurHorizontal(pixel, sigma);
                 blurTempTexture[pixel] = horizontal;
-                F4 vertical = BlurVertical(pixel, sigma);
+                float4 vertical = BlurVertical(pixel, sigma);
                 blurred = vertical;
 
                 // Update brightTexture for next pass
@@ -148,8 +144,8 @@ namespace DivisionEngine.Rendering.Effects
             }
 
             // Combine with original
-            F3 combined = originalColor.xyz + (blurred.xyz * intensity);
-            outputTexture[pixel] = new F4(combined, originalColor.w);
+            float3 combined = originalColor.xyz + (blurred.xyz * intensity);
+            outputTexture[pixel] = new float4(combined, originalColor.w);
         }
     }
 }

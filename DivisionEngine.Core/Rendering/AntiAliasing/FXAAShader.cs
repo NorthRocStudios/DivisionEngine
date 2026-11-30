@@ -9,11 +9,6 @@
 
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
-using F2 = DivisionEngine.MathLib.float2;
-using F3 = DivisionEngine.MathLib.float3;
-using F4 = DivisionEngine.MathLib.float4;
-using I2 = DivisionEngine.MathLib.int2;
-using U3 = DivisionEngine.MathLib.uint3;
 
 namespace DivisionEngine.Rendering.AntiAliasing
 {
@@ -42,27 +37,27 @@ namespace DivisionEngine.Rendering.AntiAliasing
         public int debug;
 
         /// <summary>Input image.</summary>
-        [ShaderResource] public RWTexture2D<F4> inputTexture;
+        [ShaderResource] public RWTexture2D<float4> inputTexture;
 
         /// <summary>Anti-aliased output image.</summary>
-        [ShaderResource] public RWTexture2D<F4> outputTexture;
+        [ShaderResource] public RWTexture2D<float4> outputTexture;
 
-        private static float Luminance(F4 color)
+        private static float Luminance(float4 color)
         {
             return color.x * 0.299f + color.y * 0.587f + color.z * 0.114f;
         }
 
         /// <summary>Anti-aliases one texel per thread.</summary>
         [Kernel(8, 8, 1)]
-        public void Execute(U3 id)
+        public void Execute(uint3 id)
         {
-            I2 pixel = new I2((int)id.x, (int)id.y);
+            int2 pixel = new int2((int)id.x, (int)id.y);
             if (pixel.x >= width || pixel.y >= height) return;
-            F4 center = inputTexture[pixel];
+            float4 center = inputTexture[pixel];
 
             // Sample neighbors
             int count = 0;
-            F4 finalColor = new F4(0f);
+            float4 finalColor = new float4(0f);
             for (int x = -area; x <= area; x++)
             {
                 for (int y = -area; y <= area; y++)
@@ -73,7 +68,7 @@ namespace DivisionEngine.Rendering.AntiAliasing
                     int sy = pixel.y + y;
                     if (sx >= 0 && sx < width && sy >= 0 && sy < height)
                     {
-                        I2 curPix = new I2(sx, sy);
+                        int2 curPix = new int2(sx, sy);
                         finalColor = finalColor + inputTexture[curPix];
                         count = count + 1;
                     }
@@ -81,15 +76,15 @@ namespace DivisionEngine.Rendering.AntiAliasing
             }
 
             finalColor = finalColor / count;
-            I2 leftPix = new I2(math.max(0, pixel.x - 1), pixel.y);
-            I2 rightPix = new I2(math.min((int)width - 1, pixel.x + 1), pixel.y);
-            I2 upPix = new I2(pixel.x, math.max(0, pixel.y - 1));
-            I2 downPix = new I2(pixel.x, math.min((int)height - 1, pixel.y + 1));
-            F4 left = inputTexture[leftPix];
-            F4 right = inputTexture[rightPix];
-            F4 up = inputTexture[upPix];
-            F4 down = inputTexture[downPix];
-
+            int2 leftPix = new int2(math.max(0, pixel.x - 1), pixel.y);
+            int2 rightPix = new int2(math.min((int)width - 1, pixel.x + 1), pixel.y);
+            int2 upPix = new int2(pixel.x, math.max(0, pixel.y - 1));
+            int2 downPix = new int2(pixel.x, math.min((int)height - 1, pixel.y + 1));
+            float4 left = inputTexture[leftPix];
+            float4 right = inputTexture[rightPix];
+            float4 up = inputTexture[upPix];
+            float4 down = inputTexture[downPix];
+            
             float lumaLeft = Luminance(left);
             float lumaRight = Luminance(right);
             float lumaUp = Luminance(up);
@@ -108,7 +103,7 @@ namespace DivisionEngine.Rendering.AntiAliasing
 
             // Blend based on edge strength
             float edgeStrength = math.saturate((lumaMax - lumaMin) / edgeThreshold);
-            F4 result = math.lerp(center, finalColor, edgeStrength * strength);
+            float4 result = math.lerp(center, finalColor, edgeStrength * strength);
 
             if (debug == 0)
             {
@@ -116,17 +111,17 @@ namespace DivisionEngine.Rendering.AntiAliasing
             }
             else if (debug == 1)
             {
-                outputTexture[pixel] = new F4(1f - result.x, 1f - result.y, result.z, result.w);
+                outputTexture[pixel] = new float4(1f - result.x, 1f - result.y, result.z, result.w);
             }
             else if (debug == 2)
             {
                 // Show edge direction (color coded)
                 float lumaX = lumaLeft - lumaRight;
                 float lumaY = lumaUp - lumaDown;
-                F2 normDir = math.normalize(new F2(lumaX, lumaY));
-                F3 dirColor = new F3(math.abs(normDir.x), math.abs(normDir.y), 0f);
+                float2 normDir = math.normalize(new float2(lumaX, lumaY));
+                float3 dirColor = new float3(math.abs(normDir.x), math.abs(normDir.y), 0f);
                 dirColor = math.saturate(dirColor * 2f);
-                outputTexture[pixel] = new F4(dirColor, 1f);
+                outputTexture[pixel] = new float4(dirColor, 1f);
             }
             else
             {
