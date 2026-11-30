@@ -408,6 +408,10 @@ public partial class AssetsWindow : EditorWindow
             CreateNewAsset(false, "cs", BlankTemplate, "NewScript")));
         menu.Items.Add(EditorUI.CreateContextMenuItem("New Compute Shader", MaterialIconKind.Chip, () =>
             CreateNewAsset(false, "cs", ComputeShaderTemplate, "NewShader")));
+        menu.Items.Add(EditorUI.CreateContextMenuItem("New Post Process Shader", MaterialIconKind.Image, () =>
+            CreateNewAsset(false, "cs", PostProcessShaderTemplate, "NewPostProcessShader")));
+        menu.Items.Add(EditorUI.CreateContextMenuItem("New Post Process Effect", MaterialIconKind.Image, () =>
+            CreateNewAsset(false, "cs", PostProcessEffectTemplate, "NewPostProcessEffect")));
         menu.Items.Add(new Separator());
         menu.Items.Add(EditorUI.CreateContextMenuItem("New Text File", MaterialIconKind.FileDocument, () => CreateNewAsset(false, "txt", "")));
         menu.Items.Add(EditorUI.CreateContextMenuItem("New JSON File", MaterialIconKind.CodeJson, () => CreateNewAsset(false, "json", "{\n    \n}")));
@@ -615,6 +619,51 @@ public partial class AssetsWindow : EditorWindow
         "        Buffer[id.x] = id.x;\n" +
         "    }\n" +
         "}\n";
+
+    // Custom post-process shader: the input/output fields and Execute kernel are the
+    // contract. width/height/time/deltaTime/frameCount/aspect are filled in by the
+    // renderer; every other uniform comes from the matching component field.
+    private const string PostProcessShaderTemplate = """
+        using DivisionEngine;
+        using DivisionEngine.Graphics;
+        using DivisionEngine.MathLib;
+        using DivisionEngine.Rendering;
+
+        [Shader]
+        [CustomPostProcess]
+        public struct NewPostProcessShader
+        {
+            public float width;
+            public float height;
+            public float intensity;
+
+            [ShaderResource] public RWTexture2D<float4> inputTexture;
+            [ShaderResource] public RWTexture2D<float4> outputTexture;
+
+            [Kernel(8, 8, 1)]
+            public void Execute(uint3 id)
+            {
+                int2 pixel = new int2((int)id.x, (int)id.y);
+                if (pixel.x >= width || pixel.y >= height) return;
+
+                // Replace this with the effect. The result is the next effect's input.
+                float3 color = inputTexture[pixel].xyz * intensity;
+                outputTexture[pixel] = new float4(color, 1f);
+            }
+        }
+        """;
+
+    private const string PostProcessEffectTemplate = """
+        using DivisionEngine.Components.FieldAttributes;
+        using DivisionEngine.Components.SDFs.Effects;
+        using DivisionEngine.Rendering;
+
+        [CustomPostProcess(typeof(NewPostProcessShader))]
+        public class NewPostProcessEffect : CustomPostProcessComponent
+        {
+            [Range(0f, 2f)] public float intensity = 1f;
+        }
+        """;
 
     #endregion
     #region navigation

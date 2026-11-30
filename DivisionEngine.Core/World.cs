@@ -605,6 +605,28 @@ namespace DivisionEngine
         }
 
         /// <summary>
+        /// Appends every component on an entity that is assignable to
+        /// <typeparamref name="T"/> to a caller-owned list. Use this instead of
+        /// <see cref="GetAllComponents"/> in per-frame code to avoid allocating a list.
+        /// </summary>
+        /// <typeparam name="T">Base class or interface to match.</typeparam>
+        /// <param name="entityId">Entity to inspect.</param>
+        /// <param name="results">List to append matches to; the caller clears it.</param>
+        public void GetComponentsAssignableTo<T>(uint entityId, List<T> results) where T : class, IComponent
+        {
+            ArgumentNullException.ThrowIfNull(results);
+
+            lock (gate)
+            {
+                foreach (Dictionary<uint, IComponent> store in components.Values)
+                {
+                    if (store.TryGetValue(entityId, out IComponent? component) && component is T typed)
+                        results.Add(typed);
+                }
+            }
+        }
+
+        /// <summary>
         /// Checks if an entity has a component of <typeparamref name="T"/>.
         /// </summary>
         /// <typeparam name="T">Type of component to check for</typeparam>

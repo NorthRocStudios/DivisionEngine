@@ -11,17 +11,21 @@ using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
 using DivisionEngine.Rendering.AntiAliasing;
 using DivisionEngine.Rendering.Effects;
+using DivisionEngine.Systems;
+using System.Reflection;
 
 namespace DivisionEngine.Rendering
 {
     /// <summary>
-    /// Runs the post-processing stage on DivisionCompute: depth of field, FXAA and
-    /// the effect chain (blur, HSL grading, bloom, chromatic aberration, vignette).
+    /// Runs the post-processing stage on DivisionCompute: depth of field, FXAA, the
+    /// built-in effect chain (blur, HSL grading, bloom, chromatic aberration, vignette)
+    /// and the camera's custom post-process effects.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The chain order matches what the ComputeSharp pipeline used: DOF, then FXAA,
-    /// then the colour effects. Shaders are compiled on first use and the intermediate
+    /// The built-in chain order matches what the ComputeSharp pipeline used: DOF, then
+    /// FXAA, then the colour effects. Custom effects run after that chain in their
+    /// per-camera sort order. Shaders are compiled on first use and the intermediate
     /// textures ping-pong.
     /// </para>
     /// <para>
@@ -36,6 +40,14 @@ namespace DivisionEngine.Rendering
         private readonly DivisionComputeContext context;
         private readonly Dictionary<Type, DivisionShader> shaders = [];
 
+        // Custom effects are compiled once per script reload. A failed compile is
+        // cached too, so a broken user shader does not spam the log or recompile every
+        // frame; the next ScriptsLoaded refresh gives it another chance.
+        private readonly Dictionary<string, CompiledCustomEffect> customShaders = new(StringComparer.Ordinal);
+        private readonly Dictionary<Type, Dictionary<string, FieldInfo>> customEffectFields = [];
+        private readonly HashSet<string> customEffectWarnings = new(StringComparer.Ordinal);
+        private int customRegistryVersion = -1;
+
         private RWTexture2D<float4>? texA;
         private RWTexture2D<float4>? texB;
         private RWTexture2D<float4>? blurTemp;
@@ -43,6 +55,16 @@ namespace DivisionEngine.Rendering
         private RWTexture2D<float4>? bloomTemp;
         private int width;
         private int height;
+
+        /// <summary>
+        /// One compiled custom post-process shader. <see cref="Shader"/> is null when
+        /// compilation failed; the registry holds the diagnostic message.
+        /// </summary>
+        private sealed class CompiledCustomEffect
+        {
+            public DivisionShader? Shader;
+            public int Kernel;
+        }
 
         /// <summary>
         /// Creates the post-processing stage on an existing device.
@@ -86,6 +108,10 @@ namespace DivisionEngine.Rendering
         /// <param name="frameHeight">Frame height in pixels.</param>
         /// <param name="settings">The camera's post-processing settings.</param>
         /// <param name="camera">The camera being rendered.</param>
+        /// <param name="customEffects">
+        /// Enabled custom post-process components on the camera, already sorted in
+        /// chain order. Null or empty when the camera has none.
+        /// </param>
         public RWTexture2D<float4> Process(
             RWTexture2D<float4> source,
             RWTexture2D<float4>? depthNormals,
@@ -93,7 +119,8 @@ namespace DivisionEngine.Rendering
             int frameWidth,
             int frameHeight,
             PostProcessing settings,
-            Camera camera)
+            Camera camera,
+            IReadOnlyList<CustomPostProcessComponent>? customEffects = null)
         {
             if (width != frameWidth || height != frameHeight)
             {
@@ -240,8 +267,380 @@ namespace DivisionEngine.Rendering
                 current = target;
             }
 
+            // Custom effects deliberately run after every built-in stage: the user's
+            // shader sees the finished image, matching the usual custom post-process
+            // expectation and keeping built-in output unchanged.
+            if (customEffects is { Count: > 0 })
+                current = ProcessCustomEffects(current, depthNormals, frameWidth, frameHeight, customEffects);
+
             return current;
         }
+
+        #region customEffects
+
+        /// <summary>
+        /// Runs the sorted custom effect chain. Each effect reads the previous result
+        /// and writes into the other scratch target, so a pass never aliases its input.
+        /// </summary>
+        private RWTexture2D<float4> ProcessCustomEffects(
+            RWTexture2D<float4> current,
+            RWTexture2D<float4>? depthNormals,
+            int frameWidth,
+            int frameHeight,
+            IReadOnlyList<CustomPostProcessComponent> customEffects)
+        {
+            EnsureTexture(ref texA);
+            EnsureTexture(ref texB);
+
+            foreach (CustomPostProcessComponent effect in customEffects)
+            {
+                if (!effect.enabled) continue;
+
+                CustomPostProcessEffectInfo? info =
+                    CustomPostProcessRegistry.GetEffectInfo(effect.GetType());
+                if (info is null)
+                {
+                    WarnCustomEffectOnce(
+                        $"missing:{effect.GetType().FullName}",
+                        $"Custom post-process component '{effect.GetType().FullName}' has no registered " +
+                        "shader. Recompile project scripts to refresh the effect registry.");
+                    continue;
+                }
+
+                CompiledCustomEffect compiled = GetCustomEffect(info);
+                if (compiled.Shader is null) continue;
+
+                RWTexture2D<float4> target = ReferenceEquals(current, texA) ? texB! : texA!;
+
+                try
+                {
+                    BindCustomEffect(compiled, info, effect, current, target, depthNormals,
+                        frameWidth, frameHeight);
+                    compiled.Shader.Dispatch2D(compiled.Kernel, frameWidth, frameHeight);
+                    current = target;
+                    CustomPostProcessRegistry.ClearShaderError(info.ShaderTypeName);
+                }
+                catch (Exception ex)
+                {
+                    // A broken effect must not take the whole post stage down: drop the
+                    // shader and leave the frame at the previous effect's output.
+                    string message = $"{ex.GetType().Name}: {ex.Message}";
+                    CustomPostProcessRegistry.ReportShaderError(info.ShaderTypeName, message);
+                    Debug.Error(
+                        $"Custom post-process '{info.DisplayName}' failed; it is disabled until scripts reload",
+                        ex);
+
+                    compiled.Shader?.Dispose();
+                    compiled.Shader = null;
+                }
+            }
+
+            return current;
+        }
+
+        /// <summary>
+        /// Resolves, compiles and validates one custom shader. The result is cached for
+        /// the current script revision; <see cref="CompiledCustomEffect.Error"/> carries
+        /// a diagnostic when compilation fails.
+        /// </summary>
+        private CompiledCustomEffect GetCustomEffect(CustomPostProcessEffectInfo info)
+        {
+            SyncCustomShaders();
+
+            if (customShaders.TryGetValue(info.ShaderTypeName, out CompiledCustomEffect? cached))
+                return cached;
+
+            var compiled = new CompiledCustomEffect();
+            customShaders[info.ShaderTypeName] = compiled;
+
+            DivisionShader? shader = null;
+            try
+            {
+                shader = context.CompileShader(info.ShaderType);
+                ValidateCustomShader(shader, info);
+
+                int kernel = shader.FindKernel("Execute");
+                if (kernel < 0)
+                    throw new InvalidOperationException(
+                        $"Shader '{info.ShaderType.Name}' has no [Kernel] method named 'Execute'.");
+
+                compiled.Shader = shader;
+                compiled.Kernel = kernel;
+                shader = null;
+
+                CustomPostProcessRegistry.ClearShaderError(info.ShaderTypeName);
+                Debug.Info(
+                    $"Custom post-process: compiled '{info.DisplayName}' shader " +
+                    $"({info.ShaderTypeName}) for the current script revision");
+            }
+            catch (Exception ex)
+            {
+                string message = $"{ex.GetType().Name}: {ex.Message}";
+                CustomPostProcessRegistry.ReportShaderError(info.ShaderTypeName, message);
+                Debug.Error(
+                    $"Custom post-process: shader compilation failed for '{info.DisplayName}' " +
+                    $"({info.ShaderTypeName})", ex);
+            }
+            finally
+            {
+                shader?.Dispose();
+            }
+
+            return compiled;
+        }
+
+        /// <summary>
+        /// Enforces the small, documented custom post-process shader contract so a
+        /// mistake is reported as a clear error instead of a D3D11 device-removed event.
+        /// </summary>
+        private static void ValidateCustomShader(DivisionShader shader, CustomPostProcessEffectInfo info)
+        {
+            bool hasInput = false;
+            bool hasOutput = false;
+            string? outputKind = null;
+
+            foreach ((string name, uint _, string kind) in shader.ResourceLayout)
+            {
+                if (name == DivisionShader.UniformBufferName) continue;
+
+                switch (name)
+                {
+                    case "inputTexture":
+                        hasInput = true;
+                        continue;
+                    case "outputTexture":
+                        hasOutput = true;
+                        outputKind = kind;
+                        continue;
+                    case "depthNormals":
+                        continue;
+                    default:
+                        throw new InvalidOperationException(
+                            $"Shader '{info.ShaderType.Name}' declares unsupported resource '{name}'. " +
+                            "Custom post-process shaders may only declare inputTexture, outputTexture " +
+                            "and the optional depthNormals texture.");
+                }
+            }
+
+            if (!hasInput)
+                throw new InvalidOperationException(
+                    $"Shader '{info.ShaderType.Name}' is missing the required " +
+                    "'[ShaderResource] RWTexture2D<float4> inputTexture' field.");
+
+            if (!hasOutput)
+                throw new InvalidOperationException(
+                    $"Shader '{info.ShaderType.Name}' is missing the required " +
+                    "'[ShaderResource] RWTexture2D<float4> outputTexture' field.");
+
+            if (!string.Equals(outputKind, "UAV", StringComparison.Ordinal))
+                throw new InvalidOperationException(
+                    $"Shader '{info.ShaderType.Name}' must declare outputTexture as a writable " +
+                    "RWTexture2D<float4>, not a read-only Texture2D<float4>.");
+        }
+
+        /// <summary>
+        /// Binds the two chain textures, the optional depth/normal buffer, the built-in
+        /// uniforms and every shader uniform that has a same-named component field.
+        /// </summary>
+        private void BindCustomEffect(
+            CompiledCustomEffect compiled,
+            CustomPostProcessEffectInfo info,
+            CustomPostProcessComponent effect,
+            RWTexture2D<float4> input,
+            RWTexture2D<float4> output,
+            RWTexture2D<float4>? depthNormals,
+            int frameWidth,
+            int frameHeight)
+        {
+            DivisionShader shader = compiled.Shader!;
+
+            foreach (string uniform in shader.UniformNames)
+            {
+                switch (uniform)
+                {
+                    case "width":
+                        shader.SetFloat("width", frameWidth);
+                        continue;
+                    case "height":
+                        shader.SetFloat("height", frameHeight);
+                        continue;
+                    case "aspect":
+                        shader.SetFloat("aspect", frameWidth / (float)frameHeight);
+                        continue;
+                    case "time":
+                        shader.SetFloat("time", TimeSystem.TimeF);
+                        continue;
+                    case "deltaTime":
+                        shader.SetFloat("deltaTime", TimeSystem.DeltaTimeF);
+                        continue;
+                    case "frameCount":
+                        shader.SetInt("frameCount", TimeSystem.FrameCount);
+                        continue;
+                }
+
+                FieldInfo? field = GetComponentField(effect.GetType(), uniform);
+                if (field is null)
+                {
+                    WarnCustomEffectOnce(
+                        $"{info.ComponentTypeName}:{uniform}",
+                        $"Custom post-process '{info.DisplayName}' has a shader uniform '{uniform}' " +
+                        "with no same-named component field; it is not updated by this effect.");
+                    continue;
+                }
+
+                SetUniformFromField(shader, info, field, effect);
+            }
+
+            BindCustomTexture(shader, "inputTexture", input);
+            BindCustomTexture(shader, "outputTexture", output);
+            if (depthNormals is not null)
+                BindCustomTexture(shader, "depthNormals", depthNormals);
+        }
+
+        private void SetUniformFromField(
+            DivisionShader shader,
+            CustomPostProcessEffectInfo info,
+            FieldInfo field,
+            CustomPostProcessComponent effect)
+        {
+            object? value = field.GetValue(effect);
+            if (value is null) return;
+
+            try
+            {
+                switch (value)
+                {
+                    case float floatValue:
+                        shader.SetFloat(field.Name, floatValue);
+                        break;
+                    case int intValue:
+                        shader.SetInt(field.Name, intValue);
+                        break;
+                    case uint uintValue:
+                        shader.SetUInt(field.Name, uintValue);
+                        break;
+                    case bool boolValue:
+                        shader.SetBool(field.Name, boolValue);
+                        break;
+                    case float2 float2Value:
+                        shader.SetVector(field.Name, float2Value);
+                        break;
+                    case float3 float3Value:
+                        shader.SetVector(field.Name, float3Value);
+                        break;
+                    case float4 float4Value:
+                        shader.SetVector(field.Name, float4Value);
+                        break;
+                    case int2 int2Value:
+                        shader.SetVector(field.Name, int2Value);
+                        break;
+                    case int3 int3Value:
+                        shader.SetVector(field.Name, int3Value);
+                        break;
+                    case int4 int4Value:
+                        shader.SetVector(field.Name, int4Value);
+                        break;
+                    case uint2 uint2Value:
+                        shader.SetVector(field.Name, uint2Value);
+                        break;
+                    case uint3 uint3Value:
+                        shader.SetVector(field.Name, uint3Value);
+                        break;
+                    case uint4 uint4Value:
+                        shader.SetVector(field.Name, uint4Value);
+                        break;
+                    case Enum enumValue:
+                        Type underlying = Enum.GetUnderlyingType(enumValue.GetType());
+                        if (underlying == typeof(uint))
+                            shader.SetUInt(field.Name, Convert.ToUInt32(enumValue));
+                        else
+                            shader.SetInt(field.Name, Convert.ToInt32(enumValue));
+                        break;
+                    default:
+                        throw new NotSupportedException(
+                            $"field type '{field.FieldType.Name}' is not a supported shader uniform type");
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
+            {
+                throw new InvalidOperationException(
+                    $"Component field '{info.ComponentType.Name}.{field.Name}' " +
+                    $"({field.FieldType.Name}) cannot drive shader uniform '{field.Name}': {ex.Message}", ex);
+            }
+        }
+
+        private Dictionary<string, FieldInfo> GetComponentFieldMap(Type componentType)
+        {
+            if (customEffectFields.TryGetValue(componentType, out Dictionary<string, FieldInfo>? cached))
+                return cached;
+
+            Dictionary<string, FieldInfo> map = new(StringComparer.Ordinal);
+            foreach (FieldInfo field in componentType.GetFields(
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+            {
+                if (field.IsStatic || field.IsLiteral || field.IsInitOnly) continue;
+                if (field.Name == nameof(CustomPostProcessComponent.enabled) ||
+                    field.Name == nameof(CustomPostProcessComponent.sortOrder))
+                    continue;
+
+                map.TryAdd(field.Name, field);
+            }
+
+            customEffectFields[componentType] = map;
+            return map;
+        }
+
+        private FieldInfo? GetComponentField(Type componentType, string uniformName)
+            => GetComponentFieldMap(componentType).GetValueOrDefault(uniformName);
+
+        private static void BindCustomTexture(DivisionShader shader, string fieldName, RWTexture2D<float4> texture)
+        {
+            foreach ((string name, uint _, string kind) in shader.ResourceLayout)
+            {
+                if (name != fieldName) continue;
+
+                if (string.Equals(kind, "UAV", StringComparison.Ordinal))
+                    shader.SetRWTexture2D(fieldName, texture);
+                else
+                    shader.SetTexture2D(fieldName, texture);
+                return;
+            }
+        }
+
+        /// <summary>
+        /// Disposes every compiled custom shader when the script revision changes, so
+        /// edited HLSL is translated and compiled again.
+        /// </summary>
+        private void SyncCustomShaders()
+        {
+            CustomPostProcessRegistry.EnsureInitialized();
+            int version = CustomPostProcessRegistry.Version;
+            if (version == customRegistryVersion) return;
+
+            DisposeCustomShaders();
+            customRegistryVersion = version;
+        }
+
+        private void WarnCustomEffectOnce(string key, string message)
+        {
+            if (customEffectWarnings.Add(key))
+                Debug.Warning(message);
+        }
+
+        private void DisposeCustomShaders()
+        {
+            foreach (CompiledCustomEffect compiled in customShaders.Values)
+            {
+                compiled.Shader?.Dispose();
+                compiled.Shader = null;
+            }
+
+            customShaders.Clear();
+            customEffectFields.Clear();
+            customEffectWarnings.Clear();
+        }
+
+        #endregion customEffects
 
         private DivisionShader GetShader(Type shaderType)
         {
@@ -279,6 +678,7 @@ namespace DivisionEngine.Rendering
                 shader.Dispose();
             shaders.Clear();
 
+            DisposeCustomShaders();
             DisposeTextures();
 
             // The context is owned by the render pipeline, not by this stage.

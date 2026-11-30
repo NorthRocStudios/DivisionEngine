@@ -18,8 +18,10 @@ using DivisionEngine.Components;
 using DivisionEngine.Components.FieldAttributes;
 using DivisionEngine.Components.Lights;
 using DivisionEngine.Components.SDFs.Effects;
+using DivisionEngine.Editor.Editing;
 using DivisionEngine.Editor.Systems;
 using DivisionEngine.Editor.Undo;
+using DivisionEngine.Rendering;
 using DivisionEngine.MathLib;
 using DivisionEngine.Projects;
 using DivisionEngine.Projects.Assets;
@@ -175,12 +177,44 @@ public partial class PropertiesWindow : EditorWindow
         this.FindControl<Border>("MainBorder")!.Child = mainGrid;
         currentWindows.Add(this);
 
-        Unloaded += (_, _) => renderInfoRefreshTimer?.Stop();
+        // Both registries scan script assemblies lazily. Doing it here means the first
+        // entity selection already sees custom editors and custom post-process effects;
+        // their Changed events then keep the panel live across script recompiles.
+        ComponentEditorRegistry.EnsureInitialized();
+        CustomPostProcessRegistry.EnsureInitialized();
+        CustomPostProcessRegistry.Changed += OnCustomPostProcessRegistryChanged;
+        CustomPostProcessRegistry.ShaderErrorChanged += OnCustomPostProcessRegistryChanged;
+        ComponentEditorRegistry.Changed += OnComponentEditorRegistryChanged;
+
+        Unloaded += (_, _) =>
+        {
+            renderInfoRefreshTimer?.Stop();
+            CustomPostProcessRegistry.Changed -= OnCustomPostProcessRegistryChanged;
+            CustomPostProcessRegistry.ShaderErrorChanged -= OnCustomPostProcessRegistryChanged;
+            ComponentEditorRegistry.Changed -= OnComponentEditorRegistryChanged;
+        };
 
         if (W.EntityExists(LastSelected)) DisplayEntityComponents(LastSelected);
         else CreateWorldEditor(WorldManager.CurrentWorld);
 
         Selection.OnSelectionChanged += OnSelectedObject;
+    }
+
+    private void OnCustomPostProcessRegistryChanged()
+        => Dispatcher.UIThread.Post(ReloadSelectionForRegistryChange);
+
+    private void OnComponentEditorRegistryChanged()
+        => Dispatcher.UIThread.Post(ReloadSelectionForRegistryChange);
+
+    /// <summary>
+    /// Rebuilds the selected entity after a script compile so newly registered effect
+    /// components, shaders and custom editors show up without reopening the window.
+    /// </summary>
+    private void ReloadSelectionForRegistryChange()
+    {
+        if (!IsLoaded) return;
+        if (currentSelection is uint entityId && W.EntityExists(entityId))
+            DisplayEntityComponents(entityId);
     }
 
     // Add this method to handle asset selection
@@ -254,8 +288,22 @@ public partial class PropertiesWindow : EditorWindow
 
         if (currentSelection is uint curEntityId)
         {
+            // Custom post-process components are added from the PostProcessing
+            // inspector's "Add Effect" menu, which keeps them grouped and ordered
+            // instead of scattering them through the generic component list. Only hide
+            // them when that merged editor is actually available, so a failed custom
+            // editor cannot make effects impossible to add.
+            bool mergedPostProcessEditor =
+                ComponentEditorRegistry.TryGet(typeof(PostProcessing), out _);
+
             foreach (Type compType in componentTypes)
             {
+                if (mergedPostProcessEditor &&
+                    CustomPostProcessRegistry.IsCustomPostProcessComponent(compType))
+                {
+                    continue;
+                }
+
                 string displayName = FormatComponentName(compType.Name);
                 if (hasFilter && !(compType.Name + " " + displayName).Contains(searchLower, StringComparison.InvariantCultureIgnoreCase)) continue;
 
@@ -379,8 +427,22 @@ public partial class PropertiesWindow : EditorWindow
         headerText.Text = string.IsNullOrEmpty(entityName) ? $"Entity_{entityId}" : entityName;
         currentSelection = entityId;
 
+        // Custom post-process components are drawn inside the PostProcessing card as
+        // one ordered effect list, so suppress their standalone cards. If the entity
+        // has no PostProcessing component (or its custom editor failed to load), they
+        // stay visible as ordinary components and the renderer still ignores them.
+        bool mergeCustomPostEffects =
+            W.HasComponent(entityId, typeof(PostProcessing)) &&
+            ComponentEditorRegistry.TryGet(typeof(PostProcessing), out _);
+
         foreach (IComponent component in W.GetAllComponents(entityId))
-            CreateComponentEditor(propertiesPanel, component.GetType(), component, entityId);
+        {
+            Type componentType = component.GetType();
+            if (mergeCustomPostEffects && CustomPostProcessRegistry.IsCustomPostProcessComponent(componentType))
+                continue;
+
+            CreateComponentEditor(propertiesPanel, componentType, component, entityId);
+        }
         return true;
     }
 
@@ -831,14 +893,35 @@ public partial class PropertiesWindow : EditorWindow
     private void CreateComponentEditor(StackPanel targetPanel, Type compType, IComponent instance,
         uint entityId, string? cardTitle = null, bool allowRemove = true)
     {
-        StackPanel fieldsPanel = new() { Margin = new Thickness(8, 4, 4, 8) };
-        foreach (FieldInfo field in GetEditableFields(compType))
+        Control content;
+        bool hasCustomEditor =
+            ComponentEditorRegistry.TryGet(compType, out IComponentEditor? customEditor) &&
+            customEditor is not null;
+
+        if (hasCustomEditor)
         {
-            StackPanel? fieldEditor = CreateFieldEditor(field, instance, entityId, () => RefreshComponent(entityId, compType));
-            if (fieldEditor != null) fieldsPanel.Children.Add(fieldEditor);
+            ComponentEditorContext context = new(this, instance, entityId);
+            try
+            {
+                content = customEditor!.BuildEditor(context);
+            }
+            catch (Exception ex)
+            {
+                Debug.Error($"Custom editor for {compType.Name} failed; using the default fields", ex);
+                content = BuildDefaultFieldsPanel(compType, instance, entityId);
+                hasCustomEditor = false;
+            }
+        }
+        else
+        {
+            content = BuildDefaultFieldsPanel(compType, instance, entityId);
         }
 
-        componentFieldPanels[(entityId, compType)] = fieldsPanel;
+        // Only default field panels can be rebuilt in place by RefreshComponent. A
+        // custom editor owns its whole card and is rebuilt from the world instead.
+        if (!hasCustomEditor && content is StackPanel fieldsPanel)
+            componentFieldPanels[(entityId, compType)] = fieldsPanel;
+
         Action? onRemove = allowRemove ? () =>
         {
             IComponent? comp = WorldManager.CurrentWorld?.GetComponent(entityId, compType);
@@ -855,9 +938,21 @@ public partial class PropertiesWindow : EditorWindow
         targetPanel.Children.Add(BuildCard(
             cardTitle ?? compType.Name,
             MaterialIconKind.DataMatrixScan,
-            fieldsPanel,
+            content,
             onRemove,
             cardKey));
+    }
+
+    private StackPanel BuildDefaultFieldsPanel(Type compType, IComponent instance, uint entityId)
+    {
+        StackPanel fieldsPanel = new() { Margin = new Thickness(8, 4, 4, 8) };
+        foreach (FieldInfo field in GetEditableFields(compType))
+        {
+            StackPanel? fieldEditor = CreateFieldEditor(field, instance, entityId,
+                () => RefreshComponent(entityId, compType));
+            if (fieldEditor != null) fieldsPanel.Children.Add(fieldEditor);
+        }
+        return fieldsPanel;
     }
 
     /// <summary>
@@ -999,6 +1094,15 @@ public partial class PropertiesWindow : EditorWindow
     public void RefreshComponent(uint entityId, Type compType)
     {
         if (WorldManager.CurrentWorld == null || !W.EntityExists(entityId)) return;
+
+        // A custom editor is not a plain field panel; rebuild the entity so it can
+        // re-query the world and recreate its own layout.
+        if (ComponentEditorRegistry.TryGet(compType, out _))
+        {
+            LoadEntityComponents(entityId);
+            return;
+        }
+
         if (!componentFieldPanels.TryGetValue((entityId, compType), out StackPanel? fieldsPanel)) return;
 
         IComponent? fresh = W.GetAllComponents(entityId).FirstOrDefault(c => c.GetType() == compType);
@@ -1032,6 +1136,23 @@ public partial class PropertiesWindow : EditorWindow
         }
     }
 
+    #region customEditorBridge
+
+    internal static IReadOnlyList<FieldInfo> GetEditableFieldsForCustomEditor(Type componentType)
+        => [.. GetEditableFields(componentType)];
+
+    internal Control? BuildFieldEditorForCustomEditor(FieldInfo field, IComponent component, uint entityId)
+        => CreateFieldEditor(field, component, entityId, () => LoadEntityComponents(entityId));
+
+    internal Control BuildCardForCustomEditor(string title, MaterialIconKind icon, Control content,
+        Action? onRemove, string? cardKey)
+        => BuildCard(title, icon, content, onRemove, cardKey);
+
+    internal static void ApplyFieldEditForCustomEditor(uint entityId, IComponent component,
+        FieldInfo field, object? value)
+        => ApplyFieldEdit(entityId, component, field, value);
+
+    #endregion
     #endregion
     #region fieldEditors
 

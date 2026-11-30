@@ -372,6 +372,10 @@ namespace DivisionEngine.Rendering
         private DivisionPostProcess? divisionPostProcess;
         private bool divisionPostUnavailable;
 
+        // Reused every frame so collecting custom effects does not allocate. The post
+        // stage consumes it synchronously before the next render step.
+        private readonly List<CustomPostProcessComponent> customEffectBuffer = [];
+
         // Input context
         private IInputContext? inputContext;
 
@@ -1824,17 +1828,20 @@ namespace DivisionEngine.Rendering
                 // carries PostProcessing settings, falling back to any camera.
                 Camera? renderCamera = null;
                 PostProcessing? renderPostProcess = null;
-                foreach (var (_, _, camera, postProcess) in boundWorld?.QueryData<Transform, Camera, PostProcessing>() ?? [])
+                uint? renderCameraEntityId = null;
+                foreach (var (cameraId, _, camera, postProcess) in boundWorld?.QueryData<Transform, Camera, PostProcessing>() ?? [])
                 {
                     renderCamera = camera;
                     renderPostProcess = postProcess;
+                    renderCameraEntityId = cameraId;
                     break;
                 }
                 if (renderCamera is null)
                 {
-                    foreach (var (_, _, camera) in boundWorld?.QueryData<Transform, Camera>() ?? [])
+                    foreach (var (cameraId, _, camera) in boundWorld?.QueryData<Transform, Camera>() ?? [])
                     {
                         renderCamera = camera;
+                        renderCameraEntityId = cameraId;
                         break;
                     }
                 }
@@ -2073,12 +2080,21 @@ namespace DivisionEngine.Rendering
                     }
                 }
 
+                // Custom post-process components are ordinary ECS components on the
+                // camera entity, but they are deliberately presented and ordered inside
+                // the PostProcessing inspector rather than as separate cards.
+                List<CustomPostProcessComponent> customEffects =
+                    CollectCustomPostEffects(boundWorld, renderCameraEntityId);
+
                 // Post-processing: depth of field, FXAA and the colour effects all run
                 // on DivisionCompute, in the same order the ComputeSharp pipeline used.
+                // Custom effects run after the built-in chain.
                 if (renderCamera is not null && renderPostProcess is not null &&
-                    CurrentDebugMode == DebugMode.None && DivisionPostProcess.HasAnyEffect(renderPostProcess, renderCamera))
+                    CurrentDebugMode == DebugMode.None &&
+                    (DivisionPostProcess.HasAnyEffect(renderPostProcess, renderCamera) || customEffects.Count > 0))
                 {
-                    currentTexture = RunDivisionPostProcess(renderPostProcess, renderCamera, texWidth, texHeight, currentTexture, depthNormalsTex);
+                    currentTexture = RunDivisionPostProcess(renderPostProcess, renderCamera, texWidth, texHeight,
+                        currentTexture, depthNormalsTex, customEffects);
                 }
 
                 #endregion postProcessing
@@ -2215,6 +2231,52 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
+        /// Gathers the enabled custom post-process components on the render camera and
+        /// sorts them into chain order. Components remain ordinary ECS components; the
+        /// PostProcessing custom editor is what presents them as one list.
+        /// </summary>
+        /// <remarks>
+        /// The returned list is owned by the pipeline and reused next frame. The post
+        /// stage consumes it synchronously; do not retain it.
+        /// </remarks>
+        private List<CustomPostProcessComponent> CollectCustomPostEffects(World? world, uint? entityId)
+        {
+            customEffectBuffer.Clear();
+            if (world is null || entityId is not uint id) return customEffectBuffer;
+
+            CustomPostProcessRegistry.EnsureInitialized();
+            if (CustomPostProcessRegistry.EffectCount == 0) return customEffectBuffer;
+
+            world.GetComponentsAssignableTo(id, customEffectBuffer);
+
+            for (int i = customEffectBuffer.Count - 1; i >= 0; i--)
+            {
+                CustomPostProcessComponent effect = customEffectBuffer[i];
+                if (!effect.enabled ||
+                    !CustomPostProcessRegistry.IsCustomPostProcessComponent(effect.GetType()))
+                {
+                    customEffectBuffer.RemoveAt(i);
+                }
+            }
+
+            if (customEffectBuffer.Count > 1)
+                customEffectBuffer.Sort(CustomPostProcessRegistry.CompareEffects);
+
+            return customEffectBuffer;
+        }
+
+        /// <summary>
+        /// Creates a denoiser render target when it does not exist for the current frame
+        /// size. The targets are recreated on resize together with the other frame textures.
+        /// </summary>
+        private void EnsureDenoiseTexture(ref RWTexture2D<float4>? texture, int width, int height)
+        {
+            if (texture != null && texture.Width == width && texture.Height == height) return;
+            texture?.Dispose();
+            texture = Context!.CreateRWTexture2D<float4>(width, height);
+        }
+
+        /// <summary>
         /// Runs the DivisionCompute post-processing stage over the current frame and
         /// returns the GPU texture holding the result, so the editor overlays still
         /// draw on top of the processed image.
@@ -2228,24 +2290,14 @@ namespace DivisionEngine.Rendering
         /// The texture holding the processed frame, or <paramref name="currentTexture"/>
         /// unchanged when the stage fails (the error is logged once).
         /// </returns>
-        /// <summary>
-        /// Creates a denoiser render target when it does not exist for the current frame
-        /// size. The targets are recreated on resize together with the other frame textures.
-        /// </summary>
-        private void EnsureDenoiseTexture(ref RWTexture2D<float4>? texture, int width, int height)
-        {
-            if (texture != null && texture.Width == width && texture.Height == height) return;
-            texture?.Dispose();
-            texture = Context!.CreateRWTexture2D<float4>(width, height);
-        }
-
         private RWTexture2D<float4>? RunDivisionPostProcess(
             PostProcessing postProcess,
             Camera camera,
             int texWidth,
             int texHeight,
             RWTexture2D<float4>? currentTexture,
-            RWTexture2D<float4>? depthNormals)
+            RWTexture2D<float4>? depthNormals,
+            IReadOnlyList<CustomPostProcessComponent> customEffects)
         {
             if (currentTexture == null) return currentTexture;
 
@@ -2257,17 +2309,19 @@ namespace DivisionEngine.Rendering
             {
                 divisionPostProcess ??= new DivisionPostProcess(Context!);
 
-                // Depth is only needed for DOF.
+                // Depth is only required by DOF, but custom shaders may also declare
+                // the optional depthNormals texture, so always pass it when it exists.
                 bool needDepth = postProcess.enableDepthOfField && depthNormals != null;
 
                 return divisionPostProcess.Process(
                     currentTexture,
-                    needDepth ? depthNormals : null,
+                    depthNormals,
                     needDepth,
                     texWidth,
                     texHeight,
                     postProcess,
-                    camera);
+                    camera,
+                    customEffects);
             }
             catch (Exception ex)
             {
