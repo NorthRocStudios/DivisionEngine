@@ -122,28 +122,63 @@ namespace DivisionEngine.Components.SDFs
         [Range(0.02f, 4f)] public float grassSpacing = 0.22f;
         [Tooltip("Grass blade height in world units")]
         [Range(0.02f, 12f)] public float grassHeight = 0.9f;
-        [Tooltip("Grass blade thickness in world units. Thicker blades resolve further away but read less like grass")]
-        [Range(0.001f, 0.5f)] public float grassBladeWidth = 0.012f;
+        [Tooltip("Blade shape. The crescent is a broad curved blade that reads as a leaf up close " +
+            "and needs roughly a quarter of its height between blades; the ribbon is a thin " +
+            "tapered strip that can be packed denser but reads as a needle at close range")]
+        public BladeShape grassBladeShape = BladeShape.Crescent;
+        [Tooltip("Ribbon shape only: blade width in world units (the crescent's silhouette is fixed)")]
+        [Range(0.002f, 0.5f)] public float grassBladeWidth = 0.05f;
+        [Tooltip("Blade thickness in world units: how deep a blade is across its flat side, " +
+            "which is what makes it read as 3D instead of as a paper cutout")]
+        [Range(0.0005f, 0.5f)] public float grassBladeThickness = 0.005f;
         [Tooltip("Distance from the camera where the grass fades out entirely (0 = no cutoff)")]
         [Range(0f, 4000f)] public float grassRadius = 45f;
         [Tooltip("Fresh grass color")]
-        [Color(false)] public float4 grassColorA = new float4(0.10f, 0.20f, 0.05f, 1f);
+        [Color(false)] public float4 grassColorA = new float4(0.09f, 0.18f, 0.045f, 1f);
         [Tooltip("Old / dry grass color, mixed in by low frequency noise")]
-        [Color(false)] public float4 grassColorB = new float4(0.24f, 0.22f, 0.09f, 1f);
+        [Color(false)] public float4 grassColorB = new float4(0.20f, 0.21f, 0.075f, 1f);
         [Tooltip("World units covered by one grass color variation blob")]
         [Range(0.5f, 500f)] public float grassColorScale = 24f;
         [Tooltip("Grazing-angle sheen of the field: how much of the grass color is added back where the blades face away from the camera")]
         [Range(0f, 1f)] public float grassSheen = 0.05f;
+        [Tooltip("Light at the base of a blade relative to its tip (lower = darker roots). " +
+            "A very low value crushes blade bases to black in scenes with little sky light")]
+        [Range(0.05f, 1f)] public float grassOcclusion = 0.45f;
+        [Tooltip("Light the blades let through at their tips, which is what makes back-lit " +
+            "grass glow instead of turning into silhouettes")]
+        [Range(0f, 1f)] public float grassTranslucency = 0.45f;
+        [Tooltip("How strongly neighbouring blades share an orientation. 0 is fully random (noisy), " +
+            "1 makes every clump point the same way")]
+        [Range(0f, 1f)] public float grassClumpTurn = 0.6f;
         [Tooltip("Horizontal offset of the blade tips in wind, as a fraction of the blade height")]
         [Range(0f, 1f)] public float grassWindStrength = 0.18f;
         [Tooltip("Gust animation speed of the wind")]
         [Range(0f, 20f)] public float grassWindSpeed = 1.6f;
         [Tooltip("World units between wind gust crests")]
         [Range(0.5f, 500f)] public float grassWindScale = 22f;
+        [Tooltip("Normal.y where grass starts thinning out towards the cliffs (1 = flat ground)")]
+        [Range(0.3f, 1f)] public float grassSlopeStart = 0.92f;
+        [Tooltip("Normal.y where grass has thinned to nothing, i.e. where the bare cliffs take over")]
+        [Range(0.1f, 0.95f)] public float grassSlopeEnd = 0.66f;
         [Tooltip("Fraction of grass that still grows on steep cliff faces")]
         [Range(0f, 1f)] public float grassOnCliff = 0f;
         [Tooltip("Fraction of grass that still grows through snow")]
         [Range(0f, 1f)] public float grassOnSnow = 0.15f;
+        [Tooltip("Let the blades cast shadows: the terrain's shadow ray then marches through the " +
+            "blade field as well, which darkens the ground under the grass but is expensive")]
+        public bool grassCastShadows = false;
+
+        /// <summary>Shape of a single grass blade.</summary>
+        public enum BladeShape
+        {
+            /// <summary>A broad curved blade (the reference Shadertoy shape). Reads as a leaf, and
+            /// it is as wide as it is long, so blades need roughly a quarter of their height
+            /// between them to stay inside the field's neighbour window.</summary>
+            Crescent = 0,
+            /// <summary>A thin tapered strip. It fits in a much denser grid, but up close it
+            /// reads as a needle rather than as a blade.</summary>
+            Ribbon = 1,
+        }
 
         /// <summary>
         /// Default material used when a terrain has no <see cref="SDFTerrainMaterial"/>.
@@ -194,11 +229,18 @@ namespace DivisionEngine.Components.SDFs
             meta.detailParams = new float4(macroVariation, 1f / math.max(macroScale, 0.01f),
                 math.max(cliffStrataScale, 0.01f), 0f);
 
+            // A blade cannot be thicker than it is wide, and a cell has to be at least as wide
+            // as a blade: values saved by an older material (where the width field meant the
+            // extrusion thickness) would otherwise describe a rod in a cell too small for it.
+            float bladeWidth = math.max(grassBladeWidth, 0.001f);
+            float bladeThickness = math.clamp(grassBladeThickness, 0.0005f, bladeWidth * 0.5f);
+            float spacing = math.max(grassSpacing, bladeWidth * 1.5f);
+
             meta.grassEnabled = grassEnabled ? 1 : 0;
             meta.grassParams = new float4(
-                math.max(grassSpacing, 0.01f),
+                spacing,
                 math.max(grassHeight, 0.01f),
-                math.max(grassBladeWidth, 0.0005f),
+                bladeWidth,
                 math.max(grassRadius, 0f));
             meta.grassWind = new float4(
                 math.clamp(grassWindStrength, 0f, 1f),
@@ -208,7 +250,12 @@ namespace DivisionEngine.Components.SDFs
             meta.grassColorA = grassColorA;
             meta.grassColorB = grassColorB;
             meta.grassMask = new float4(math.saturate(grassOnCliff), math.saturate(grassOnSnow),
-                math.saturate(grassSheen), 0f);
+                math.saturate(grassSheen), math.clamp(grassOcclusion, 0.05f, 1f));
+            meta.grassParams2 = new float4(math.saturate(grassTranslucency),
+                math.saturate(grassClumpTurn), bladeThickness, (float)(int)grassBladeShape);
+            meta.grassShape = new float4(math.clamp(grassSlopeStart, 0.3f, 1f),
+                math.clamp(grassSlopeEnd, 0.1f, 0.95f), 0f, 0f);
+            meta.grassCastShadows = grassCastShadows ? 1 : 0;
         }
 
         /// <summary>
@@ -274,14 +321,22 @@ namespace DivisionEngine.Components.SDFs
             grassSpacing = grassSpacing,
             grassHeight = grassHeight,
             grassBladeWidth = grassBladeWidth,
+            grassBladeShape = grassBladeShape,
+            grassBladeThickness = grassBladeThickness,
             grassRadius = grassRadius,
             grassColorA = grassColorA,
             grassColorB = grassColorB,
             grassColorScale = grassColorScale,
             grassSheen = grassSheen,
+            grassOcclusion = grassOcclusion,
+            grassTranslucency = grassTranslucency,
+            grassClumpTurn = grassClumpTurn,
             grassWindStrength = grassWindStrength,
             grassWindSpeed = grassWindSpeed,
             grassWindScale = grassWindScale,
+            grassSlopeStart = grassSlopeStart,
+            grassSlopeEnd = grassSlopeEnd,
+            grassCastShadows = grassCastShadows,
             grassOnCliff = grassOnCliff,
             grassOnSnow = grassOnSnow,
         };

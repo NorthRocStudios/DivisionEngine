@@ -313,7 +313,8 @@ namespace DivisionEngine
             float altitude = TerrainRendering.TerrainAltitude(terrainSample.x, meta.heightScale);
             float3 weights = TerrainRendering.TerrainLayerWeights(
                 normalY, altitude, meta.cliffMask, meta.snowMask);
-            float density = TerrainGrass.Density(weights, meta.grassMask.x, meta.grassMask.y);
+            float density = TerrainGrass.Density(weights, normalY, meta.grassMask.x,
+                meta.grassMask.y, meta.grassShape.x, meta.grassShape.y);
             if (density <= 0.001f) return 0f;
 
             float fade = 1.0f;
@@ -953,8 +954,9 @@ namespace DivisionEngine
                                 localPos.xz / math.max(meta.grassWind.w, 0.5f)).x;
                             float grassBlend = math.smoothstep(0.28f, 0.52f, colourNoise * 0.5f + 0.5f);
                             float3 grass = math.lerp(meta.grassColorA.rgb, meta.grassColorB.rgb, grassBlend);
-                            float occlusion = 0.30f + 0.70f * math.sqrt(heightAbove);
-                            albedo = math.lerp(albedo, grass * (0.45f + 0.55f * occlusion), 0.9f);
+                            float occlusion = TerrainGrass.BladeOcclusion(heightAbove, shell,
+                                math.max(meta.grassMask.w, 0.05f));
+                            albedo = math.lerp(albedo, grass * (0.55f + 0.45f * occlusion), 0.9f);
                             roughness = math.saturate(meta.groundParams.z * 1.05f);
                         }
                     }

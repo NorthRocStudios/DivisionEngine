@@ -623,7 +623,9 @@ namespace DivisionEngine
                 // Grass blades only exist on the height field itself: a bounded terrain
                 // must not grow them over the air beside its cut walls.
                 bool overSurface = meta.worldSpace == 1 || (outside.x < -0.5f && outside.y < -0.5f);
-                if (grass == 1 && meta.grassEnabled == 1 && overSurface)
+                // grassCastShadows lets the terrain's shadow ray march the blades too, which
+                // is what makes the ground under the field darker than the ground beside it.
+                if ((grass == 1 || meta.grassCastShadows == 1) && meta.grassEnabled == 1 && overSurface)
                     distance = math.min(distance, TerrainGrassDistance(meta, pt, curPoint, terrainSample));
 
                 if (meta.worldSpace == 0)
@@ -674,6 +676,12 @@ namespace DivisionEngine
         private float TerrainGrassDistance(TerrainDTO meta, float3 worldPos, float3 localPos,
             float4 terrainSample)
         {
+            // No blades here at all (bare layer, outside the distance fade): return "nothing"
+            // before touching the band, so terrain that has no grass marches exactly as it did
+            // before the feature existed.
+            float bladeHeight = GrassBladeHeight(meta, worldPos, terrainSample, out _);
+            if (bladeHeight < TerrainGrass.MinBladeHeight) return 1e6f;
+
             float materialHeight = meta.grassParams.y;
             float bladeTop = materialHeight * TerrainGrass.BandTopScale;
             float heightAbove = localPos.y - terrainSample.x;
@@ -686,12 +694,10 @@ namespace DivisionEngine
             // Below the surface no blade is within one blade height of the sample.
             if (heightAbove < -materialHeight) return 1e6f;
 
-            float bladeHeight = GrassBladeHeight(meta, worldPos, terrainSample);
-            if (bladeHeight < TerrainGrass.MinBladeHeight) return 1e6f;
-
-            float2 wind = GrassWind(meta, localPos, bladeHeight);
+            float3 wind = GrassWind(meta, localPos, bladeHeight);
             return TerrainGrass.FieldDistance(localPos, terrainSample.x,
-                meta.grassParams.x, bladeHeight, meta.grassParams.z, wind);
+                meta.grassParams.x, bladeHeight, meta.grassParams.z, meta.grassParams2.z,
+                meta.grassParams2.y, (int)meta.grassParams2.w, wind);
         }
 
         /// <summary>
@@ -707,7 +713,8 @@ namespace DivisionEngine
             float altitude = TerrainRendering.TerrainAltitude(terrainSample.x, meta.heightScale);
             float3 weights = TerrainRendering.TerrainLayerWeights(
                 normalY, altitude, meta.cliffMask, meta.snowMask);
-            return TerrainGrass.Density(weights, meta.grassMask.x, meta.grassMask.y);
+            return TerrainGrass.Density(weights, normalY, meta.grassMask.x, meta.grassMask.y,
+                meta.grassShape.x, meta.grassShape.y);
         }
 
         /// <summary>
@@ -717,9 +724,11 @@ namespace DivisionEngine
         /// <param name="meta">Terrain metadata</param>
         /// <param name="worldPos">Sample position in world space (for the distance fade)</param>
         /// <param name="terrainSample">The terrain height-field sample</param>
-        private float GrassBladeHeight(TerrainDTO meta, float3 worldPos, float4 terrainSample)
+        /// <param name="density">Grass density at the sample, before the distance fade</param>
+        private float GrassBladeHeight(TerrainDTO meta, float3 worldPos, float4 terrainSample,
+            out float density)
         {
-            float density = GrassDensity(meta, terrainSample);
+            density = GrassDensity(meta, terrainSample);
             if (density <= 0.001f) return 0f;
 
             float radius = meta.grassParams.w;
@@ -740,9 +749,9 @@ namespace DivisionEngine
         /// <param name="meta">Terrain metadata</param>
         /// <param name="localPos">Sample position in terrain-local space</param>
         /// <param name="bladeHeight">Blade height at the sample, in world units</param>
-        private float2 GrassWind(TerrainDTO meta, float3 localPos, float bladeHeight)
+        private float3 GrassWind(TerrainDTO meta, float3 localPos, float bladeHeight)
         {
-            if (meta.grassWind.x <= 0f) return new float2(0f, 0f);
+            if (meta.grassWind.x <= 0f) return new float3(0f, 0f, 0f);
 
             float2 direction = worldData[0].windDirection;
             float directionLength = math.length(direction);
@@ -1022,44 +1031,144 @@ namespace DivisionEngine
             if (meta.grassEnabled == 1 && localPos.y > terrainSample.x)
             {
                 float3 worldPos = sdf.position + ShaderMath.RotateVector(localPos / sdf.scaling, sdf.rotation);
-                float bladeHeight = GrassBladeHeight(meta, worldPos, terrainSample);
+                float density;
+                float bladeHeight = GrassBladeHeight(meta, worldPos, terrainSample, out density);
                 if (bladeHeight >= TerrainGrass.MinBladeHeight)
                 {
-                    float2 wind = GrassWind(meta, localPos, bladeHeight);
-                    float bladeField = TerrainGrass.FieldDistance(localPos, terrainSample.x,
-                        meta.grassParams.x, bladeHeight, meta.grassParams.z, wind);
+                    float3 wind = GrassWind(meta, localPos, bladeHeight);
+                    float4 bladeInfo = TerrainGrass.FieldInfo(localPos, terrainSample.x,
+                        meta.grassParams.x, bladeHeight, meta.grassParams.z, meta.grassParams2.z,
+                meta.grassParams2.y, (int)meta.grassParams2.w, wind);
                     float terrainDistance = TerrainRendering.HeightfieldDistance(localPos.y, terrainSample);
 
-                    if (bladeField < terrainDistance)
+                    if (bladeInfo.x < terrainDistance)
                     {
                         float heightAbove = localPos.y - terrainSample.x;
 
                         // Fresh / dry mix. The same low frequency gradient noise the ground
-                        // layer uses breaks the field into patches instead of one flat tone.
+                        // layer uses breaks the field into patches instead of one flat tone,
+                        // with a small clump-scale nudge. Kept subtle on purpose: a steep mix
+                        // reads as blotches once the blades are dense.
                         float noiseScale = 1.0f / math.max(meta.grassWind.w, 0.5f);
                         float colourNoise = TerrainRendering.Noised(localPos.xz * noiseScale).x;
-                        float blend = math.smoothstep(0.28f, 0.52f, colourNoise * 0.5f + 0.5f);
+                        float clumpScale = meta.grassParams.x * TerrainGrass.ClumpCells;
+                        float4 clumpRandom = TerrainGrass.Hash42(
+                            math.floor(new float2(localPos.x, localPos.z) / clumpScale));
+                        float blend = math.smoothstep(0.38f, 0.62f,
+                            colourNoise * 0.5f + 0.5f + (clumpRandom.x - 0.5f) * 0.12f);
                         float3 grass = math.lerp(meta.grassColorA.rgb, meta.grassColorB.rgb, blend);
 
-                        // Blades are dark at the base where the neighbouring blades shade
-                        // them and bright at the free-standing tip (the reference's AO term).
-                        float bladeOcclusion = TerrainGrass.BladeOcclusion(heightAbove, bladeHeight);
+                        // Blades are darker at the base where the neighbouring blades shade
+                        // them and brighter at the free-standing tip (the reference's AO term,
+                        // with the base level as a material setting so a dim scene does not
+                        // crush the roots to black). At the far end of the field the blades are
+                        // shrunk to nothing by the distance fade; there the occlusion is faded
+                        // back to no darkening, otherwise a one-pixel blade stub at the edge of
+                        // the field reads as a black speck against the terrain behind it.
+                        float fade = math.saturate(bladeHeight
+                            / math.max(meta.grassParams.y * density, 1e-4f));
+                        float baseOcclusion = math.lerp(1.0f,
+                            math.clamp(meta.grassMask.w, 0.05f, 1.0f), fade);
+                        float bladeOcclusion = TerrainGrass.BladeOcclusion(heightAbove, bladeHeight,
+                            baseOcclusion);
+                        float tip = math.saturate(heightAbove / math.max(bladeHeight,
+                            TerrainGrass.MinBladeHeight));
 
-                        // A grass field is lit like a soft upward-facing surface rather than
-                        // like the slope it grows on: every blade is a vertical ribbon, so the
-                        // height-field normal alone would shade the field as a solid slope.
-                        float3 grassNormal = math.normalize(
-                            math.lerp(localGeoNormal, new float3(0f, 1f, 0f), 0.35f));
+                        // The blade's own colour runs from a dark, saturated base to a pale tip:
+                        // the length gradient stands in for the vein/colour texture the
+                        // Ghost of Tsushima blades sample, and it is most of what makes a field
+                        // of simple strips read as grass.
+                        grass *= math.lerp(0.62f, 1.18f, math.sqrt(tip));
+
+                        // Per-blade normal. The blade is a ribbon, so its own normal is the
+                        // horizontal axis across the ribbon, oriented towards the viewer and
+                        // tilted outwards/upwards: a grass field needs each blade to catch light
+                        // on its own, but the field as a whole still has to read as a surface
+                        // facing up (this is the "tilt the normals outward" trick from the
+                        // Ghost of Tsushima talk). Further out, the normal is pulled back
+                        // towards the surface normal, which is also what keeps distant grass
+                        // from turning into specular noise.
+                        float3 bladeFacing = new float3(bladeInfo.y, 0f, bladeInfo.z);
+                        if (math.dot(bladeFacing, viewDir) < 0f) bladeFacing = -bladeFacing;
+                        float3 bladeNormal = math.normalize(
+                            bladeFacing * 0.75f + new float3(0f, 0.85f, 0f));
+                        bladeNormal = math.normalize(math.lerp(localGeoNormal, bladeNormal,
+                            math.lerp(0.35f, 0.85f, fade)));
+
+                        // Translucency. A blade is thin enough to let light through, so a blade
+                        // facing away from the sun is not a black silhouette: it transmits. The
+                        // renderer's only additive channel for a surface is its ambient term (the
+                        // direct term needs a positive NoL, which a back-facing blade cannot have
+                        // without flipping the normal into the viewer's hemisphere), so
+                        // transmission is expressed as an ambient gain plus a colour tint, weighted
+                        // by how much the viewer is looking into the light. That weight is what
+                        // makes a field glow when it is back lit and flatten out when it is front
+                        // lit.
+                        //
+                        // The normal is also tilted towards the sun, but only slightly and always
+                        // by adding a positive multiple of the sun direction: lerping a normal
+                        // towards the sun passes through zero when the blade faces away from it,
+                        // and normalising that degenerate vector is what used to turn blades black
+                        // as the setting crossed 0.5.
+                        float3 sunDir = worldData[0].mainLightDir;
+                        if (math.length(sunDir) < 1e-4f) sunDir = new float3(0f, 1f, 0f);
+                        sunDir = math.normalize(sunDir);
+
+                        float translucency = math.saturate(meta.grassParams2.x);
+                        // Thin at the base, strongest at the free tip.
+                        float tipTransmission = translucency * (0.35f + 0.65f * tip);
+                        // 1 when the camera looks into the sun, 0 when the sun is behind us.
+                        float backGlow = math.saturate(math.dot(viewDir, -sunDir));
+                        float transmission = tipTransmission * (0.4f + 0.6f * backGlow);
+
+                        bladeNormal = math.normalize(bladeNormal
+                            + sunDir * (tipTransmission * 0.5f)
+                            + bladeNormal * 1e-3f);
+
                         float3 localViewDir = ShaderMath.InverseRotateVector(viewDir, sdf.rotation);
-                        float rim = math.pow(math.saturate(1.0f - math.dot(grassNormal, localViewDir)), 3f);
+                        float rim = math.pow(math.saturate(1.0f - math.dot(bladeNormal, localViewDir)), 3f);
                         float3 sheen = math.lerp(meta.grassColorB.rgb, new float3(1f, 1f, 1f), 0.15f);
 
-                        albedo = grass * (0.22f + 0.78f * bladeOcclusion)
-                            + sheen * (rim * math.saturate(meta.grassMask.z));
-                        normal = ShaderMath.RotateVector(grassNormal, sdf.rotation);
+                        albedo = grass * (0.62f + 0.38f * bladeOcclusion)
+                            + sheen * (rim * math.saturate(meta.grassMask.z))
+                            + grass * (transmission * 0.8f);
+                        normal = ShaderMath.RotateVector(bladeNormal, sdf.rotation);
                         shadeNormal = normal;
                         roughness = math.saturate(meta.groundParams.z * 1.05f);
-                        ambientOcclusion = bladeOcclusion;
+                        // The occlusion channel is also the transmission gain: values above 1
+                        // brighten the ambient, which is exactly what light passing through a
+                        // blade does to it.
+                        ambientOcclusion = bladeOcclusion * (1f + transmission * 0.7f);
+
+                        // LOD blend: two things make a blade stop being a blade. At the field's
+                        // distance cutoff the radius fade shrinks it to nothing, and long before
+                        // that the blades are closer together than a pixel and turn into moire.
+                        // Both cases blend the blade's shading into the ground layer it grows on
+                        // (colour, occlusion, roughness), so the field dissolves into the terrain
+                        // instead of turning into noise.
+                        float pixelWorld = depth * worldData[0].camScreenDist / math.max(height, 1f);
+                        float spacing = meta.grassParams.x;
+                        float subPixel = math.saturate((pixelWorld * 2f - spacing) / math.max(spacing, 1e-3f));
+                        float groundBlend = math.saturate(math.max(1f - fade, subPixel));
+
+                        if (groundBlend > 0.01f)
+                        {
+                            float lodMip = TerrainLayerMip(meta.groundAlbedoTex, depth, meta.groundParams.x);
+                            float3 lodAlbedo = SampleTextureTrilinear(meta.groundAlbedoTex,
+                                localPos.xz * meta.groundParams.x, lodMip, meta.groundColor).rgb;
+                            float lodRoughness = meta.groundParams.z;
+                            if (meta.groundRoughTex >= 0)
+                                lodRoughness = SampleTextureTrilinear(meta.groundRoughTex,
+                                    localPos.xz * meta.groundParams.x, lodMip,
+                                    new float4(meta.groundParams.z, meta.groundParams.z,
+                                        meta.groundParams.z, 1f)).r;
+                            float lodOcclusion = math.saturate(0.40f + 0.78f * ridge)
+                                * (0.78f + 0.22f * altitude);
+
+                            albedo = math.lerp(lodAlbedo, albedo, 1f - groundBlend);
+                            ambientOcclusion = math.lerp(lodOcclusion, ambientOcclusion, 1f - groundBlend);
+                            roughness = math.lerp(lodRoughness, roughness, 1f - groundBlend);
+                        }
                         return;
                     }
                 }
@@ -1244,12 +1353,13 @@ namespace DivisionEngine
             info = new float4(0.5f, density, 0f, 0f);
             if (meta.grassEnabled != 1) return;
 
-            float bladeHeight = GrassBladeHeight(meta, hitPoint, terrainSample);
+            float bladeHeight = GrassBladeHeight(meta, hitPoint, terrainSample, out _);
             if (bladeHeight < TerrainGrass.MinBladeHeight) return;
 
-            float2 wind = GrassWind(meta, localPos, bladeHeight);
+            float3 wind = GrassWind(meta, localPos, bladeHeight);
             float bladeField = TerrainGrass.FieldDistance(localPos, terrainSample.x,
-                meta.grassParams.x, bladeHeight, meta.grassParams.z, wind);
+                meta.grassParams.x, bladeHeight, meta.grassParams.z, meta.grassParams2.z,
+                meta.grassParams2.y, (int)meta.grassParams2.w, wind);
             float terrainDistance = TerrainRendering.HeightfieldDistance(localPos.y, terrainSample);
             float heightAbove = localPos.y - terrainSample.x;
 

@@ -54,10 +54,10 @@ namespace DivisionEngine.Rendering.Terrain
         public const float BladeShapeWidth = 0.5649f;
 
         /// <summary>Smallest per-cell blade size multiplier (relative to the nominal blade).</summary>
-        public const float BladeScaleMin = 0.70f;
+        public const float BladeScaleMin = 0.55f;
 
         /// <summary>Largest per-cell blade size multiplier.</summary>
-        public const float BladeScaleMax = 1.30f;
+        public const float BladeScaleMax = 1.35f;
 
         /// <summary>
         /// Top of the grass band as a fraction of the blade height. The band is where
@@ -77,6 +77,31 @@ namespace DivisionEngine.Rendering.Terrain
 
         /// <summary>Blade fields below this height (in world units) are treated as off.</summary>
         public const float MinBladeHeight = 1e-3f;
+
+        /// <summary>How strongly a blade's orientation leans towards its clump's direction.</summary>
+        public const float ClumpTurn = 0.45f;
+
+        /// <summary>Ribbon half width at the tip, as a fraction of the half width at the base.</summary>
+        public const float BladeTipWidth = 0.92f;
+
+        /// <summary>Smallest per-blade width multiplier.</summary>
+        public const float BladeWidthMin = 0.7f;
+
+        /// <summary>Largest per-blade width multiplier.</summary>
+        public const float BladeWidthMax = 1.35f;
+
+        /// <summary>Blade lean (tip offset from the base) as a fraction of the blade height.</summary>
+        public const float BladeBendMin = 0.10f;
+
+        /// <summary>Largest blade lean as a fraction of the blade height.</summary>
+        public const float BladeBendMax = 0.30f;
+
+        /// <summary>Cell jitter as a fraction of the cell size.</summary>
+        public const float BladeJitter = 0.5f;
+
+        /// <summary>Clump size in blade cells (larger = broader patches of shared direction).</summary>
+        public const float ClumpCells = 7.0f;
+
 
         // ---------------------------------------------------------------------
         // Hashing
@@ -141,17 +166,68 @@ namespace DivisionEngine.Rendering.Terrain
         // ---------------------------------------------------------------------
 
         /// <summary>
-        /// Distance to the nearest grass blade around a point, in world units.
+        /// Ribbon blade: a thin tapered strip. <paramref name="p"/> is in blade units, where
+        /// y is the height up the blade (0 = base, 1 = tip) and x is the horizontal offset
+        /// from the blade's axis, both in world units divided by the blade height.
+        /// </summary>
+        /// <param name="p">Sample point in blade units</param>
+        /// <param name="halfWidth">Half width at the base, in blade units</param>
+        /// <remarks>
+        /// The blade tapers to a quarter of its base width at the tip. The distance is the
+        /// distance to the blade's vertical axis minus the local half width, which
+        /// underestimates the true distance wherever the width changes (the surface leans
+        /// inwards), so the field stays conservative and the raymarcher cannot tunnel.
+        /// </remarks>
+        public static float BladeRibbon2D(float2 p, float halfWidth)
+        {
+            float height = math.clamp(p.y, 0.0f, 1.0f);
+            float offset = p.y - height;
+            float axisDistance = math.sqrt(p.x * p.x + offset * offset);
+            float widthHere = halfWidth * (1.0f - BladeTipWidth * height);
+            return axisDistance - widthHere;
+        }
+
+        /// <summary>
+        /// Round extrusion of <see cref="BladeRibbon2D"/> along Z: the blade is the set of
+        /// points within <paramref name="halfThickness"/> of the ribbon.
+        /// </summary>
+        /// <param name="p">Sample point in blade units</param>
+        /// <param name="halfWidth">Half width at the base, in blade units</param>
+        /// <param name="halfThickness">Half thickness, in blade units</param>
+        public static float BladeRibbon3D(float3 p, float halfWidth, float halfThickness)
+        {
+            float flat = math.max(0f, BladeRibbon2D(new float2(p.x, p.y), halfWidth));
+            return math.sqrt(flat * flat + p.z * p.z) - halfThickness;
+        }
+
+        // ---------------------------------------------------------------------
+        // Field
+        // ---------------------------------------------------------------------
+
+        /// <summary>
+        /// Distance to the nearest grass blade around a point, and that blade's face normal.
         /// </summary>
         /// <param name="localPos">Sample position in terrain-local space</param>
         /// <param name="groundY">Terrain surface height below the sample (terrain-local Y)</param>
         /// <param name="spacing">World distance between blade cells</param>
         /// <param name="bladeHeight">Blade height in world units (already includes the
         /// density and distance fades)</param>
-        /// <param name="bladeWidth">Blade thickness in world units</param>
-        /// <param name="wind">Horizontal offset of the blade tips in world units, i.e. the
-        /// shear that wind applies to a full-size blade</param>
+        /// <param name="bladeWidth">Blade silhouette width in world units (ribbon shape)</param>
+        /// <param name="bladeThickness">Blade thickness in world units</param>
+        /// <param name="clumpTurn">How strongly a blade leans towards its clump's direction</param>
+        /// <param name="bladeKind">0 = the reference crescent (default), 1 = thin tapered ribbon</param>
+        /// <param name="wind">(x, z) horizontal offset of the blade tips in world units, i.e.
+        /// the shear that wind applies to a full-size blade; z is the flutter phase</param>
+        /// <returns>(distance, faceNormal.x, faceNormal.z, 0). The face normal is the
+        /// horizontal normal of the nearest blade; the caller orients it towards the viewer.</returns>
         /// <remarks>
+        /// <para>
+        /// Two shapes share one grid. The default ribbon is a thin tapered strip whose width
+        /// is a world-space setting independent of its height: that is what lets the grid be
+        /// dense. The reference crescent is as wide as its height, so a dense grid cannot
+        /// resolve it with a 3x3 neighbour check (the reference has the same limitation and
+        /// hides it behind a quarter-pixel hit test); it is kept for the fidelity test.
+        /// </para>
         /// <para>
         /// The per-cell random size is bounded to [<see cref="BladeScaleMin"/>,
         /// <see cref="BladeScaleMax"/>] instead of the reference's <c>1/sqrt(rand.w)</c>:
@@ -159,25 +235,40 @@ namespace DivisionEngine.Rendering.Terrain
         /// neighbour window cannot see, and the raymarcher then steps through it.
         /// </para>
         /// <para>
-        /// The wind shear is applied to the sample point (equivalent to displacing the
-        /// blade), which is not distance preserving; the result is scaled by the shear's
-        /// worst-case compression so the field stays a lower bound.
+        /// The wind shear and the per-cell lean are applied to the sample point (equivalent to
+        /// displacing the blade), neither is distance preserving; the result is scaled by the
+        /// shear's worst-case compression so the field stays a lower bound.
         /// </para>
         /// </remarks>
-        public static float FieldDistance(float3 localPos, float groundY, float spacing,
-            float bladeHeight, float bladeWidth, float2 wind)
+        public static float4 FieldInfo(float3 localPos, float groundY, float spacing,
+            float bladeHeight, float bladeWidth, float bladeThickness, float clumpTurn,
+            int bladeKind, float3 wind)
         {
-            if (bladeHeight < MinBladeHeight) return 1e6f;
+            if (bladeHeight < MinBladeHeight) return new float4(1e6f, 0f, 0f, 0f);
 
-            // World -> shape space. A world blade is the shape scaled by this factor.
-            float shapeScale = bladeHeight * BladeShapeInvHeight;
+            // World -> shape space: the ribbon is exactly one unit tall, the crescent is
+            // BladeShapeHeight units tall (the reference's own proportions).
+            float shapeScale = bladeKind == 0 ? bladeHeight * BladeShapeInvHeight : bladeHeight;
             float invShape = 1.0f / shapeScale;
 
             float2 q = new float2(localPos.x, localPos.z) * invShape;
             float height = (localPos.y - groundY) * invShape;
             float period = math.max(spacing, 1e-4f) * invShape;
-            float thickness = math.max(bladeWidth, 1e-5f) * 0.5f * invShape;
-            float2 windShape = wind * invShape;
+            float2 windShape = new float2(wind.x, wind.y) * invShape;
+
+            // Ribbon dimensions in shape units (height 1) or the crescent's extrusion
+            // thickness (shape units of BladeShapeHeight).
+            float halfWidth = math.max(bladeWidth, 1e-4f) * 0.5f * invShape;
+            float halfThickness = math.max(bladeThickness, 1e-4f) * 0.5f * invShape;
+
+            // Clump: a coarse cell whose direction every blade in it leans towards. A field of
+            // independent random blades reads as noise; sharing a direction per clump is what
+            // makes it read as a natural field (the clumping idea from the Ghost of Tsushima
+            // talk, which uses a jittered Voronoi for it).
+            float clumpSize = math.max(spacing * ClumpCells, spacing * 1.01f);
+            float4 clumpRandom = Hash42(math.floor(new float2(localPos.x, localPos.z) / clumpSize));
+            float clumpAngle = clumpRandom.z * Tau;
+            float clumpTurnAmount = math.saturate(clumpTurn);
 
             // Grid cell the sample belongs to, and the sample relative to its centre.
             float2 cellSize = new float2(period, period);
@@ -185,6 +276,9 @@ namespace DivisionEngine.Rendering.Terrain
             float2 cellLocal = q - id * cellSize;
 
             float best = 1e6f;
+            float2 bestFacing = new float2(0f, 1f);
+            float maxShear = 0f;
+
             for (int dy = -1; dy <= 1; ++dy)
             {
                 for (int dx = -1; dx <= 1; ++dx)
@@ -195,42 +289,92 @@ namespace DivisionEngine.Rendering.Terrain
 
                     float4 random = Hash42(neighbourId);
 
-                    // Rotate the sample into the blade's frame, then apply the cell jitter.
-                    float angle = random.z * Tau;
+                    // Per-blade lean (a curve towards the blade's own +x) and the wind shear.
+                    // The wind is a world-space displacement, so it is applied before the
+                    // sample is rotated into the blade's frame; the lean is applied after,
+                    // because it belongs to the blade. The reference crescent keeps its own
+                    // grid exactly (full jitter, no lean) so the field can be verified
+                    // against the reference formula.
+                    float bend = bladeKind == 0 ? 0f
+                        : (BladeBendMin + (BladeBendMax - BladeBendMin) * random.y)
+                            * bladeHeight * invShape;
+                    float heightFraction = bladeKind == 0
+                        ? math.saturate(height * BladeShapeInvHeight)
+                        : math.saturate(height);
+                    float bendProfile = heightFraction * heightFraction;
+
+                    // A per-blade phase offset (from the cell hash) makes the blades flutter
+                    // independently instead of every blade reaching its extremes together.
+                    float flutter = 0.72f
+                        + 0.28f * math.sin(random.x * Tau + wind.z + random.w * 3.1f);
+                    float2 windOffset = windShape * (bendProfile * flutter);
+
+                    float2 local = neighbourLocal - windOffset;
+
+                    // Rotate into the blade's frame. The per-cell angle leans towards the
+                    // clump direction so neighbouring blades share an orientation.
+                    float angle = math.lerp(random.z * Tau, clumpAngle, clumpTurnAmount);
                     float cosAngle = math.cos(angle);
                     float sinAngle = math.sin(angle);
                     float2 rotated = new float2(
-                        cosAngle * neighbourLocal.x - sinAngle * neighbourLocal.y,
-                        sinAngle * neighbourLocal.x + cosAngle * neighbourLocal.y);
-                    rotated = rotated + (new float2(random.x, random.y) - new float2(0.5f, 0.5f)) * period;
+                        cosAngle * local.x - sinAngle * local.y,
+                        sinAngle * local.x + cosAngle * local.y);
+                    rotated = rotated + (new float2(random.x, random.y) - new float2(0.5f, 0.5f))
+                        * (period * (bladeKind == 0 ? 1.0f : BladeJitter));
+                    rotated.x = rotated.x + bend * bendProfile;
 
-                    // Wind bends the blade: the displacement grows with the square of the
-                    // height fraction, so the base stays planted. The vertical coordinate is
-                    // the point's height above the ground, not its horizontal Z.
-                    float heightFraction = math.saturate(height * BladeShapeInvHeight);
-                    rotated = rotated + windShape * (heightFraction * heightFraction);
+                    maxShear = math.max(maxShear, 2.0f * (bend + math.length(windShape)));
+
+                    // The face normal of a ribbon is the axis across its flat side, i.e. the
+                    // blade frame's Z axis mapped back into world space.
+                    float2 facing = new float2(sinAngle, cosAngle);
 
                     float bladeScale = math.lerp(BladeScaleMin, BladeScaleMax, random.w);
                     float invBladeScale = math.rcp(bladeScale);
+                    float3 bladePoint = new float3(rotated.x * invBladeScale,
+                        height * invBladeScale, rotated.y * invBladeScale);
 
-                    // The blade shape lives in the (X, vertical) plane and is extruded along
-                    // the horizontal Z axis, exactly like the reference's sdGrassBlade: X and
-                    // Z are its horizontal axes, Y is height above the ground.
-                    float3 bladePoint = new float3(rotated.x * invBladeScale, height * invBladeScale,
-                        rotated.y * invBladeScale);
+                    // A little per-blade width variation keeps the field from looking stamped.
+                    float widthHash = math.frac(random.z * 5.7f + random.w * 3.1f);
+                    float widthHere = halfWidth * (BladeWidthMin + (BladeWidthMax - BladeWidthMin) * widthHash);
+                    float distance = (bladeKind == 0
+                        ? BladeShape3D(bladePoint, halfThickness)
+                        : BladeRibbon3D(bladePoint, widthHere, halfThickness)) * bladeScale;
 
-                    float distance = BladeShape3D(bladePoint, thickness) * bladeScale;
-                    best = math.min(best, distance);
+                    if (distance < best)
+                    {
+                        best = distance;
+                        bestFacing = facing;
+                    }
                 }
             }
 
             // A shear maps distances by at most 1/sqrt(1 + slope^2) on the compressed side.
-            float shear = 2.0f * math.length(windShape) * BladeShapeInvHeight;
-            best = best * math.rsqrt(1.0f + shear * shear);
+            best = best * math.rsqrt(1.0f + maxShear * maxShear);
 
-            return best * shapeScale;
+            return new float4(best * shapeScale, bestFacing.x, bestFacing.y, 0f);
         }
 
+        /// <summary>
+        /// Distance to the nearest grass blade around a point, in world units.
+        /// </summary>
+        /// <param name="localPos">Sample position in terrain-local space</param>
+        /// <param name="groundY">Terrain surface height below the sample (terrain-local Y)</param>
+        /// <param name="spacing">World distance between blade cells</param>
+        /// <param name="bladeHeight">Blade height in world units (already includes the
+        /// density and distance fades)</param>
+        /// <param name="bladeWidth">Blade silhouette width in world units</param>
+        /// <param name="bladeThickness">Blade thickness in world units</param>
+        /// <param name="clumpTurn">How strongly a blade leans towards its clump's direction</param>
+        /// <param name="bladeKind">0 = reference crescent, 1 = thin tapered ribbon</param>
+        /// <param name="wind">(x, z) tip offset in world units; z is the flutter phase</param>
+        public static float FieldDistance(float3 localPos, float groundY, float spacing,
+            float bladeHeight, float bladeWidth, float bladeThickness, float clumpTurn,
+            int bladeKind, float3 wind)
+        {
+            return FieldInfo(localPos, groundY, spacing, bladeHeight, bladeWidth,
+                bladeThickness, clumpTurn, bladeKind, wind).x;
+        }
         /// <summary>
         /// Distance from a point to the terrain surface, including the grass blades that
         /// grow on it. Above the grass band only the cheap distance to the band is
@@ -241,10 +385,15 @@ namespace DivisionEngine.Rendering.Terrain
         /// (height, dHeight/dx, dHeight/dz, ridge)</param>
         /// <param name="spacing">World distance between blade cells</param>
         /// <param name="bladeHeight">Blade height including the density and distance fades</param>
-        /// <param name="bladeWidth">Blade thickness in world units</param>
-        /// <param name="wind">Horizontal offset of the blade tips in world units</param>
+        /// <param name="bladeWidth">Blade silhouette width in world units</param>
+        /// <param name="bladeThickness">Blade thickness in world units</param>
+        /// <param name="clumpTurn">How strongly a blade leans towards its clump's direction</param>
+        /// <param name="bladeKind">0 = reference crescent, 1 = thin tapered ribbon</param>
+        /// <param name="wind">(x, z) horizontal offset of the blade tips in world units; z is
+        /// the flutter phase</param>
         public static float TerrainDistanceWithGrass(float3 localPos, float4 terrainSample,
-            float spacing, float bladeHeight, float bladeWidth, float2 wind)
+            float spacing, float bladeHeight, float bladeWidth, float bladeThickness,
+            float clumpTurn, int bladeKind, float3 wind)
         {
             float terrainDistance = TerrainRendering.HeightfieldDistance(localPos.y, terrainSample);
             if (bladeHeight < MinBladeHeight) return terrainDistance;
@@ -260,7 +409,7 @@ namespace DivisionEngine.Rendering.Terrain
                 return math.min(terrainDistance, heightAbove - bandTop);
 
             float fieldDistance = FieldDistance(localPos, terrainSample.x, spacing,
-                bladeHeight, bladeWidth, wind);
+                bladeHeight, bladeWidth, bladeThickness, clumpTurn, bladeKind, wind);
             return math.min(terrainDistance, fieldDistance);
         }
 
@@ -275,12 +424,27 @@ namespace DivisionEngine.Rendering.Terrain
         /// </summary>
         /// <param name="layerWeights">(ground, cliff, snow) weights from
         /// <see cref="TerrainRendering.TerrainLayerWeights"/></param>
+        /// <param name="normalY">Surface normal.y (1 = flat, 0 = vertical)</param>
         /// <param name="onCliff">Fraction of grass that survives on steep faces</param>
         /// <param name="onSnow">Fraction of grass that survives under snow</param>
-        public static float Density(float3 layerWeights, float onCliff, float onSnow)
+        /// <param name="slopeStart">normal.y where grass starts thinning out</param>
+        /// <param name="slopeEnd">normal.y where grass has thinned to nothing</param>
+        public static float Density(float3 layerWeights, float normalY, float onCliff, float onSnow,
+            float slopeStart, float slopeEnd)
         {
-            return math.saturate(layerWeights.x + layerWeights.y * math.saturate(onCliff)
-                + layerWeights.z * math.saturate(onSnow));
+            // The slope fade thins the ground grass out before the bare cliffs take over, so a
+            // hillside turns into rock across several metres instead of ending on a hard line:
+            // this is the grass equivalent of the cliff layer's own start/end range. The cliff
+            // and snow allowances are floors on top of that, so a material that wants some grass
+            // on the rock gets it regardless of the slope.
+            float slopeFade = math.smoothstep(math.min(slopeEnd, slopeStart),
+                math.max(slopeEnd, slopeStart) + 1e-3f, math.saturate(normalY));
+
+            float density = layerWeights.x * slopeFade
+                + layerWeights.y * math.saturate(onCliff)
+                + layerWeights.z * math.saturate(onSnow);
+
+            return math.saturate(density);
         }
 
         /// <summary>
@@ -298,7 +462,7 @@ namespace DivisionEngine.Rendering.Terrain
         }
 
         /// <summary>
-        /// Horizontal wind offset of a full-size blade tip at a position, in world units.
+        /// Wind shear that a full-size blade receives at a position.
         /// </summary>
         /// <param name="localXZ">Sample position in terrain-local space (XZ)</param>
         /// <param name="time">Scene time</param>
@@ -307,11 +471,13 @@ namespace DivisionEngine.Rendering.Terrain
         /// <param name="speed">Gust animation speed</param>
         /// <param name="wavelength">World units between gust crests</param>
         /// <param name="bladeHeight">Blade height in world units</param>
-        public static float2 WindOffset(float2 localXZ, float time, float2 direction,
+        /// <returns>(offset x, offset z, flutter phase). The flutter phase drives the
+        /// per-blade bob so the blades in a gust do not move in lockstep.</returns>
+        public static float3 WindOffset(float2 localXZ, float time, float2 direction,
             float strength, float speed, float wavelength, float bladeHeight)
         {
             float amplitude = bladeHeight * math.max(strength, 0f);
-            if (amplitude <= 1e-6f) return new float2(0f, 0f);
+            if (amplitude <= 1e-6f) return new float3(0f, 0f, 0f);
 
             float phase = time * speed
                 + math.dot(localXZ, direction) * (Tau / math.max(wavelength, 0.5f));
@@ -320,7 +486,11 @@ namespace DivisionEngine.Rendering.Terrain
             // mechanical sway because every blade reaches its extremes together.
             float gust = 0.55f + 0.45f * math.sin(phase);
             float ripple = 0.15f * math.sin(phase * 2.7f + 1.9f);
-            return direction * (amplitude * (gust + ripple));
+            float2 offset = direction * (amplitude * (gust + ripple));
+
+            // The flutter phase advances faster than the gust so a field never looks frozen
+            // between gust crests.
+            return new float3(offset.x, offset.y, phase * 2.3f);
         }
 
         // ---------------------------------------------------------------------
@@ -328,18 +498,25 @@ namespace DivisionEngine.Rendering.Terrain
         // ---------------------------------------------------------------------
 
         /// <summary>
-        /// Self-occlusion of a point on a blade: dark at the base where the blade is
-        /// surrounded by its neighbours, bright at the tip that stands free. This is the
-        /// reference's <c>0.3 + 0.7 * sqrt(heightAboveTerrain)</c> term, darkened further at
-        /// the base because the engine's ambient light is much stronger than the reference's
-        /// (the reference adds the sky at 10%).
+        /// Self-occlusion of a point on a blade: darker at the base where the blade is
+        /// surrounded by its neighbours, brighter at the tip that stands free.
         /// </summary>
+        /// <remarks>
+        /// This is the reference's <c>0.3 + 0.7 * sqrt(heightAboveTerrain)</c> shape with the
+        /// base level exposed as a material setting. The reference can afford a dark base
+        /// because almost all of its grass light is a hand-tuned direct term; the engine also
+        /// multiplies *ambient* light by this value, so in a scene with little sky light a low
+        /// base turns the lower half of every blade black. The default keeps a third of the
+        /// tip's light at the base.
+        /// </remarks>
         /// <param name="heightAboveTerrain">Height of the sample above the terrain surface</param>
         /// <param name="bladeHeight">Blade height in world units</param>
-        public static float BladeOcclusion(float heightAboveTerrain, float bladeHeight)
+        /// <param name="baseOcclusion">Occlusion at the blade base (1 = no darkening)</param>
+        public static float BladeOcclusion(float heightAboveTerrain, float bladeHeight, float baseOcclusion)
         {
             float tip = math.saturate(heightAboveTerrain / math.max(bladeHeight, MinBladeHeight));
-            return 0.18f + 0.82f * math.sqrt(tip);
+            float baseLevel = math.clamp(baseOcclusion, 0.05f, 1.0f);
+            return baseLevel + (1.0f - baseLevel) * math.sqrt(tip);
         }
     }
 }

@@ -275,8 +275,16 @@ namespace DivisionEngine.Rendering
         /// <summary>Old / dry grass color.</summary>
         public float4 grassColorB;
         /// <summary>(fraction of grass that survives on cliffs, fraction that survives
-        /// under snow, grazing-angle sheen, 0)</summary>
+        /// under snow, grazing-angle sheen, light at the base of a blade relative to its tip)</summary>
         public float4 grassMask;
+        /// <summary>(blade translucency, clump direction share, blade thickness, blade shape:
+        /// 0 = crescent, 1 = ribbon)</summary>
+        public float4 grassParams2;
+        /// <summary>(normal.y where grass starts thinning towards cliffs, normal.y where it is
+        /// gone, 0, 0)</summary>
+        public float4 grassShape;
+        /// <summary>1 when the blades also take part in the terrain's shadow march.</summary>
+        public int grassCastShadows;
     }
 }
 

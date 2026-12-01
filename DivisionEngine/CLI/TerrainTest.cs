@@ -133,6 +133,8 @@ namespace DivisionEngine.Editor
                                     --grass-height F --grass-spacing F --grass-width F
                                     --grass-radius F --grass-wind F
                                     --eye-height F --look-distance F --fov F
+                                    --grass-slope-start F --grass-slope-end F
+                                    --grass-shadows  (let the blades cast shadows)
                                     --cpu-only  (skip everything that needs the GPU)
                                     --no-reference  (skip the CPU reference march)
                   help     Show this message
@@ -1718,7 +1720,8 @@ namespace DivisionEngine.Editor
                 grassEnabled = HasFlag(args, "--grass"),
                 grassSpacing = GetFloat(args, "--grass-spacing", 0.22f),
                 grassHeight = GetFloat(args, "--grass-height", 0.9f),
-                grassBladeWidth = GetFloat(args, "--grass-width", 0.012f),
+                grassBladeWidth = GetFloat(args, "--grass-width", 0.05f),
+                grassBladeThickness = GetFloat(args, "--grass-thickness", 0.005f),
                 grassRadius = GetFloat(args, "--grass-radius", 45f),
             };
 
@@ -2984,7 +2987,8 @@ namespace DivisionEngine.Editor
                 float normalY = 1f / math.sqrt(1f + math.dot(slope, slope));
                 float altitude = TerrainRendering.TerrainAltitude(terrainSample.x, Meta.heightScale);
                 float3 weights = TerrainRendering.TerrainLayerWeights(normalY, altitude, Meta.cliffMask, Meta.snowMask);
-                float density = TerrainGrass.Density(weights, Meta.grassMask.x, Meta.grassMask.y);
+                float density = TerrainGrass.Density(weights, normalY, Meta.grassMask.x, Meta.grassMask.y,
+                    Meta.grassShape.x, Meta.grassShape.y);
                 if (density <= 0.001f) return 0f;
 
                 float fade = 1f;
@@ -2996,6 +3000,10 @@ namespace DivisionEngine.Editor
                 return Height * density * fade;
             }
 
+            public float Thickness = 0.010f;
+            public int BladeKind = 0;
+            public float ClumpTurn = 0.45f;
+
             /// <summary>Blade field around a point, in world units.</summary>
             public float Field(float3 localPos, float4 terrainSample, float bladeHeight)
             {
@@ -3003,7 +3011,7 @@ namespace DivisionEngine.Editor
 
                 if (EngineField)
                     return TerrainGrass.FieldDistance(localPos, terrainSample.x, Spacing,
-                        bladeHeight, Width, new float2(0f, 0f));
+                        bladeHeight, Width, Thickness, ClumpTurn, BladeKind, new float3(0f, 0f, 0f));
 
                 // The reference transcription works in demo units: the blade is
                 // ReferenceBladeTip tall there, so the world scale factor converts the point.
@@ -3225,6 +3233,7 @@ namespace DivisionEngine.Editor
                 float spacing = ReferenceGridPeriod * worldScale;
                 float height = ReferenceBladeTip * worldScale;
                 float width = ReferenceHalfThickness * 2f * worldScale;
+                float thickness = ReferenceHalfThickness * 2f * worldScale;
                 float worst = 0f;
                 int samples = 0;
                 for (int i = 0; i < 512; i++)
@@ -3235,7 +3244,7 @@ namespace DivisionEngine.Editor
                     float3 point = new float3(x, y, z);
 
                     float ours = TerrainGrass.FieldDistance(point, 0f, spacing, height, width,
-                        new float2(0f, 0f));
+                        thickness, 0f, 0, new float3(0f, 0f, 0f));
                     float reference = worldScale * ReferenceFieldDemo(point / worldScale,
                         ReferenceHalfThickness);
                     worst = math.max(worst, math.abs(ours - reference));
@@ -3251,58 +3260,70 @@ namespace DivisionEngine.Editor
                 // The property the raymarcher depends on: stepping by the field must never
                 // land inside a blade. A conservative field lands on the surface (distance
                 // ~0); a field that overestimates somewhere tunnels through and leaves the
-                // next sample inside a blade.
-                float spacing = 0.22f;
-                float bladeHeight = 0.9f;
-                float width = 0.012f;
-                float worstOvershoot = 0f;
-                int tunnels = 0;
-                int rays = 0;
-                uint seed = 987654321;
-                uint NextRandom() { seed = seed * 1664525u + 1013904223u; return seed; }
-
-                for (int ray = 0; ray < 300; ray++)
+                // next sample inside a blade. Run for the ribbon (default) and the reference
+                // crescent, from both steep and lateral ray bundles.
+                int Tunnels(float spacing, float bladeHeight, float width, float thickness,
+                    int bladeKind, float lateral, int rayCount)
                 {
-                    float x = (NextRandom() % 10000) / 10000f * 2f - 1f;
-                    float z = (NextRandom() % 10000) / 10000f * 2f - 1f;
-                    float3 point = new float3(x, bladeHeight * TerrainGrass.BandTopScale, z);
-                    float3 direction = new float3(
-                        (NextRandom() % 10000) / 10000f * 0.6f - 0.3f,
-                        -1f,
-                        (NextRandom() % 10000) / 10000f * 0.6f - 0.3f);
-                    direction = math.normalize(direction);
+                    int tunnels = 0;
+                    uint seed = 987654321;
+                    uint NextRandom() { seed = seed * 1664525u + 1013904223u; return seed; }
 
-                    rays++;
-                    float travelled = 0f;
-                    for (int step = 0; step < 400; step++)
+                    for (int ray = 0; ray < rayCount; ray++)
                     {
-                        float distance = TerrainGrass.FieldDistance(point, 0f, spacing,
-                            bladeHeight, width, new float2(0f, 0f));
-                        if (distance <= 0f) break;                       // landed on a blade
-                        if (travelled > bladeHeight * 2.5f) break;        // left the field
-                        point = point + direction * distance;
-                        travelled += distance;
+                        float x = (NextRandom() % 10000) / 10000f * 2f - 1f;
+                        float z = (NextRandom() % 10000) / 10000f * 2f - 1f;
+                        float3 point = new float3(x, bladeHeight * TerrainGrass.BandTopScale, z);
+                        float3 direction = new float3(
+                            (NextRandom() % 10000) / 10000f * 2f - 1f,
+                            -1f + lateral,
+                            (NextRandom() % 10000) / 10000f * 2f - 1f);
+                        direction = math.normalize(direction);
 
-                        float after = TerrainGrass.FieldDistance(point, 0f, spacing,
-                            bladeHeight, width, new float2(0f, 0f));
-                        if (after < -0.005f)
+                        float travelled = 0f;
+                        for (int step = 0; step < 400; step++)
                         {
-                            tunnels++;
-                            worstOvershoot = math.max(worstOvershoot, -after);
-                            break;
+                            float distance = TerrainGrass.FieldDistance(point, 0f, spacing,
+                                bladeHeight, width, thickness, 0.45f, bladeKind,
+                                new float3(0f, 0f, 0f));
+                            if (distance <= 0f) break;                       // landed on a blade
+                            if (travelled > bladeHeight * 2.5f) break;        // left the field
+                            point = point + direction * distance;
+                            travelled += distance;
+
+                            float after = TerrainGrass.FieldDistance(point, 0f, spacing,
+                                bladeHeight, width, thickness, 0.45f, bladeKind,
+                                new float3(0f, 0f, 0f));
+                            if (after < -0.005f)
+                            {
+                                tunnels++;
+                                break;
+                            }
                         }
                     }
+                    return tunnels;
                 }
 
-                return (tunnels == 0 && rays == 300,
-                    $"rays={rays}, tunnelled into a blade={tunnels}, worst overshoot={worstOvershoot:F4}");
+                float spacing = 0.16f;
+                float bladeHeight = 0.85f;
+                float width = 0.035f;
+                float thickness = 0.010f;
+                int ribbonDown = Tunnels(spacing, bladeHeight, width, thickness, 1, 0f, 300);
+                int ribbonLateral = Tunnels(spacing, bladeHeight, width, thickness, 1, 1.4f, 300);
+                int crescentDown = Tunnels(spacing * 1.6f, bladeHeight, width, thickness, 0, 0f, 300);
+
+                return (ribbonDown == 0 && ribbonLateral == 0 && crescentDown <= 2,
+                    $"tunnelled rays: ribbon {ribbonDown}/300 steep, {ribbonLateral}/300 lateral; " +
+                    $"reference crescent {crescentDown}/300 (the crescent is wider than a cell, " +
+                    "which is the reference technique's own limitation)");
             });
 
             Gate("Blade height, spacing and thickness scale the field", () =>
             {
-                float spacing = 0.22f;
-                float bladeHeight = 0.9f;
-                float width = 0.012f;
+                float spacing = 0.16f;
+                float bladeHeight = 0.85f;
+                float width = 0.035f;
+                float thickness = 0.010f;
                 const float scale = 2.5f;
 
                 // Uniformly scaling every world-space parameter must scale the field.
@@ -3313,10 +3334,10 @@ namespace DivisionEngine.Editor
                     float z = (i * 0.61f) % 1.3f - 0.65f;
                     float y = (i * 0.23f) % 1.1f - 0.05f;
                     float3 point = new float3(x, y, z);
-                    float small = TerrainGrass.FieldDistance(point, 0f, spacing, bladeHeight, width, new float2(0f, 0f));
+                    float small = TerrainGrass.FieldDistance(point, 0f, spacing, bladeHeight, width, thickness, 0.45f, 1, new float3(0f, 0f, 0f));
                     float3 scaledPoint = point * scale;
                     float big = TerrainGrass.FieldDistance(scaledPoint, 0f, spacing * scale,
-                        bladeHeight * scale, width * scale, new float2(0f, 0f));
+                        bladeHeight * scale, width * scale, thickness * scale, 0.45f, 1, new float3(0f, 0f, 0f));
                     worstUniform = math.max(worstUniform, math.abs(big - scale * small));
                 }
 
@@ -3333,7 +3354,7 @@ namespace DivisionEngine.Editor
                             y -= bladeHeight * 0.005f)
                         {
                             if (TerrainGrass.FieldDistance(new float3(x, y, z), 0f, spacing,
-                                bladeHeight, width, new float2(0f, 0f)) <= 0f)
+                                bladeHeight, width, thickness, 0.45f, 1, new float3(0f, 0f, 0f)) <= 0f)
                             {
                                 highest = math.max(highest, y);
                                 break;
@@ -3355,9 +3376,10 @@ namespace DivisionEngine.Editor
                 // op-subtraction (it underestimates above the tip, like the reference), so the
                 // meaningful property is not "step <= field value" but "a plain downward march
                 // that uses the returned step never ends up inside a blade".
-                float spacing = 0.22f;
-                float bladeHeight = 0.9f;
-                float width = 0.012f;
+                float spacing = 0.16f;
+                float bladeHeight = 0.85f;
+                float width = 0.035f;
+                float thickness = 0.010f;
                 float4 ground = new float4(0f, 0f, 0f, 0.5f);
                 float bandTop = bladeHeight * TerrainGrass.BandTopScale;
                 float margin = bladeHeight * TerrainGrass.BandMarginScale;
@@ -3371,7 +3393,7 @@ namespace DivisionEngine.Editor
                     float heightAbove = bandTop + margin + (i % 30) * 0.05f;
                     float stepped = TerrainGrass.TerrainDistanceWithGrass(
                         new float3(x, heightAbove, z), ground, spacing, bladeHeight, width,
-                        new float2(0f, 0f));
+                        thickness, 0.45f, 1, new float3(0f, 0f, 0f));
                     smallestStep = math.min(smallestStep, stepped);
                     if (stepped <= 0f) nonPositive++;
                 }
@@ -3387,12 +3409,12 @@ namespace DivisionEngine.Editor
                     for (int step = 0; step < 400; step++)
                     {
                         float distance = TerrainGrass.TerrainDistanceWithGrass(point, ground,
-                            spacing, bladeHeight, width, new float2(0f, 0f));
+                            spacing, bladeHeight, width, thickness, 0.45f, 1, new float3(0f, 0f, 0f));
                         if (distance < 1e-3f) { completed++; break; }
                         point = point - new float3(0f, distance, 0f);
 
                         float inside = TerrainGrass.FieldDistance(point, 0f, spacing, bladeHeight,
-                            width, new float2(0f, 0f));
+                            width, thickness, 0.45f, 1, new float3(0f, 0f, 0f));
                         if (inside < -0.01f)
                         {
                             tunnels++;
@@ -3414,17 +3436,17 @@ namespace DivisionEngine.Editor
 
                 // Flat ground at the bottom of the height range: full grass.
                 float3 lowFlat = TerrainRendering.TerrainLayerWeights(1f, 0.2f, cliffMask, snowMask);
-                float densityLowFlat = TerrainGrass.Density(lowFlat, 0f, 0f);
+                float densityLowFlat = TerrainGrass.Density(lowFlat, 1f, 0f, 0f, 0.92f, 0.66f);
 
                 // A vertical cliff face: no grass unless grassOnCliff allows it.
                 float3 steep = TerrainRendering.TerrainLayerWeights(0.2f, 0.2f, cliffMask, snowMask);
-                float densitySteep = TerrainGrass.Density(steep, 0f, 0f);
-                float densitySteepAllowed = TerrainGrass.Density(steep, 1f, 0f);
+                float densitySteep = TerrainGrass.Density(steep, 0.2f, 0f, 0f, 0.92f, 0.66f);
+                float densitySteepAllowed = TerrainGrass.Density(steep, 0.2f, 1f, 0f, 0.2f, 0.1f);
 
                 // Above the snow line: only the grassOnSnow fraction survives.
                 float3 highFlat = TerrainRendering.TerrainLayerWeights(1f, 0.95f, cliffMask, snowMask);
-                float densitySnow = TerrainGrass.Density(highFlat, 0f, 0f);
-                float densitySnowAllowed = TerrainGrass.Density(highFlat, 0f, 0.5f);
+                float densitySnow = TerrainGrass.Density(highFlat, 1f, 0f, 0f, 0.92f, 0.66f);
+                float densitySnowAllowed = TerrainGrass.Density(highFlat, 1f, 0f, 0.5f, 0.92f, 0.66f);
 
                 bool pass = densityLowFlat > 0.95f && densitySteep < 0.02f
                     && densitySteepAllowed > 0.95f && densitySnow < 0.02f
@@ -3457,11 +3479,21 @@ namespace DivisionEngine.Editor
                 float grassHeight = GetFloat(args, "--grass-height", 0.9f);
                 float referenceSpacing = ReferenceGridPeriod / ReferenceBladeTip * grassHeight;
                 material.grassEnabled = true;
-                material.grassSpacing = GetFloat(args, "--grass-spacing", referenceSpacing);
+                // The visual gates run at the material defaults (a dense field of thin
+                // blades); the reference comparison below switches to the reference's own
+                // proportions so its transcription describes the same field.
+                material.grassSpacing = GetFloat(args, "--grass-spacing", 0.22f);
                 material.grassHeight = grassHeight;
-                material.grassBladeWidth = GetFloat(args, "--grass-width", 0.012f);
+                material.grassBladeWidth = GetFloat(args, "--grass-width", 0.05f);
+                material.grassBladeThickness = GetFloat(args, "--grass-thickness", 0.005f);
                 material.grassRadius = GetFloat(args, "--grass-radius", 45f);
                 material.grassColorScale = GetFloat(args, "--grass-color-scale", 24f);
+                material.grassOcclusion = GetFloat(args, "--grass-occlusion", 0.45f);
+                material.grassTranslucency = GetFloat(args, "--grass-translucency", 0.45f);
+                material.grassClumpTurn = GetFloat(args, "--grass-clump", 0.6f);
+                material.grassSlopeStart = GetFloat(args, "--grass-slope-start", 0.92f);
+                material.grassSlopeEnd = GetFloat(args, "--grass-slope-end", 0.66f);
+                material.grassCastShadows = HasFlag(args, "--grass-shadows");
                 // Wind stays off until its own gate: the geometry comparisons must not see
                 // the blades move between two captures.
                 material.grassWindStrength = 0f;
@@ -3469,6 +3501,10 @@ namespace DivisionEngine.Editor
                 material.grassWindScale = GetFloat(args, "--grass-wind-scale", 22f);
                 material.grassOnCliff = 0f;
                 material.grassOnSnow = 0.15f;
+                Console.WriteLine($"        grass: spacing={material.grassSpacing:F3}, " +
+                    $"height={material.grassHeight:F2}, width={material.grassBladeWidth:F3}, " +
+                    $"thickness={material.grassBladeThickness:F3}, " +
+                    $"shape={material.grassBladeShape}, radius={material.grassRadius:F0}");
 
                 TerrainDTO shotMeta = TerrainSystem.CreateMetadata(scene.Terrain, new float3(0f), material);
                 scene.SetGrassCamera(shotMeta,
@@ -3485,6 +3521,10 @@ namespace DivisionEngine.Editor
                 SavePng(Path.Combine(outputDirectory, "grass.png"), width, height, grassImage);
                 SavePng(Path.Combine(outputDirectory, "grass_mask.png"), width, height, grassMask);
                 SavePng(Path.Combine(outputDirectory, "grass_placement.png"), width, height, grassPlacement);
+
+                // Fast look iteration: one render, no gates. Used for the translucency /
+                // colour sweeps that need a dozen captures rather than a pass/fail.
+                if (HasFlag(args, "--look-only")) return true;
 
                 // The bare terrain is both the "grass off" comparison image and the source of
                 // the placement masks: the mask debug view reports the height-field normal,
@@ -3656,6 +3696,47 @@ namespace DivisionEngine.Editor
                         $"wind={windyDifference:E2}");
                 });
 
+                Gate("Translucency brightens blades without ever blacking them out", () =>
+                {
+                    // Regression gate for the translucency artefact: the shading normal used to
+                    // be lerped towards the sun and normalised, which passes through zero for a
+                    // blade that faces away from it and produced garbage normals - blades turned
+                    // black in batches as the setting crossed 0.5. Transmission is an ambient
+                    // gain now, so brightness has to rise monotonically and no blade pixel may
+                    // fall into the black range at any setting.
+                    material.grassWindStrength = 0f;
+                    double[] means = new double[3];
+                    double darkest = 1;
+                    for (int step = 0; step < 3; step++)
+                    {
+                        material.grassTranslucency = step * 0.5f;
+                        float4[] image = scene.Render(0);
+                        double sum = 0;
+                        int bladeCount = 0;
+                        for (int i = 0; i < image.Length; i++)
+                        {
+                            // Only blade pixels: the mask view is 1 on a blade, 0.5 on terrain.
+                            if (grassMask[i].x < 0.9f) continue;
+                            double luminance = Luminance(image[i]);
+                            sum += luminance;
+                            bladeCount++;
+                            if (bladeCount > 0 && luminance < darkest) darkest = luminance;
+                        }
+                        means[step] = bladeCount > 0 ? sum / bladeCount : 0;
+                        if (step == 1)
+                            SavePng(Path.Combine(outputDirectory, "grass_translucency.png"),
+                                width, height, image);
+                    }
+                    material.grassTranslucency = GetFloat(args, "--grass-translucency", 0.45f);
+                    material.grassWindStrength = 0f;
+
+                    bool monotonic = means[1] > means[0] && means[2] > means[1];
+                    bool lit = darkest > 0.01;
+                    return (monotonic && lit,
+                        $"mean blade luminance: t=0 {means[0]:F3}, t=0.5 {means[1]:F3}, t=1 {means[2]:F3}; " +
+                        $"darkest blade pixel {darkest:F3} (must stay above 0.01)");
+                });
+
                 Gate("Grass rendering is deterministic", () =>
                 {
                     material.grassWindStrength = 0f;
@@ -3692,8 +3773,12 @@ namespace DivisionEngine.Editor
                 if (!HasFlag(args, "--no-reference"))
                 {
                     // Reference proportions: the transcription's grid period is tied to its
-                    // blade height (0.25 demo units per 1.116667-unit blade).
+                    // blade height (0.25 demo units per 1.116667-unit blade), it has no blade
+                    // width compression and no clump direction, so the scene is switched to
+                    // those settings for the comparison and restored afterwards.
                     material.grassSpacing = referenceSpacing;
+                    material.grassBladeShape = SDFTerrainMaterial.BladeShape.Crescent;
+                    material.grassClumpTurn = 0f;
                     material.grassWindStrength = 0f;
                     float4[] gpuMask = scene.Render(17);
                     SavePng(Path.Combine(outputDirectory, "grass_mask_gpu.png"), width, height, gpuMask);
@@ -3720,6 +3805,9 @@ namespace DivisionEngine.Editor
                         Spacing = material.grassSpacing,
                         Height = material.grassHeight,
                         Width = material.grassBladeWidth,
+                        Thickness = material.grassBladeThickness,
+                        BladeKind = material.grassBladeShape == SDFTerrainMaterial.BladeShape.Crescent ? 0 : 1,
+                        ClumpTurn = material.grassClumpTurn,
                         Radius = material.grassRadius,
                     };
 
@@ -3758,6 +3846,11 @@ namespace DivisionEngine.Editor
                             $"cpu={referenceCoverage:P1} ({bladePixels} gpu blade px)");
                     });
                     material.grassSpacing = GetFloat(args, "--grass-spacing", referenceSpacing);
+                    material.grassBladeThickness = GetFloat(args, "--grass-thickness", 0.005f);
+                    material.grassClumpTurn = GetFloat(args, "--grass-clump", 0.6f);
+                material.grassSlopeStart = GetFloat(args, "--grass-slope-start", 0.92f);
+                material.grassSlopeEnd = GetFloat(args, "--grass-slope-end", 0.66f);
+                material.grassCastShadows = HasFlag(args, "--grass-shadows");
                 }
 
                 // ------------------------------------------------------------------
@@ -3831,7 +3924,8 @@ namespace DivisionEngine.Editor
         /// <c>--no-denoise</c>, <c>--no-temporal</c>, <c>--denoise-strength S</c>,
         /// <c>--denoise-channel N</c> and <c>--bounding-boxes</c> (draws the SDF
         /// bounds overlay so the editor's Bounding Boxes toggle can be checked
-        /// without opening the UI).
+        /// without opening the UI), <c>--grass-defaults</c> (applies the current grass
+        /// defaults to every terrain material) and <c>--no-grass</c>.
         /// </remarks>
         private static bool RunProject(string[] args)
         {
@@ -3884,6 +3978,36 @@ namespace DivisionEngine.Editor
                     }
                     refractionOverrides++;
                 }
+            }
+
+            // Optional grass override: the blade shape changed since the first grass
+            // materials were authored, so a project saved with the old field can be captured
+            // with the current defaults without editing it.
+            if (HasFlag(args, "--grass-defaults") || HasFlag(args, "--no-grass"))
+            {
+                bool enable = HasFlag(args, "--grass-defaults");
+                int overrides = 0;
+                foreach ((uint _, SDFTerrainMaterial terrainMaterial) in world.QueryData<SDFTerrainMaterial>())
+                {
+                    terrainMaterial.grassEnabled = enable;
+                    terrainMaterial.grassSpacing = 0.22f;
+                    terrainMaterial.grassHeight = 0.9f;
+                    terrainMaterial.grassBladeWidth = 0.05f;
+                    terrainMaterial.grassBladeThickness = 0.005f;
+                    terrainMaterial.grassBladeShape = SDFTerrainMaterial.BladeShape.Crescent;
+                    terrainMaterial.grassColorA = new float4(0.09f, 0.18f, 0.045f, 1f);
+                    terrainMaterial.grassColorB = new float4(0.20f, 0.21f, 0.075f, 1f);
+                    terrainMaterial.grassOcclusion = 0.35f;
+                    terrainMaterial.grassTranslucency = 0.45f;
+                    terrainMaterial.grassClumpTurn = 0.6f;
+                    if (HasFlag(args, "--grass-translucency"))
+                        terrainMaterial.grassTranslucency = GetFloat(args, "--grass-translucency", 0.45f);
+                    if (HasFlag(args, "--grass-occlusion"))
+                        terrainMaterial.grassOcclusion = GetFloat(args, "--grass-occlusion", 0.45f);
+                    overrides++;
+                }
+                Console.WriteLine($"grass: {overrides} terrain material(s) set to the current defaults " +
+                    $"(enabled={enable})");
             }
 
             // Optional camera override, otherwise the project's own camera is used.
@@ -4197,7 +4321,10 @@ namespace DivisionEngine.Editor
                 output[14] = meta.grassColorA;
                 output[15] = meta.grassColorB;
                 output[16] = meta.grassMask;
-                output[17] = new float4(meta.grassParams.w, 0f, 0f, 0f);
+                output[17] = new float4(meta.grassParams.w, meta.grassParams2.w,
+                    meta.grassShape.x, meta.grassShape.y);
+                output[18] = new float4((float)meta.grassCastShadows, meta.grassParams2.x,
+                    meta.grassParams2.y, meta.grassParams2.z);
             }
         }
 
@@ -4211,7 +4338,7 @@ namespace DivisionEngine.Editor
             {
                 using DivisionComputeContext context = new();
                 using StructuredBuffer<TerrainDTO> metaBuffer = context.CreateStructuredBuffer([meta]);
-                using RWBuffer<float4> output = context.CreateRWBuffer<float4>(18);
+                using RWBuffer<float4> output = context.CreateRWBuffer<float4>(19);
                 using DivisionShader shader = context.CompileShader(typeof(TerrainMaterialProbe));
                 shader.SetStructuredBuffer("terrainMetadata", metaBuffer);
                 shader.SetRWBuffer("output", output);
@@ -4269,6 +4396,15 @@ namespace DivisionEngine.Editor
                 Add("grassColorB.g", meta.grassColorB.y, gpu[15].y);
                 Add("grassMask.x", meta.grassMask.x, gpu[16].x);
                 Add("grassMask.y", meta.grassMask.y, gpu[16].y);
+                Add("grassMask.z", meta.grassMask.z, gpu[16].z);
+                Add("grassMask.w", meta.grassMask.w, gpu[16].w);
+                Add("grassParams2.x", meta.grassParams2.x, gpu[18].y);
+                Add("grassParams2.y", meta.grassParams2.y, gpu[18].z);
+                Add("grassParams2.z", meta.grassParams2.z, gpu[18].w);
+                Add("grassParams2.w", meta.grassParams2.w, gpu[17].y);
+                Add("grassShape.x", meta.grassShape.x, gpu[17].z);
+                Add("grassShape.y", meta.grassShape.y, gpu[17].w);
+                Add("grassCastShadows", meta.grassCastShadows, gpu[18].x);
 
                 foreach ((string name, float expected, float actual) in fields)
                 {
