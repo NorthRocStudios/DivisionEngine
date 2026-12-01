@@ -146,6 +146,9 @@ namespace DivisionEngine.Rendering
         private RWTexture2D<float4>? ctssEdgeTex;
         private RWTexture2D<float4>? ctssEdgeReadTex;
         private RWTexture2D<float4>? depthNormalsTex;
+
+        /// <summary>Primary hit position per pixel; the secondary SDF passes trace from it.</summary>
+        private RWTexture2D<float4>? primaryPositionTex;
         private RWBuffer<uint2>? objectIdBuffer;
         private RWBuffer<uint>? handleIdBuffer;
 
@@ -188,6 +191,16 @@ namespace DivisionEngine.Rendering
         private readonly HashSet<Type> failedShaderCompiles = [];
         private Task<HLSLCompilationResult?>? optimizedSdfCompileTask;
         private bool optimizedSdfCompileStarted;
+
+        /// <summary>
+        /// The optimized SDF compile currently running in this process, if any. One compile
+        /// is shared by every pipeline: opening another project while the first one is still
+        /// building used to start a second identical build, which doubled the CPU cost and
+        /// showed every kernel twice in the editor's task list.
+        /// </summary>
+        private static Task<HLSLCompilationResult?>? sharedOptimizedSdfCompile;
+
+        private static readonly object sharedOptimizedSdfCompileLock = new();
         private bool usingOptimizedSdfShader;
 
         /// <summary>
@@ -218,7 +231,25 @@ namespace DivisionEngine.Rendering
         /// instead of the usual corner. CTSS always centres its own cone; this flag
         /// lets comparison renders use the same pixel phase.
         /// </summary>
+        /// <remarks>
+        /// Every mode samples pixel centres now, so this is kept only so existing call
+        /// sites keep compiling; it no longer changes the render.
+        /// </remarks>
         public static bool ForceCenteredSampling { get; set; }
+
+        /// <summary>
+        /// Runs the CTSS sub-pixel edge reconstruction pass (internal edges). On by
+        /// default; the pass is skipped when it is false, which is how its contribution is
+        /// measured and how the editor can turn it off while it is being tuned.
+        /// </summary>
+        public static bool CtssSerEnabled { get; set; } = true;
+
+        /// <summary>
+        /// Draws an axis-aligned wireframe box around every finite SDF object. The Environment
+        /// window's tools expose this as "Bounding Boxes"; it is an editor overlay, so it is
+        /// drawn after post-processing and is not part of the rendered image.
+        /// </summary>
+        public static bool ShowBoundingBoxes { get; set; }
 
         /// <summary>
         /// Test-only override for the number of primary samples per pixel when CTSS is
@@ -333,6 +364,10 @@ namespace DivisionEngine.Rendering
         private RWTexture2D<float4>? reflectionB;
         private RWTexture2D<float4>? refractionA;
         private RWTexture2D<float4>? refractionB;
+        // Output the selected denoise channel does not write. D3D11 rejects a dispatch that
+        // binds one resource as both SRV and UAV, so the unused output must not alias any
+        // input; pointing it at the other channel's ping-pong texture did exactly that.
+        private RWTexture2D<float4>? denoiseScratch;
         // Per-pixel roughness/metallic/flags/reflection-weight.
         private RWTexture2D<float4>? materialTex;
 
@@ -777,6 +812,13 @@ namespace DivisionEngine.Rendering
                 System.Environment.GetEnvironmentVariable("DIVISION_VOXEL_SHADER_SKIP_OPT") is "1" or "true")
                 flags = ShaderFlags.SkipOptimization;
 
+            // Development hook: compile the optimized variant directly instead of the fast
+            // variant followed by the background optimized pass. This is how the worth of that
+            // background pass is measured: bench with and without DIVISION_SDF_SHADER_OPT=1.
+            if (shaderType == typeof(SDFShader3D) &&
+                System.Environment.GetEnvironmentVariable("DIVISION_SDF_SHADER_OPT") is "1" or "true")
+                flags = ShaderFlags.None;
+
             PendingShaderCompile pending;
             lock (SyncLock)
             {
@@ -858,6 +900,16 @@ namespace DivisionEngine.Rendering
         {
             try
             {
+                // Subscribe before the first compile: the editor task list is fed from the
+                // compiler log, and the first-frame compile is the multi-minute one.
+                ShaderCompileMonitor.EnsureSubscribed();
+
+                // Development hook: render with a dumped HLSL file instead of the C#
+                // translation. This is how a shader refactor is A/B'd against the exact
+                // previous HLSL (the CLI's --hlsl dump is the input) without reverting source.
+                HLSLCompilationResult? overrideCompilation = TryCompileHlslOverride(shaderType, flags);
+                if (overrideCompilation is not null) return overrideCompilation;
+
                 DivisionShaderCompiler compiler = new();
                 HLSLTranslationResult translation = compiler.TranslateShader(shaderType);
                 if (!translation.IsSuccess)
@@ -879,6 +931,76 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
+        /// Compiles a shader from an HLSL file instead of translating its source.
+        /// </summary>
+        /// <remarks>
+        /// Set <c>DIVISION_SHADER_HLSL_OVERRIDE</c> to <c>ShaderTypeName=path</c>
+        /// (semicolon-separated for several shaders) to render with a previously dumped
+        /// shader. The file must declare the same kernels and resources; the CLI's
+        /// <c>compute compile --hlsl &lt;dir&gt;</c> writes compatible files. Used to diff a
+        /// shader refactor against the exact HLSL it replaced.
+        /// </remarks>
+        private static HLSLCompilationResult? TryCompileHlslOverride(Type shaderType, ShaderFlags flags)
+        {
+            string? specification = System.Environment.GetEnvironmentVariable("DIVISION_SHADER_HLSL_OVERRIDE");
+            if (string.IsNullOrWhiteSpace(specification)) return null;
+
+            foreach (string entry in specification.Split(';', StringSplitOptions.RemoveEmptyEntries))
+            {
+                int separator = entry.IndexOf('=');
+                if (separator <= 0) continue;
+
+                string name = entry[..separator].Trim();
+                if (!string.Equals(name, shaderType.Name, StringComparison.Ordinal)) continue;
+
+                string path = entry[(separator + 1)..].Trim();
+                try
+                {
+                    string hlsl = System.IO.File.ReadAllText(path);
+
+                    // Kernel names are the entry points the dumped file declares.
+                    List<string> kernels = [];
+                    foreach (string line in hlsl.Split('\n'))
+                    {
+                        string trimmed = line.Trim();
+                        if (!trimmed.StartsWith("void ", StringComparison.Ordinal)) continue;
+                        int end = trimmed.IndexOf("(uint3 id", StringComparison.Ordinal);
+                        if (end <= 5) continue;
+                        string kernel = trimmed[5..end].Trim();
+                        if (kernel.Length > 0) kernels.Add(kernel);
+                    }
+
+                    if (kernels.Count == 0)
+                    {
+                        Debug.Error($"Renderer: '{path}' declares no kernels for the HLSL override of '{shaderType.Name}'");
+                        return null;
+                    }
+
+                    Debug.Warning($"Renderer: DIVISION_SHADER_HLSL_OVERRIDE active for '{shaderType.Name}' - " +
+                                  $"compiling {path} (kernels: {string.Join(", ", kernels)})");
+                    HLSLTranslationResult translation = HLSLTranslationResult.Success(hlsl, kernels, shaderType.Name);
+                    return DivisionShaderCompiler.CompileHLSL(translation, flags);
+                }
+                catch (Exception ex)
+                {
+                    Debug.Error($"Renderer: failed to compile the HLSL override '{path}' for '{shaderType.Name}'", ex);
+                    return null;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// When true (the default), the renderer builds the optimized variant of the exact
+        /// SDF shader in the background after the fast variant is ready and swaps it in when
+        /// it finishes. That build is minutes of CPU and several GB of D3DCompiler memory
+        /// every time the shader changes, so the editor exposes it as a setting.
+        /// `DIVISION_SDF_SHADER_OD=1` disables it for a single run.
+        /// </summary>
+        public static bool CompileOptimizedSdfShader { get; set; } = true;
+
+        /// <summary>
         /// Starts the one-time optimized compile in the background. The editor renders
         /// with the fast (unoptimized) variant in the meantime; the optimized shader is
         /// swapped in when ready and its bytecode is cached for the next launch.
@@ -888,13 +1010,31 @@ namespace DivisionEngine.Rendering
         {
             lock (SyncLock)
             {
+                if (!CompileOptimizedSdfShader) return;
                 if (optimizedSdfCompileStarted || usingOptimizedSdfShader || offscreenRendering) return;
                 if (System.Environment.GetEnvironmentVariable("DIVISION_SDF_SHADER_OD") is "1" or "true") return;
+                // Already running the optimized variant directly; nothing to build in the background.
+                if (System.Environment.GetEnvironmentVariable("DIVISION_SDF_SHADER_OPT") is "1" or "true") return;
 
                 optimizedSdfCompileStarted = true;
-                Debug.Info("Renderer: compiling the optimized 'SDFShader3D' in the background (one-time; cached afterwards)");
-                optimizedSdfCompileTask = Task.Run(
-                    () => CompileShaderOnWorker(typeof(SDFShader3D), ShaderFlags.None));
+
+                lock (sharedOptimizedSdfCompileLock)
+                {
+                    if (sharedOptimizedSdfCompile is null || sharedOptimizedSdfCompile.IsCompleted)
+                    {
+                        Debug.Info("Renderer: compiling the optimized 'SDFShader3D' in the background (one-time; cached afterwards)");
+                        sharedOptimizedSdfCompile = Task.Run(
+                            () => CompileShaderOnWorker(typeof(SDFShader3D), ShaderFlags.None));
+                    }
+                    else
+                    {
+                        // Another pipeline (the previous project) is already building it; wait
+                        // for that result instead of compiling the same shader a second time.
+                        Debug.Info("Renderer: attaching to the optimized 'SDFShader3D' compile already running");
+                    }
+
+                    optimizedSdfCompileTask = sharedOptimizedSdfCompile;
+                }
             }
         }
 
@@ -1054,6 +1194,11 @@ namespace DivisionEngine.Rendering
                 optimizedSdfCompileTask = null;
                 optimizedSdfCompileStarted = false;
                 usingOptimizedSdfShader = false;
+
+                // A running background build is now stale (it compiled the previous source).
+                // Detach it so the next frame starts a compile of the current HLSL instead of
+                // attaching to the old result.
+                lock (sharedOptimizedSdfCompileLock) sharedOptimizedSdfCompile = null;
             }
 
             Debug.Info($"Render pipeline: dropped {dropped} compiled shader(s) for reload");
@@ -1587,6 +1732,7 @@ namespace DivisionEngine.Rendering
                     EnsureDenoiseTexture(ref reflectionB, texWidth, texHeight);
                     EnsureDenoiseTexture(ref refractionA, texWidth, texHeight);
                     EnsureDenoiseTexture(ref refractionB, texWidth, texHeight);
+                    EnsureDenoiseTexture(ref denoiseScratch, texWidth, texHeight);
                     EnsureDenoiseTexture(ref historyReflectionA, texWidth, texHeight);
                     EnsureDenoiseTexture(ref historyReflectionB, texWidth, texHeight);
                     EnsureDenoiseTexture(ref historyRefractionA, texWidth, texHeight);
@@ -1601,6 +1747,12 @@ namespace DivisionEngine.Rendering
                         DepthNormalPixels = new float4[texWidth * texHeight];
                     }
 
+                    if (primaryPositionTex == null || primaryPositionTex.Width != texWidth || primaryPositionTex.Height != texHeight)
+                    {
+                        primaryPositionTex?.Dispose();
+                        primaryPositionTex = Context!.CreateRWTexture2D<float4>(texWidth, texHeight);
+                    }
+
                     // Build object ID buffer
                     if (objectIdBuffer == null || objectIdBuffer.Length != (texWidth * texHeight) || ObjectIDs == null)
                     {
@@ -1608,6 +1760,7 @@ namespace DivisionEngine.Rendering
                         objectIdBuffer = Context!.CreateRWBuffer<uint2>(texWidth * texHeight);
                         ObjectIDs = new uint2[texWidth * texHeight];
                     }
+
 
                     // Build handle ID buffer
                     if (handleIdBuffer == null || handleIdBuffer.Length != (texWidth * texHeight) || HandleIds == null)
@@ -1796,11 +1949,13 @@ namespace DivisionEngine.Rendering
                             _ => 0,
                         };
                         sdfShader.SetInt("ctssDebug", ctssEnabled ? ctssDebug : 0);
+                        sdfShader.SetInt("enableSer", CtssSerEnabled ? 1 : 0);
                         sdfShader.SetStructuredBuffer("worldData", SDFRenderSystem.WorldDataBuffer!);
                         sdfShader.SetRWTexture2D("outputTexture", renderTex!);
                         sdfShader.SetRWTexture2D("edgeMaskWrite", ctssEdgeTex!);
                         sdfShader.SetTexture2D("edgeMaskRead", ctssEdgeReadTex!);
                         sdfShader.SetRWTexture2D("depthNormals", depthNormalsTex!);
+                        sdfShader.SetRWTexture2D("primaryPosition", primaryPositionTex!);
                         sdfShader.SetRWBuffer("entityIdBuffer", objectIdBuffer!);
                         sdfShader.SetRWTexture2D("materialBuffer", materialTex!);
                         sdfShader.SetRWTexture2D("reflectionTexture", reflectionTex!);
@@ -1817,7 +1972,32 @@ namespace DivisionEngine.Rendering
                             sdfShader.Dispatch2D(sdfShader.FindKernel("ExecuteEdge"), dispatchWidth, dispatchHeight);
                             ctssEdgeTex!.CopyTo(Context!.Context, ctssEdgeReadTex!);
                         }
+                        // Three passes over the same bindings, in order: the primary trace
+                        // writes the G-buffer (colour, depth/normals, material, ids), the
+                        // reflection and refraction kernels read that G-buffer back and trace
+                        // their own rays. Each kernel compiles on its own and the smaller
+                        // kernels cache and compile in parallel with the primary.
                         sdfShader.Dispatch2D(sdfShader.FindKernel("Execute"), dispatchWidth, dispatchHeight);
+
+                        // CTSS resolves its reconstructed silhouettes in two follow-up kernels:
+                        // the background side of a partially covered pixel, then sub-pixel edge
+                        // reconstruction for internal edges. They are separate kernels so the
+                        // primary kernel keeps a single inlined shading graph.
+                        if (ctssEnabled)
+                        {
+                            int serKernel = sdfShader.FindKernel("ExecuteSer");
+                            if (serKernel >= 0)
+                                sdfShader.Dispatch2D(serKernel, dispatchWidth, dispatchHeight);
+                        }
+
+                        // Gated so a shader compiled from an older HLSL dump (see
+                        // DIVISION_SHADER_HLSL_OVERRIDE) can still be dispatched.
+                        int reflectionKernel = sdfShader.FindKernel("ExecuteReflection");
+                        if (reflectionKernel >= 0)
+                            sdfShader.Dispatch2D(reflectionKernel, dispatchWidth, dispatchHeight);
+                        int refractionKernel = sdfShader.FindKernel("ExecuteRefraction");
+                        if (refractionKernel >= 0)
+                            sdfShader.Dispatch2D(refractionKernel, dispatchWidth, dispatchHeight);
                     }
                 }
 
@@ -1860,7 +2040,7 @@ namespace DivisionEngine.Rendering
                     renderTex != null && postProcessTex != null &&
                     reflectionTex != null && refractionTex != null &&
                     reflectionA != null && reflectionB != null &&
-                    refractionA != null && refractionB != null &&
+                    refractionA != null && refractionB != null && denoiseScratch != null &&
                     materialTex != null && depthNormalsTex != null &&
                     objectIdBuffer != null && kernelBuffer != null)
                 {
@@ -1911,7 +2091,7 @@ namespace DivisionEngine.Rendering
                                 denoise.SetTexture2D("inputReflection", reflectionSource);
                                 denoise.SetTexture2D("inputRefraction", refractionTex);
                                 denoise.SetRWTexture2D("outputReflection", reflectionTarget);
-                                denoise.SetRWTexture2D("outputRefraction", refractionA);
+                                denoise.SetRWTexture2D("outputRefraction", denoiseScratch!);
                                 denoise.Dispatch2D(kernel, texWidth, texHeight);
 
                                 reflectionSource = reflectionTarget;
@@ -1928,10 +2108,6 @@ namespace DivisionEngine.Rendering
                             RWTexture2D<float4> refractionSource = refractionTex;
                             RWTexture2D<float4> refractionTarget = refractionA;
                             RWTexture2D<float4> refractionSpare = refractionB;
-                            // The kernel does not write the unselected output, but the binding
-                            // still has to be a resource that is not also read in this dispatch.
-                            RWTexture2D<float4> reflectionScratch =
-                                ReferenceEquals(filteredReflection, reflectionA) ? reflectionB : reflectionA;
                             for (int i = 0; i < refractionPasses; i++)
                             {
                                 denoise.SetInt("stepSize", frostSteps[math.min(i, frostSteps.Length - 1)]);
@@ -1939,7 +2115,9 @@ namespace DivisionEngine.Rendering
                                 denoise.SetInt("filterRefraction", 1);
                                 denoise.SetTexture2D("inputReflection", filteredReflection);
                                 denoise.SetTexture2D("inputRefraction", refractionSource);
-                                denoise.SetRWTexture2D("outputReflection", reflectionScratch);
+                                // Neither input is the scratch, so the unselected output can
+                                // be bound without aliasing a resource this dispatch reads.
+                                denoise.SetRWTexture2D("outputReflection", denoiseScratch!);
                                 denoise.SetRWTexture2D("outputRefraction", refractionTarget);
                                 denoise.Dispatch2D(kernel, texWidth, texHeight);
 
@@ -2100,8 +2278,11 @@ namespace DivisionEngine.Rendering
                 #endregion postProcessing
                 #region handlesAndIcons
 
-                // Editor handles
-                if (editorHandlePosition.HasValue)
+                // Editor handles and the optional SDF bounding-box overlay. Both live in one
+                // shader so a frame pays for one full-screen dispatch, not one per box.
+                bool drawSelectionHandles = editorHandlePosition.HasValue;
+                bool drawBoundingBoxes = ShowBoundingBoxes && sdfObjDTO.Length > 0;
+                if ((drawSelectionHandles || drawBoundingBoxes) && sdfObjBuffer != null)
                 {
                     lock (SyncLock)
                     {
@@ -2114,9 +2295,12 @@ namespace DivisionEngine.Rendering
                         handleShader.SetVector("camForward", worldDTO.camForward);
                         handleShader.SetVector("camRight", worldDTO.camRight);
                         handleShader.SetVector("camUp", worldDTO.camUp);
-                        handleShader.SetVector("handlePosition", editorHandlePosition.Value);
+                        handleShader.SetVector("handlePosition", editorHandlePosition ?? worldDTO.cameraOrigin);
                         handleShader.SetFloat("handleScale", editorHandleScale);
                         handleShader.SetUInt("hoveredHandle", currentHoveredHandle);
+                        handleShader.SetInt("drawHandles", drawSelectionHandles ? 1 : 0);
+                        handleShader.SetInt("boundingBoxCount", drawBoundingBoxes ? sdfObjDTO.Length : 0);
+                        handleShader.SetStructuredBuffer("sdfObjects", sdfObjBuffer!);
                         handleShader.SetRWTexture2D("renderTexture", currentTexture!);
                         handleShader.SetRWBuffer("handleIdBuffer", handleIdBuffer!);
                         handleShader.Dispatch2D(handleShader.FindKernel("Execute"), texWidth, texHeight);
@@ -2556,6 +2740,7 @@ namespace DivisionEngine.Rendering
             prevDepthNormalsTex?.Dispose();
             materialTex?.Dispose();
             depthNormalsTex?.Dispose();
+            primaryPositionTex?.Dispose();
             lowResDepthTex?.Dispose();
             lowResRenderTex?.Dispose();
             objectIdBuffer?.Dispose();

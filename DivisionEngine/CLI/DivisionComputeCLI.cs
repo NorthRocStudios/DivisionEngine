@@ -272,6 +272,15 @@ namespace DivisionEngine.Editor
             long bytecodeBytes = 0;
             object outputLock = new();
 
+            // Per-kernel D3DCompile timings are only reported through the compiler's log
+            // event. Surface them with --verbose so a compile-time investigation does not
+            // need the editor's log file.
+            void OnCompilerLog(ShaderLogLevel level, string message)
+            {
+                lock (outputLock) Console.WriteLine($"  [{level}] {message}");
+            }
+            if (verbose) DivisionShaderCompiler.Log += OnCompilerLog;
+
             using DivisionComputeContext context = new();
 
             // Shaders are independent, so the whole translate+compile pipeline runs in
@@ -281,6 +290,10 @@ namespace DivisionEngine.Editor
             // forces a serial run.
             int maxParallelism = printHlsl ? 1 : Math.Max(1, Environment.ProcessorCount - 1);
             if (maxParallelism > 8) maxParallelism = 8;
+
+            // The editor's shader compile tasks are driven by this monitor, so a verbose
+            // run doubles as a check that it tracked what the compiler reported.
+            if (verbose) ShaderCompileMonitor.EnsureSubscribed();
 
             void CompileOne(Type shader)
             {
@@ -380,6 +393,14 @@ namespace DivisionEngine.Editor
             else
             {
                 Parallel.ForEach(shaders, new ParallelOptions { MaxDegreeOfParallelism = maxParallelism }, CompileOne);
+            }
+
+            if (verbose)
+            {
+                IReadOnlyList<string> tracked = ShaderCompileMonitor.ConsumeFinished();
+                Console.WriteLine($"  monitor  : {tracked.Count} kernel compile(s) tracked");
+                foreach (string entry in tracked)
+                    Console.WriteLine($"    {entry}");
             }
 
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,

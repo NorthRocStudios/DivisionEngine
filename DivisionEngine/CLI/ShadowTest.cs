@@ -48,7 +48,7 @@ namespace DivisionEngine.Editor
             string scene = GetString(args, "--scene", "soft").ToLowerInvariant();
             bool caustics = HasFlag(args, "--caustics");
             string outPath = GetString(args, "--out",
-                Path.Combine(System.Environment.CurrentDirectory, "shadowtest.png"));
+                Path.Combine(System.Environment.CurrentDirectory, "artifacts", "shadowtest.png"));
 
             if (width < 32 || height < 32)
                 throw new ArgumentException("--width and --height must be at least 32.");

@@ -90,13 +90,18 @@ namespace DivisionEngine.Editor
         }
 
         /// <summary>
-        /// Applies the editor's shader-cache preference to DivisionCompute. Called at
-        /// startup and whenever the setting is toggled in the settings window.
+        /// Applies the editor's shader compilation preferences to DivisionCompute and the
+        /// renderer. Called at startup and whenever a setting is toggled in the settings
+        /// window.
         /// </summary>
         public static void ApplyShaderCacheSetting()
-            => DivisionShaderCompiler.CacheDirectory = EditorSettings.Instance.ShaderCacheEnabled
+        {
+            EditorSettings settings = EditorSettings.Instance;
+            DivisionShaderCompiler.CacheDirectory = settings.ShaderCacheEnabled
                 ? DivisionShaderCompiler.DefaultCacheDirectory
                 : null;
+            RenderPipeline.CompileOptimizedSdfShader = settings.OptimizeSdfShaderInBackground;
+        }
 
         public static void StartRenderer()
         {

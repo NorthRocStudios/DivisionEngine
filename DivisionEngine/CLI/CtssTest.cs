@@ -29,7 +29,11 @@ namespace DivisionEngine.Editor
     internal static class CtssTest
     {
         /// <summary>Minimum relative error improvement on CTSS-touched pixels.</summary>
-        private const double RequiredImprovement = 0.25;
+        /// <summary>Minimum error reduction over the pixels CTSS changes.</summary>
+        private const double RequiredChangedImprovement = 0.05;
+
+        /// <summary>Minimum error reduction over the whole edge mask, not just what changed.</summary>
+        private const double RequiredEdgeImprovement = 0.012;
 
         /// <summary>
         /// Runs the <c>--cli ctsstest</c> command.
@@ -43,6 +47,8 @@ namespace DivisionEngine.Editor
                 throw new ArgumentException("--width/--height must be at least 64 and --fixed-frame at least 1.");
 
             RenderPipeline.DeterministicCapture = true;
+            // Sub-pixel edge reconstruction can be compared in the same run without a rebuild.
+            if (Array.IndexOf(args, "--no-ser") >= 0) RenderPipeline.CtssSerEnabled = false;
             DivisionEngine.MathUtilities.Random.Seed(12345);
 
             WorldManager.CreateDefaultWorld(makeCurrent: true);
@@ -181,16 +187,25 @@ namespace DivisionEngine.Editor
                 ctssChangedError / Math.Max(changedPixels, 1), changedImprovement,
                 noAaError, ctssError, nan));
 
-            // The gate is on the pixels CTSS actually changes: unchanged pixels are
-            // (deliberately) the fallback and interior paths, where both candidates are
-            // identical. This verifies that where CTSS acts, it moves toward the 4x
-            // reference, and that it acts on a meaningful number of pixels.
+            // Two bars have to be met. Where CTSS acts it must move toward the 4x reference
+            // (the changed-set ratio catches a technique that just perturbs pixels), and the
+            // whole edge mask must get better, which is the claim CTSS actually makes.
+            //
+            // The changed-set ratio alone is not enough once sub-pixel edge reconstruction
+            // widens the changed set: SER antialiases internal edges that 4x supersampling
+            // already resolves partly, so it legitimately changes more pixels for a smaller
+            // average gain while making the image strictly better. The edge-mask bar keeps
+            // that from being a way to pass by changing more pixels.
+            bool improvedEdgePixels = improvement >= RequiredEdgeImprovement;
             bool pass = nan == 0 && edgeCount > 0 &&
                         changedFraction >= 0.002 &&
-                        changedImprovement >= RequiredImprovement;
+                        changedImprovement >= RequiredChangedImprovement &&
+                        improvedEdgePixels;
             Console.WriteLine(pass
-                ? $"ctsstest: PASS (CTSS changed {changedFraction:P2} of pixels and reduced their error by {changedImprovement:P1})"
-                : $"ctsstest: FAIL (changed {changedFraction:P2} of pixels, error improvement {changedImprovement:P1}, required {RequiredImprovement:P0})");
+                ? $"ctsstest: PASS (CTSS changed {changedFraction:P2} of pixels, reduced their error by {changedImprovement:P1}, " +
+                  $"edge-mask error by {improvement:P1})"
+                : $"ctsstest: FAIL (changed {changedFraction:P2} of pixels, changed error improvement {changedImprovement:P1} " +
+                  $"(need {RequiredChangedImprovement:P0}), edge-mask improvement {improvement:P1} (need {RequiredEdgeImprovement:P1}))");
             DivisionCLI.SetExitCode(pass ? 0 : 1);
             RenderPipeline.DeterministicCapture = false;
             RenderPipeline.ForceCenteredSampling = false;

@@ -510,6 +510,9 @@ namespace DivisionEngine.Editor.ViewModels
         private static void ReloadAllShaders() => ShaderReload.Run();
 
         [RelayCommand]
+        private static void ClearShaderCache() => ShaderCacheTools.ClearAndRecompile();
+
+        [RelayCommand]
         private static void About()
         {
             Process.Start(new ProcessStartInfo

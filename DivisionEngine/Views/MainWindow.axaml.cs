@@ -451,10 +451,14 @@ namespace DivisionEngine.Editor
             if (tasks.Count > 0)
             {
                 float avgProgress = tasks.Average(t => t.Progress);
+                // A task that cannot report progress (a shader compile is one blocking
+                // D3DCompile call) animates the bar instead of pinning it to 0%.
+                bool indeterminate = tasks.Any(t => t.IsIndeterminate && !t.IsComplete);
+                UniversalProgressBar.IsIndeterminate = indeterminate;
                 UniversalProgressBar.Value = avgProgress * 100;
                 if (progressText != null)
                 {
-                    progressText.Text = $"{avgProgress:P0}";
+                    progressText.Text = indeterminate ? "..." : $"{avgProgress:P0}";
                     progressText.Foreground = avgProgress >= 1 ? Brushes.White : Brushes.Aquamarine;
                 }
                 if (taskCountText != null)
@@ -496,10 +500,13 @@ namespace DivisionEngine.Editor
             }
 
             // Create main container that stretches full width
+            // The flyout is anchored to the progress bar at the right edge of the window,
+            // so it has to stay narrow enough to fit; long descriptions wrap instead of
+            // stretching the panel past the window edge.
             StackPanel container = new StackPanel
             {
-                MinWidth = 300,
-                MaxWidth = 500,
+                MinWidth = 280,
+                MaxWidth = 380,
                 Spacing = 4,
             };
 
@@ -602,11 +609,16 @@ namespace DivisionEngine.Editor
                 TextTrimming = TextTrimming.CharacterEllipsis,
             };
             Grid.SetColumn(nameText, 0);
+            MaterialIcon removeIcon = new MaterialIcon
+            {
+                Kind = MaterialIconKind.Delete,
+                Width = 13,
+                Height = 13,
+                Foreground = Brushes.Gray,
+            };
             Button removeButton = new Button
             {
-                Content = "Ã—",
-                FontSize = 16,
-                FontWeight = FontWeight.Bold,
+                Content = removeIcon,
                 Width = 20,
                 Height = 20,
                 Background = Brushes.Transparent,
@@ -621,8 +633,8 @@ namespace DivisionEngine.Editor
                 HorizontalContentAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(4, 0, 0, 0),
             };
-            removeButton.PointerEntered += (s, e) => removeButton.Foreground = Brushes.White;
-            removeButton.PointerExited += (s, e) => removeButton.Foreground = Brushes.Gray;
+            removeButton.PointerEntered += (s, e) => removeIcon.Foreground = Brushes.White;
+            removeButton.PointerExited += (s, e) => removeIcon.Foreground = Brushes.Gray;
             removeButton.Click += (s, e) =>
             {
                 if (removeButton.Tag is Guid taskId) EditorTaskManager.Remove(taskId);
@@ -651,7 +663,7 @@ namespace DivisionEngine.Editor
             // Progress tab
             TextBlock progressText = new TextBlock
             {
-                Text = $"{task.Progress:P0}",
+                Text = task.IsIndeterminate ? "..." : $"{task.Progress:P0}",
                 FontSize = 10,
                 Foreground = Brushes.Gray,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -666,6 +678,7 @@ namespace DivisionEngine.Editor
             {
                 Value = task.Progress * 100,
                 Maximum = 100,
+                IsIndeterminate = task.IsIndeterminate && !task.IsComplete,
                 Height = 4,
                 Background = EditorColor.FromRGB(40, 40, 40),
                 Foreground = task.Progress >= 1 ? Brushes.SeaGreen : Brushes.Teal,

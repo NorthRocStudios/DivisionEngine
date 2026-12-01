@@ -48,6 +48,9 @@ namespace DivisionEngine
         /// <summary>CTSS debug visualization (0 = off, 1 = samples, 2 = coverage).</summary>
         public int ctssDebug;
 
+        /// <summary>1 to run the sub-pixel edge reconstruction pass on CTSS pixels.</summary>
+        public int enableSer;
+
         /// <summary>
         /// Primary samples per pixel when CTSS is off. The default is the engine's
         /// normal 2x sampling; reference renders raise it to converge the stochastic
@@ -91,6 +94,19 @@ namespace DivisionEngine
         /// space, which is what gives frosted glass without extra refraction rays.
         /// </summary>
         [ShaderResource] public RWTexture2D<float4> refractionTexture;
+
+        /// <summary>
+        /// Primary hit position (xyz, averaged over the pixel's samples) and the number of
+        /// raymarch steps spent on the pixel so far (w).
+        /// </summary>
+        /// <remarks>
+        /// The reflection and refraction kernels trace from the stored position instead of
+        /// rebuilding it from the depth, which keeps their rays on the surface the primary
+        /// ray actually hit. The step count in w is the budget debug mode 4 reports; it is
+        /// accumulated here rather than in a separate buffer because a compute shader can
+        /// only bind eight UAVs (D3D11_PS_CS_UAV_REGISTER_COUNT).
+        /// </remarks>
+        [ShaderResource] public RWTexture2D<float4> primaryPosition;
 
         /// <summary>All SDF objects in the scene.</summary>
         [ShaderResource] public StructuredBuffer<SDFObjectDTO> sdfObjects;
@@ -724,6 +740,49 @@ namespace DivisionEngine
         }
 
         /// <summary>
+        /// Priority of a hit when choosing which of a CTSS edge pixel's samples the G-buffer
+        /// should describe.
+        /// </summary>
+        /// <remarks>
+        /// A refractive surface's light lives in the refraction channel and a reflective
+        /// surface's in the reflection channel, while the colour target only holds the base
+        /// shading. If the captured sample is the opaque background behind a glass edge, the
+        /// glass samples contribute their (dark) base only and their transmitted light is
+        /// never traced, which is what darkens the rim. Glass outranks metal, metal outranks
+        /// everything else.
+        /// </remarks>
+        private int SamplePriority(int objectIndex)
+        {
+            if (objectIndex < 0 || objectIndex >= sdfObjects.Length) return 0;
+            SDFObjectDTO sdf = sdfObjects[objectIndex];
+            if (sdf.hasRefraction == 1) return 2;
+            if (sdf.hasReflection == 1) return 1;
+            return 0;
+        }
+
+        /// <summary>
+        /// Surface normal of a single object at an arbitrary scale.
+        /// </summary>
+        /// <remarks>
+        /// Sub-pixel edge reconstruction needs normals measured over the pixel footprint.
+        /// Sampling the scene's minimum SDF instead mixes in neighbours: at the glass
+        /// sphere's lower edge the scene gradient jumps between the sphere and the terrain
+        /// behind it, which reads as a crease and made SER darken the rim. The object's own
+        /// field is smooth there.
+        /// </remarks>
+        private float3 ObjectNormal(float3 pos, SDFObjectDTO sdf, float epsilon)
+        {
+            float3 k0 = new float3(1f, -1f, -1f);
+            float3 k1 = new float3(-1f, -1f, 1f);
+            float3 k2 = new float3(-1f, 1f, -1f);
+            float3 k3 = new float3(1f, 1f, 1f);
+            return math.normalize(k0 * ObjectSDF(pos + k0 * epsilon, sdf) +
+                                  k1 * ObjectSDF(pos + k1 * epsilon, sdf) +
+                                  k2 * ObjectSDF(pos + k2 * epsilon, sdf) +
+                                  k3 * ObjectSDF(pos + k3 * epsilon, sdf));
+        }
+
+        /// <summary>
         /// Mip level for a terrain layer, derived from whichever of its textures is
         /// assigned (their resolutions may differ).
         /// </summary>
@@ -1034,7 +1093,6 @@ namespace DivisionEngine
         {
             float shadow = 1f;
             float3 tint = new float3(1f);
-            float tintShadow = 1f;
             int maxShadowRaySteps = worldData[0].maxShadowRaySteps;
             bool limited = maxDistance < SHADOW_RAY_UNLIMITED;
             for (int k = 0; k < sdfObjects.Length; k++)
@@ -1048,27 +1106,44 @@ namespace DivisionEngine
                 float rayEnd = limited
                     ? math.min(sdf.shadowDistances.y, maxDistance)
                     : sdf.shadowDistances.y;
-                float3 absorptionCoefficient = isGlass ? math.log(math.max(sdf.absorptionColor.rgb, 0.001f)) : new float3(0f);
                 for (int i = 0; i < maxShadowRaySteps; ++i)
                 {
                     if (depth > rayEnd) break;
                     float dist = ObjectSDF(pt + depth * dir, sdf);
-                    float stepSize = math.clamp(dist, 0.025f, 100f);
+
                     if (isGlass)
                     {
-                        tintShadow = math.min(tintShadow, sdf.shadowDistances.z * dist / depth);
+                        // Inside glass dist is negative. The opaque march clamps it to the
+                        // 0.025 minimum, which means a shadow ray crawls through a solid
+                        // glass body at 0.025 units per step and never traverses enough of
+                        // it to pick up a visible tint. March by |dist|: it grows towards the
+                        // middle of the body and reaches the far face within the step budget,
+                        // so the transmitted color is integrated over the real glass path.
+                        // Only the glass tint uses this; the opaque penumbra march below is
+                        // untouched, so the soft-shadow shape stays exactly as it was.
+                        float glassStep = math.clamp(math.abs(dist), 0.025f, 100f);
                         float coverage = math.saturate(0.5f - dist * sdf.shadowDistances.z);
-                        tint *= math.exp(absorptionCoefficient * stepSize * coverage * sdf.absorptionColor.a * 5f);
+                        tint *= AbsorptionTransmittance(sdf.absorptionColor, sdf.absorptionDistance,
+                            glassStep * coverage);
+                        depth += glassStep;
                     }
-                    else shadow = math.min(shadow, sdf.shadowDistances.z * dist / depth);
-                    depth += stepSize;
+                    else
+                    {
+                        float stepSize = math.clamp(dist, 0.025f, 100f);
+                        shadow = math.min(shadow, sdf.shadowDistances.z * dist / depth);
+                        depth += stepSize;
+                    }
                 }
             }
 
             shadow = math.max(shadow, -1f);
             float occlusion = math.saturate(math.smoothstep(-1f, 0f, shadow));
-            float occlusionTint = math.smoothstep(-1f, 0f, tintShadow);
-            return occlusion * math.lerp(tint, new float3(1f), occlusionTint);
+            // The old code blended the tint back towards white using a second penumbra
+            // estimate. That estimate is near zero just inside the glass surface, so a
+            // thin body lost most of its color before the light ever reached the receiver.
+            // `tint` is already the integrated transmittance; applying it as-is is both
+            // physically consistent and what makes the colored shadow read.
+            return occlusion * tint;
         }
 
         /// <summary>
@@ -1263,8 +1338,7 @@ namespace DivisionEngine
                 travel += stepSize;
             }
 
-            float3 absorptionCoefficient = math.log(math.max(sdf.absorptionColor.rgb, 0.001f));
-            float3 transmittance = math.exp(absorptionCoefficient * travel * sdf.absorptionColor.a * 5f);
+            float3 transmittance = AbsorptionTransmittance(sdf.absorptionColor, sdf.absorptionDistance, travel);
 
             if (!foundExit) return new float3(0f); // Ran out of budget inside the object - treat as opaque
 
@@ -2012,9 +2086,10 @@ namespace DivisionEngine
         /// inside the entered body.
         /// </remarks>
         private float3 TraceRefractionRay(float3 startDir, float3 startOrigin,
-            float3 normal, SDFObjectDTO startMat, bool entering, out int steps)
+            float3 normal, SDFObjectDTO startMat, bool entering, out int steps, out float travelOut)
         {
             steps = 0;
+            travelOut = 0f;
             float ior = math.max(startMat.ior, EPSILON);
 
             // Entry or exit face comes from the caller (outward normal vs ray direction): a
@@ -2036,17 +2111,43 @@ namespace DivisionEngine
             }
             else
             {
-                // Step just inside the body: the raymarcher returns points a hair outside.
+                // The primary raymarcher stops when the field falls under its *adaptive*
+                // epsilon, which grows with distance: at 30 units the hit point can sit
+                // ~0.2 units outside the surface, and at the scale of the terrain tests it
+                // can sit several units outside. A fixed 0.032-unit inset therefore never
+                // reached the interior, the exit march saw d >= 0 immediately, and the
+                // absorption path length was zero. Use the field's own distance to step
+                // from the hit point onto (and just past) the surface.
+                float entryDistance = ObjectSDF(startOrigin, startMat);
                 float3 p = startOrigin;
-                for (int s = 0; s < 8 && ObjectSDF(p, startMat) >= 0f; s++)
-                    p -= normal * (EPSILON * 40f);
+                if (entryDistance >= 0f)
+                    p -= normal * (entryDistance + EPSILON * 40f);
+
+                // If the hit point was already inside (or the normal estimate was poor),
+                // walk along the refracted direction until the field turns negative.
+                if (ObjectSDF(p, startMat) >= 0f)
+                {
+                    for (int s = 0; s < 64 && ObjectSDF(p, startMat) >= 0f; s++)
+                        p += refracted * math.max(ObjectSDF(p, startMat), EPSILON * 4f);
+                }
 
                 // March to the exit face, integrating the path length exactly. Summing whole
                 // march steps overshoots the exit by up to one step, so neighbouring pixels
                 // got different path lengths: with absorption that turns into hard tinted
                 // bands across the transmitted image (the reported "rings").
+                //
+                // Inside a body |d| is the distance to the *nearest* surface, which for a
+                // point just inside the entry face is the entry face behind the ray. Stepping
+                // by only that value crawls forward quadratically and never reaches the exit
+                // within any sane budget (the old adaptive-epsilon floor hid this). Budget the
+                // known diameter over the step count instead, so a large sphere exits in a few
+                // dozen steps and a thin slab still crosses in one.
+                float innerStep = math.max(
+                    2f * startMat.bounds.w / math.max((float)startMat.refractionMaxSteps, 1f),
+                    EPSILON * 4f);
                 float3 previous = p;
                 bool foundExit = false;
+                float lastStep = 0f;
                 for (int i = 0; i < startMat.refractionMaxSteps; i++)
                 {
                     float d = ObjectSDF(p, startMat);
@@ -2062,14 +2163,17 @@ namespace DivisionEngine
                             else outside = mid;
                         }
                         exitPoint = inside;
-                        travel += math.length(exitPoint - previous);
+                        // The last march step overshot the exit; replace its full length with
+                        // the partial distance to the bisected surface.
+                        travel += math.length(exitPoint - previous) - lastStep;
                         foundExit = true;
                         break;
                     }
 
-                    float stepSize = math.max(math.abs(d), EPSILON * 4f);
+                    lastStep = math.max(math.abs(d), innerStep);
+                    travel += lastStep;
                     previous = p;
-                    p += refracted * stepSize;
+                    p += refracted * lastStep;
                 }
 
                 if (foundExit)
@@ -2090,8 +2194,9 @@ namespace DivisionEngine
                 }
             }
 
-            float3 absorptionCoefficient = math.log(math.max(startMat.absorptionColor.rgb, 0.001f));
-            float3 transmittance = math.exp(absorptionCoefficient * travel * startMat.absorptionColor.a * 5f);
+            float3 transmittance = AbsorptionTransmittance(startMat.absorptionColor,
+                startMat.absorptionDistance, travel);
+            travelOut = travel;
 
             // Continue through the glass to the scene behind it.
             float3 rayStart = exitPoint + exitDir * (EPSILON * 8f);
@@ -2177,223 +2282,581 @@ namespace DivisionEngine
         }
 
         /// <summary>
-        /// Traces a primary ray and returns the base shading, the stochastic reflection
-        /// contribution and the refraction contribution as separate linear radiance
-        /// values. The denoiser filters only the two secondary channels and adds them
-        /// back to the base, which keeps albedo, textures and direct lighting sharp.
+        /// Evaluates the material at a hit point. The primary, reflection and refraction
+        /// passes all call this, so a surface looks identical whichever ray found it.
         /// </summary>
-        private float3 TraceRay(int2 pixel, float3 rayOrigin, float3 rayDir, int sampleIndexInPixel,
-            out float3 outputNormal, out float totalDist, out int steps,
-            out float3 baseColor, out float3 reflectionColor, out float3 refractionColor,
-            out float primaryRoughness, out float primaryMetallic, out int primaryFlags,
-            out float reflectionWeight)
+        /// <param name="sdf">Hit object.</param>
+        /// <param name="hitPoint">World-space hit position.</param>
+        /// <param name="rayDir">Direction of the ray that hit the surface.</param>
+        /// <param name="depth">Ray distance to the hit, used for mip selection.</param>
+        /// <param name="normal">Geometric normal facing the ray.</param>
+        /// <param name="finalNormal">Normal after normal mapping.</param>
+        /// <param name="albedo">Surface albedo.</param>
+        /// <param name="metallic">Surface metallic.</param>
+        /// <param name="roughness">Surface roughness.</param>
+        /// <param name="terrainAO">Terrain self-occlusion (1 for non-terrain).</param>
+        private void ShadeHit(SDFObjectDTO sdf, float3 hitPoint, float3 rayDir, float depth,
+            out float3 normal, out float3 finalNormal, out float3 albedo, out float metallic,
+            out float roughness, out float terrainAO)
         {
-            float3 firstHitLighting = new float3(0f);
-            float3 secondaryLighting = new float3(0f);
-            float3 contribution = new float3(1f);
-            float3 ambientBase = new float3(0f);
-            float cosTheta = 0f;
-            float primaryCosTheta = 0f;
+            terrainAO = 1f;
+            if (sdf.type == 9 && sdf.terrainDataIndex >= 0 && sdf.terrainDataIndex < terrainMetadata.Length)
+            {
+                // Terrain reads its height field once and derives both the normal
+                // and the material from that sample.
+                TerrainDTO terrainMeta = terrainMetadata[sdf.terrainDataIndex];
+                float3 localPoint = ShaderMath.InverseRotateVector(hitPoint - sdf.position, sdf.rotation);
+                TerrainSurface(sdf, terrainMeta, localPoint, depth, out albedo,
+                    out float3 geoNormal, out finalNormal, out roughness, out terrainAO);
+                metallic = 0f;
+                normal = geoNormal;
+                if (math.dot(normal, rayDir) > 0f) normal = -normal;
+                if (math.dot(finalNormal, rayDir) > 0f) finalNormal = -finalNormal;
+            }
+            else
+            {
+                normal = FastNormalSingleObject(hitPoint, sdf);
+                if (math.dot(normal, rayDir) > 0f) normal = -normal;
+                SampleSurfaceMaterial(hitPoint, normal, sdf, depth,
+                    out _, out _, out albedo, out metallic, out roughness, out finalNormal);
+            }
+        }
 
-            float3 refractedLight = new float3(0f);
-            float hitTerrainAO = 1f;
-            SDFObjectDTO mainMat = default;
+        /// <summary>
+        /// Beer-Lambert transmittance of a distance through a refractive material.
+        /// </summary>
+        /// <param name="absorption">Material absorption color (RGB) and density (A).</param>
+        /// <param name="attenuationDistance">
+        /// Distance at which the absorption color is the transmitted color. This is a
+        /// per-material physical parameter (the glTF/KHR_materials_volume equivalent), not a
+        /// hard-coded constant: dense colored glass can use a short distance, a large clear
+        /// block a long one, without changing the exposure of every other material.
+        /// </param>
+        /// <param name="thickness">Distance travelled inside the material, in world units.</param>
+        private static float3 AbsorptionTransmittance(float4 absorption, float attenuationDistance, float thickness)
+        {
+            float distance = math.max(attenuationDistance, EPSILON);
+            float opticalDepth = math.max(thickness, 0f) * math.max(absorption.a, 0f) / distance;
+            float3 coefficient = math.log(math.max(absorption.rgb, 0.001f));
+            return math.exp(coefficient * opticalDepth);
+        }
+
+        /// <summary>
+        /// Ambient term for a shaded surface, from the world's sky colour.
+        /// </summary>
+        private float3 AmbientBase(float3 albedo)
+        {
+            return math.lerp(albedo, worldData[0].skyColor.rgb, worldData[0].ambientStrength)
+                * worldData[0].ambientStrength;
+        }
+
+        /// <summary>
+        /// Maps a dispatch thread to the pixel it shades (checkerboard aware). Returns
+        /// false when the thread has no pixel.
+        /// </summary>
+        private bool ResolvePixel(uint3 id, out int2 pixel)
+        {
+            int2 localPixel = new int2((int)id.x, (int)id.y);
+            if (enableCheckerboard == 1)
+            {
+                int framePass = frameCount & 1;
+                pixel = new int2(localPixel.x * 2 + (framePass ^ (localPixel.y & 1)), localPixel.y);
+            }
+            else pixel = localPixel;
+            return pixel.x < width && pixel.y < height;
+        }
+
+        /// <summary>
+        /// Number of primary samples this pixel takes. Cone tracing only classifies the
+        /// pixel: partially covered pixels get the 2x2 supersampling grid, everything
+        /// else keeps a single sample.
+        /// </summary>
+        private int ResolveSampleCount()
+        {
+            if (enableCtss == 1) return 1;
+            return math.max(samplesPerPixel, 1);
+        }
+
+        /// <summary>
+        /// Un-offset ray parameter for a pixel. Cone-traced pixels sample through the
+        /// pixel centre so the 2x2 subpixel grid is aligned with the pixel footprint.
+        /// </summary>
+        private float2 BaseSampleUv(int2 pixel)
+        {
+            // Every mode samples the pixel centre. The renderer used to sample pixel
+            // corners, which shifted every non-CTSS render half a pixel relative to CTSS
+            // and to any supersampled reference.
+            return (new float2((float)pixel.x + 0.5f, (float)pixel.y + 0.5f)
+                / new float2(width, height)) * 2f - 1f;
+        }
+
+        /// <summary>
+        /// Camera ray for one sample of a pixel. The reflection and refraction passes
+        /// rebuild the same per-sample ray the primary pass used, so the stochastic
+        /// sequence is unchanged by the split.
+        /// </summary>
+        private float3 SampleDirection(int2 pixel)
+        {
+            return ShaderMath.GetCameraRayDirNew(aspect, BaseSampleUv(pixel),
+                worldData[0].camScreenDist, worldData[0].camForward, worldData[0].camRight, worldData[0].camUp);
+        }
+
+        /// <summary>
+        /// One sample of the 2x2 grid used on pixels a reconstructed silhouette crosses:
+        /// the four quadrant centres of the pixel, which is exactly the 4x-SSAA pattern.
+        /// </summary>
+        private float3 GridSampleDirection(int2 pixel, int sampleIndex)
+        {
+            int sx = sampleIndex & 1;
+            int sy = sampleIndex >> 1;
+            float2 uv = BaseSampleUv(pixel)
+                + new float2(((float)sx - 0.5f) / width, ((float)sy - 0.5f) / height);
+            return ShaderMath.GetCameraRayDirNew(aspect, uv,
+                worldData[0].camScreenDist, worldData[0].camForward, worldData[0].camRight, worldData[0].camUp);
+        }
+
+        /// <summary>
+        /// Tangent of the CTSS cone's half angle at the image plane: one pixel of width
+        /// scaled by the configured cone coverage.
+        /// </summary>
+        private float ConeTangent()
+        {
+            return math.max(ctssConeCoverage, 0.05f) * 1.41421356f
+                * worldData[0].camScreenDist / math.max(height, 1f);
+        }
+
+        /// <summary>
+        /// Surface normal estimated at an arbitrary scale, used by sub-pixel edge
+        /// reconstruction to compare the local geometry with the pixel footprint.
+        /// </summary>
+        private float3 SceneNormal(float3 pos, float epsilon)
+        {
+            float3 k0 = new float3(1f, -1f, -1f);
+            float3 k1 = new float3(-1f, -1f, 1f);
+            float3 k2 = new float3(-1f, 1f, -1f);
+            float3 k3 = new float3(1f, 1f, 1f);
+            return math.normalize(k0 * WorldSDF(pos + k0 * epsilon, out int _o0) +
+                                  k1 * WorldSDF(pos + k1 * epsilon, out int _o1) +
+                                  k2 * WorldSDF(pos + k2 * epsilon, out int _o2) +
+                                  k3 * WorldSDF(pos + k3 * epsilon, out int _o3));
+        }
+
+        /// <summary>
+        /// Fraction of one pixel's footprint on the covered side of a reconstructed
+        /// silhouette. The paper's 6x6 mask, here evaluated over the pixel square rather
+        /// than the cone cross-section so the result is the pixel's coverage (the blend
+        /// weight), quantised in 1/36 steps.
+        /// </summary>
+        private static float HalfPlaneCoverage(float2 normal, float planeOffset)
+        {
+            int covered = 0;
+            for (int y = 0; y < 6; y++)
+            {
+                for (int x = 0; x < 6; x++)
+                {
+                    float u = ((float)x + 0.5f) / 6f - 0.5f;
+                    float v = ((float)y + 0.5f) / 6f - 0.5f;
+                    if (normal.x * u + normal.y * v < planeOffset) covered++;
+                }
+            }
+            return (float)covered / 36f;
+        }
+
+        /// <summary>
+        /// Traces a primary ray and returns the base shading plus everything the
+        /// secondary passes need to reconstruct this hit. Reflection and refraction are
+        /// traced by their own kernels from the G-buffer this writes.
+        /// </summary>
+        private float3 TracePrimary(int2 pixel, float3 rayOrigin, float3 rayDir, int sampleIndexInPixel,
+            out float3 outputNormal, out float totalDist, out int steps,
+            out float3 baseColor, out float primaryRoughness, out float primaryMetallic,
+            out int primaryFlags, out float reflectionWeight, out float3 hitPosition,
+            out int hitObjectIndex, out uint hitEntityId)
+        {
+            float3 surfaceColor = new float3(0f);
+            float3 firstHitLighting = new float3(0f);
+            float3 viewDir = -rayDir;
             outputNormal = new float3(0f);
             totalDist = 0f;
-            float farPlane = worldData[0].farPlane;
-            bool firstHit = true;
-            steps = 0;
-
-            // Refraction coloring
-            float3 surfaceColor = new float3(0f);
-            float fresnelFactor = 0f;
-            bool isRefractive = false;
-            float aoValue = 1f;
-
             baseColor = new float3(0f);
-            reflectionColor = new float3(0f);
-            refractionColor = new float3(0f);
             primaryRoughness = 0f;
             primaryMetallic = 0f;
             primaryFlags = 0;
             reflectionWeight = 0f;
+            hitPosition = new float3(0f);
+            hitObjectIndex = -1;
+            hitEntityId = uint.MaxValue;
+            steps = 0;
 
-            // Adaptive reflection step sizes
+            float farPlane = worldData[0].farPlane;
             int maxRaySteps = worldData[0].maxRaySteps;
-            for (int bounce = 0; bounce < 32; bounce++) // Max 32 bounces for reflections
+
+            float3 hitPoint = Raymarch(rayOrigin, rayDir, maxRaySteps, farPlane,
+                out int closestObjIndex, out float depth, out int tracedSteps);
+            steps += tracedSteps;
+
+            if (closestObjIndex == -1 || depth > farPlane)
             {
-                float3 hitPoint = Raymarch(rayOrigin, rayDir, maxRaySteps, farPlane,
-                    out int closestObjIndex, out float depth, out int tracedSteps);
-                steps += tracedSteps;
+                // Primary ray escaped: the whole pixel is sky.
+                totalDist = depth;
+                baseColor = GetSkyColor(rayDir);
+                return baseColor;
+            }
 
-                // Calc sky color
-                float3 sky = GetSkyColor(rayDir);
+            SDFObjectDTO sdf = sdfObjects[closestObjIndex];
+            ShadeHit(sdf, hitPoint, rayDir, depth, out float3 normal, out float3 finalNormal,
+                out float3 albedo, out float metallic, out float roughness, out float terrainAO);
+            float roughAlpha = roughness * roughness;
+            float cosTheta = math.max(math.dot(normal, viewDir), 0f);
 
-                if (closestObjIndex == -1 || depth > farPlane)
-                {
-                    if (firstHit)
-                    {
-                        // Primary ray escaped: the whole pixel is sky.
-                        firstHitLighting += contribution * sky;
-                        totalDist = depth;
-                    }
-                    else secondaryLighting += contribution * sky;
-                    break;
-                }
+            outputNormal = normal;
+            totalDist = depth;
+            hitPosition = hitPoint;
+            hitObjectIndex = closestObjIndex;
+            hitEntityId = sdf.entityID;
 
-                SDFObjectDTO sdf = sdfObjects[closestObjIndex];
-                bool isPrimaryHit = firstHit;
-                float3 normal;
-                float3 albedo;
-                float metallic;
-                float roughness;
-                float3 finalNormal;
-                float3 viewDir = -rayDir;
+            // Per-pixel material data for the denoiser. Roughness comes from the
+            // roughness texture, so filtering tracks the smooth areas of a textured
+            // material instead of a single value for the whole object.
+            primaryRoughness = roughness;
+            primaryMetallic = metallic;
+            primaryFlags = (sdf.hasReflection == 1 ? 1 : 0)
+                | (sdf.hasRefraction == 1 ? 2 : 0)
+                | 4; // exact path: reflection/refraction channels are valid
 
-                if (sdf.type == 9 && sdf.terrainDataIndex >= 0 && sdf.terrainDataIndex < terrainMetadata.Length)
-                {
-                    // Terrain reads its height field once and derives both the normal
-                    // and the material from that sample.
-                    TerrainDTO terrainMeta = terrainMetadata[sdf.terrainDataIndex];
-                    float3 localPoint = ShaderMath.InverseRotateVector(hitPoint - sdf.position, sdf.rotation);
-                    TerrainSurface(sdf, terrainMeta, localPoint, depth, out albedo,
-                        out float3 geoNormal, out finalNormal, out roughness, out float terrainAO);
-                    metallic = 0f;
-                    hitTerrainAO = terrainAO;
-                    normal = geoNormal;
-                    if (math.dot(normal, rayDir) > 0f) normal = -normal;
-                    if (math.dot(finalNormal, rayDir) > 0f) finalNormal = -finalNormal;
-                }
-                else
-                {
-                    normal = FastNormalSingleObject(hitPoint, sdf);
-                    if (math.dot(normal, rayDir) > 0f) normal = -normal;
-                    SampleSurfaceMaterial(hitPoint, normal, sdf, depth,
-                        out _, out _, out albedo, out metallic, out roughness, out finalNormal);
-                }
-                float roughAlpha = roughness * roughness;
+            // AO
+            float3 ambientBase = AmbientBase(albedo);
+            float aoValue = 1f;
+            if (sdf.aoValues.x > 0f) aoValue = math.lerp(1f, CalculateAO(hitPoint, normal, sdf.entityID, sdf.aoValues), sdf.aoValues.x);
+            if (sdf.type == 9) aoValue = math.min(aoValue, terrainAO);
 
-                float aoStrength = sdf.aoValues.x;
-                cosTheta = math.max(math.dot(normal, viewDir), 0f);
+            bool isRefractive = sdf.hasRefraction == 1;
+            float fresnel = 0f;
+            if (isRefractive)
+                fresnel = PBR.FresnelSchlick(cosTheta, new float3(1f) * sdf.f0_dielectric, sdf.reflectance, 1f).x;
 
-                if (isPrimaryHit)
-                {
-                    outputNormal = normal;
-                    totalDist = depth;
-                    entityIdBuffer[pixel.x + pixel.y * (int)width] = new uint2((uint)closestObjIndex, sdf.entityID);
-                    mainMat = sdf;
-                    primaryCosTheta = cosTheta;
+            float shadowBias = sdf.type == 9 ? 0.15f : EPSILON * REFLECTION_BIAS;
+            float3 directLight = CalculateLighting(hitPoint, normal, finalNormal, viewDir,
+                sdf.shadowEffects, sdf.shadowType, sdf.specular, sdf.reflectance, albedo, metallic, roughAlpha,
+                sdf.entityID, shadowBias, pixel);
+            // Ambient is scaled by AO only. The previous line overwrote aoValue with the
+            // *direct* light magnitude whenever it exceeded 0.5, which made ambient jump back
+            // up exactly where the shadow term pulled directLight down: a bright band hugging
+            // the penumbra (a lighter area outside the shadow). It also let ambient exceed 1.
+            float3 ambientLight = ambientBase * aoValue;
 
-                    // Per-pixel material data for the denoiser. Roughness comes from the
-                    // roughness texture, so filtering tracks the smooth areas of a textured
-                    // material instead of a single value for the whole object.
-                    primaryRoughness = roughness;
-                    primaryMetallic = metallic;
-                    primaryFlags = (sdf.hasReflection == 1 ? 1 : 0)
-                        | (sdf.hasRefraction == 1 ? 2 : 0)
-                        | 4; // exact path: reflection/refraction channels are valid
+            surfaceColor = directLight;
+            firstHitLighting += ambientLight + directLight;
 
-                    // AO
-                    ambientBase = math.lerp(albedo, worldData[0].skyColor.rgb, worldData[0].ambientStrength) * worldData[0].ambientStrength;
-                    if (aoStrength > 0f) aoValue = math.lerp(1f, CalculateAO(hitPoint, normal, sdf.entityID, sdf.aoValues), aoStrength);
-                    if (sdf.type == 9) aoValue = math.min(aoValue, hitTerrainAO);
-
-                    // Refraction
-                    if (sdf.hasRefraction == 1)
-                    {
-                        isRefractive = true;
-                        fresnelFactor = PBR.FresnelWithReflectance(cosTheta, mainMat.f0_dielectric, mainMat.reflectance, 1f);
-                        // Entry or exit face from the outward geometric normal against the ray.
-                        // This is stable at any distance; probing a small epsilon past the hit is
-                        // not, because the raymarcher's hit point can sit well outside the surface
-                        // when the camera is far away, which misclassified the face and put a
-                        // bright sky band across distant glass.
-                        float3 geometricNormal = FastNormalSingleObject(hitPoint, sdf);
-                        bool enteringGlass = math.dot(geometricNormal, rayDir) < 0f;
-                        refractedLight = TraceRefractionRay(rayDir, hitPoint, normal, sdf, enteringGlass, out tracedSteps);
-                        steps += tracedSteps;
-                    }
-                    firstHit = false;
-                }
-
-                float shadowBias = sdf.type == 9 ? 0.15f : EPSILON * REFLECTION_BIAS;
-                float3 directLight = CalculateLighting(hitPoint, normal, finalNormal, viewDir,
-                    sdf.shadowEffects, sdf.shadowType, sdf.specular, sdf.reflectance, albedo, metallic, roughAlpha,
-                    sdf.entityID, shadowBias, pixel);
-                // Ambient is scaled by AO only. The previous line overwrote aoValue with the
-                // *direct* light magnitude whenever it exceeded 0.5, which made ambient jump back
-                // up exactly where the shadow term pulled directLight down: a bright band hugging
-                // the penumbra ("lighter area outside the shadow"). It also let ambient exceed 1.
-                float3 ambientLight = ambientBase * aoValue;
-
-                if (bounce == 0) surfaceColor = directLight;
-
-                // First hit: stable shading that the denoiser leaves untouched. Later
-                // bounces: stochastic reflection radiance that the denoiser filters.
-                if (isPrimaryHit) firstHitLighting += contribution * (ambientLight + directLight);
-                else secondaryLighting += contribution * (ambientLight + directLight);
-
-                if (sdf.hasReflection == 0) break;
-                if (bounce == sdf.reflectionMaxBounces - 1) break;
-
-                maxRaySteps = (int)(maxRaySteps / sdf.reflectRayStepFalloff);
-
-                // Metallic/roughness maps now actually drive this:
+            // Reflection bookkeeping. The reflection kernel re-derives the lobe from the
+            // G-buffer, so this only records the weight the denoiser uses and whether a
+            // reflection ray will actually be traced (flags bit 8). It evaluates exactly
+            // the conditions the bounce loop used to evaluate before generating the ray.
+            if (sdf.hasReflection != 0 && sdf.reflectionMaxBounces > 1)
+            {
                 float3 f0Refl = math.lerp(sdf.f0_reflectance, albedo, new float3(metallic, metallic, metallic));
                 float3 F = PBR.FresnelSchlick(math.max(math.dot(finalNormal, viewDir), 0f), f0Refl, sdf.reflectance, 1f);
                 float reflectionChance = math.lerp(F.x, 1f, metallic);
+                if (isRefractive) reflectionChance = fresnel;
+                if (reflectionChance >= MIN_REFLECTION_CHANCE)
+                {
+                    reflectionWeight = math.max(F.x, math.max(F.y, F.z)) * (1f - roughness * 0.5f);
+                    float3 throughput = math.min(F * (1f - roughness * 0.5f), 10f);
+                    if (throughput.x + throughput.y + throughput.z >= MIN_THROUGHPUT &&
+                        roughness <= sdf.reflectionCutoff)
+                    {
+                        // The bounce loop also rejected a reflection direction that grazes
+                        // the surface; reproduce that test here so the reflection kernel
+                        // traces exactly the pixels the single-kernel version traced.
+                        float3 halfVector = PBR.ImportanceSampleGGX(
+                            ReflectionSample(pixel, sampleIndexInPixel, 0), finalNormal, roughAlpha, PI);
+                        float3 reflectDir = math.normalize(math.reflect(rayDir, halfVector));
+                        if (math.dot(reflectDir, normal) >= 0.01f)
+                            primaryFlags |= 8; // reflection will be ray traced
+                    }
+                }
+            }
 
-                if (bounce == 0 && isRefractive) reflectionChance = fresnelFactor;
-                if (reflectionChance < MIN_REFLECTION_CHANCE) break;
+            // surfaceColor is the direct light at the first hit; the engine has always
+            // added it a second time at the end for non-refractive surfaces.
+            if (isRefractive) baseColor = firstHitLighting * fresnel;
+            else baseColor = firstHitLighting + surfaceColor;
 
-                if (bounce == 0) reflectionWeight = math.max(F.x, math.max(F.y, F.z)) * (1f - roughness * 0.5f);
+            return baseColor;
+        }
 
-                contribution *= F * (1f - roughness * 0.5f);
+        /// <summary>
+        /// Rebuilds the primary hit for a pixel from the G-buffer the primary pass wrote.
+        /// </summary>
+        /// <remarks>
+        /// The secondary passes run after the primary pass and must shade the same surface
+        /// with the same material. The stored depth is the primary sample's ray distance
+        /// and the stored normal already faces the primary ray, so the hit is rebuilt from
+        /// the per-sample camera ray instead of re-marching the scene.
+        /// </remarks>
+        /// <returns>False when the pixel saw the sky or the id buffer is empty.</returns>
+        /// <summary>
+        /// Reads the primary hit's object, position, distance and geometric normal back from
+        /// the G-buffer. Cheap enough for the refraction kernel, which needs nothing else.
+        /// </summary>
+        /// <returns>False when the pixel saw the sky or the id buffer is empty.</returns>
+        private bool LoadPrimarySurface(int2 pixel, out int objectIndex,
+            out float3 hitPoint, out float depth, out float3 normal)
+        {
+            objectIndex = -1;
+            hitPoint = new float3(0f);
+            depth = 0f;
+            normal = new float3(0f);
+
+            uint2 idData = entityIdBuffer[pixel.x + pixel.y * (int)width];
+            if (idData.x == uint.MaxValue) return false;
+
+            objectIndex = (int)idData.x;
+            if (objectIndex < 0 || objectIndex >= sdfObjects.Length) return false;
+
+            float maxPossibleDistance = worldData[0].farPlane - worldData[0].nearPlane;
+            depth = depthNormals[pixel].r * maxPossibleDistance;
+            // The position comes from the primary kernel, not from depth * ray: the
+            // raymarcher returns points offset by its bisection epsilon, and rebuilding
+            // them moved the normal-mapped texture coordinates enough to shift every
+            // reflection.
+            hitPoint = primaryPosition[pixel].xyz;
+            normal = depthNormals[pixel].gba;
+            return true;
+        }
+
+        /// <summary>
+        /// Re-evaluates the primary hit's material from the G-buffer hit, exactly as the
+        /// primary pass did. The refraction kernel does not need any of this.
+        /// </summary>
+        private bool LoadPrimaryHit(int2 pixel, float3 rayDir, out int objectIndex,
+            out float3 hitPoint, out float depth, out float3 normal, out float3 finalNormal,
+            out float3 albedo, out float metallic, out float roughness, out float terrainAO)
+        {
+            finalNormal = new float3(0f);
+            albedo = new float3(0f);
+            metallic = 0f;
+            roughness = 0f;
+            terrainAO = 1f;
+
+            bool loaded = LoadPrimarySurface(pixel, out objectIndex, out hitPoint, out depth, out normal);
+            if (!loaded) return false;
+
+            SDFObjectDTO sdf = sdfObjects[objectIndex];
+            if (sdf.type == 9 && sdf.terrainDataIndex >= 0 && sdf.terrainDataIndex < terrainMetadata.Length)
+            {
+                TerrainDTO terrainMeta = terrainMetadata[sdf.terrainDataIndex];
+                float3 localPoint = ShaderMath.InverseRotateVector(hitPoint - sdf.position, sdf.rotation);
+                TerrainSurface(sdf, terrainMeta, localPoint, depth, out albedo,
+                    out float3 terrainNormal, out finalNormal, out roughness, out terrainAO);
+                metallic = 0f;
+            }
+            else
+            {
+                SampleSurfaceMaterial(hitPoint, normal, sdf, depth,
+                    out _, out _, out albedo, out metallic, out roughness, out finalNormal);
+            }
+
+            if (math.dot(normal, rayDir) > 0f) normal = -normal;
+            if (math.dot(finalNormal, rayDir) > 0f) finalNormal = -finalNormal;
+            return true;
+        }
+
+        /// <summary>
+        /// One temporally stable GGX sample for a pixel.
+        /// </summary>
+        /// <remarks>
+        /// A Halton sequence alone is only low-discrepancy when its indices advance by one.
+        /// The old code gave every pixel a distant index (x*73 + y*9277) and jumped it by
+        /// 1973 per frame, which is decorrelated noise rather than a sequence: neighbouring
+        /// pixels used unrelated points and a given pixel's points could clump, so the
+        /// temporal denoiser had to average out a residual that changed every frame. This
+        /// uses a shared low-discrepancy sequence advanced once per frame (plus the sample
+        /// index) and rotates it per pixel with a hash. Cranley-Patterson rotation keeps the
+        /// stratification, gives every pixel a different phase (screen-space noise) and makes
+        /// the per-pixel sequence converge over time instead of shimmering.
+        /// </remarks>
+        private float2 ReflectionSample(int2 pixel, int sampleIndexInPixel, int bounce)
+        {
+            uint seed = PBR.HaltonHash((uint)(pixel.x * 73856093) ^ (uint)(pixel.y * 19349663) ^ 0x9e3779b9u);
+            float2 rotation = new float2(
+                (seed & 0xFFFFu) / 65535f,
+                ((seed >> 16) & 0xFFFFu) / 65535f);
+
+            // Advance the shared sequence by the number of samples a frame actually takes,
+            // so an N-sample reference render is simply the first N points of the sequence
+            // (a stride of four would only visit every fourth Halton point, which is a much
+            // worse 2D distribution).
+            int samplesThisFrame = math.max(samplesPerPixel, 1);
+            int frame = frameCount & 0xFFFF;
+            int index = frame * samplesThisFrame + sampleIndexInPixel + bounce * 997 + 1;
+            float2 samplePoint = PBR.Halton2D(index);
+            samplePoint.x += rotation.x;
+            samplePoint.y += rotation.y;
+            return new float2(samplePoint.x - math.floor(samplePoint.x),
+                samplePoint.y - math.floor(samplePoint.y));
+        }
+
+        /// <summary>
+        /// Reflection bounces for one primary sample, traced from the G-buffer hit. The
+        /// return value is the stochastic secondary radiance, already multiplied by the
+        /// glass Fresnel term when the primary surface is refractive.
+        /// </summary>
+        private float3 TraceReflection(int2 pixel, float3 rayDir, int sampleIndexInPixel, out int steps)
+        {
+            steps = 0;
+
+            int flags = (int)materialBuffer[pixel].z;
+            if ((flags & 1) == 0 || (flags & 8) == 0) return new float3(0f);
+
+            // Declared before the call: the translator emits out-argument declarations
+            // reliably as statements, and not as expressions inside an if condition.
+            int objectIndex;
+            float3 hitPoint;
+            float depth;
+            float3 normal;
+            float3 finalNormal;
+            float3 albedo;
+            float metallic;
+            float roughness;
+            float terrainAO;
+            bool loaded = LoadPrimaryHit(pixel, rayDir, out objectIndex, out hitPoint, out depth,
+                out normal, out finalNormal, out albedo, out metallic, out roughness, out terrainAO);
+            if (!loaded) return new float3(0f);
+
+            SDFObjectDTO sdf = sdfObjects[objectIndex];
+            float3 viewDir = -rayDir;
+            float roughAlpha = roughness * roughness;
+            float cosTheta = math.max(math.dot(normal, viewDir), 0f);
+            bool isRefractive = sdf.hasRefraction == 1;
+
+            // Ambient is computed once at the primary hit and reused by every bounce, which
+            // is what the single-kernel version always did.
+            float aoValue = 1f;
+            if (sdf.aoValues.x > 0f)
+                aoValue = math.lerp(1f, CalculateAO(hitPoint, normal, sdf.entityID, sdf.aoValues), sdf.aoValues.x);
+            if (sdf.type == 9) aoValue = math.min(aoValue, terrainAO);
+            float3 ambientLight = AmbientBase(albedo) * aoValue;
+
+            float3 f0Refl = math.lerp(sdf.f0_reflectance, albedo, new float3(metallic, metallic, metallic));
+            float3 F = PBR.FresnelSchlick(math.max(math.dot(finalNormal, viewDir), 0f), f0Refl, sdf.reflectance, 1f);
+            float reflectionChance = math.lerp(F.x, 1f, metallic);
+            float glassFresnel = 0f;
+            if (isRefractive)
+            {
+                glassFresnel = PBR.FresnelWithReflectance(cosTheta, sdf.f0_dielectric, sdf.reflectance, 1f);
+                reflectionChance = glassFresnel;
+            }
+            if (reflectionChance < MIN_REFLECTION_CHANCE) return new float3(0f);
+
+            float3 contribution = math.min(F * (1f - roughness * 0.5f), 10f);
+            if (contribution.x + contribution.y + contribution.z < MIN_THROUGHPUT) return new float3(0f);
+            if (roughness > sdf.reflectionCutoff) return new float3(0f);
+
+            float farPlane = worldData[0].farPlane;
+            int maxRaySteps = (int)(worldData[0].maxRaySteps / sdf.reflectRayStepFalloff);
+
+            // The first reflection ray is the bounce-0 sample of the original loop.
+            float3 halfVector = PBR.ImportanceSampleGGX(
+                ReflectionSample(pixel, sampleIndexInPixel, 0), finalNormal, roughAlpha, PI);
+            float3 reflectDir = math.normalize(math.reflect(rayDir, halfVector));
+            if (math.dot(reflectDir, normal) < 0.01f) return new float3(0f); // test vs geometric normal, avoids self-intersection
+
+            float3 rayOrigin = hitPoint + normal * EPSILON * REFLECTION_BIAS;
+            rayDir = reflectDir;
+
+            float3 secondaryLighting = new float3(0f);
+            for (int bounce = 1; bounce < 32; bounce++) // Max 32 bounces for reflections
+            {
+                float3 bounceHit = Raymarch(rayOrigin, rayDir, maxRaySteps, farPlane,
+                    out int closestObjIndex, out float bounceDepth, out int tracedSteps);
+                steps += tracedSteps;
+
+                float3 sky = GetSkyColor(rayDir);
+                if (closestObjIndex == -1 || bounceDepth > farPlane)
+                {
+                    secondaryLighting += contribution * sky;
+                    break;
+                }
+
+                SDFObjectDTO hitSdf = sdfObjects[closestObjIndex];
+                ShadeHit(hitSdf, bounceHit, rayDir, bounceDepth, out float3 hitNormal, out float3 hitFinalNormal,
+                    out float3 hitAlbedo, out float hitMetallic, out float hitRoughness, out float hitTerrainAO);
+                float hitRoughAlpha = hitRoughness * hitRoughness;
+                float hitShadowBias = hitSdf.type == 9 ? 0.15f : EPSILON * REFLECTION_BIAS;
+                float3 directLight = CalculateLighting(bounceHit, hitNormal, hitFinalNormal, -rayDir,
+                    hitSdf.shadowEffects, hitSdf.shadowType, hitSdf.specular, hitSdf.reflectance,
+                    hitAlbedo, hitMetallic, hitRoughAlpha, hitSdf.entityID, hitShadowBias, pixel);
+
+                secondaryLighting += contribution * (ambientLight + directLight);
+
+                if (hitSdf.hasReflection == 0) break;
+                if (bounce == hitSdf.reflectionMaxBounces - 1) break;
+
+                maxRaySteps = (int)(maxRaySteps / hitSdf.reflectRayStepFalloff);
+
+                float3 f0Hit = math.lerp(hitSdf.f0_reflectance, hitAlbedo, new float3(hitMetallic, hitMetallic, hitMetallic));
+                float3 FHit = PBR.FresnelSchlick(math.max(math.dot(hitFinalNormal, -rayDir), 0f), f0Hit, hitSdf.reflectance, 1f);
+                float hitChance = math.lerp(FHit.x, 1f, hitMetallic);
+                if (hitChance < MIN_REFLECTION_CHANCE) break;
+
+                contribution *= FHit * (1f - hitRoughness * 0.5f);
                 contribution = math.min(contribution, 10f);
                 if (contribution.x + contribution.y + contribution.z < MIN_THROUGHPUT) break;
 
                 // Reflection budget: above this material's cutoff the lobe is too wide for
                 // one ray to sample usefully, so spend no raymarch steps and add nothing.
-                // The base ambient/direct shading already carries the energy; sampling the
-                // sky here previously made rough surfaces look like a bright skybox and
-                // double-counted the ambient term.
-                if (roughness > sdf.reflectionCutoff) break;
-                if (bounce == 0) primaryFlags |= 8; // reflection was actually ray traced
+                if (hitRoughness > hitSdf.reflectionCutoff) break;
 
-                int reflectionSampleIndex = pixel.x * 73 + pixel.y * 9277 + frameCount * 1973 + sampleIndexInPixel * 3271 + bounce * 997;
-                float2 u = PBR.Halton2D(reflectionSampleIndex);
+                float3 halfDir = PBR.ImportanceSampleGGX(
+                    ReflectionSample(pixel, sampleIndexInPixel, bounce), hitFinalNormal, hitRoughAlpha, PI);
+                float3 nextDir = math.normalize(math.reflect(rayDir, halfDir));
+                if (math.dot(nextDir, hitNormal) < 0.01f) break;
 
-                // Perturb with the bumped normal, not the geometric one -> normal maps now visible in reflections
-                float3 halfVector = PBR.ImportanceSampleGGX(u, finalNormal, roughAlpha, PI);
-                float3 reflectDir = math.normalize(math.reflect(rayDir, halfVector));
-                if (math.dot(reflectDir, normal) < 0.01f) break; // test vs geometric normal, avoids self-intersection
-
-                rayOrigin = hitPoint + normal * EPSILON * REFLECTION_BIAS; // offset along geometric normal, stays safe
-                rayDir = reflectDir;
+                rayOrigin = bounceHit + hitNormal * EPSILON * REFLECTION_BIAS;
+                rayDir = nextDir;
             }
 
-            if (isRefractive)
-            {
-                // Proper Fresnel using Schlick. This must use the primary hit's angle:
-                // cosTheta is overwritten on every reflection bounce, and using the last
-                // bounce's angle made the glass split (and therefore its base channel)
-                // depend on the stochastic reflection direction.
-                float3 f0 = new float3(1f) * mainMat.f0_dielectric;
-                float3 fresnel = PBR.FresnelSchlick(primaryCosTheta, f0, mainMat.reflectance, 1f).x;
-                baseColor = firstHitLighting * fresnel;
-                reflectionColor = secondaryLighting * fresnel;
-                refractionColor = refractedLight * (1f - fresnel);
-            }
-            else
-            {
-                // `surfaceColor` is the direct light at the first hit; the engine has always
-                // added it a second time at the end for non-refractive surfaces.
-                baseColor = firstHitLighting + surfaceColor;
-                reflectionColor = secondaryLighting;
-                refractionColor = new float3(0f);
-            }
+            return secondaryLighting * (isRefractive ? glassFresnel : 1f);
+        }
 
-            return baseColor + reflectionColor + refractionColor;
+        /// <summary>
+        /// Refracted radiance for one primary sample. The trace runs through the glass to
+        /// the surface behind it; the result carries the (1 - Fresnel) share of the glass
+        /// split, while TraceReflection carries the Fresnel share.
+        /// </summary>
+        private float3 TraceRefraction(int2 pixel, float3 rayDir, out int steps, out float travelOut)
+        {
+            steps = 0;
+            travelOut = 0f;
+
+            int flags = (int)materialBuffer[pixel].z;
+            if ((flags & 2) == 0) return new float3(0f);
+
+            int objectIndex;
+            float3 hitPoint;
+            float depth;
+            float3 normal;
+            bool loaded = LoadPrimarySurface(pixel, out objectIndex, out hitPoint, out depth, out normal);
+            if (!loaded) return new float3(0f);
+
+            SDFObjectDTO sdf = sdfObjects[objectIndex];
+            float cosTheta = math.max(math.dot(normal, -rayDir), 0f);
+            // Proper Fresnel using Schlick on the primary hit's angle: the split must not
+            // depend on the stochastic reflection direction.
+            float fresnel = PBR.FresnelSchlick(cosTheta, new float3(1f) * sdf.f0_dielectric, sdf.reflectance, 1f).x;
+
+            // Entry or exit face from the outward geometric normal against the ray. This is
+            // stable at any distance; probing a small epsilon past the hit is not, because
+            // the raymarcher's hit point can sit well outside the surface when the camera is
+            // far away, which misclassified the face and put a bright sky band across distant
+            // glass.
+            float3 geometricNormal = FastNormalSingleObject(hitPoint, sdf);
+            bool enteringGlass = math.dot(geometricNormal, rayDir) < 0f;
+            float3 refractedLight = TraceRefractionRay(rayDir, hitPoint, normal, sdf, enteringGlass,
+                out int tracedSteps, out travelOut);
+            steps = tracedSteps;
+            return refractedLight * (1f - fresnel);
         }
 
         // --------------------
@@ -2423,22 +2886,34 @@ namespace DivisionEngine
         }
 
         /// <summary>
-        /// Classifies a pixel by tracing its cone. Returns true when the cone only
-        /// partially covers geometry: a soft-only hit group (the outside fringe of a
-        /// silhouette) or a hard hit that exits without fully occluding the cone (a
-        /// grazing chord along a large curved surface). Fully occluded interior pixels
-        /// return false. Objects whose distance estimators are not Eikonal are never
-        /// classified as edges, so their detail is left to the ordinary trace.
+        /// Cone-traces one pixel and reconstructs the sub-pixel silhouette crossing it.
         /// </summary>
-        private bool ConeEdgePixel(float3 rayOrigin, float3 rayDir)
+        /// <remarks>
+        /// The front-most hit group is followed until it leaves the cone or fully occludes
+        /// it. Its deepest point gives the local surface plane: the plane sits that far from
+        /// the cone axis, so the fraction of the cone cross-section on the surface side is
+        /// the pixel's sub-pixel coverage. Full occlusion with a hard hit means an interior
+        /// pixel and coverage 1. Objects whose distance estimators are not Eikonal are never
+        /// reconstructed, so their detail is left to the ordinary trace.
+        /// </remarks>
+        /// <returns>
+        /// (coverage, edgeDirection.x, edgeDirection.y, depth). Coverage is 1 when the pixel
+        /// needs no antialiasing. Otherwise the direction is the surface normal projected to
+        /// the screen, pointing from the covered side towards the uncovered one, and depth is
+        /// where the front surface was found.
+        /// </returns>
+        private float4 ConeEdgeInfo(float3 rayOrigin, float3 rayDir)
         {
-            float tanTheta = math.max(ctssConeCoverage, 0.05f) * 1.41421356f
-                * worldData[0].camScreenDist / math.max(height, 1f);
+            float tanTheta = ConeTangent();
             float farPlane = worldData[0].farPlane;
             int maxSteps = worldData[0].maxRaySteps;
             float t = math.max(worldData[0].nearPlane, EPSILON);
             bool inGroup = false;
             bool groupHasHard = false;
+            float entryT = 0f;
+            float minDistance = 1e30f;
+            float minT = 0f;
+            int minObject = -1;
 
             for (int step = 0; step < maxSteps && t < farPlane; step++)
             {
@@ -2448,23 +2923,30 @@ namespace DivisionEngine
                 bool softHit = omega > 0f;
                 bool fullOcclusion = omega >= 1f - 1e-4f;
 
-                if (softHit)
+                if (softHit && !inGroup)
                 {
-                    if (!inGroup)
-                    {
-                        inGroup = true;
-                        groupHasHard = false;
-                        if (IsApproximateObject(obj)) return false;
-                    }
-                    if (omega > 0.5f) groupHasHard = true;
+                    inGroup = true;
+                    groupHasHard = false;
+                    entryT = t;
+                    minDistance = d;
+                    minT = t;
+                    minObject = obj;
+                    if (IsApproximateObject(obj)) return new float4(1f, 0f, 0f, t);
+                }
+                if (omega > 0.5f) groupHasHard = true;
+                if (inGroup && d < minDistance)
+                {
+                    minDistance = d;
+                    minT = t;
+                    minObject = obj;
                 }
 
                 if (inGroup && (!softHit || fullOcclusion))
                 {
-                    if (!groupHasHard || !fullOcclusion) return true;
-                    // A hard hit that fully occludes the cone is an interior pixel;
-                    // no later surface in this cone can be visible.
-                    return false;
+                    // A hard hit that fully occludes the cone is an interior pixel: no later
+                    // surface in this cone can be visible.
+                    if (groupHasHard && fullOcclusion) return new float4(1f, 0f, 0f, entryT);
+                    return ReconstructSilhouette(rayOrigin, rayDir, minT, minDistance, minObject, tanTheta);
                 }
 
                 // The paper's adaptive minimum step, so a hard hit cannot stall tracing.
@@ -2473,7 +2955,145 @@ namespace DivisionEngine
                 t += advance;
             }
 
-            return false;
+            return new float4(1f, 0f, 0f, t);
+        }
+
+        /// <summary>
+        /// Turns the deepest point of a hit group into a sub-pixel edge: the local surface
+        /// plane cuts the cone cross-section, and the covered fraction of the cross-section
+        /// becomes the pixel's coverage.
+        /// </summary>
+        private float4 ReconstructSilhouette(float3 rayOrigin, float3 rayDir, float depth,
+            float surfaceDistance, int objectIndex, float tanTheta)
+        {
+            float coneRadius = math.max(depth * tanTheta, 1e-6f);
+            float3 surfacePoint = rayOrigin + rayDir * depth;
+
+            float3 normal;
+            if (objectIndex >= 0 && objectIndex < sdfObjects.Length)
+                normal = FastNormalSingleObject(surfacePoint, sdfObjects[objectIndex]);
+            else
+                normal = FastNormal(surfacePoint);
+            if (!IsFinite(normal)) return new float4(1f, 0f, 0f, depth);
+            if (math.dot(normal, rayDir) > 0f) normal = -normal;
+
+            // Project the normal onto the pixel footprint (the camera's screen axes).
+            float nx = math.dot(normal, worldData[0].camRight);
+            float ny = math.dot(normal, worldData[0].camUp);
+            float projectedLength = math.sqrt(nx * nx + ny * ny);
+            if (!IsFinite(projectedLength) || projectedLength < 1e-3f)
+                return new float4(1f, 0f, 0f, depth);
+
+            nx /= projectedLength;
+            ny /= projectedLength;
+
+            // One pixel of world space at this depth; the plane offset is expressed in
+            // pixels so the coverage is the pixel's footprint coverage.
+            float pixelWorld = math.max(2f * depth * worldData[0].camScreenDist / math.max(height, 1f), 1e-6f);
+            float planeOffset = math.clamp(-surfaceDistance / pixelWorld, -0.75f, 0.75f);
+            float coverage = HalfPlaneCoverage(new float2(nx, ny), planeOffset);
+            return new float4(math.saturate(coverage), nx, ny, depth);
+        }
+
+        /// <summary>
+        /// Sub-pixel edge reconstruction for internal edges (the paper's second stage).
+        /// </summary>
+        /// <remarks>
+        /// A fully covered pixel can still straddle a crease or the edge of a hole that never
+        /// leaves the cone, so the cone test cannot see it. The surface normal measured over
+        /// the pixel footprint (eps = cone radius) is compared with the small-scale normal:
+        /// on a locally planar surface they agree, at a crease they do not. The secondary
+        /// side of the edge is shaded one cone radius away along the difference of the two
+        /// normals and the two samples are averaged, which is what antialiases the crease.
+        /// </remarks>
+        private void SerInternalEdge(int2 pixel, float3 rayDir, out float3 color, out float weight)
+        {
+            color = new float3(0f);
+            weight = 0f;
+
+            int objectIndex;
+            float3 hitPoint;
+            float depth;
+            float3 normal;
+            bool loaded = LoadPrimarySurface(pixel, out objectIndex, out hitPoint, out depth, out normal);
+            if (!loaded) return;
+
+            SDFObjectDTO sdf = sdfObjects[objectIndex];
+            // The base colour of a refractive surface is not what the pixel shows: the
+            // transmitted light comes from the refraction channel, traced once from the
+            // G-buffer. Blending a second base sample there only darkens the limb.
+            if (sdf.hasRefraction == 1) return;
+            // Same for surfaces whose light is traced by the reflection kernel: SER blends
+            // base shading only, so on them it reads as a smeared reflection. Metalness alone
+            // is not the test (the default material is metallic 0.8); what matters is whether
+            // this object has a reflection path at all.
+            if (sdf.hasReflection != 0 && sdf.reflectionMaxBounces > 1) return;
+
+            float coneRadius = math.max(depth * ConeTangent(), 1e-4f);
+
+            // Both normals are measured on the hit object at pixel scale (a quarter cone
+            // radius and the full cone radius). The small-scale normal must not come from
+            // the raymarcher's epsilon: on fractal and terrain geometry that is far below
+            // the pixel footprint and its noise trips the test on every pixel.
+            float3 smallNormal = ObjectNormal(hitPoint, sdf, coneRadius * 0.25f);
+            float3 largeNormal = ObjectNormal(hitPoint, sdf, coneRadius);
+            if (!IsFinite(smallNormal) || !IsFinite(largeNormal)) return;
+
+            float similarity = math.dot(largeNormal, smallNormal);
+            // The normal has to swing by more than about 25 degrees across the pixel
+            // footprint. Curvature and fractal detail stay well under that; a crease does not.
+            if (similarity > 0.9f) return;
+
+            float3 search = largeNormal - smallNormal;
+            float searchLength = math.length(search);
+            if (!IsFinite(searchLength) || searchLength < 1e-5f) return;
+            search = search / searchLength;
+
+            // Step one cone radius across the crease, then project back onto the surface with
+            // Newton steps along the SDF gradient. Projecting along the search direction
+            // instead can walk off the surface near a silhouette, which shaded a point in
+            // empty space and drew a dark rim around close-up objects.
+            float3 secondaryPoint = hitPoint + search * coneRadius;
+            for (int iteration = 0; iteration < 4; iteration++)
+            {
+                float projection = ObjectSDF(secondaryPoint, sdf);
+                float3 gradient = ObjectNormal(secondaryPoint, sdf, coneRadius * 0.25f);
+                secondaryPoint -= gradient * projection;
+            }
+
+            // Not on this surface any more: this was curvature or a neighbour object, not a
+            // crease. Blending in a sample from empty space is what darkened silhouettes.
+            float residual = ObjectSDF(secondaryPoint, sdf);
+            if (!IsFinite(residual) || math.abs(residual) > coneRadius * 0.5f) return;
+            if (math.dot(secondaryPoint - worldData[0].cameraOrigin, rayDir) <= 0f) return;
+            SDFObjectDTO secondarySdf = sdf;
+            float secondaryDistance = math.max(depth, 1e-4f);
+
+            float3 secondaryNormal;
+            float3 finalNormal;
+            float3 albedo;
+            float metallic;
+            float roughness;
+            float terrainAO;
+            ShadeHit(secondarySdf, secondaryPoint, rayDir, secondaryDistance,
+                out secondaryNormal, out finalNormal, out albedo, out metallic, out roughness, out terrainAO);
+
+            float aoValue = 1f;
+            if (secondarySdf.aoValues.x > 0f)
+                aoValue = math.lerp(1f, CalculateAO(secondaryPoint, secondaryNormal, secondarySdf.entityID, secondarySdf.aoValues), secondarySdf.aoValues.x);
+            if (secondarySdf.type == 9) aoValue = math.min(aoValue, terrainAO);
+
+            float shadowBias = secondarySdf.type == 9 ? 0.15f : EPSILON * REFLECTION_BIAS;
+            float3 directLight = CalculateLighting(secondaryPoint, secondaryNormal, finalNormal, -rayDir,
+                secondarySdf.shadowEffects, secondarySdf.shadowType, secondarySdf.specular, secondarySdf.reflectance,
+                albedo, metallic, roughness * roughness, secondarySdf.entityID, shadowBias, pixel);
+
+            float3 ambientLight = AmbientBase(albedo) * aoValue;
+            // Half of the pixel is taken to lie on each side of the reconstructed edge. The
+            // paper refines this with visibility masks; a 50/50 split already reproduces the
+            // 4x-SSAA behaviour SER is documented to match.
+            color = ambientLight + directLight;
+            weight = 0.5f;
         }
 
         #endregion raymarching
@@ -2577,12 +3197,8 @@ namespace DivisionEngine
             else pixel = localPixel;
             if (pixel.x >= width || pixel.y >= height) return;
 
-            float2 uv = (new float2((float)pixel.x + 0.5f, (float)pixel.y + 0.5f)
-                / new float2(width, height)) * 2f - 1f;
-            float3 rayDir = ShaderMath.GetCameraRayDirNew(aspect, uv,
-                worldData[0].camScreenDist, worldData[0].camForward, worldData[0].camRight, worldData[0].camUp);
-            bool edge = ConeEdgePixel(worldData[0].cameraOrigin, rayDir);
-            edgeMaskWrite[pixel] = new float4(edge ? 1f : 0f, 0f, 0f, 1f);
+            float3 rayDir = SampleDirection(pixel);
+            edgeMaskWrite[pixel] = ConeEdgeInfo(worldData[0].cameraOrigin, rayDir);
         }
 
         /// <summary>
@@ -2609,81 +3225,91 @@ namespace DivisionEngine
             depthNormals[pixel] = new float4(0, 0, 0, 0);
             entityIdBuffer[pixel.x + pixel.y * (int)width] = new uint2(uint.MaxValue, uint.MaxValue);
 
-            float2 uv = new float2(pixel.x, pixel.y) / new float2(width, height) * 2f - 1f; // UV math
             float3 rayOrigin = worldData[0].cameraOrigin;
 
             float3 accumulatedBase = new float3(0f);
-            float3 accumulatedReflection = new float3(0f);
-            float3 accumulatedRefraction = new float3(0f);
             float accumulatedRoughness = 0f;
             float accumulatedMetallic = 0f;
             float accumulatedReflectionWeight = 0f;
             int accumulatedFlags = 0;
             float3 accumulatedNormal = new float3(0f);
-            float3 rayDir = new float3(0f);
+            float3 accumulatedPosition = new float3(0f);
+            float3 rayDir = SampleDirection(pixel);
             float accumulatedDistance = 0f;
             int steps = 0;
             int ctssSamples = 0;
-            float ctssCoverage = 0f;
+            float ctssCoverage = 1f;
             int validSamples = 0;
 
-            // The primary renderer samples on pixel corners. Cone-traced pixels sample
-            // through the pixel centre so the 2x2 subpixel grid is aligned with the
-            // pixel footprint.
-            float2 sampleUv = uv;
-            if (enableCtss == 1 || sampleCenter == 1)
-                sampleUv = (new float2((float)pixel.x + 0.5f, (float)pixel.y + 0.5f) / new float2(width, height)) * 2f - 1f;
+            // The G-buffer has to describe one surface, not an average across a silhouette:
+            // the reflection and refraction kernels start their rays from it. Keep the first
+            // valid sample's hit for it while the colour stays the average of all samples.
+            bool captured = false;
+            int gbufferObject = -1;
+            int gbufferMatches = 0;
+            uint gbufferEntity = uint.MaxValue;
+            float3 gbufferNormal = new float3(0f);
+            float3 gbufferPosition = new float3(0f);
+            float gbufferDistance = 0f;
+            float gbufferRoughness = 0f;
+            float gbufferMetallic = 0f;
+            int gbufferFlags = 0;
 
-            rayDir = ShaderMath.GetCameraRayDirNew(aspect, sampleUv,
-                worldData[0].camScreenDist, worldData[0].camForward, worldData[0].camRight, worldData[0].camUp);
+            // A pixel the reconstructed silhouette crosses gets the 2x2 grid; everything
+            // else takes a single centre sample. Both use the same trace call site, so this
+            // kernel keeps one inlined shading graph (extra call sites here pushed its
+            // compile time from ~100 s to over 12 minutes).
+            float4 silhouette = edgeMaskRead[pixel];
+            bool partial = enableCtss == 1 && silhouette.x < 0.998f;
+            if (enableCtss == 1) ctssCoverage = math.saturate(silhouette.x);
 
-            // Cone tracing only classifies the pixel: partially covered pixels get the
-            // 2x2 supersampling grid the paper pairs with CTSS, everything else keeps a
-            // single sample. Keeping one TraceRay call site is important: this shader's
-            // inlined shading graph is what made naive CTSS variants take an hour to
-            // compile.
-            bool ctssEdge = enableCtss == 1 && edgeMaskRead[pixel].r > 0.5f;
-            bool subpixelGrid = enableCtss == 1 && ctssEdge;
-            int sampleCount = enableCtss == 1 ? (ctssEdge ? 4 : 1) : math.max(samplesPerPixel, 1);
+            int sampleCount = enableCtss == 1 ? (partial ? 4 : 1) : math.max(samplesPerPixel, 1);
             ctssSamples = enableCtss == 1 ? sampleCount : 0;
-            ctssCoverage = ctssEdge ? 1f : 0f;
 
-            for (int sample = 0; sample < sampleCount; sample++)
+            for (int sampleIndex = 0; sampleIndex < sampleCount; sampleIndex++)
             {
-                float2 subUv = sampleUv;
-                if (subpixelGrid)
-                {
-                    int sx = sample & 1;
-                    int sy = sample >> 1;
-                    subUv += new float2(((float)sx - 0.5f) / width, ((float)sy - 0.5f) / height);
-                }
-
-                float3 sampleDir = ShaderMath.GetCameraRayDirNew(aspect, subUv,
-                    worldData[0].camScreenDist, worldData[0].camForward, worldData[0].camRight, worldData[0].camUp);
-
-                // Automatically skip reflection bounces for non-reflective materials
-                TraceRay(pixel, rayOrigin, sampleDir, sample,
+                // Primary trace only. Reflection and refraction are separate kernels that
+                // read this pass's G-buffer, so neither one is inlined here.
+                float3 sampleDir = partial ? GridSampleDirection(pixel, sampleIndex) : rayDir;
+                TracePrimary(pixel, rayOrigin, sampleDir, sampleIndex,
                     out float3 outputNormal, out float dist, out int tracedSteps,
-                    out float3 baseColor, out float3 reflectionColor, out float3 refractionColor,
-                    out float roughness, out float metallic, out int flags, out float reflectionWeight);
+                    out float3 baseColor, out float roughness, out float metallic,
+                    out int flags, out float reflectionWeight, out float3 hitPosition,
+                    out int hitObject, out uint hitEntity);
                 steps += tracedSteps;
 
                 // Never let one bad sample (zero-distance light, degenerate HDRI lookup,
                 // non-finite normal) poison the pixel average and then the 5x5 denoiser
                 // kernel. Invalid samples are dropped and the average is renormalised.
-                if (!IsFinite(baseColor) || !IsFinite(reflectionColor) || !IsFinite(refractionColor) ||
-                    !IsFinite(outputNormal) || !IsFinite(dist) || !IsFinite(roughness) ||
-                    !IsFinite(metallic) || !IsFinite(reflectionWeight))
+                if (!IsFinite(baseColor) || !IsFinite(outputNormal) || !IsFinite(dist) ||
+                    !IsFinite(roughness) || !IsFinite(metallic) || !IsFinite(reflectionWeight))
                     continue;
 
+                if (!captured || SamplePriority(hitObject) > SamplePriority(gbufferObject))
+                {
+                    captured = true;
+                    gbufferObject = hitObject;
+                    gbufferEntity = hitEntity;
+                    gbufferNormal = outputNormal;
+                    gbufferPosition = hitPosition;
+                    gbufferDistance = dist;
+                    gbufferRoughness = roughness;
+                    gbufferMetallic = metallic;
+                    gbufferFlags = flags;
+                    gbufferMatches = 1;
+                }
+                else if (hitObject == gbufferObject)
+                {
+                    gbufferMatches++;
+                }
+
                 accumulatedBase += Sanitize(baseColor);
-                accumulatedReflection += ClampRadiance(reflectionColor, 64f);
-                accumulatedRefraction += ClampRadiance(refractionColor, 64f);
                 accumulatedRoughness += roughness;
                 accumulatedMetallic += metallic;
                 accumulatedReflectionWeight += reflectionWeight;
                 accumulatedFlags |= flags;
                 accumulatedNormal += outputNormal;
+                accumulatedPosition += hitPosition;
                 accumulatedDistance += dist;
                 validSamples++;
             }
@@ -2698,17 +3324,37 @@ namespace DivisionEngine
 
             // The colour target holds only the stable base shading; the resolve pass adds
             // the denoised reflection/refraction channels back and applies the tonemapper.
+            // Reflection and refraction are traced by their own kernels from this G-buffer.
+            // Multi-sample (CTSS edge) pixels write the first sample's hit into the G-buffer
+            // so the secondary passes see one surface; single-sample pixels are unaffected.
+            bool useCaptured = captured;
+            float3 gbufferNormalOut = useCaptured ? gbufferNormal : finalNormal;
+            float gbufferDistOut = useCaptured ? gbufferDistance : finalDist;
+
+            if (useCaptured && gbufferObject >= 0)
+                entityIdBuffer[pixel.x + pixel.y * (int)width] = new uint2((uint)gbufferObject, gbufferEntity);
+
             outputTexture[pixel] = new float4(baseRadiance, 1f);
-            depthNormals[pixel] = new float4(finalDist / maxPossibleDistance, finalNormal);
+            depthNormals[pixel] = new float4(gbufferDistOut / maxPossibleDistance, gbufferNormalOut);
+            primaryPosition[pixel] = new float4(
+                Sanitize(useCaptured ? gbufferPosition : accumulatedPosition * invSamples), (float)steps);
 
             // Denoiser inputs. Roughness comes from the roughness texture at this pixel.
+            // w is the fraction of this pixel the captured surface covers: the reflection and
+            // refraction channels are traced for that surface only, so they have to be scaled
+            // by it (a coverage-blended colour with full-strength secondary light drew a rim
+            // along silhouettes).
+            float surfaceFraction = validSamples > 0
+                ? math.saturate((float)gbufferMatches / (float)validSamples)
+                : 1f;
             materialBuffer[pixel] = new float4(
-                accumulatedRoughness * invSamples,
-                accumulatedMetallic * invSamples,
+                useCaptured ? gbufferRoughness : accumulatedRoughness * invSamples,
+                useCaptured ? gbufferMetallic : accumulatedMetallic * invSamples,
+                // Flags are a union, not a per-sample value: bit 8 records that a reflection
+                // ray will be traced, and which sample's stochastic lobe passes that test is
+                // random. Taking only the captured sample's flags dropped reflections.
                 (float)accumulatedFlags,
-                accumulatedReflectionWeight * invSamples);
-            reflectionTexture[pixel] = new float4(ClampRadiance(accumulatedReflection * invSamples, 64f), 1f);
-            refractionTexture[pixel] = new float4(ClampRadiance(accumulatedRefraction * invSamples, 64f), 1f);
+                surfaceFraction);
 
             // CTSS debug views are shown linearly, so they replace the base shading and the
             // resolve pass is skipped for them.
@@ -2731,13 +3377,6 @@ namespace DivisionEngine
                 {
                     float3 objColor = ShaderMath.IntToColor(entityIdBuffer[pixel.x + pixel.y * (int)width].x);
                     outputTexture[pixel] = new float4(objColor, 1);
-                }
-                else if (debugMode == 4) // Ray steps
-                {
-                    float stepValue1 = math.saturate((float)steps / worldData[0].maxRaySteps);
-                    float stepValue2 = math.saturate((float)(steps - worldData[0].maxRaySteps) / worldData[0].maxRaySteps);
-                    float stepValue3 = math.saturate((float)(steps - worldData[0].maxRaySteps * 2) / worldData[0].maxRaySteps);
-                    outputTexture[pixel] = new float4(stepValue1, stepValue2, stepValue3, 1);
                 }
                 else if (debugMode == 5) // Shadows
                 {
@@ -2827,6 +3466,145 @@ namespace DivisionEngine
                     outputTexture[pixel] = new float4(masks, 1);
                 }
             }
+        }
+
+        /// <summary>
+        /// Traces the reflection bounces of every pixel from the primary G-buffer and
+        /// writes the reflection radiance channel. Runs after Execute.
+        /// </summary>
+        [Kernel(8, 8, 1)]
+        public void ExecuteReflection(uint3 id)
+        {
+            int2 pixel;
+            bool valid = ResolvePixel(id, out pixel);
+            if (!valid) return;
+
+            int sampleCount = ResolveSampleCount();
+            float3 accumulated = new float3(0f);
+            int validSamples = 0;
+            int steps = 0;
+            float3 sampleDir = SampleDirection(pixel);
+
+            for (int sampleIndex = 0; sampleIndex < sampleCount; sampleIndex++)
+            {
+                float3 radiance = TraceReflection(pixel, sampleDir, sampleIndex, out int tracedSteps);
+                steps += tracedSteps;
+                if (!IsFinite(radiance)) continue;
+                accumulated += ClampRadiance(radiance, 64f);
+                validSamples++;
+            }
+
+            if (steps > 0)
+            {
+                float4 position = primaryPosition[pixel];
+                primaryPosition[pixel] = new float4(position.xyz, position.w + (float)steps);
+            }
+
+            float invSamples = validSamples > 0 ? 1f / (float)validSamples : 0f;
+            float3 channel = accumulated * invSamples;
+            // A CTSS edge pixel's base colour is a blend of the surfaces its samples hit, and
+            // this channel was traced for the captured one only. Scale it by the fraction of
+            // the pixel that surface covers, or the edge gets full-strength secondary light
+            // over a half-background colour (a bright or dark rim).
+            if (enableCtss == 1) channel *= math.saturate(materialBuffer[pixel].w);
+            reflectionTexture[pixel] = new float4(ClampRadiance(channel, 64f), 1f);
+        }
+
+        /// <summary>
+        /// Traces the refracted radiance of every pixel from the primary G-buffer and
+        /// writes the refraction channel. Runs after the reflection kernel.
+        /// </summary>
+        [Kernel(8, 8, 1)]
+        public void ExecuteRefraction(uint3 id)
+        {
+            int2 pixel;
+            bool valid = ResolvePixel(id, out pixel);
+            if (!valid) return;
+
+            int sampleCount = ResolveSampleCount();
+            float3 accumulated = new float3(0f);
+            int validSamples = 0;
+            int steps = 0;
+            float travelTotal = 0f;
+            float3 sampleDir = SampleDirection(pixel);
+
+            for (int sampleIndex = 0; sampleIndex < sampleCount; sampleIndex++)
+            {
+                float3 radiance = TraceRefraction(pixel, sampleDir, out int tracedSteps, out float travel);
+                steps += tracedSteps;
+                travelTotal += travel;
+                if (!IsFinite(radiance)) continue;
+                accumulated += ClampRadiance(radiance, 64f);
+                validSamples++;
+            }
+
+            float invSamples = validSamples > 0 ? 1f / (float)validSamples : 0f;
+            float3 channel = accumulated * invSamples;
+            // Same rule as the reflection channel: only the fraction of the pixel covered by
+            // the captured surface shows transmitted light.
+            if (enableCtss == 1) channel *= math.saturate(materialBuffer[pixel].w);
+            refractionTexture[pixel] = new float4(ClampRadiance(channel, 64f), 1f);
+
+            // Ray-step debug view: this kernel runs last, so the pixel's total (primary +
+            // reflection + refraction) is complete here. It replaces the colour target and
+            // the resolve pass is skipped for debug views.
+            if (debugMode == 4)
+            {
+                int total = (int)(primaryPosition[pixel].w + (float)steps);
+                int maxSteps = worldData[0].maxRaySteps;
+                float stepValue1 = math.saturate((float)total / maxSteps);
+                float stepValue2 = math.saturate((float)(total - maxSteps) / maxSteps);
+                float stepValue3 = math.saturate((float)(total - maxSteps * 2) / maxSteps);
+                outputTexture[pixel] = new float4(stepValue1, stepValue2, stepValue3, 1);
+            }
+            // Refraction diagnostics: R = path length inside glass (10 units per unit),
+            // G = transmitted luminance, B = valid sample fraction. Shows whether an
+            // absorption tint is receiving a non-zero path length at all.
+            else if (debugMode == 16)
+            {
+                float inv = validSamples > 0 ? 1f / validSamples : 0f;
+                float traveled = travelTotal * inv;
+                outputTexture[pixel] = new float4(
+                    math.saturate(traveled / 10f),
+                    math.saturate(math.dot(channel, new float3(0.2126f, 0.7152f, 0.0722f))),
+                    (float)validSamples / math.max(sampleCount, 1),
+                    1f);
+            }
+        }
+
+
+        /// <summary>
+        /// Sub-pixel edge reconstruction for internal edges, as a second stage over the
+        /// primary result.
+        /// </summary>
+        /// <remarks>
+        /// Runs only on fully covered CTSS pixels. Those are exactly the pixels whose hit
+        /// group the cone could not split, so an internal crease inside them is invisible to
+        /// the edge pass and is found from the multi-scale surface normal instead.
+        /// </remarks>
+        [Kernel(8, 8, 1)]
+        public void ExecuteSer(uint3 id)
+        {
+            if (enableCtss == 0 || enableSer == 0) return;
+            if (debugMode > 0 || ctssDebug > 0) return;
+
+            int2 pixel;
+            bool valid = ResolvePixel(id, out pixel);
+            if (!valid) return;
+
+            float4 silhouette = edgeMaskRead[pixel];
+            if (math.saturate(silhouette.x) < 0.998f) return;
+
+            float3 rayDir = SampleDirection(pixel);
+            float3 serColor;
+            float serWeight;
+            SerInternalEdge(pixel, rayDir, out serColor, out serWeight);
+            if (serWeight <= 0f || !IsFinite(serColor)) return;
+
+            float3 baseColor = outputTexture[pixel].rgb;
+            if (!IsFinite(baseColor)) return;
+            outputTexture[pixel] = new float4(
+                math.lerp(Sanitize(baseColor), Sanitize(serColor), serWeight), 1f);
         }
 
         #endregion main

@@ -194,7 +194,7 @@ namespace DivisionEngine.Editor
         private static bool RunImage(string[] args)
         {
             int size = GetInt(args, "--size", 768);
-            string outDirectory = GetString(args, "--out", Path.Combine(System.Environment.CurrentDirectory, "terrain-images"));
+            string outDirectory = GetString(args, "--out", Path.Combine(System.Environment.CurrentDirectory, "artifacts", "terrain-images"));
             Directory.CreateDirectory(outDirectory);
 
             SDFTerrain terrain = MakeTerrain(args);
@@ -1117,7 +1117,7 @@ namespace DivisionEngine.Editor
             int width = GetInt(args, "--width", 960);
             int height = GetInt(args, "--height", 540);
             int grid = GetInt(args, "--grid", 1024);
-            string outPath = GetString(args, "--out", Path.Combine(System.Environment.CurrentDirectory, "terrain-preview.png"));
+            string outPath = GetString(args, "--out", Path.Combine(System.Environment.CurrentDirectory, "artifacts", "terrain-preview.png"));
 
             SDFTerrain terrain = MakeTerrain(args);
             TerrainDTO meta = TerrainSystem.CreateMetadata(terrain, default);
@@ -1333,7 +1333,7 @@ namespace DivisionEngine.Editor
         {
             int width = GetInt(args, "--width", 1280);
             int height = GetInt(args, "--height", 720);
-            string outPath = GetString(args, "--out", Path.Combine(System.Environment.CurrentDirectory, "terrain.png"));
+            string outPath = GetString(args, "--out", Path.Combine(System.Environment.CurrentDirectory, "artifacts", "terrain.png"));
             int fixedFrame = GetInt(args, "--fixed-frame", 2);
 
             RenderPipeline.DeterministicCapture = true;
@@ -1650,6 +1650,7 @@ namespace DivisionEngine.Editor
                 }
             }
             System.Runtime.InteropServices.Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
             using SKImage image = SKImage.FromBitmap(bitmap);
             using SKData data = image.Encode(SKEncodedImageFormat.Png, 95);
             using FileStream stream = File.Create(path);
@@ -2007,9 +2008,20 @@ namespace DivisionEngine.Editor
                 break;
             }
 
-            foreach ((uint _, DirectionalLight light) in world.QueryData<DirectionalLight>())
+            foreach ((uint _, Transform sunTransform, DirectionalLight light) in
+                world.QueryData<Transform, DirectionalLight>())
             {
                 light.intensity = 1.45f;
+                // Test hook for the colored-shadow scene: author the sun in degrees, the
+                // same convention as the editor's Transform.
+                string sunRotation = GetString(args, "--sun-rotation", "");
+                if (sunRotation.Length > 0)
+                {
+                    float3 degrees = ParseVector(sunRotation, new float3(140f, -70f, 0f));
+                    const float DEG2RAD = MathF.PI / 180f;
+                    sunTransform.rotation = new float3(degrees.x * DEG2RAD, degrees.y * DEG2RAD,
+                        degrees.z * DEG2RAD).EulerToQuaternion();
+                }
                 break;
             }
 
@@ -2571,7 +2583,7 @@ namespace DivisionEngine.Editor
                     GetInt(args, "--glass-ray-steps", 196),
                     ParseVector(GetString(args, "--glass-slab-size", ""), new float3(0f)));
 
-                float4[] glassImage = scene.Render(0);
+                float4[] glassImage = scene.Render(GetInt(args, "--debug-mode", 0));
                 SavePng(Path.Combine(outputDirectory, "glass_sphere.png"), width, height, glassImage);
 
                 // Same camera without the sphere: the ground truth for what the glass is
@@ -2659,6 +2671,58 @@ namespace DivisionEngine.Editor
                         $"gradient inside glass={glassGradient:E2}, reference={referenceGradient:E2} " +
                         $"(ratio {ratio:F2}, {samples}px)");
                 });
+
+                // Absorption regression: the tint has to colour what is seen through the
+                // glass, not turn the object opaque. A red-tinted material over a green
+                // terrain moves the transmitted red/green balance towards red while still
+                // letting a meaningful fraction of the reference luminance through.
+                uint tintedGlass = AddGlassSphere(scene.World, extent,
+                    groundSample.x + radius * 1.4f, radius, 0.03f, 0.9f, false, 1.5f, false,
+                    new float3(1f, 0.22f, 0.35f));
+                float4[] tintedImage = scene.Render(0, 4);
+                SavePng(Path.Combine(outputDirectory, "glass_sphere_tinted.png"), width, height, tintedImage);
+
+                Gate("Absorption color tints the transmitted image", () =>
+                {
+                    if (coveredPixels.Count == 0) return (false, "no glass pixels");
+                    double clearR = 0, clearG = 0, tintedR = 0, tintedG = 0, tintedLuma = 0;
+                    foreach (int i in coveredPixels)
+                    {
+                        clearR += glassImage[i].x;
+                        clearG += glassImage[i].y;
+                        tintedR += tintedImage[i].x;
+                        tintedG += tintedImage[i].y;
+                        tintedLuma += Luminance(tintedImage[i]);
+                    }
+                    clearR /= coveredPixels.Count;
+                    clearG /= coveredPixels.Count;
+                    tintedR /= coveredPixels.Count;
+                    tintedG /= coveredPixels.Count;
+                    tintedLuma /= coveredPixels.Count;
+                    double clearRatio = clearR / math.max(clearG, 1e-6);
+                    double tintedRatio = tintedR / math.max(tintedG, 1e-6);
+                    bool pass = tintedLuma > 0.01 && tintedRatio > clearRatio * 1.15;
+                    return (pass, $"red/green {clearRatio:F3} -> {tintedRatio:F3}, " +
+                        $"tinted luminance={tintedLuma:F4}");
+                });
+
+                Gate("Absorption still transmits the scene (not opaque)", () =>
+                {
+                    if (coveredPixels.Count == 0) return (false, "no glass pixels");
+                    double tintedLuma = 0, referenceLuma = 0;
+                    foreach (int i in coveredPixels)
+                    {
+                        tintedLuma += Luminance(tintedImage[i]);
+                        referenceLuma += Luminance(referenceImage[i]);
+                    }
+                    tintedLuma /= coveredPixels.Count;
+                    referenceLuma /= coveredPixels.Count;
+                    double ratio = referenceLuma > 1e-6 ? tintedLuma / referenceLuma : 0;
+                    return (tintedLuma > 0.02 && ratio > 0.2,
+                        $"tinted={tintedLuma:F4}, reference={referenceLuma:F4} (ratio {ratio:F2})");
+                });
+
+                scene.World.DestroyEntity(tintedGlass);
             }
             finally
             {
@@ -2712,7 +2776,13 @@ namespace DivisionEngine.Editor
         /// Options: <c>--project &lt;dir&gt;</c> (required), <c>--out &lt;file&gt;</c>,
         /// <c>--width</c>, <c>--height</c>, <c>--frames</c>, <c>--voxel</c>,
         /// <c>--voxel-resolution</c>, <c>--refraction-steps N</c> (overrides every
-        /// Refractions component, for reproducing step-count dependent artifacts).
+        /// Refractions component, for reproducing step-count dependent artifacts),
+        /// <c>--refraction-absorption A</c>, <c>--pos</c>/<c>--look</c> (moves the
+        /// render camera, not the editor camera), <c>--debug-mode N</c>,
+        /// <c>--no-denoise</c>, <c>--no-temporal</c>, <c>--denoise-strength S</c>,
+        /// <c>--denoise-channel N</c> and <c>--bounding-boxes</c> (draws the SDF
+        /// bounds overlay so the editor's Bounding Boxes toggle can be checked
+        /// without opening the UI).
         /// </remarks>
         private static bool RunProject(string[] args)
         {
@@ -2734,6 +2804,7 @@ namespace DivisionEngine.Editor
             RenderPipeline.DeterministicCapture = true;
             RenderPipeline.ForceCenteredSampling = true;
             RenderPipeline.SampleCountOverride = GetInt(args, "--spp", 1);
+            RenderPipeline.ShowBoundingBoxes = HasFlag(args, "--bounding-boxes");
             RenderPipeline.VoxelModeOverride = HasFlag(args, "--voxel");
             RenderPipeline.VoxelResolutionOverride = GetInt(args, "--voxel-resolution", 96);
             int denoiseChannel = GetInt(args, "--denoise-channel", 0);
@@ -2776,13 +2847,42 @@ namespace DivisionEngine.Editor
                 float3 dir = math.normalize(target - position);
                 float pitch = MathF.Asin(System.Math.Clamp(dir.y, -1f, 1f));
                 float yaw = MathF.Atan2(-dir.x, -dir.z);
-                foreach ((uint _, Transform transform, Camera camera) in world.QueryData<Transform, Camera>())
+                // Move the camera the renderer uses. The world DTO takes its transform from
+                // the active camera, which in a project is the editor's free camera, not the
+                // saved scene camera that happens to be serialized first.
+                bool movedCamera = false;
+                foreach ((uint id, Transform transform, Camera camera) in world.QueryData<Transform, Camera>())
                 {
-                    if (camera == null) continue;
+                    if (camera == null || !camera.isActive) continue;
                     transform.position = position;
                     transform.rotation = new float3(pitch, yaw, 0f).EulerToQuaternion().Normalize();
                     camera.fieldOfView = GetFloat(args, "--fov", camera.fieldOfView);
+                    movedCamera = true;
                     break;
+                }
+                if (!movedCamera)
+                {
+                    foreach ((uint id, Transform transform, Camera camera, PostProcessing _) in
+                        world.QueryData<Transform, Camera, PostProcessing>())
+                    {
+                        if (camera == null || id == EditorCamera.EditorCameraId) continue;
+                        transform.position = position;
+                        transform.rotation = new float3(pitch, yaw, 0f).EulerToQuaternion().Normalize();
+                        camera.fieldOfView = GetFloat(args, "--fov", camera.fieldOfView);
+                        movedCamera = true;
+                        break;
+                    }
+                }
+                if (!movedCamera)
+                {
+                    foreach ((uint id, Transform transform, Camera camera) in world.QueryData<Transform, Camera>())
+                    {
+                        if (camera == null || id == EditorCamera.EditorCameraId) continue;
+                        transform.position = position;
+                        transform.rotation = new float3(pitch, yaw, 0f).EulerToQuaternion().Normalize();
+                        camera.fieldOfView = GetFloat(args, "--fov", camera.fieldOfView);
+                        break;
+                    }
                 }
             }
 
@@ -2793,6 +2893,7 @@ namespace DivisionEngine.Editor
                 DivisionCLI.SetExitCode(1);
                 return true;
             }
+            pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)GetInt(args, "--debug-mode", 0);
 
             // Texture loading is asynchronous: drive frames until the texture buffer reports
             // loaded textures, then capture. Combined with --no-denoise the capture itself is
@@ -2814,6 +2915,16 @@ namespace DivisionEngine.Editor
                 }
                 RenderPipeline.DeterministicCapture = true;
             }
+            else if (HasFlag(args, "--no-temporal"))
+            {
+                foreach ((uint _, Camera camera) in world.QueryData<Camera>())
+                    camera.enableTemporalDenoise = false;
+            }
+
+            float denoiseStrengthOverride = GetFloat(args, "--denoise-strength", -1f);
+            if (denoiseStrengthOverride >= 0f)
+                foreach ((uint _, Camera camera) in world.QueryData<Camera>())
+                    camera.denoiseStrength = denoiseStrengthOverride;
 
             float4[]? pixels = pipeline.RenderFixedFrames(width, height, frames, 1.0 / 60.0);
             if (pixels == null)
@@ -2935,6 +3046,7 @@ namespace DivisionEngine.Editor
                     }
                 }
             }
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
             using SKImage image = SKImage.FromBitmap(bitmap);
             using SKData data = image.Encode(SKEncodedImageFormat.Png, 95);
             using FileStream stream = File.Create(path);

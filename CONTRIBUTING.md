@@ -52,6 +52,75 @@ If you change anything in `DivisionEngine.Core/Rendering`, run the matching scen
 and after and say so in the PR. A change that looks correct and shifts every pixel is not
 correct.
 
+## Shader passes
+
+The exact SDF renderer (`DivisionEngine.Core/Rendering/SDFShader3D.cs`) is one `[Shader]`
+struct with five kernels. The kernel split is what keeps compile time sane: fxc cost grows
+superlinearly with the inlined size of a kernel's call graph, and the compiler only pays
+for what that kernel can reach.
+
+| Kernel | Owns | Reads | Writes |
+| --- | --- | --- | --- |
+| `Execute` | primary ray: march, material, direct light, AO, sky, debug views; the 2x2 grid on CTSS edge pixels | world, objects, lights, textures, terrain, `edgeMaskRead` | `outputTexture`, `depthNormals`, `materialBuffer`, `entityIdBuffer`, `primaryPosition` |
+| `ExecuteReflection` | reflection bounces off the primary hit (stochastic, denoised) | the G-buffer the primary wrote | `reflectionTexture` |
+| `ExecuteRefraction` | transmission through glass to the surface behind it | the G-buffer the primary wrote | `refractionTexture` |
+| `ExecuteEdge` | CTSS: cone-traces each pixel and reconstructs the sub-pixel silhouette crossing it | world, objects | `edgeMaskWrite` (coverage, screen-space edge direction, depth) |
+| `ExecuteSer` | CTSS: sub-pixel edge reconstruction (internal edges) | the G-buffer the primary wrote, world, objects, lights | `outputTexture` |
+
+CTSS stages: `ExecuteEdge` classifies every pixel and writes a coverage plus a screen-space
+edge direction; `Execute` then shades the 2x2 grid on pixels the reconstructed silhouette
+crosses (coverage < 0.998) and one centre sample everywhere else; `ExecuteSer` blends a
+second, crease-placed sample into fully covered pixels. CTSS is resolved by these follow-up
+dispatches rather than inside `Execute` for a measured reason: adding a second primary trace
+call site to `Execute` raised its compile time from ~111 s to over 12 minutes, while the same
+work as separate kernels compiles in parallel with it. `RenderPipeline.CtssSerEnabled`
+(`--cli ... --no-ser`) toggles the SER stage for A/B comparisons.
+
+The two secondary kernels rebuild the primary hit from the G-buffer
+(`depthNormals` + `entityIdBuffer` + `materialBuffer` + `primaryPosition`) instead of
+re-marching the scene; that is what keeps the extra dispatches cheap. They run after
+`Execute` and before the denoise resolve. Bit 8 of `materialBuffer.z` records whether the
+reflection kernel has a ray to trace, and `primaryPosition.w` carries the pixel's raymarch
+step count for debug mode 4.
+
+A compute shader can bind at most eight UAVs (`D3D11_PS_CS_UAV_REGISTER_COUNT`). This
+shader uses all eight; another UAV output means folding two channels together or moving a
+pass.
+
+Rules for touching this shader:
+
+- Everything a kernel calls is inlined into it, and a helper reached by all three traces is
+  paid for three times. Keep shared helpers small or out of the hot path.
+- Keep one trace function per pass; don't fold reflection or refraction back into the
+  primary trace. That is exactly what made the shader take minutes to compile.
+- Keep one primary-trace call site per kernel. A conditional second call site is not free:
+  it is inlined twice, and fxc's cost is superlinear in the inlined graph.
+- Every mode samples the pixel centre (`BaseSampleUv`). `ForceCenteredSampling` is a
+  no-op kept for existing call sites; do not reintroduce corner sampling.
+- Editing any kernel recompiles every kernel of the struct (the bytecode cache key covers
+  the whole HLSL), but the kernels compile in parallel.
+
+### Shader compile workflow
+
+The exact SDF shader is compiled twice by the renderer: a fast variant
+(`SkipOptimization`) the first time a frame needs it, then a one-time optimized variant in
+the background. The editor task list labels the second one **Optimizing**, because it does not
+block rendering - the fast variant is already on screen while it runs. It is the expensive part
+on a big edit (minutes of CPU and ~2-3 GB for D3DCompiler), so these switches matter:
+
+| Switch | Effect |
+| --- | --- |
+| `DIVISION_SDF_SHADER_OD=1` | Keep the fast variant; skip the background optimized build entirely |
+| `DIVISION_SDF_SHADER_OPT=1` | Compile the optimized variant directly (how its runtime worth is measured) |
+| `DIVISION_SHADER_HLSL_OVERRIDE=SDFShader3D=<file.hlsl>` | Render a dumped HLSL instead of the translated shader (A/B a refactor) |
+| `DIVISION_DISABLE_SHADER_CACHE=1` | Ignore and do not write the bytecode cache |
+| `DIVISION_VOXEL_SHADER_SKIP_OPT=1` | Compile the voxel shader at `SkipOptimization` instead of O3 |
+
+**Edit > Clear Shader Cache and Recompile** deletes the on-disk bytecode, drops the in-memory
+shaders and re-runs the cold-start path (on-demand compiles plus the background preload). Use
+it when a "cold" time needs to be measured after the cache has warmed up;
+`tools/measure-shader-compile.ps1` is the headless equivalent.
+
 ## Code style
 
 - License headers are enforced by `DivisionEngine.sln.licenseheader`. New files carry it;

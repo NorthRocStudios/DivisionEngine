@@ -61,6 +61,7 @@ namespace DivisionEngine
         /// light so their shadow rays stop there instead of marching through geometry behind it.
         /// </summary>
         const float SHADOW_RAY_UNLIMITED = 1e30f;
+
         const int MAX_REFLECTION_BOUNCES = 3;
 
         #region textures
@@ -1117,8 +1118,10 @@ namespace DivisionEngine
                     exitDir = math.reflect(refracted, exitNormal);
             }
 
-            float3 absorb = math.exp(math.log(math.max(startMat.absorptionColor.rgb, 0.001f)) *
-                travel * startMat.absorptionColor.a * 5f);
+            // Same absorption curve as the exact path.
+            float opticalDepth = travel * math.max(startMat.absorptionColor.a, 0f)
+                / math.max(startMat.absorptionDistance, EPSILON);
+            float3 absorb = math.exp(math.log(math.max(startMat.absorptionColor.rgb, 0.001f)) * opticalDepth);
 
             float3 rayStart = exitPoint + exitDir * (EPSILON * 8f);
             // Camera-distance LOD (lodHint -3): the transmitted surface must be the same

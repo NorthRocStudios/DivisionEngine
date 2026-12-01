@@ -104,6 +104,33 @@ public partial class EnvironmentWindow : EditorWindow
             if (!IconRendererSystem.Enabled) RenderPipeline.Instance?.ClearIcons();
         };
 
+        Border boundsSeparator = new Border
+        {
+            Background = EditorColor.FromRGB(68, 68, 68),
+            Width = 1,
+            Height = 16,
+            Margin = new Thickness(4, 0),
+        };
+        TextBlock boundsText = new TextBlock
+        {
+            Text = "Bounding Boxes",
+            FontSize = 12,
+            FontWeight = FontWeight.Regular,
+            Foreground = EditorColor.FromRGB(128, 128, 128),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(4, 2, 2, 2),
+        };
+        CheckBox boundsToggle = new CheckBox
+        {
+            IsChecked = RenderPipeline.ShowBoundingBoxes,
+            Margin = new Thickness(2, 2, 8, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        boundsToggle.IsCheckedChanged += (e, s) =>
+        {
+            RenderPipeline.ShowBoundingBoxes = boundsToggle.IsChecked ?? false;
+        };
+
         int width = 0, height = 0;
         if (App.Renderer != null && App.Renderer.RendererWindow != null)
         {
@@ -127,6 +154,9 @@ public partial class EnvironmentWindow : EditorWindow
         headerPanel.Children.Add(iconsSeparator);
         headerPanel.Children.Add(iconsText);
         headerPanel.Children.Add(iconsToggle);
+        headerPanel.Children.Add(boundsSeparator);
+        headerPanel.Children.Add(boundsText);
+        headerPanel.Children.Add(boundsToggle);
         headerPanel.Children.Add(widthHeightText);
         DockPanel.SetDock(headerPanel, Dock.Top);
         mainPanel.Children.Add(headerPanel);

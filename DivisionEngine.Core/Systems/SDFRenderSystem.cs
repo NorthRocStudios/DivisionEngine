@@ -274,6 +274,7 @@ namespace DivisionEngine.Systems
                     if (refract.hasRefractions) curSDF.hasRefraction = 1;
                     else curSDF.hasRefraction = 0;
                     curSDF.absorptionColor = refract.absorptionColor;
+                    curSDF.absorptionDistance = math.max(refract.absorptionDistance, 0.001f);
                     curSDF.refractionMaxSteps = refract.maxRaySteps;
                     curSDF.refractMaxRecursion = refract.maxRecursionTraces;
                 }

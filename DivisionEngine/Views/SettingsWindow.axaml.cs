@@ -128,6 +128,11 @@ public partial class SettingsWindow : EditorWindow
             App.ApplyShaderCacheSetting();
         });
         AddBoolSetting("Precompile Shaders In Background", settings.PrecompileShadersInBackground, val => settings.PrecompileShadersInBackground = val);
+        AddBoolSetting("Optimize SDF Shader In Background", settings.OptimizeSdfShaderInBackground, val =>
+        {
+            settings.OptimizeSdfShaderInBackground = val;
+            App.ApplyShaderCacheSetting();
+        });
     }
     
     /// <summary>

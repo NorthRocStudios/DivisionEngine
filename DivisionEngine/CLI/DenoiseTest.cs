@@ -403,6 +403,8 @@ namespace DivisionEngine.Editor
             Console.WriteLine($"  approximated pixels unchanged  : mean={approxMeanDiff:E2}, max={approxMaxDiff:E2}, changed={approxChanged}/{Count(approximatedCore)} (2px eroded)");
             Console.WriteLine($"  denoise change, smooth texels  : mean={smoothTexelsChange:F6}");
             Console.WriteLine($"  denoise change, rough texels   : mean={roughTexelsChange:F6}");
+            Console.WriteLine($"  temporal worst frame change    : max={temporalStats.DenoisedMaxStep:F5}, " +
+                              $"99.9th={temporalStats.DenoisedP999Step:F5}, fireflies={temporalStats.DenoisedFireflies}");
             Console.WriteLine($"  NaN/Inf pixels                 : {nanPixels}");
 
             WriteArtifacts(outputDirectory, width, height,
@@ -458,6 +460,10 @@ namespace DivisionEngine.Editor
                     checkerboardTemporalStd <= checkerboardSpatialStd * 0.5 &&
                     checkerboardTemporalStd <= 0.01,
                     $"{checkerboardSpatialStd:F5} -> {checkerboardTemporalStd:F5}");
+                Gate("temporal has no firefly pixels", temporalStats.DenoisedFireflies == 0,
+                    $"{temporalStats.DenoisedFireflies} bright transient px");
+                Gate("temporal worst-case frame change is small", temporalStats.DenoisedMaxStep <= 0.25,
+                    $"max={temporalStats.DenoisedMaxStep:F5}, 99.9th={temporalStats.DenoisedP999Step:F5}");
             }
             Gate("no NaN/Inf", nanPixels == 0, $"{nanPixels} px");
             _ = slabCenter;
@@ -843,6 +849,9 @@ namespace DivisionEngine.Editor
             public double SpatialStep;
             public double CheckerboardTemporalStd;
             public double CheckerboardSpatialStd;
+            public double DenoisedMaxStep;
+            public double DenoisedP999Step;
+            public int DenoisedFireflies;
             public float4[] NoisyStdMap = [];
             public float4[] DenoisedStdMap = [];
             public float4[] DenoisedLast = [];
@@ -921,6 +930,8 @@ namespace DivisionEngine.Editor
             (double spatialStd, _) = TemporalStd(spatialFrames, secondary, width, height);
             (double checkerboardTemporalStd, _) = TemporalStd(checkerboardTemporalFrames, secondary, width, height);
             (double checkerboardSpatialStd, _) = TemporalStd(checkerboardSpatialFrames, secondary, width, height);
+            (double denoisedMaxStep, double denoisedP999Step, int denoisedFireflies) =
+                FrameDeltaStats(denoisedFrames, secondary, width, height);
             return new TemporalSeries
             {
                 NoisyStd = noisyStd,
@@ -931,6 +942,9 @@ namespace DivisionEngine.Editor
                 SpatialStep = FrameDelta(spatialFrames, secondary, width, height),
                 CheckerboardTemporalStd = checkerboardTemporalStd,
                 CheckerboardSpatialStd = checkerboardSpatialStd,
+                DenoisedMaxStep = denoisedMaxStep,
+                DenoisedP999Step = denoisedP999Step,
+                DenoisedFireflies = denoisedFireflies,
                 NoisyStdMap = noisyMap,
                 DenoisedStdMap = denoisedMap,
                 DenoisedLast = denoisedFrames[capture - 1],
@@ -977,6 +991,44 @@ namespace DivisionEngine.Editor
                 }
             }
             return count > 0 ? sum / count : 0;
+        }
+
+        /// <summary>
+        /// Worst-case frame-to-frame change and the number of "firefly" pixels (a bright
+        /// value that appears for one frame and vanishes). The mean is not enough to catch
+        /// either: a handful of pixels can be very distracting while barely moving the mean.
+        /// </summary>
+        private static (double Max, double P999, int Fireflies) FrameDeltaStats(
+            float4[][] frames, bool[] mask, int width, int height)
+        {
+            const double fireflyDelta = 0.5;
+            const double fireflyLuminance = 1.5;
+
+            List<double> perPixelMax = [];
+            int fireflies = 0;
+            double maxDelta = 0;
+            for (int i = 0; i < mask.Length; i++)
+            {
+                if (!mask[i]) continue;
+                double pixelMax = 0;
+                double pixelLuma = 0;
+                for (int f = 0; f < frames.Length; f++)
+                {
+                    double luma = Luminance(frames[f][i]);
+                    pixelLuma = System.Math.Max(pixelLuma, luma);
+                    if (f > 0)
+                        pixelMax = System.Math.Max(pixelMax,
+                            System.Math.Abs(luma - Luminance(frames[f - 1][i])));
+                }
+                perPixelMax.Add(pixelMax);
+                maxDelta = System.Math.Max(maxDelta, pixelMax);
+                if (pixelMax > fireflyDelta && pixelLuma > fireflyLuminance) fireflies++;
+            }
+
+            if (perPixelMax.Count == 0) return (0, 0, 0);
+            perPixelMax.Sort();
+            int index = System.Math.Clamp((int)(perPixelMax.Count * 0.999), 0, perPixelMax.Count - 1);
+            return (maxDelta, perPixelMax[index], fireflies);
         }
 
         #endregion rendering

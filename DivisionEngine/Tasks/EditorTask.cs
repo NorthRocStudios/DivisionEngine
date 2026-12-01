@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -56,5 +56,12 @@ namespace DivisionEngine.Editor.Tasks
         /// If the task has been completed.
         /// </summary>
         public bool IsComplete => Progress >= 1.0f;
+
+        /// <summary>
+        /// True when the work is one blocking call that cannot report progress (a
+        /// shader compile, for example). The UI animates the bar instead of showing a
+        /// value that would not move until the call returns.
+        /// </summary>
+        public bool IsIndeterminate { get; set; }
     }
 }

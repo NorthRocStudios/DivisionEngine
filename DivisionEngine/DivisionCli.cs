@@ -166,7 +166,7 @@ namespace DivisionEngine.Editor
         {
             int width = GetInt(args, "--width", 1280);
             int height = GetInt(args, "--height", 720);
-            string outPath = GetString(args, "--out", System.IO.Path.Combine(System.Environment.CurrentDirectory, "shot.png"));
+            string outPath = GetString(args, "--out", System.IO.Path.Combine(System.Environment.CurrentDirectory, "artifacts", "shot.png"));
 
             // Deterministic capture: --fixed-frame N renders exactly N frames at a
             // fixed time step with the checkerboard (temporal) path disabled, and
@@ -291,6 +291,11 @@ namespace DivisionEngine.Editor
                 }
             }
             Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
+
+            // Test output belongs under artifacts/, which may not exist yet in a fresh
+            // checkout; never write renders into the project root.
+            System.IO.Directory.CreateDirectory(
+                System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(outPath))!);
 
             using SKImage image = SKImage.FromBitmap(bitmap);
             using SKData data = image.Encode(SKEncodedImageFormat.Png, 90);
@@ -636,6 +641,9 @@ namespace DivisionEngine.Editor
             // 3 = base shading.
             int denoiseChannel = GetInt(args, "--denoise-channel", 0);
             if (denoiseChannel > 0) RenderPipeline.DenoiseChannelDebug = denoiseChannel;
+
+            // CTSS sub-pixel edge reconstruction can be compared without rebuilding.
+            if (HasFlag(args, "--no-ser")) RenderPipeline.CtssSerEnabled = false;
 
             if (HasFlag(args, "--no-temporal") && WorldManager.CurrentWorld is not null)
             {

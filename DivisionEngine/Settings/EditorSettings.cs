@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -100,6 +100,19 @@ namespace DivisionEngine.Editor.Settings
         {
             get => Get(nameof(PrecompileShadersInBackground), true);
             set => Set(nameof(PrecompileShadersInBackground), value);
+        }
+
+        /// <summary>
+        /// Build the optimized variant of the exact SDF raymarch shader in the background
+        /// and swap it in when it finishes. The fast variant renders in the meantime.
+        /// That background build costs minutes of CPU and several GB of D3DCompiler memory
+        /// every time the shader changes; turn it off while iterating on shader code.
+        /// </summary>
+        [JsonIgnore]
+        public bool OptimizeSdfShaderInBackground
+        {
+            get => Get(nameof(OptimizeSdfShaderInBackground), true);
+            set => Set(nameof(OptimizeSdfShaderInBackground), value);
         }
 
         // Implement for editor later:

@@ -122,6 +122,37 @@ namespace DivisionEngine.Editor.Systems
         public override void Unload() => cancelled = true;
 
         /// <summary>
+        /// Re-runs the background preload from the beginning. Used after the shader cache is
+        /// cleared so every shader is compiled from source again (the cold-start path).
+        /// </summary>
+        /// <remarks>
+        /// Does nothing while a preload is still running: that worker keeps compiling the
+        /// shaders it has not reached yet, which already covers the cleared cache.
+        /// </remarks>
+        internal static void Restart()
+        {
+            lock (sync)
+            {
+                if (workerStarted && !finished) return;
+
+                if (preloadTask is not null)
+                {
+                    EditorTaskManager.Remove(preloadTask.Id);
+                    preloadTask = null;
+                }
+
+                started = false;
+                workerStarted = false;
+                total = 0;
+                completed = 0;
+                lastReported = -1;
+                currentShader = string.Empty;
+                finished = false;
+                cancelled = false;
+            }
+        }
+
+        /// <summary>
         /// True when a shader should be compiled eagerly by the preload (and by
         /// "Reload All Shaders").
         /// </summary>
@@ -149,6 +180,7 @@ namespace DivisionEngine.Editor.Systems
         {
             try
             {
+                ShaderCompileMonitor.EnsureSubscribed();
                 // The renderer compiles the shaders it needs on the first frame; those are
                 // skipped so the preload does not translate them a second time.
                 List<Type> shaders = ShaderDiscovery.Discover()

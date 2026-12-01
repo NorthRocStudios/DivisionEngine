@@ -7,6 +7,7 @@
 //
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
+using DivisionEngine.Rendering.ShaderUtilities;
 
 namespace DivisionEngine.Rendering
 {
@@ -49,6 +50,15 @@ namespace DivisionEngine.Rendering
 
         /// <summary>ID of the currently hovered handle (0 = none).</summary>
         public uint hoveredHandle;
+
+        /// <summary>Number of SDF bounding boxes to draw (0 disables the overlay).</summary>
+        public int boundingBoxCount;
+
+        /// <summary>1 to draw the selected object's transform handles, 0 for boxes only.</summary>
+        public int drawHandles;
+
+        /// <summary>All SDF objects; their <c>bounds</c> are the boxes the overlay draws.</summary>
+        [ShaderResource] public StructuredBuffer<SDFObjectDTO> sdfObjects;
 
         /// <summary>Render target.</summary>
         [ShaderResource] public RWTexture2D<float4> renderTexture;
@@ -145,6 +155,130 @@ namespace DivisionEngine.Rendering
             return minDist;
         }
 
+        /// <summary>
+        /// Local-space axis-aligned bounds of one SDF primitive.
+        /// </summary>
+        /// <remarks>
+        /// The renderer's <c>bounds.w</c> is a bounding-sphere radius used for culling; drawing
+        /// a cube of that radius makes a 2000-unit-wide thin glass slab look like a 3000-unit
+        /// cube. This derives the actual extents from the primitive parameters instead.
+        /// </remarks>
+        private static void LocalBounds(SDFObjectDTO obj, out float3 center, out float3 halfExtent)
+        {
+            center = new float3(0f);
+            halfExtent = new float3(math.max(obj.bounds.w, 0.001f));
+            float4 p = obj.parameters;
+
+            if (obj.type == 0) halfExtent = new float3(p.x);                       // sphere
+            else if (obj.type == 1) halfExtent = math.max(p.xyz, new float3(0.001f)); // box: half extents
+            else if (obj.type == 2) halfExtent = math.max(p.xyz, new float3(0.001f)); // rounded box: size is the outer half extent
+            else if (obj.type == 3) halfExtent = new float3(p.x + p.y, p.y, p.x + p.y); // torus (R, r)
+            else if (obj.type == 6) halfExtent = new float3(p.x, p.y, p.x);        // cylinder (radius, half height)
+            else if (obj.type == 7)                                          // capsule: segment 0..h, radius r
+            {
+                center = new float3(0f, p.y * 0.5f, 0f);
+                halfExtent = new float3(p.x, p.y * 0.5f + p.x, p.x);
+            }
+        }
+
+        /// <summary>
+        /// Transforms a local AABB into a world AABB under the object's rotation and scale.
+        /// </summary>
+        private static void WorldBounds(SDFObjectDTO obj, out float3 center, out float3 halfExtent)
+        {
+            LocalBounds(obj, out float3 localCenter, out float3 localHalf);
+            float3 invScale = new float3(
+                math.max(obj.scaling.x, 1e-5f),
+                math.max(obj.scaling.y, 1e-5f),
+                math.max(obj.scaling.z, 1e-5f));
+            float3 scaledCenter = localCenter / invScale;
+            float3 scaledHalf = localHalf / invScale;
+
+            float3 ex = ShaderMath.RotateVector(new float3(scaledHalf.x, 0f, 0f), obj.rotation);
+            float3 ey = ShaderMath.RotateVector(new float3(0f, scaledHalf.y, 0f), obj.rotation);
+            float3 ez = ShaderMath.RotateVector(new float3(0f, 0f, scaledHalf.z), obj.rotation);
+            halfExtent = math.abs(ex) + math.abs(ey) + math.abs(ez);
+            center = obj.position + ShaderMath.RotateVector(scaledCenter, obj.rotation);
+        }
+
+        /// <summary>
+        /// Draws every SDF's bounding box as a screen-space wireframe cube.
+        /// </summary>
+        /// <remarks>
+        /// The boxes are derived from each primitive's parameters and the object transform,
+        /// then clipped per edge against the near plane. Terrains, planes and primitives with
+        /// an unbounded extent are skipped: a box around the whole world is noise, not a
+        /// handle. Drawn before the selected object's transform handles so those stay on top.
+        /// </remarks>
+        private float3 DrawBoundingBoxes(float2 pixel, float3 currentColor)
+        {
+            const float THICKNESS = 1.25f;
+            float3 boxColor = new float3(0.25f, 0.85f, 1f);
+
+            for (int i = 0; i < boundingBoxCount; i++)
+            {
+                SDFObjectDTO obj = sdfObjects[i];
+                if (obj.type == 9 || obj.type == 5) continue; // terrain / infinite plane
+                if (!IsFinite(obj.bounds.xyz) || !IsFinite(obj.bounds.w)) continue;
+
+                WorldBounds(obj, out float3 center, out float3 halfSize);
+                if (!IsFinite(center) || !IsFinite(halfSize)) continue;
+                if (halfSize.x + halfSize.y + halfSize.z > 3e7f) continue;
+
+                float3 boxMin = center - halfSize;
+                float3 boxMax = center + halfSize;
+
+                // Project the eight corners once. An edge that crosses behind the camera is
+                // skipped rather than wrapped across the screen.
+                float3 c000 = WorldToScreen(new float3(boxMin.x, boxMin.y, boxMin.z));
+                float3 c100 = WorldToScreen(new float3(boxMax.x, boxMin.y, boxMin.z));
+                float3 c110 = WorldToScreen(new float3(boxMax.x, boxMax.y, boxMin.z));
+                float3 c010 = WorldToScreen(new float3(boxMin.x, boxMax.y, boxMin.z));
+                float3 c001 = WorldToScreen(new float3(boxMin.x, boxMin.y, boxMax.z));
+                float3 c101 = WorldToScreen(new float3(boxMax.x, boxMin.y, boxMax.z));
+                float3 c111 = WorldToScreen(new float3(boxMax.x, boxMax.y, boxMax.z));
+                float3 c011 = WorldToScreen(new float3(boxMin.x, boxMax.y, boxMax.z));
+
+                float distance = float.MaxValue;
+                if (AllInFront(c000, c100)) distance = math.min(distance, LineSegmentSDF(pixel, c000.xy, c100.xy));
+                if (AllInFront(c100, c110)) distance = math.min(distance, LineSegmentSDF(pixel, c100.xy, c110.xy));
+                if (AllInFront(c110, c010)) distance = math.min(distance, LineSegmentSDF(pixel, c110.xy, c010.xy));
+                if (AllInFront(c010, c000)) distance = math.min(distance, LineSegmentSDF(pixel, c010.xy, c000.xy));
+                if (AllInFront(c001, c101)) distance = math.min(distance, LineSegmentSDF(pixel, c001.xy, c101.xy));
+                if (AllInFront(c101, c111)) distance = math.min(distance, LineSegmentSDF(pixel, c101.xy, c111.xy));
+                if (AllInFront(c111, c011)) distance = math.min(distance, LineSegmentSDF(pixel, c111.xy, c011.xy));
+                if (AllInFront(c011, c001)) distance = math.min(distance, LineSegmentSDF(pixel, c011.xy, c001.xy));
+                if (AllInFront(c000, c001)) distance = math.min(distance, LineSegmentSDF(pixel, c000.xy, c001.xy));
+                if (AllInFront(c100, c101)) distance = math.min(distance, LineSegmentSDF(pixel, c100.xy, c101.xy));
+                if (AllInFront(c110, c111)) distance = math.min(distance, LineSegmentSDF(pixel, c110.xy, c111.xy));
+                if (AllInFront(c010, c011)) distance = math.min(distance, LineSegmentSDF(pixel, c010.xy, c011.xy));
+
+                if (distance <= THICKNESS)
+                {
+                    float alpha = math.saturate(1f - distance / THICKNESS);
+                    currentColor = math.lerp(currentColor, boxColor, alpha);
+                }
+            }
+            return currentColor;
+        }
+
+        private static bool AllInFront(float3 a, float3 b)
+        {
+            return a.z > 0.001f && b.z > 0.001f;
+        }
+
+        private static bool IsFinite(float value)
+        {
+            // NaN fails both comparisons, so this also rejects non-finite values and avoids
+            // the self-comparison warning the other shaders carry.
+            return value < 1e30f && value > -1e30f;
+        }
+
+        private static bool IsFinite(float3 value)
+        {
+            return IsFinite(value.x) && IsFinite(value.y) && IsFinite(value.z);
+        }
+
         /// <summary>Draws the handles over one texel per thread.</summary>
         [Kernel(8, 8, 1)]
         public void Execute(uint3 id)
@@ -154,6 +288,18 @@ namespace DivisionEngine.Rendering
             // guard their handle-ID writes land on the next scanline of the ID buffer.
             if (pixel.x >= width || pixel.y >= height) return;
             float2 uv = new float2(pixel.x, pixel.y);
+
+            float4 existingColor = renderTexture[pixel];
+            float3 finalColor = existingColor.xyz;
+            if (boundingBoxCount > 0)
+                finalColor = DrawBoundingBoxes(uv, finalColor);
+            if (drawHandles == 0)
+            {
+                handleIdBuffer[pixel.x + pixel.y * (int)width] = 0;
+                renderTexture[pixel] = new float4(finalColor, existingColor.w);
+                return;
+            }
+
             float cameraDist = math.distance(cameraOrigin, handlePosition);
 
             float axisLength = handleScale * cameraDist;
@@ -180,7 +326,14 @@ namespace DivisionEngine.Rendering
             float3 yScaleScreen = WorldToScreen(yScale);
             float3 zScaleScreen = WorldToScreen(zScale);
 
-            if (centerScreen.z < 0) return;
+            if (centerScreen.z < 0)
+            {
+                // The selected object's handles are behind the camera, but its bounding
+                // boxes (drawn above) may still be on screen.
+                handleIdBuffer[pixel.x + pixel.y * (int)width] = 0;
+                renderTexture[pixel] = new float4(finalColor, existingColor.w);
+                return;
+            }
 
             // Calculate screen-space arrow directions
             float2 xDir = math.normalize(xEndScreen.xy - centerScreen.xy);
@@ -251,8 +404,6 @@ namespace DivisionEngine.Rendering
 
             float distCenterCircle = CircleOutlineSDF(uv, centerScreen.xy, circleRadius, circleThicknessActual);
 
-            float4 existingColor = renderTexture[pixel];
-            float3 finalColor = existingColor.xyz;
             uint handleId = 0;
 
             // Check center circle first

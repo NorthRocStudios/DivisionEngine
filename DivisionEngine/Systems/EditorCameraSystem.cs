@@ -86,6 +86,22 @@ namespace DivisionEngine.Editor.Systems
             W.AddComponent(EditorCamera.EditorCameraId, new Camera());
             W.AddComponent(EditorCamera.EditorCameraId, new EditorCamera());
 
+            // Development hook: start the editor camera in a given anti-aliasing mode so
+            // comparison screenshots do not need UI automation. Maps to
+            // Camera.AntiAliasingMode; anything else (or unset) keeps the default.
+            string? forcedAa = System.Environment.GetEnvironmentVariable("DIVISION_EDITOR_AA");
+            if (!string.IsNullOrEmpty(forcedAa))
+            {
+                Camera camera = W.GetComponent<Camera>(EditorCamera.EditorCameraId)!;
+                camera.antiAliasing = forcedAa.ToLowerInvariant() switch
+                {
+                    "ctss" => Camera.AntiAliasingMode.CTSS,
+                    "fxaa" => Camera.AntiAliasingMode.FXAA,
+                    _ => Camera.AntiAliasingMode.None,
+                };
+                Debug.Info($"Editor camera anti-aliasing forced to {camera.antiAliasing} (DIVISION_EDITOR_AA).");
+            }
+
             Debug.Info($"Editor camera created with ID: {EditorCamera.EditorCameraId}");
         }
 

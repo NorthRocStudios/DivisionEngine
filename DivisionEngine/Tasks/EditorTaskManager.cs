@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -31,10 +31,14 @@ namespace DivisionEngine.Editor.Tasks
         /// <param name="description">Description of task to display</param>
         /// <param name="initProgress">Initial progress value (0.0 - 1.0)</param>
         /// <param name="icon">Task icon to display</param>
+        /// <param name="indeterminate">True when the work cannot report progress</param>
         /// <returns>New editor task instance data</returns>
-        public static EditorTask Create(string name, string description, float initProgress = 0f, MaterialIconKind icon = MaterialIconKind.TaskAuto)
+        public static EditorTask Create(string name, string description, float initProgress = 0f, MaterialIconKind icon = MaterialIconKind.TaskAuto, bool indeterminate = false)
         {
-            EditorTask task = new EditorTask(name, description, initProgress, icon);
+            EditorTask task = new EditorTask(name, description, initProgress, icon)
+            {
+                IsIndeterminate = indeterminate,
+            };
             tasks[task.Id] = task;
             TasksChanged?.Invoke();
             return task;

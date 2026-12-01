@@ -119,6 +119,11 @@ namespace DivisionEngine.Rendering
                                    // bool2 was 2 bytes in C# but 8 in HLSL, so DivisionCompute
                                    // rejects it as a structured-buffer element.
         public float4 absorptionColor; // 16b
+        /// <summary>
+        /// World-space distance at which <see cref="absorptionColor"/> is the transmitted
+        /// color. Beer-Lambert optical depth is <c>thickness * absorptionColor.a / distance</c>.
+        /// </summary>
+        public float absorptionDistance; // 4b
         public int hasReflection; // 4b - must use integer type when in DTO
         public int hasRefraction; // 4b
         public int reflectionShadows; // 4b
