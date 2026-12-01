@@ -577,7 +577,17 @@ namespace DivisionEngine
             return new float4(0f, 0f, 0f, 0.5f);
         }
 
-        private float ObjectSDF(float3 pt, SDFObjectDTO obj)
+        /// <summary>
+        /// Distance from a point to one object's surface.
+        /// </summary>
+        /// <param name="pt">World position to evaluate</param>
+        /// <param name="obj">Object to evaluate</param>
+        /// <param name="grass">1 to include the terrain's grass blades. Only the raymarched
+        /// paths pass 1: shadow, AO and normal sampling keep the bare terrain, which is both
+        /// correct (a blade should not occlude itself in the AO probe) and much cheaper,
+        /// because the blade field is then inlined into one march loop instead of every
+        /// sampling site.</param>
+        private float ObjectSDF(float3 pt, SDFObjectDTO obj, int grass)
         {
             float3 curPoint = pt - obj.position;
             // obj.rotation is local->world, so the world->local transform is its inverse.
@@ -610,6 +620,12 @@ namespace DivisionEngine
 
                 float distance = TerrainRendering.HeightfieldDistance(curPoint.y, terrainSample);
 
+                // Grass blades only exist on the height field itself: a bounded terrain
+                // must not grow them over the air beside its cut walls.
+                bool overSurface = meta.worldSpace == 1 || (outside.x < -0.5f && outside.y < -0.5f);
+                if (grass == 1 && meta.grassEnabled == 1 && overSurface)
+                    distance = math.min(distance, TerrainGrassDistance(meta, pt, curPoint, terrainSample));
+
                 if (meta.worldSpace == 0)
                 {
                     distance = math.max(distance, math.max(outside.x, outside.y));
@@ -631,6 +647,109 @@ namespace DivisionEngine
                 dist *= EvaluatePrimitiveDistanceFast(obj.type, obj.parameters, curPoint);
                 return dist * obj.stepBias;
             }
+        }
+
+        /// <summary>
+        /// Distance from a point near a terrain to that terrain's grass blades.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The reference shader's guard band is what makes this affordable: above the band
+        /// the function returns the distance to the top of the band (a lower bound on the
+        /// distance to any blade), so open terrain and sky never evaluate the field. Below
+        /// the surface it returns a huge value, because the terrain's own (negative)
+        /// distance already dominates there.
+        /// </para>
+        /// <para>
+        /// Inside the band the blades are placed from the local height sample, which is the
+        /// reference's "assume all neighbours share the same terrain height" hack: it saves
+        /// one height-field sample per blade cell, and the terrain's height varies far less
+        /// than the blade cell size.
+        /// </para>
+        /// </remarks>
+        /// <param name="meta">Terrain metadata (grass settings and masks)</param>
+        /// <param name="worldPos">Sample position in world space (for the distance fade)</param>
+        /// <param name="localPos">Sample position in terrain-local space</param>
+        /// <param name="terrainSample">The terrain height-field sample at that position</param>
+        private float TerrainGrassDistance(TerrainDTO meta, float3 worldPos, float3 localPos,
+            float4 terrainSample)
+        {
+            float materialHeight = meta.grassParams.y;
+            float bladeTop = materialHeight * TerrainGrass.BandTopScale;
+            float heightAbove = localPos.y - terrainSample.x;
+
+            // Above the band: the nearest blade is at least this far away, so stepping by it
+            // can never tunnel through a blade.
+            if (heightAbove > bladeTop + materialHeight * TerrainGrass.BandMarginScale)
+                return heightAbove - bladeTop;
+
+            // Below the surface no blade is within one blade height of the sample.
+            if (heightAbove < -materialHeight) return 1e6f;
+
+            float bladeHeight = GrassBladeHeight(meta, worldPos, terrainSample);
+            if (bladeHeight < TerrainGrass.MinBladeHeight) return 1e6f;
+
+            float2 wind = GrassWind(meta, localPos, bladeHeight);
+            return TerrainGrass.FieldDistance(localPos, terrainSample.x,
+                meta.grassParams.x, bladeHeight, meta.grassParams.z, wind);
+        }
+
+        /// <summary>
+        /// Fraction of the ground that grows grass at a terrain sample: the material's
+        /// grass placement weight after the layer masks and the camera-distance fade.
+        /// </summary>
+        /// <param name="meta">Terrain metadata</param>
+        /// <param name="terrainSample">The terrain height-field sample</param>
+        private static float GrassDensity(TerrainDTO meta, float4 terrainSample)
+        {
+            float2 slope = new float2(terrainSample.y, terrainSample.z);
+            float normalY = 1.0f / math.sqrt(1.0f + math.dot(slope, slope));
+            float altitude = TerrainRendering.TerrainAltitude(terrainSample.x, meta.heightScale);
+            float3 weights = TerrainRendering.TerrainLayerWeights(
+                normalY, altitude, meta.cliffMask, meta.snowMask);
+            return TerrainGrass.Density(weights, meta.grassMask.x, meta.grassMask.y);
+        }
+
+        /// <summary>
+        /// Blade height at a terrain sample, in world units: the material's blade height
+        /// scaled by the grass density and by the fade towards <c>grassRadius</c>.
+        /// </summary>
+        /// <param name="meta">Terrain metadata</param>
+        /// <param name="worldPos">Sample position in world space (for the distance fade)</param>
+        /// <param name="terrainSample">The terrain height-field sample</param>
+        private float GrassBladeHeight(TerrainDTO meta, float3 worldPos, float4 terrainSample)
+        {
+            float density = GrassDensity(meta, terrainSample);
+            if (density <= 0.001f) return 0f;
+
+            float radius = meta.grassParams.w;
+            float fade = 1.0f;
+            if (radius > 0f)
+            {
+                float distance = math.length(worldPos - worldData[0].cameraOrigin);
+                fade = TerrainGrass.RadiusFade(distance, radius);
+            }
+            return meta.grassParams.y * density * fade;
+        }
+
+        /// <summary>
+        /// Horizontal wind offset of the blade tips at a terrain-local position. The world
+        /// environment supplies the direction (so grass and clouds agree) and the material
+        /// supplies the amplitude, speed and gust size.
+        /// </summary>
+        /// <param name="meta">Terrain metadata</param>
+        /// <param name="localPos">Sample position in terrain-local space</param>
+        /// <param name="bladeHeight">Blade height at the sample, in world units</param>
+        private float2 GrassWind(TerrainDTO meta, float3 localPos, float bladeHeight)
+        {
+            if (meta.grassWind.x <= 0f) return new float2(0f, 0f);
+
+            float2 direction = worldData[0].windDirection;
+            float directionLength = math.length(direction);
+            direction = directionLength > 1e-4f ? direction / directionLength : new float2(0.8f, 0.6f);
+
+            return TerrainGrass.WindOffset(localPos.xz, worldData[0].time, direction,
+                meta.grassWind.x, meta.grassWind.y, meta.grassWind.z, bladeHeight);
         }
 
         /// <summary>
@@ -662,8 +781,10 @@ namespace DivisionEngine
         /// Calculates the SDF distance for the world at a point.
         /// </summary>
         /// <param name="point">World position to evaluate</param>
+        /// <param name="closest">Index of the closest object</param>
+        /// <param name="grass">1 to include terrain grass blades (raymarched paths only)</param>
         /// <returns>Float2 representing the min distance, and closest object</returns>
-        private float WorldSDF(float3 pt, out int closest)
+        private float WorldSDF(float3 pt, out int closest, int grass)
         {
             float minDist = MIN_TRAVERSE_DIST;
             float cullDist = 1e9f;
@@ -677,7 +798,7 @@ namespace DivisionEngine
                 // the result, so skip the (potentially very expensive) evaluation.
                 if (math.length(pt - obj.bounds.xyz) - obj.bounds.w > cullDist) continue;
 
-                float dist = ObjectSDF(pt, obj);
+                float dist = ObjectSDF(pt, obj, grass);
                 float absDist = math.abs(dist);
                 if (absDist < cullDist) cullDist = absDist;
 
@@ -711,10 +832,10 @@ namespace DivisionEngine
             float3 k1 = new float3(-1f, -1f, 1f);
             float3 k2 = new float3(-1f, 1f, -1f);
             float3 k3 = new float3(1f, 1f, 1f);
-            return math.normalize(k0 * WorldSDF(pos + k0 * h, out _) +
-                              k1 * WorldSDF(pos + k1 * h, out _) +
-                              k2 * WorldSDF(pos + k2 * h, out _) +
-                              k3 * WorldSDF(pos + k3 * h, out _));
+            return math.normalize(k0 * WorldSDF(pos + k0 * h, out _, 0) +
+                              k1 * WorldSDF(pos + k1 * h, out _, 0) +
+                              k2 * WorldSDF(pos + k2 * h, out _, 0) +
+                              k3 * WorldSDF(pos + k3 * h, out _, 0));
         }
 
         /// <summary>
@@ -733,10 +854,10 @@ namespace DivisionEngine
             float3 k1 = new float3(-1f, -1f, 1f);
             float3 k2 = new float3(-1f, 1f, -1f);
             float3 k3 = new float3(1f, 1f, 1f);
-            return math.normalize(k0 * ObjectSDF(pos + k0 * h, sdf) +
-                              k1 * ObjectSDF(pos + k1 * h, sdf) +
-                              k2 * ObjectSDF(pos + k2 * h, sdf) +
-                              k3 * ObjectSDF(pos + k3 * h, sdf));
+            return math.normalize(k0 * ObjectSDF(pos + k0 * h, sdf, 0) +
+                              k1 * ObjectSDF(pos + k1 * h, sdf, 0) +
+                              k2 * ObjectSDF(pos + k2 * h, sdf, 0) +
+                              k3 * ObjectSDF(pos + k3 * h, sdf, 0));
         }
 
         /// <summary>
@@ -776,10 +897,10 @@ namespace DivisionEngine
             float3 k1 = new float3(-1f, -1f, 1f);
             float3 k2 = new float3(-1f, 1f, -1f);
             float3 k3 = new float3(1f, 1f, 1f);
-            return math.normalize(k0 * ObjectSDF(pos + k0 * epsilon, sdf) +
-                                  k1 * ObjectSDF(pos + k1 * epsilon, sdf) +
-                                  k2 * ObjectSDF(pos + k2 * epsilon, sdf) +
-                                  k3 * ObjectSDF(pos + k3 * epsilon, sdf));
+            return math.normalize(k0 * ObjectSDF(pos + k0 * epsilon, sdf, 0) +
+                                  k1 * ObjectSDF(pos + k1 * epsilon, sdf, 0) +
+                                  k2 * ObjectSDF(pos + k2 * epsilon, sdf, 0) +
+                                  k3 * ObjectSDF(pos + k3 * epsilon, sdf, 0));
         }
 
         /// <summary>
@@ -801,13 +922,15 @@ namespace DivisionEngine
         /// <param name="meta">Terrain metadata (height field + material)</param>
         /// <param name="localPos">Hit position in terrain-local space</param>
         /// <param name="depth">Ray distance to the hit, used for texture mip selection</param>
+        /// <param name="viewDir">Direction from the hit towards the camera (world space).
+        /// Grass uses it for the grazing-angle sheen; the layers do not need it.</param>
         /// <param name="albedo">Surface albedo</param>
         /// <param name="normal">Geometric normal (world space)</param>
         /// <param name="shadeNormal">Normal after normal mapping (world space)</param>
         /// <param name="roughness">Surface roughness</param>
         /// <param name="ambientOcclusion">Terrain self-occlusion</param>
         private void TerrainSurface(SDFObjectDTO sdf, TerrainDTO meta, float3 localPos, float depth,
-            out float3 albedo, out float3 normal, out float3 shadeNormal, out float roughness,
+            float3 viewDir, out float3 albedo, out float3 normal, out float3 shadeNormal, out float roughness,
             out float ambientOcclusion)
         {
             // The clipped sides of a bounded terrain are a layered rock section.
@@ -889,6 +1012,58 @@ namespace DivisionEngine
             // Ground / cliff / snow placement, shared with the CPU tools and tests.
             float3 weights = TerrainRendering.TerrainLayerWeights(
                 normalY, altitude, meta.cliffMask, meta.snowMask);
+
+            // --- grass blades ---------------------------------------------------
+            // Blades are real geometry in the terrain's SDF, so a hit can land on a blade
+            // instead of the height field. A blade stands above the surface, and at that
+            // point its own field is closer than the terrain's: comparing the two is the
+            // classification. (On the ground both are ~0 and the terrain wins, which shades
+            // the blade bases as ground and hides any seam between the two.)
+            if (meta.grassEnabled == 1 && localPos.y > terrainSample.x)
+            {
+                float3 worldPos = sdf.position + ShaderMath.RotateVector(localPos / sdf.scaling, sdf.rotation);
+                float bladeHeight = GrassBladeHeight(meta, worldPos, terrainSample);
+                if (bladeHeight >= TerrainGrass.MinBladeHeight)
+                {
+                    float2 wind = GrassWind(meta, localPos, bladeHeight);
+                    float bladeField = TerrainGrass.FieldDistance(localPos, terrainSample.x,
+                        meta.grassParams.x, bladeHeight, meta.grassParams.z, wind);
+                    float terrainDistance = TerrainRendering.HeightfieldDistance(localPos.y, terrainSample);
+
+                    if (bladeField < terrainDistance)
+                    {
+                        float heightAbove = localPos.y - terrainSample.x;
+
+                        // Fresh / dry mix. The same low frequency gradient noise the ground
+                        // layer uses breaks the field into patches instead of one flat tone.
+                        float noiseScale = 1.0f / math.max(meta.grassWind.w, 0.5f);
+                        float colourNoise = TerrainRendering.Noised(localPos.xz * noiseScale).x;
+                        float blend = math.smoothstep(0.28f, 0.52f, colourNoise * 0.5f + 0.5f);
+                        float3 grass = math.lerp(meta.grassColorA.rgb, meta.grassColorB.rgb, blend);
+
+                        // Blades are dark at the base where the neighbouring blades shade
+                        // them and bright at the free-standing tip (the reference's AO term).
+                        float bladeOcclusion = TerrainGrass.BladeOcclusion(heightAbove, bladeHeight);
+
+                        // A grass field is lit like a soft upward-facing surface rather than
+                        // like the slope it grows on: every blade is a vertical ribbon, so the
+                        // height-field normal alone would shade the field as a solid slope.
+                        float3 grassNormal = math.normalize(
+                            math.lerp(localGeoNormal, new float3(0f, 1f, 0f), 0.35f));
+                        float3 localViewDir = ShaderMath.InverseRotateVector(viewDir, sdf.rotation);
+                        float rim = math.pow(math.saturate(1.0f - math.dot(grassNormal, localViewDir)), 3f);
+                        float3 sheen = math.lerp(meta.grassColorB.rgb, new float3(1f, 1f, 1f), 0.15f);
+
+                        albedo = grass * (0.22f + 0.78f * bladeOcclusion)
+                            + sheen * (rim * math.saturate(meta.grassMask.z));
+                        normal = ShaderMath.RotateVector(grassNormal, sdf.rotation);
+                        shadeNormal = normal;
+                        roughness = math.saturate(meta.groundParams.z * 1.05f);
+                        ambientOcclusion = bladeOcclusion;
+                        return;
+                    }
+                }
+            }
 
             float groundScale = meta.groundParams.x;
             float cliffScale = meta.cliffParams.x;
@@ -1039,6 +1214,50 @@ namespace DivisionEngine
             weights = TerrainRendering.TerrainLayerWeights(normalY, altitude, meta.cliffMask, meta.snowMask);
         }
 
+        /// <summary>
+        /// Reports what the grass contributed to a pixel's primary hit: whether the ray landed
+        /// on a blade, how dense the grass is there and how high up the blade it hit. The
+        /// terrain grass debug views read this, which lets the CLI compare a rendered grass
+        /// mask against the reference implementation without decoding colours.
+        /// </summary>
+        /// <param name="pixel">Pixel coordinate</param>
+        /// <param name="info">(1 = blade / 0.5 = terrain / 0 = sky, grass density,
+        /// height up the blade, blade height in world units)</param>
+        private void TerrainGrassInfo(int2 pixel, out float4 info)
+        {
+            info = new float4(0f);
+
+            uint2 idData = entityIdBuffer[pixel.x + pixel.y * (int)width];
+            if (idData.x == uint.MaxValue || (int)idData.x >= sdfObjects.Length) return;
+
+            SDFObjectDTO sdf = sdfObjects[(int)idData.x];
+            if (sdf.type != 9 || sdf.terrainDataIndex < 0 || sdf.terrainDataIndex >= terrainMetadata.Length) return;
+
+            TerrainDTO meta = terrainMetadata[sdf.terrainDataIndex];
+            float3 hitPoint = primaryPosition[pixel].xyz;
+            float3 localPos = ShaderMath.InverseRotateVector(hitPoint - sdf.position, sdf.rotation)
+                / sdf.scaling;
+            float4 terrainSample = SampleTerrainData(meta, localPos.xz, out int found);
+            if (found == 0) return;
+
+            float density = GrassDensity(meta, terrainSample);
+            info = new float4(0.5f, density, 0f, 0f);
+            if (meta.grassEnabled != 1) return;
+
+            float bladeHeight = GrassBladeHeight(meta, hitPoint, terrainSample);
+            if (bladeHeight < TerrainGrass.MinBladeHeight) return;
+
+            float2 wind = GrassWind(meta, localPos, bladeHeight);
+            float bladeField = TerrainGrass.FieldDistance(localPos, terrainSample.x,
+                meta.grassParams.x, bladeHeight, meta.grassParams.z, wind);
+            float terrainDistance = TerrainRendering.HeightfieldDistance(localPos.y, terrainSample);
+            float heightAbove = localPos.y - terrainSample.x;
+
+            float isBlade = localPos.y > terrainSample.x && bladeField < terrainDistance ? 1f : 0f;
+            info = new float4(isBlade > 0f ? 1f : 0.5f, density,
+                math.saturate(heightAbove / math.max(bladeHeight, TerrainGrass.MinBladeHeight)), bladeHeight);
+        }
+
         #endregion normals
         #region lighting
 
@@ -1079,7 +1298,7 @@ namespace DivisionEngine
                     // directional path bit-for-bit identical (it still samples at the
                     // far boundary, as it always did).
                     if (limited && depth > rayEnd) break;
-                    dist = ObjectSDF(pt + depth * dir, sdf);
+                    dist = ObjectSDF(pt + depth * dir, sdf, 0);
                     if (depth > rayEnd) break;
                     shadow = math.min(shadow, sdf.shadowDistances.z * dist / depth);
                     depth += math.clamp(dist, 0.025f, 100f); // Larger minimum step than 0.01
@@ -1109,7 +1328,7 @@ namespace DivisionEngine
                 for (int i = 0; i < maxShadowRaySteps; ++i)
                 {
                     if (depth > rayEnd) break;
-                    float dist = ObjectSDF(pt + depth * dir, sdf);
+                    float dist = ObjectSDF(pt + depth * dir, sdf, 0);
 
                     if (isGlass)
                     {
@@ -1169,7 +1388,7 @@ namespace DivisionEngine
                     // See SoftShadow: point lights stop before sampling past the light,
                     // directional lights keep the original far-boundary behaviour.
                     if (limited && depth >= rayEnd) break;
-                    dist = ObjectSDF(pt + depth * dir, sdf);
+                    dist = ObjectSDF(pt + depth * dir, sdf, 0);
                     if (dist < EPSILON) return 0f;
                     if (depth >= rayEnd) break;
                     depth += dist;
@@ -1290,7 +1509,7 @@ namespace DivisionEngine
                 SDFObjectDTO curSDF = sdfObjects[i];
                 if (sdfObjects[i].entityID == excludeID) continue; // Exclude to get second-closest object
 
-                float dist = ObjectSDF(samplePoint, curSDF);
+                float dist = ObjectSDF(samplePoint, curSDF, 0);
                 if (math.abs(dist) < worldDist) worldDist = dist;
             }
 
@@ -1326,7 +1545,7 @@ namespace DivisionEngine
 
             for (int i = 0; i < 256; i++)
             {
-                float d = ObjectSDF(p, sdf);
+                float d = ObjectSDF(p, sdf, 0);
                 if (d >= 0f) // Stepped back outside -> this is our exit
                 {
                     foundExit = true;
@@ -1383,7 +1602,7 @@ namespace DivisionEngine
                     for (int i = 0; i < maxShadowRaySteps; i++)
                     {
                         if (td > rayEnd) break;
-                        float dist = ObjectSDF(p + td * dir, sdf);
+                        float dist = ObjectSDF(p + td * dir, sdf, 0);
                         if (dist < EPSILON)
                         {
                             hitObj = k;
@@ -1461,7 +1680,7 @@ namespace DivisionEngine
                 if (sdf.shadowEffects.x == 0) continue;
                 if (sdf.entityID == excludeID && sdf.type != 9) continue;
 
-                float dist = ObjectSDF(pt, sdf);
+                float dist = ObjectSDF(pt, sdf, 0);
                 if (dist < minDist)
                 {
                     minDist = dist;
@@ -1911,7 +2130,7 @@ namespace DivisionEngine
             for (steps = 0; steps < maxSteps && depth < farClipPlane; steps++)
             {
                 hitPoint = rayOrigin + rayDir * depth;
-                float worldDist = WorldSDF(hitPoint, out closestObj);
+                float worldDist = WorldSDF(hitPoint, out closestObj, 1);
 
                 if (worldDist > 0f) lastSafeDepth = depth;
                 else if (worldDist < 0f)
@@ -1926,7 +2145,7 @@ namespace DivisionEngine
                     {
                         float tMid = (tMin + tMax) * 0.5f;
                         float3 refinePoint = rayOrigin + rayDir * tMid;
-                        float refineDist = WorldSDF(refinePoint, out int refinedObj);
+                        float refineDist = WorldSDF(refinePoint, out int refinedObj, 1);
 
                         if (math.abs(refineDist) < BISECT_EPS)
                         {
@@ -1993,7 +2212,7 @@ namespace DivisionEngine
         /// Used by refraction rays: a ray inside glass has to reach the scene behind the glass,
         /// and the glass itself would otherwise be the closest surface along it.
         /// </remarks>
-        private float WorldSDFTransmission(float3 pt, out int closest)
+        private float WorldSDFTransmission(float3 pt, out int closest, int grass)
         {
             float minDist = MIN_TRAVERSE_DIST;
             float cullDist = 1e9f;
@@ -2004,7 +2223,7 @@ namespace DivisionEngine
                 if (obj.hasRefraction == 1) continue;
                 if (math.length(pt - obj.bounds.xyz) - obj.bounds.w > cullDist) continue;
 
-                float dist = ObjectSDF(pt, obj);
+                float dist = ObjectSDF(pt, obj, grass);
                 float absDist = math.abs(dist);
                 if (absDist < cullDist) cullDist = absDist;
                 if (absDist < minDist)
@@ -2033,7 +2252,7 @@ namespace DivisionEngine
             for (steps = 0; steps < maxSteps && depth < farClipPlane; steps++)
             {
                 hitPoint = rayOrigin + rayDir * depth;
-                float worldDist = WorldSDFTransmission(hitPoint, out closestObj);
+                float worldDist = WorldSDFTransmission(hitPoint, out closestObj, 1);
 
                 if (worldDist > 0f)
                 {
@@ -2049,7 +2268,7 @@ namespace DivisionEngine
                     {
                         float tMid = (tMin + tMax) * 0.5f;
                         float3 refinePoint = rayOrigin + rayDir * tMid;
-                        float refineDist = WorldSDFTransmission(refinePoint, out int refinedObj);
+                        float refineDist = WorldSDFTransmission(refinePoint, out int refinedObj, 1);
                         if (math.abs(refineDist) < BISECT_EPS)
                         {
                             depth = tMid;
@@ -2118,17 +2337,17 @@ namespace DivisionEngine
                 // reached the interior, the exit march saw d >= 0 immediately, and the
                 // absorption path length was zero. Use the field's own distance to step
                 // from the hit point onto (and just past) the surface.
-                float entryDistance = ObjectSDF(startOrigin, startMat);
+                float entryDistance = ObjectSDF(startOrigin, startMat, 0);
                 float3 p = startOrigin;
                 if (entryDistance >= 0f)
                     p -= normal * (entryDistance + EPSILON * 40f);
 
                 // If the hit point was already inside (or the normal estimate was poor),
                 // walk along the refracted direction until the field turns negative.
-                if (ObjectSDF(p, startMat) >= 0f)
+                if (ObjectSDF(p, startMat, 0) >= 0f)
                 {
-                    for (int s = 0; s < 64 && ObjectSDF(p, startMat) >= 0f; s++)
-                        p += refracted * math.max(ObjectSDF(p, startMat), EPSILON * 4f);
+                    for (int s = 0; s < 64 && ObjectSDF(p, startMat, 0) >= 0f; s++)
+                        p += refracted * math.max(ObjectSDF(p, startMat, 0), EPSILON * 4f);
                 }
 
                 // March to the exit face, integrating the path length exactly. Summing whole
@@ -2150,7 +2369,7 @@ namespace DivisionEngine
                 float lastStep = 0f;
                 for (int i = 0; i < startMat.refractionMaxSteps; i++)
                 {
-                    float d = ObjectSDF(p, startMat);
+                    float d = ObjectSDF(p, startMat, 0);
                     if (d >= 0f)
                     {
                         // Bisect onto the surface between the last inside point and this one.
@@ -2159,7 +2378,7 @@ namespace DivisionEngine
                         for (int b = 0; b < 10; b++)
                         {
                             float3 mid = (inside + outside) * 0.5f;
-                            if (ObjectSDF(mid, startMat) < 0f) inside = mid;
+                            if (ObjectSDF(mid, startMat, 0) < 0f) inside = mid;
                             else outside = mid;
                         }
                         exitPoint = inside;
@@ -2243,7 +2462,7 @@ namespace DivisionEngine
             {
                 TerrainDTO meta = terrainMetadata[sdf.terrainDataIndex];
                 float3 localPoint = ShaderMath.InverseRotateVector(hitPoint - sdf.position, sdf.rotation);
-                TerrainSurface(sdf, meta, localPoint, viewDistance, out albedo,
+                TerrainSurface(sdf, meta, localPoint, viewDistance, -rayDir, out albedo,
                     out float3 geoNormal, out finalNormal, out roughness, out float terrainAO);
                 normal = geoNormal;
                 if (math.dot(normal, rayDir) > 0f) normal = -normal;
@@ -2306,7 +2525,7 @@ namespace DivisionEngine
                 // and the material from that sample.
                 TerrainDTO terrainMeta = terrainMetadata[sdf.terrainDataIndex];
                 float3 localPoint = ShaderMath.InverseRotateVector(hitPoint - sdf.position, sdf.rotation);
-                TerrainSurface(sdf, terrainMeta, localPoint, depth, out albedo,
+                TerrainSurface(sdf, terrainMeta, localPoint, depth, -rayDir, out albedo,
                     out float3 geoNormal, out finalNormal, out roughness, out terrainAO);
                 metallic = 0f;
                 normal = geoNormal;
@@ -2435,10 +2654,10 @@ namespace DivisionEngine
             float3 k1 = new float3(-1f, -1f, 1f);
             float3 k2 = new float3(-1f, 1f, -1f);
             float3 k3 = new float3(1f, 1f, 1f);
-            return math.normalize(k0 * WorldSDF(pos + k0 * epsilon, out int _o0) +
-                                  k1 * WorldSDF(pos + k1 * epsilon, out int _o1) +
-                                  k2 * WorldSDF(pos + k2 * epsilon, out int _o2) +
-                                  k3 * WorldSDF(pos + k3 * epsilon, out int _o3));
+            return math.normalize(k0 * WorldSDF(pos + k0 * epsilon, out int _o0, 0) +
+                                  k1 * WorldSDF(pos + k1 * epsilon, out int _o1, 0) +
+                                  k2 * WorldSDF(pos + k2 * epsilon, out int _o2, 0) +
+                                  k3 * WorldSDF(pos + k3 * epsilon, out int _o3, 0));
         }
 
         /// <summary>
@@ -2647,7 +2866,7 @@ namespace DivisionEngine
             {
                 TerrainDTO terrainMeta = terrainMetadata[sdf.terrainDataIndex];
                 float3 localPoint = ShaderMath.InverseRotateVector(hitPoint - sdf.position, sdf.rotation);
-                TerrainSurface(sdf, terrainMeta, localPoint, depth, out albedo,
+                TerrainSurface(sdf, terrainMeta, localPoint, depth, -rayDir, out albedo,
                     out float3 terrainNormal, out finalNormal, out roughness, out terrainAO);
                 metallic = 0f;
             }
@@ -2917,7 +3136,7 @@ namespace DivisionEngine
 
             for (int step = 0; step < maxSteps && t < farPlane; step++)
             {
-                float d = WorldSDF(rayOrigin + rayDir * t, out int obj);
+                float d = WorldSDF(rayOrigin + rayDir * t, out int obj, 0);
                 float coneRadius = math.max(t * tanTheta, 1e-6f);
                 float omega = (1f - d / coneRadius) * 0.5f;
                 bool softHit = omega > 0f;
@@ -3056,14 +3275,14 @@ namespace DivisionEngine
             float3 secondaryPoint = hitPoint + search * coneRadius;
             for (int iteration = 0; iteration < 4; iteration++)
             {
-                float projection = ObjectSDF(secondaryPoint, sdf);
+                float projection = ObjectSDF(secondaryPoint, sdf, 0);
                 float3 gradient = ObjectNormal(secondaryPoint, sdf, coneRadius * 0.25f);
                 secondaryPoint -= gradient * projection;
             }
 
             // Not on this surface any more: this was curvature or a neighbour object, not a
             // crease. Blending in a sample from empty space is what darkened silhouettes.
-            float residual = ObjectSDF(secondaryPoint, sdf);
+            float residual = ObjectSDF(secondaryPoint, sdf, 0);
             if (!IsFinite(residual) || math.abs(residual) > coneRadius * 0.5f) return;
             if (math.dot(secondaryPoint - worldData[0].cameraOrigin, rayDir) <= 0f) return;
             SDFObjectDTO secondarySdf = sdf;
@@ -3464,6 +3683,17 @@ namespace DivisionEngine
                 {
                     TerrainDebugInfo(pixel, rayOrigin, rayDir, out _, out float3 masks);
                     outputTexture[pixel] = new float4(masks, 1);
+                }
+                else if (debugMode == 17) // Grass mask: R = 1 blade, 0.5 terrain, 0 sky
+                {
+                    TerrainGrassInfo(pixel, out float4 grassInfo);
+                    outputTexture[pixel] = new float4(grassInfo.x, grassInfo.x, grassInfo.x, 1);
+                }
+                else if (debugMode == 18) // Grass placement: R = density, G = blade height fraction
+                {
+                    TerrainGrassInfo(pixel, out float4 grassInfo);
+                    outputTexture[pixel] = new float4(grassInfo.y, grassInfo.z,
+                        math.saturate(grassInfo.w / 2f), 1);
                 }
             }
         }

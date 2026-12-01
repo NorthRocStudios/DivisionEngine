@@ -14,7 +14,8 @@ namespace DivisionEngine.Components.SDFs
 {
     /// <summary>
     /// Surface material of an <see cref="SDFTerrain"/>: a ground layer, a cliff layer
-    /// and a snow layer, each with its own textures, tint, tiling and roughness.
+    /// and a snow layer, each with its own textures, tint, tiling and roughness, plus
+    /// optional procedural grass blades.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -33,6 +34,15 @@ namespace DivisionEngine.Components.SDFs
     /// <para>
     /// A texture that is left unassigned falls back to its layer's <c>Color</c>, so a
     /// terrain without any textures still shades with the three-tone palette.
+    /// </para>
+    /// <para>
+    /// Grass (<see cref="grassEnabled"/>) is a fourth surface contribution: the shader
+    /// generates a field of SDF blades over the ground layer, following the same layer
+    /// weights, so it thins out on cliffs (<see cref="grassOnCliff"/>) and under snow
+    /// (<see cref="grassOnSnow"/>) and fades out with distance
+    /// (<see cref="grassRadius"/>). It is off by default because it is the most
+    /// expensive terrain feature: every raymarch step that passes through the blade band
+    /// evaluates the blade field.
     /// </para>
     /// </remarks>
     public class SDFTerrainMaterial : IComponent
@@ -105,6 +115,36 @@ namespace DivisionEngine.Components.SDFs
         [Tooltip("World units covered by one macro variation blob")]
         [Range(4f, 4000f)] public float macroScale = 140f;
 
+        [Header("Grass")]
+        [Tooltip("Grow procedural grass blades on the ground layer (the most expensive terrain feature)")]
+        public bool grassEnabled = false;
+        [Tooltip("World distance between grass blades. Smaller is denser and more expensive")]
+        [Range(0.02f, 4f)] public float grassSpacing = 0.22f;
+        [Tooltip("Grass blade height in world units")]
+        [Range(0.02f, 12f)] public float grassHeight = 0.9f;
+        [Tooltip("Grass blade thickness in world units. Thicker blades resolve further away but read less like grass")]
+        [Range(0.001f, 0.5f)] public float grassBladeWidth = 0.012f;
+        [Tooltip("Distance from the camera where the grass fades out entirely (0 = no cutoff)")]
+        [Range(0f, 4000f)] public float grassRadius = 45f;
+        [Tooltip("Fresh grass color")]
+        [Color(false)] public float4 grassColorA = new float4(0.10f, 0.20f, 0.05f, 1f);
+        [Tooltip("Old / dry grass color, mixed in by low frequency noise")]
+        [Color(false)] public float4 grassColorB = new float4(0.24f, 0.22f, 0.09f, 1f);
+        [Tooltip("World units covered by one grass color variation blob")]
+        [Range(0.5f, 500f)] public float grassColorScale = 24f;
+        [Tooltip("Grazing-angle sheen of the field: how much of the grass color is added back where the blades face away from the camera")]
+        [Range(0f, 1f)] public float grassSheen = 0.05f;
+        [Tooltip("Horizontal offset of the blade tips in wind, as a fraction of the blade height")]
+        [Range(0f, 1f)] public float grassWindStrength = 0.18f;
+        [Tooltip("Gust animation speed of the wind")]
+        [Range(0f, 20f)] public float grassWindSpeed = 1.6f;
+        [Tooltip("World units between wind gust crests")]
+        [Range(0.5f, 500f)] public float grassWindScale = 22f;
+        [Tooltip("Fraction of grass that still grows on steep cliff faces")]
+        [Range(0f, 1f)] public float grassOnCliff = 0f;
+        [Tooltip("Fraction of grass that still grows through snow")]
+        [Range(0f, 1f)] public float grassOnSnow = 0.15f;
+
         /// <summary>
         /// Default material used when a terrain has no <see cref="SDFTerrainMaterial"/>.
         /// It reproduces the engine's classic three-tone terrain palette, so scenes that
@@ -153,6 +193,22 @@ namespace DivisionEngine.Components.SDFs
             meta.snowMask = new float4(snowStart, snowEnd, snowSlopeStart, snowOnCliff);
             meta.detailParams = new float4(macroVariation, 1f / math.max(macroScale, 0.01f),
                 math.max(cliffStrataScale, 0.01f), 0f);
+
+            meta.grassEnabled = grassEnabled ? 1 : 0;
+            meta.grassParams = new float4(
+                math.max(grassSpacing, 0.01f),
+                math.max(grassHeight, 0.01f),
+                math.max(grassBladeWidth, 0.0005f),
+                math.max(grassRadius, 0f));
+            meta.grassWind = new float4(
+                math.clamp(grassWindStrength, 0f, 1f),
+                math.max(grassWindSpeed, 0f),
+                math.max(grassWindScale, 0.5f),
+                math.max(grassColorScale, 0.5f));
+            meta.grassColorA = grassColorA;
+            meta.grassColorB = grassColorB;
+            meta.grassMask = new float4(math.saturate(grassOnCliff), math.saturate(grassOnSnow),
+                math.saturate(grassSheen), 0f);
         }
 
         /// <summary>
@@ -168,6 +224,9 @@ namespace DivisionEngine.Components.SDFs
         {
             Default.ApplyTo(ref meta);
             meta.hasTerrainMaterial = 0;
+            // Grass is a feature of an authored terrain material: the classic palette and
+            // every scene that predates terrain materials stay bare.
+            meta.grassEnabled = 0;
             meta.groundColor = new float4(
                 math.lerp(albedoColor.x, 0.26f, 0.55f),
                 math.lerp(albedoColor.y, 0.30f, 0.55f),
@@ -210,6 +269,21 @@ namespace DivisionEngine.Components.SDFs
 
             macroVariation = macroVariation,
             macroScale = macroScale,
+
+            grassEnabled = grassEnabled,
+            grassSpacing = grassSpacing,
+            grassHeight = grassHeight,
+            grassBladeWidth = grassBladeWidth,
+            grassRadius = grassRadius,
+            grassColorA = grassColorA,
+            grassColorB = grassColorB,
+            grassColorScale = grassColorScale,
+            grassSheen = grassSheen,
+            grassWindStrength = grassWindStrength,
+            grassWindSpeed = grassWindSpeed,
+            grassWindScale = grassWindScale,
+            grassOnCliff = grassOnCliff,
+            grassOnSnow = grassOnSnow,
         };
     }
 }

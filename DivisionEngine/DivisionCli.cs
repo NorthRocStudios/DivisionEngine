@@ -197,6 +197,14 @@ namespace DivisionEngine.Editor
                 foreach (uint id in terrainEntities) world.DestroyEntity(id);
             }
 
+            // Terrain grass is opt-in on the material, so captures need an explicit switch.
+            if (HasFlag(args, "--grass") || HasFlag(args, "--no-grass"))
+            {
+                bool grassEnabled = HasFlag(args, "--grass");
+                foreach ((uint _, SDFTerrainMaterial material) in world.QueryData<SDFTerrainMaterial>())
+                    material.grassEnabled = grassEnabled;
+            }
+
             string sky = GetString(args, "--sky", "gradient");
             if (Enum.TryParse(sky, ignoreCase: true, out EngineEnvironment.SkyType skyType))
             {
@@ -541,7 +549,9 @@ namespace DivisionEngine.Editor
                                      --fixed-frame N --seed N  (deterministic capture)
                                      --debug-mode N  (0 = shaded, 1 = depth ... 9 = mip levels, 10 = LOD levels,
                                                       11 = per-pixel roughness, 12 = material flags,
-                                                      13 = reflection cutoff mask)
+                                                      13 = reflection cutoff mask, 14 = terrain layer weights,
+                                                      15 = terrain masks, 16 = refraction diagnostics,
+                                                      17 = grass mask, 18 = grass placement)
                                      --voxel --voxel-resolution N  (de-voxelized SDF path)
                                      --no-voxel                   (force the exact SDF path)
                                      --ctss                       (cone-traced adaptive AA)
@@ -554,6 +564,7 @@ namespace DivisionEngine.Editor
                                      --denoise-channel N          (1 = reflection, 2 = refraction, 3 = base)
                                      --no-temporal                (disable temporal accumulation)
                                      --no-terrain  (remove terrain from the default scene)
+                                     --grass / --no-grass  (terrain grass blades on every terrain material)
                                      --reload-shaders  (drop compiled shaders mid-capture)
                   help      Show this message
 

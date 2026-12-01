@@ -277,6 +277,11 @@ namespace DivisionEngine
 
                 float distance = TerrainRendering.HeightfieldDistance(curPoint.y, terrainSample);
 
+                // Grass: a voxel cannot represent a one-centimetre blade, so the preview
+                // inflates the ground by a shell whose height follows the exact path's density
+                // and distance fades. The shading then tints that shell (SampleSurfaceMaterial).
+                distance -= TerrainGrassShell(meta, pt, terrainSample);
+
                 if (meta.worldSpace == 0)
                 {
                     distance = math.max(distance, math.max(outside.x, outside.y));
@@ -290,9 +295,39 @@ namespace DivisionEngine
             return dist * obj.stepBias;
         }
 
-        private static float EvaluatePrimitiveDistanceFast(int type, float4 parameters, float3 localPt)
+        /// <summary>
+        /// Grass shell height at a terrain sample, in world units: the exact path grows real
+        /// blades, the voxel preview inflates the ground instead (a voxel is far larger than a
+        /// blade). Placement follows the same layer masks and distance fade as the exact path,
+        /// so the preview agrees on where grass grows and where it stops.
+        /// </summary>
+        /// <param name="meta">Terrain metadata</param>
+        /// <param name="worldPos">Sample position in world space (for the distance fade)</param>
+        /// <param name="terrainSample">Height-field sample</param>
+        private float TerrainGrassShell(TerrainDTO meta, float3 worldPos, float4 terrainSample)
         {
-            if (type == 0) return SDFPrimitives.Sphere(localPt, parameters.x);
+            if (meta.grassEnabled != 1) return 0f;
+
+            float2 slope = new float2(terrainSample.y, terrainSample.z);
+            float normalY = 1.0f / math.sqrt(1.0f + math.dot(slope, slope));
+            float altitude = TerrainRendering.TerrainAltitude(terrainSample.x, meta.heightScale);
+            float3 weights = TerrainRendering.TerrainLayerWeights(
+                normalY, altitude, meta.cliffMask, meta.snowMask);
+            float density = TerrainGrass.Density(weights, meta.grassMask.x, meta.grassMask.y);
+            if (density <= 0.001f) return 0f;
+
+            float fade = 1.0f;
+            float radius = meta.grassParams.w;
+            if (radius > 0f)
+                fade = TerrainGrass.RadiusFade(math.length(worldPos - worldData[0].cameraOrigin), radius);
+
+            // A shell about half the blade height reads as a soft, taller ground surface
+            // without hiding the geometry behind it.
+            return meta.grassParams.y * density * fade * 0.55f;
+        }
+
+        private static float EvaluatePrimitiveDistanceFast(int type, float4 parameters, float3 localPt)
+        {            if (type == 0) return SDFPrimitives.Sphere(localPt, parameters.x);
             else if (type == 1) return SDFPrimitives.Box(localPt, parameters.xyz);
             else if (type == 2) return SDFPrimitives.RoundedBox(localPt, parameters.xyz, parameters.w);
             else if (type == 3) return SDFPrimitives.Torus(localPt, parameters.xy);
@@ -898,6 +933,33 @@ namespace DivisionEngine
             metallic = SampleTriplanarScalar(sdf.metalTexMetaID, localPos, blend, scale, sdf.metallic);
             roughness = math.max(SampleTriplanarScalar(sdf.roughTexMetaID, localPos, blend, scale, sdf.roughness), 0.045f);
             finalNormal = geoNormal;
+
+            // Grass: tint the ground with the material's grass colors over the shell the
+            // terrain SDF inflated, so the preview reads as a grassy surface.
+            if (sdf.type == 9 && sdf.terrainDataIndex >= 0 && sdf.terrainDataIndex < terrainMetadata.Length)
+            {
+                TerrainDTO meta = terrainMetadata[sdf.terrainDataIndex];
+                if (meta.grassEnabled == 1)
+                {
+                    float4 terrainSample = SampleTerrainData(meta, localPos.xz, out int found);
+                    if (found == 1)
+                    {
+                        float shell = TerrainGrassShell(meta, hitPoint, terrainSample);
+                        if (shell > 0.001f)
+                        {
+                            float heightAbove = math.saturate(
+                                (localPos.y - terrainSample.x) / math.max(shell, 0.001f));
+                            float colourNoise = TerrainRendering.Noised(
+                                localPos.xz / math.max(meta.grassWind.w, 0.5f)).x;
+                            float grassBlend = math.smoothstep(0.28f, 0.52f, colourNoise * 0.5f + 0.5f);
+                            float3 grass = math.lerp(meta.grassColorA.rgb, meta.grassColorB.rgb, grassBlend);
+                            float occlusion = 0.30f + 0.70f * math.sqrt(heightAbove);
+                            albedo = math.lerp(albedo, grass * (0.45f + 0.55f * occlusion), 0.9f);
+                            roughness = math.saturate(meta.groundParams.z * 1.05f);
+                        }
+                    }
+                }
+            }
         }
 
         private static bool Refract(float3 incident, float3 normal, float eta, out float3 refracted)

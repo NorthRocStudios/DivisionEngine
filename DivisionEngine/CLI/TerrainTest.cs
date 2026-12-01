@@ -27,6 +27,7 @@ using DivisionEngine.MathLib;
 using DivisionEngine.Projects.Assets;
 using DivisionEngine.Projects;
 using DivisionEngine.Rendering;
+using DivisionEngine.Rendering.ShaderUtilities;
 using DivisionEngine.Rendering.Terrain;
 using DivisionEngine.Systems;
 using SkiaSharp;
@@ -55,6 +56,7 @@ namespace DivisionEngine.Editor
                     case "shot": return RunShot(args);
                     case "textures": return RunTextures(args);
                     case "glass": return RunGlass(args);
+                    case "grass": return RunGrass(args);
                     case "project": return RunProject(args);
                     case "default": return RunDefaultWorld(args);
                     case "help":
@@ -112,6 +114,7 @@ namespace DivisionEngine.Editor
                                     --cliff-start F --cliff-end F --snow-start F --snow-end F
                                     --infinite --no-erosion --pos x,y,z --look x,y,z
                                     --no-post --voxel (use the voxel clipmap renderer)
+                                    --grass --grass-spacing F --grass-height F --grass-radius F
                                     --no-shadows  (disable terrain shadow casting)
                                     --no-prewarm  (infinite: capture mid-streaming)
                                     --diagnostics  (print GPU metadata / buffer diagnostics)
@@ -122,6 +125,16 @@ namespace DivisionEngine.Editor
                            terrain instead of rendering it black
                            Options: --out <dir> --width N --height N --glass-radius F
                                     --glass-roughness F --glass-absorption F
+                  grass    Check the SDF grass blade field (CPU), then render a ground-level
+                           scene with and without grass and verify coverage, structure,
+                           layer masks, the distance cutoff, wind, cost and the agreement with
+                           a CPU reference march of the reference technique
+                           Options: --out <dir> --width N --height N
+                                    --grass-height F --grass-spacing F --grass-width F
+                                    --grass-radius F --grass-wind F
+                                    --eye-height F --look-distance F --fov F
+                                    --cpu-only  (skip everything that needs the GPU)
+                                    --no-reference  (skip the CPU reference march)
                   help     Show this message
                 """);
         }
@@ -1702,6 +1715,11 @@ namespace DivisionEngine.Editor
                 snowSlopeStart = GetFloat(args, "--snow-slope-start", 0.45f),
                 macroVariation = GetFloat(args, "--macro-variation", 0.3f),
                 macroScale = GetFloat(args, "--macro-scale", 140f),
+                grassEnabled = HasFlag(args, "--grass"),
+                grassSpacing = GetFloat(args, "--grass-spacing", 0.22f),
+                grassHeight = GetFloat(args, "--grass-height", 0.9f),
+                grassBladeWidth = GetFloat(args, "--grass-width", 0.012f),
+                grassRadius = GetFloat(args, "--grass-radius", 45f),
             };
 
             string mode = GetString(args, "--textures", "procedural").ToLowerInvariant();
@@ -1907,6 +1925,87 @@ namespace DivisionEngine.Editor
                 float3 eye = bestPoint + new float3(0f, eyeHeight, 0f);
                 float3 target = bestPoint + new float3(lookDistance * 0.7f, -lookDistance * 0.15f, lookDistance * 0.7f);
                 SetCamera(eye, target, fieldOfView);
+            }
+
+            /// <summary>
+            /// Places the camera on the flattest high ground it can find, looking across the
+            /// surface. The grass checks need a flat patch: the layer masks remove the grass
+            /// from cliffs and snow, and <see cref="SetSurfaceCamera"/> deliberately picks the
+            /// highest ridge, which is the steepest place on the terrain.
+            /// </summary>
+            public void SetGrassCamera(TerrainDTO meta, float eyeHeight, float lookDistance,
+                float fieldOfView)
+            {
+                float bestScore = float.MinValue;
+                float3 bestPoint = new float3(0f);
+                float bestFlatness = 0f;
+
+                for (int z = -28; z <= 28; z++)
+                {
+                    for (int x = -28; x <= 28; x++)
+                    {
+                        float wx = x / 28f * meta.size * 0.8f;
+                        float wz = z / 28f * meta.size * 0.8f;
+                        float4 sample = TerrainRendering.Heightmap(new float2(wx, wz), meta, out _, out _);
+                        float slope = math.length(new float2(sample.y, sample.z));
+                        float normalY = 1f / math.sqrt(1f + slope * slope);
+                        float altitude = TerrainRendering.TerrainAltitude(sample.x, meta.heightScale);
+                        if (altitude > 0.5f) continue;
+
+                        // Flatness dominates; height breaks ties so the camera overlooks the
+                        // field instead of sitting in a hollow.
+                        float score = normalY + 0.02f * sample.x / math.max(meta.heightScale, 1f);
+                        if (score > bestScore)
+                        {
+                            bestScore = score;
+                            bestFlatness = normalY;
+                            bestPoint = new float3(wx, sample.x, wz);
+                        }
+                    }
+                }
+
+                float3 eye = bestPoint + new float3(0f, eyeHeight, 0f);
+                float3 target = bestPoint
+                    + new float3(lookDistance * 0.6f, -lookDistance * 0.08f, lookDistance * 0.6f);
+                SetCamera(eye, target, fieldOfView);
+                Console.WriteLine($"        grass camera at flatness {bestFlatness:F3} " +
+                    $"(normal.y), ground height {bestPoint.y:F2}");
+            }
+
+            /// <summary>
+            /// Places the camera in front of the steepest face the terrain has, looking at it.
+            /// Used by the grass placement check: a flat patch has no cliffs, so the cliff
+            /// mask has to be tested where there actually are cliffs.
+            /// </summary>
+            public void SetCliffCamera(TerrainDTO meta, float eyeHeight, float distance, float fieldOfView)
+            {
+                float steepest = 1f;
+                float3 cliffPoint = new float3(0f);
+                for (int z = -28; z <= 28; z++)
+                {
+                    for (int x = -28; x <= 28; x++)
+                    {
+                        float wx = x / 28f * meta.size * 0.8f;
+                        float wz = z / 28f * meta.size * 0.8f;
+                        float4 sample = TerrainRendering.Heightmap(new float2(wx, wz), meta, out _, out _);
+                        float slope = math.length(new float2(sample.y, sample.z));
+                        float normalY = 1f / math.sqrt(1f + slope * slope);
+                        if (normalY < steepest)
+                        {
+                            steepest = normalY;
+                            cliffPoint = new float3(wx, sample.x, wz);
+                        }
+                    }
+                }
+
+                float3 eyeOffset = new float3(distance, 0f, distance);
+                float4 eyeGround = TerrainRendering.Heightmap(
+                    new float2(cliffPoint.x + eyeOffset.x, cliffPoint.z + eyeOffset.z), meta, out _, out _);
+                float3 eye = new float3(cliffPoint.x + eyeOffset.x,
+                    math.max(eyeGround.x, cliffPoint.y) + eyeHeight, cliffPoint.z + eyeOffset.z);
+                SetCamera(eye, cliffPoint + new float3(0f, eyeHeight * 0.5f, 0f), fieldOfView);
+                Console.WriteLine($"        cliff camera at steepness {1f - steepest:F3} " +
+                    $"(1 - normal.y), looking at ({cliffPoint.x:F0},{cliffPoint.y:F1},{cliffPoint.z:F0})");
             }
 
             public void Dispose()
@@ -2765,6 +2864,956 @@ namespace DivisionEngine.Editor
 
         #endregion
 
+        #region grass
+
+        // The reference shader works in its own "demo units": a 0.25 grid period and a blade
+        // that is 1.116667 units tall with a 0.002 half thickness. The CPU checks below feed
+        // those numbers (scaled to world units) into the engine's field to prove the
+        // reparameterization is exact.
+        private const float ReferenceGridPeriod = 0.25f;
+        private const float ReferenceBladeTip = 1.1166667f;
+        private const float ReferenceHalfThickness = 0.002f;
+
+        /// <summary>
+        /// The reference shader (<c>hash42</c>) transcribed for the CPU checks.
+        /// </summary>
+        private static float4 ReferenceHash42(float2 p)
+        {
+            float4 p4 = math.frac(new float4(p.x, p.y, p.x, p.y)
+                * new float4(0.1031f, 0.1030f, 0.0973f, 0.1099f));
+            float offset = math.dot(p4, new float4(p4.w, p4.z, p4.x, p4.y) + new float4(33.33f, 33.33f, 33.33f, 33.33f));
+            p4 = p4 + new float4(offset, offset, offset, offset);
+            return math.frac(new float4(p4.x + p4.y, p4.x + p4.z, p4.y + p4.z, p4.z + p4.w)
+                * new float4(p4.z, p4.y, p4.w, p4.x));
+        }
+
+        /// <summary>
+        /// The reference's <c>sdGrassBlade2d</c> in demo units.
+        /// </summary>
+        private static float ReferenceBladeShape2D(float2 p)
+        {
+            float2 s = new float2(p.x, p.y - 1f);
+            float outer = math.length(s - new float2(1.7f, -1.3f)) - 2f;
+            float inner = math.length(s - new float2(1.7f, -1f)) - 1.8f;
+            float d = math.max(outer, -inner);
+            d = math.max(d, -(s.y + 1f));
+            d = math.max(d, s.x - 1.7f);
+            return d;
+        }
+
+        /// <summary>
+        /// The reference's <c>sdGrassBlade</c> (round extrusion of the 2D crescent) in demo units.
+        /// </summary>
+        private static float ReferenceBlade3D(float3 p, float halfThickness)
+        {
+            float flat = math.max(0f, ReferenceBladeShape2D(new float2(p.x, p.y)));
+            return math.sqrt(flat * flat + p.z * p.z) - halfThickness;
+        }
+
+        /// <summary>
+        /// The blade term of the reference's <c>map()</c>: the minimum over the 3x3 cell
+        /// neighbourhood, in demo units, with the ground at y = 0.
+        /// </summary>
+        /// <remarks>
+        /// The per-cell size uses the engine's bounded 0.7..1.3 range: the reference's
+        /// <c>1/sqrt(rand.w)</c> is unbounded, which makes a blade many cells wide and breaks
+        /// the 3x3 neighbour bound (see <see cref="TerrainGrass.FieldDistance"/>). That is the
+        /// one deliberate deviation, and the equivalence check mirrors it on both sides.
+        /// </remarks>
+        private static float ReferenceFieldDemo(float3 p, float halfThickness)
+        {
+            const float period = ReferenceGridPeriod;
+            float2 id = math.floor((new float2(p.x, p.z) + new float2(period * 0.5f, period * 0.5f)) / period);
+            float2 local = new float2(p.x, p.z) - id * period;
+
+            float best = 1e6f;
+            for (int dy = -1; dy <= 1; dy++)
+            {
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    float2 neighbour = local - new float2(dx, dy) * period;
+                    float4 random = ReferenceHash42(id + new float2(dx, dy));
+
+                    float angle = random.z * 6.2831853f;
+                    float c = math.cos(angle);
+                    float s = math.sin(angle);
+                    float2 rotated = new float2(c * neighbour.x - s * neighbour.y,
+                        s * neighbour.x + c * neighbour.y);
+                    rotated = rotated + (new float2(random.x, random.y) - new float2(0.5f, 0.5f)) * period;
+
+                    float bladeScale = math.lerp(TerrainGrass.BladeScaleMin, TerrainGrass.BladeScaleMax, random.w);
+                    float3 bladePoint = new float3(rotated.x, p.y, rotated.y) / bladeScale;
+                    best = math.min(best, ReferenceBlade3D(bladePoint, halfThickness) * bladeScale);
+                }
+            }
+            return best;
+        }
+
+        /// <summary>
+        /// CPU model of the grass covered terrain, used by the reference march: the terrain
+        /// height field (the same baked data the GPU reads), the blade field (either the
+        /// engine's or the reference transcription) and the grass placement rules.
+        /// </summary>
+        /// <remarks>
+        /// The test scene's terrain sits at the origin with an identity rotation and unit
+        /// scale, so a terrain-local position plus the terrain position is the world position.
+        /// </remarks>
+        private sealed class GrassReferenceModel
+        {
+            public TerrainDTO Meta;
+            public float4[] Data = [];
+            public int4[] ChunkInfo = [];
+            public float3 Position;
+            public float3 Camera;
+            public bool EngineField;
+
+            // Blade settings in world units, taken from the material.
+            public float Spacing;
+            public float Height;
+            public float Width;
+            public float Radius;
+
+            /// <summary>Terrain sample (height, slopes, ridge) at a terrain-local XZ.</summary>
+            public float4 Ground(float2 localXZ) =>
+                TerrainSampling.Sample(Meta, Data, ChunkInfo, localXZ, out _, out _);
+
+            /// <summary>Blade height at a sample, after the density and distance fades.</summary>
+            public float BladeHeight(float4 terrainSample, float3 localPos)
+            {
+                float2 slope = new float2(terrainSample.y, terrainSample.z);
+                float normalY = 1f / math.sqrt(1f + math.dot(slope, slope));
+                float altitude = TerrainRendering.TerrainAltitude(terrainSample.x, Meta.heightScale);
+                float3 weights = TerrainRendering.TerrainLayerWeights(normalY, altitude, Meta.cliffMask, Meta.snowMask);
+                float density = TerrainGrass.Density(weights, Meta.grassMask.x, Meta.grassMask.y);
+                if (density <= 0.001f) return 0f;
+
+                float fade = 1f;
+                if (Radius > 0f)
+                {
+                    float distance = math.length(localPos + Position - Camera);
+                    fade = TerrainGrass.RadiusFade(distance, Radius);
+                }
+                return Height * density * fade;
+            }
+
+            /// <summary>Blade field around a point, in world units.</summary>
+            public float Field(float3 localPos, float4 terrainSample, float bladeHeight)
+            {
+                if (bladeHeight < TerrainGrass.MinBladeHeight) return 1e6f;
+
+                if (EngineField)
+                    return TerrainGrass.FieldDistance(localPos, terrainSample.x, Spacing,
+                        bladeHeight, Width, new float2(0f, 0f));
+
+                // The reference transcription works in demo units: the blade is
+                // ReferenceBladeTip tall there, so the world scale factor converts the point.
+                float scale = bladeHeight / ReferenceBladeTip;
+                float3 demoPoint = new float3(localPos.x, localPos.y - terrainSample.x, localPos.z) / scale;
+                float halfThickness = Width * 0.5f / scale;
+                return scale * ReferenceFieldDemo(demoPoint, halfThickness);
+            }
+
+            /// <summary>Distance to the terrain including the blades (the reference's map()).</summary>
+            public float Distance(float3 localPos)
+            {
+                float4 sample = Ground(localPos.xz);
+                float terrainDistance = TerrainRendering.HeightfieldDistance(localPos.y, sample);
+                float heightAbove = localPos.y - sample.x;
+                float bladeTop = Height * TerrainGrass.BandTopScale;
+
+                // Above the band the blades are skipped (the reference's guard band).
+                if (heightAbove > bladeTop + Height * TerrainGrass.BandMarginScale)
+                    return math.min(terrainDistance, heightAbove - bladeTop);
+                if (heightAbove < -Height) return terrainDistance;
+
+                float bladeHeight = BladeHeight(sample, localPos);
+                return math.min(terrainDistance, Field(localPos, sample, bladeHeight));
+            }
+
+            /// <summary>1 when the hit point is a blade, 0 when it is the height field.</summary>
+            public float IsBlade(float3 localPos)
+            {
+                float4 sample = Ground(localPos.xz);
+                if (localPos.y <= sample.x) return 0f;
+                float bladeHeight = BladeHeight(sample, localPos);
+                if (bladeHeight < TerrainGrass.MinBladeHeight) return 0f;
+
+                float bladeField = Field(localPos, sample, bladeHeight);
+                float terrainDistance = TerrainRendering.HeightfieldDistance(localPos.y, sample);
+                return bladeField < terrainDistance ? 1f : 0f;
+            }
+        }
+
+        /// <summary>
+        /// Marches the CPU reference model with the same loop as <c>SDFShader3D.Raymarch</c>
+        /// and returns the grass mask (1 = blade, 0.5 = terrain, 0 = sky) plus a shaded image
+        /// using the reference's shading.
+        /// </summary>
+        /// <param name="model">Grass covered terrain</param>
+        /// <param name="world">Camera and clip planes, taken from the GPU's world DTO</param>
+        /// <param name="width">Image width</param>
+        /// <param name="height">Image height</param>
+        private static (float4[] Mask, float4[] Shaded) RenderGrassReferenceMask(
+            GrassReferenceModel model, SDFWorldDTO world, int width, int height)
+        {
+            float4[] mask = new float4[width * height];
+            float4[] shaded = new float4[width * height];
+            float aspect = (float)width / height;
+            float3 sunDirection = world.mainLightDir;
+            sunDirection = math.length(sunDirection) > 1e-4f
+                ? math.normalize(sunDirection) : math.normalize(new float3(-0.5f, 0.9f, 0f));
+            float3 skyColor = world.skyColor.rgb;
+
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    float2 uv = (new float2(x + 0.5f, y + 0.5f) / new float2(width, height)) * 2f - 1f;
+                    float3 rayDir = math.normalize(world.camForward
+                        + world.camRight * (uv.x * aspect * world.camScreenDist)
+                        + world.camUp * (uv.y * world.camScreenDist));
+
+                    // Same loop as SDFShader3D.Raymarch: step by the field, bisect when it
+                    // turns negative, and stop at the pixel-sized hit epsilon.
+                    float depth = world.nearPlane;
+                    float lastSafeDepth = depth;
+                    int steps = 0;
+                    for (; steps < world.maxRaySteps && depth < world.farPlane; steps++)
+                    {
+                        float3 point = world.cameraOrigin + rayDir * depth;
+                        float distance = model.Distance(point - model.Position);
+
+                        if (distance > 0f) lastSafeDepth = depth;
+                        else if (distance < 0f)
+                        {
+                            float low = lastSafeDepth;
+                            float high = depth;
+                            for (int refine = 0; refine < 8; refine++)
+                            {
+                                float middle = (low + high) * 0.5f;
+                                float middleDistance = model.Distance(
+                                    world.cameraOrigin + rayDir * middle - model.Position);
+                                if (middleDistance > 0f) low = middle;
+                                else high = middle;
+                            }
+                            depth = low;
+                            break;
+                        }
+
+                        float hitEpsilon = depth < 10f
+                            ? 1e-4f
+                            : ShaderMath.AdaptiveEpsilon(depth, width, height, world.camScreenDist, 1e-4f);
+                        if (distance < hitEpsilon) break;
+                        depth += distance;
+                    }
+
+                    int pixel = y * width + x;
+                    if (depth > world.farPlane)
+                    {
+                        mask[pixel] = new float4(0f, 0f, 0f, 1f);
+                        shaded[pixel] = new float4(1.1f * skyColor, 1f);
+                        continue;
+                    }
+
+                    float3 hitPoint = world.cameraOrigin + rayDir * depth;
+                    float3 local = hitPoint - model.Position;
+                    float isBlade = model.IsBlade(local);
+                    mask[pixel] = new float4(isBlade > 0f ? 1f : 0.5f,
+                        isBlade > 0f ? 1f : 0.5f, isBlade > 0f ? 1f : 0.5f, 1f);
+
+                    // The reference's shading, so the reference image can be compared by eye:
+                    // a two-tone grass color, a cheap terrain normal for the direct light, an
+                    // ambient-occlusion term from the height above the terrain, and a fresnel
+                    // sheen at grazing angles.
+                    float4 sample = model.Ground(local.xz);
+                    float bladeHeight = model.BladeHeight(sample, local);
+                    float heightAbove = math.max(local.y - sample.x, 0f);
+                    float tip = math.saturate(heightAbove / math.max(bladeHeight, 1e-3f));
+
+                    float youngNoise = TerrainRendering.Noised(local.xz * 0.05f).x;
+                    float blend = math.smoothstep(0.4f, 0.3f, youngNoise * 0.5f + 0.5f);
+                    float3 fresh = new float3(0.30f, 0.35f, 0.15f);
+                    float3 dry = new float3(0.32f, 0.35f, 0.15f);
+                    float3 grass = math.lerp(fresh, dry, blend);
+
+                    float3 terrainNormal = TerrainRendering.HeightfieldNormal(sample);
+                    float directLight = math.max(math.dot(terrainNormal, sunDirection), 0f);
+                    float ambientOcclusion = isBlade > 0f ? 0.3f + 0.7f * math.sqrt(tip) : 1f;
+                    float3 color = grass * (new float3(1.2f) * directLight + skyColor * 0.1f) * ambientOcclusion;
+                    float facing = math.saturate(1f + math.dot(terrainNormal, rayDir));
+                    color += new float3(0.2f, 0.2f, 0.1f) * (ambientOcclusion * math.pow(facing, 3f));
+
+                    // Exponential fog towards the sky, like the reference.
+                    float fog = math.exp(-0.0025f * depth);
+                    color = math.lerp(1.1f * skyColor, 0.74f * color, fog);
+                    shaded[pixel] = new float4(math.saturate(color), 1f);
+                }
+            }
+
+            return (mask, shaded);
+        }
+
+        /// <summary>
+        /// Compares two grass masks and reports how well the blade sets overlap.
+        /// </summary>
+        /// <returns>(IoU of the blade sets, GPU coverage, reference coverage, pixels)</returns>
+        private static (double IntersectionOverUnion, double FirstCoverage, double SecondCoverage, int BladePixels)
+            CompareGrassMasks(float4[] first, float4[] second)
+        {
+            int intersection = 0;
+            int union = 0;
+            int firstBlades = 0;
+            int secondBlades = 0;
+            for (int i = 0; i < first.Length; i++)
+            {
+                bool a = first[i].x > 0.9f;
+                bool b = second[i].x > 0.9f;
+                if (a) firstBlades++;
+                if (b) secondBlades++;
+                if (a && b) intersection++;
+                if (a || b) union++;
+            }
+            double iou = union > 0 ? intersection / (double)union : 0;
+            double firstCoverage = first.Length > 0 ? firstBlades / (double)first.Length : 0;
+            double secondCoverage = second.Length > 0 ? secondBlades / (double)second.Length : 0;
+            return (iou, firstCoverage, secondCoverage, firstBlades);
+        }
+
+        /// <summary>
+        /// <c>terrain grass</c>: checks the SDF blade field on the CPU, then renders a
+        /// ground-level terrain scene with and without grass and verifies the integration -
+        /// coverage, structure, placement masks, the distance cutoff, wind animation, cost and
+        /// a comparison against a CPU reference march of the reference technique.
+        /// </summary>
+        private static bool RunGrass(string[] args)
+        {
+            int width = GetInt(args, "--width", 640);
+            int height = GetInt(args, "--height", 360);
+            string outputDirectory = GetString(args, "--out",
+                Path.Combine(System.Environment.CurrentDirectory, "artifacts", "terrain-grass"));
+            Directory.CreateDirectory(outputDirectory);
+
+            int passed = 0, failed = 0;
+            void Gate(string name, Func<(bool Pass, string Detail)> check)
+            {
+                string detail = "";
+                try
+                {
+                    (bool pass, string text) = check();
+                    detail = text;
+                    if (pass) { passed++; Console.WriteLine($"  PASS  {name}"); }
+                    else { failed++; Console.WriteLine($"  FAIL  {name}"); }
+                }
+                catch (Exception ex)
+                {
+                    failed++;
+                    Console.WriteLine($"  FAIL  {name} ({ex.GetType().Name}: {ex.Message})");
+                }
+                if (detail.Length > 0) Console.WriteLine($"        {detail}");
+            }
+
+            Console.WriteLine("Terrain grass checks");
+
+            // ------------------------------------------------------------------
+            // Phase 1: the blade field itself (no GPU). The reference shader works in
+            // "demo units"; feeding the equivalent world-unit parameters into the engine's
+            // field must reproduce the reference formula.
+            // ------------------------------------------------------------------
+            Gate("Blade field reproduces the reference formula", () =>
+            {
+                float worldScale = GetFloat(args, "--grass-height", 0.9f) / ReferenceBladeTip;
+                float spacing = ReferenceGridPeriod * worldScale;
+                float height = ReferenceBladeTip * worldScale;
+                float width = ReferenceHalfThickness * 2f * worldScale;
+                float worst = 0f;
+                int samples = 0;
+                for (int i = 0; i < 512; i++)
+                {
+                    float x = (i * 7.13f) % 3.1f - 1.55f;
+                    float z = (i * 3.71f) % 3.1f - 1.55f;
+                    float y = (i * 1.37f) % 2.0f - 0.1f;
+                    float3 point = new float3(x, y, z);
+
+                    float ours = TerrainGrass.FieldDistance(point, 0f, spacing, height, width,
+                        new float2(0f, 0f));
+                    float reference = worldScale * ReferenceFieldDemo(point / worldScale,
+                        ReferenceHalfThickness);
+                    worst = math.max(worst, math.abs(ours - reference));
+                    samples++;
+                }
+                return (samples > 100 && worst < 2e-3f,
+                    $"max |engine - reference| = {worst:E2} over {samples} samples " +
+                    $"(spacing {spacing:F4}, height {height:F4}, width {width:F5})");
+            });
+
+            Gate("Blade field cannot be tunnelled through", () =>
+            {
+                // The property the raymarcher depends on: stepping by the field must never
+                // land inside a blade. A conservative field lands on the surface (distance
+                // ~0); a field that overestimates somewhere tunnels through and leaves the
+                // next sample inside a blade.
+                float spacing = 0.22f;
+                float bladeHeight = 0.9f;
+                float width = 0.012f;
+                float worstOvershoot = 0f;
+                int tunnels = 0;
+                int rays = 0;
+                uint seed = 987654321;
+                uint NextRandom() { seed = seed * 1664525u + 1013904223u; return seed; }
+
+                for (int ray = 0; ray < 300; ray++)
+                {
+                    float x = (NextRandom() % 10000) / 10000f * 2f - 1f;
+                    float z = (NextRandom() % 10000) / 10000f * 2f - 1f;
+                    float3 point = new float3(x, bladeHeight * TerrainGrass.BandTopScale, z);
+                    float3 direction = new float3(
+                        (NextRandom() % 10000) / 10000f * 0.6f - 0.3f,
+                        -1f,
+                        (NextRandom() % 10000) / 10000f * 0.6f - 0.3f);
+                    direction = math.normalize(direction);
+
+                    rays++;
+                    float travelled = 0f;
+                    for (int step = 0; step < 400; step++)
+                    {
+                        float distance = TerrainGrass.FieldDistance(point, 0f, spacing,
+                            bladeHeight, width, new float2(0f, 0f));
+                        if (distance <= 0f) break;                       // landed on a blade
+                        if (travelled > bladeHeight * 2.5f) break;        // left the field
+                        point = point + direction * distance;
+                        travelled += distance;
+
+                        float after = TerrainGrass.FieldDistance(point, 0f, spacing,
+                            bladeHeight, width, new float2(0f, 0f));
+                        if (after < -0.005f)
+                        {
+                            tunnels++;
+                            worstOvershoot = math.max(worstOvershoot, -after);
+                            break;
+                        }
+                    }
+                }
+
+                return (tunnels == 0 && rays == 300,
+                    $"rays={rays}, tunnelled into a blade={tunnels}, worst overshoot={worstOvershoot:F4}");
+            });
+
+            Gate("Blade height, spacing and thickness scale the field", () =>
+            {
+                float spacing = 0.22f;
+                float bladeHeight = 0.9f;
+                float width = 0.012f;
+                const float scale = 2.5f;
+
+                // Uniformly scaling every world-space parameter must scale the field.
+                float worstUniform = 0f;
+                for (int i = 0; i < 200; i++)
+                {
+                    float x = (i * 0.37f) % 1.3f - 0.65f;
+                    float z = (i * 0.61f) % 1.3f - 0.65f;
+                    float y = (i * 0.23f) % 1.1f - 0.05f;
+                    float3 point = new float3(x, y, z);
+                    float small = TerrainGrass.FieldDistance(point, 0f, spacing, bladeHeight, width, new float2(0f, 0f));
+                    float3 scaledPoint = point * scale;
+                    float big = TerrainGrass.FieldDistance(scaledPoint, 0f, spacing * scale,
+                        bladeHeight * scale, width * scale, new float2(0f, 0f));
+                    worstUniform = math.max(worstUniform, math.abs(big - scale * small));
+                }
+
+                // The tallest blade must follow the height parameter and stay inside the band
+                // the terrain SDF guards against.
+                float highest = -10f;
+                for (int iz = 0; iz < 160; iz++)
+                {
+                    for (int ix = 0; ix < 160; ix++)
+                    {
+                        float x = (ix / 160f - 0.5f) * spacing * 3f;
+                        float z = (iz / 160f - 0.5f) * spacing * 3f;
+                        for (float y = bladeHeight * (TerrainGrass.BandTopScale + 0.2f); y > 0f;
+                            y -= bladeHeight * 0.005f)
+                        {
+                            if (TerrainGrass.FieldDistance(new float3(x, y, z), 0f, spacing,
+                                bladeHeight, width, new float2(0f, 0f)) <= 0f)
+                            {
+                                highest = math.max(highest, y);
+                                break;
+                            }
+                        }
+                    }
+                }
+                bool heightOk = highest > bladeHeight * 1.15f
+                    && highest < bladeHeight * TerrainGrass.BandTopScale;
+                return (worstUniform < 1e-3f && heightOk,
+                    $"uniform scale error={worstUniform:E2}; tallest blade={highest:F3} " +
+                    $"(height {bladeHeight:F2}, band top {bladeHeight * TerrainGrass.BandTopScale:F3})");
+            });
+
+            Gate("Guard band step is conservative and never zero", () =>
+            {
+                // Above the band the terrain distance is replaced by the distance to the top of
+                // the band, which skips the blade field entirely. The blade field's shape is an
+                // op-subtraction (it underestimates above the tip, like the reference), so the
+                // meaningful property is not "step <= field value" but "a plain downward march
+                // that uses the returned step never ends up inside a blade".
+                float spacing = 0.22f;
+                float bladeHeight = 0.9f;
+                float width = 0.012f;
+                float4 ground = new float4(0f, 0f, 0f, 0.5f);
+                float bandTop = bladeHeight * TerrainGrass.BandTopScale;
+                float margin = bladeHeight * TerrainGrass.BandMarginScale;
+
+                float smallestStep = 1e6f;
+                int nonPositive = 0;
+                for (int i = 0; i < 300; i++)
+                {
+                    float x = (i * 0.371f) % 2f - 1f;
+                    float z = (i * 0.613f) % 2f - 1f;
+                    float heightAbove = bandTop + margin + (i % 30) * 0.05f;
+                    float stepped = TerrainGrass.TerrainDistanceWithGrass(
+                        new float3(x, heightAbove, z), ground, spacing, bladeHeight, width,
+                        new float2(0f, 0f));
+                    smallestStep = math.min(smallestStep, stepped);
+                    if (stepped <= 0f) nonPositive++;
+                }
+
+                int tunnels = 0;
+                int completed = 0;
+                for (int i = 0; i < 200; i++)
+                {
+                    float x = (i * 0.617f) % 2f - 1f;
+                    float z = (i * 0.293f) % 2f - 1f;
+                    float3 point = new float3(x, bandTop + margin + 0.5f, z);
+
+                    for (int step = 0; step < 400; step++)
+                    {
+                        float distance = TerrainGrass.TerrainDistanceWithGrass(point, ground,
+                            spacing, bladeHeight, width, new float2(0f, 0f));
+                        if (distance < 1e-3f) { completed++; break; }
+                        point = point - new float3(0f, distance, 0f);
+
+                        float inside = TerrainGrass.FieldDistance(point, 0f, spacing, bladeHeight,
+                            width, new float2(0f, 0f));
+                        if (inside < -0.01f)
+                        {
+                            tunnels++;
+                            break;
+                        }
+                        if (point.y < 0f) break;   // reached the ground plane
+                    }
+                }
+
+                return (nonPositive == 0 && smallestStep > 0f && tunnels == 0,
+                    $"smallest step above the band={smallestStep:F3}, non-positive steps={nonPositive}, " +
+                    $"march steps down that ended inside a blade={tunnels} (of 200, {completed} hit a surface)");
+            });
+
+            Gate("Grass density follows the layer masks", () =>
+            {
+                float4 cliffMask = new float4(0.15f, 0.40f, 0f, 0f);
+                float4 snowMask = new float4(0.62f, 0.82f, 0.45f, 0.25f);
+
+                // Flat ground at the bottom of the height range: full grass.
+                float3 lowFlat = TerrainRendering.TerrainLayerWeights(1f, 0.2f, cliffMask, snowMask);
+                float densityLowFlat = TerrainGrass.Density(lowFlat, 0f, 0f);
+
+                // A vertical cliff face: no grass unless grassOnCliff allows it.
+                float3 steep = TerrainRendering.TerrainLayerWeights(0.2f, 0.2f, cliffMask, snowMask);
+                float densitySteep = TerrainGrass.Density(steep, 0f, 0f);
+                float densitySteepAllowed = TerrainGrass.Density(steep, 1f, 0f);
+
+                // Above the snow line: only the grassOnSnow fraction survives.
+                float3 highFlat = TerrainRendering.TerrainLayerWeights(1f, 0.95f, cliffMask, snowMask);
+                float densitySnow = TerrainGrass.Density(highFlat, 0f, 0f);
+                float densitySnowAllowed = TerrainGrass.Density(highFlat, 0f, 0.5f);
+
+                bool pass = densityLowFlat > 0.95f && densitySteep < 0.02f
+                    && densitySteepAllowed > 0.95f && densitySnow < 0.02f
+                    && math.abs(densitySnowAllowed - 0.5f) < 0.05f;
+                return (pass,
+                    $"flat={densityLowFlat:F2}, cliff={densitySteep:F2} (allowed {densitySteepAllowed:F2}), " +
+                    $"snow={densitySnow:F2} (allowed {densitySnowAllowed:F2})");
+            });
+
+            // ------------------------------------------------------------------
+            // Phase 2: the GPU integration. A ground-level camera over a textured
+            // terrain, grass on and off, plus the grass debug views.
+            // ------------------------------------------------------------------
+            if (HasFlag(args, "--cpu-only"))
+            {
+                Console.WriteLine();
+                Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed}}}");
+                Console.WriteLine(failed == 0 ? "terrain grass (cpu): PASS" : "terrain grass (cpu): FAIL");
+                DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+                return true;
+            }
+
+            InstallProceduralTerrainTextures();
+            TerrainScene scene = CreateTerrainScene(args, width, height);
+            try
+            {
+                SDFTerrainMaterial material = scene.Material;
+                AssignTerrainMaps(material, normalMaps: true, roughnessMaps: true);
+
+                float grassHeight = GetFloat(args, "--grass-height", 0.9f);
+                float referenceSpacing = ReferenceGridPeriod / ReferenceBladeTip * grassHeight;
+                material.grassEnabled = true;
+                material.grassSpacing = GetFloat(args, "--grass-spacing", referenceSpacing);
+                material.grassHeight = grassHeight;
+                material.grassBladeWidth = GetFloat(args, "--grass-width", 0.012f);
+                material.grassRadius = GetFloat(args, "--grass-radius", 45f);
+                material.grassColorScale = GetFloat(args, "--grass-color-scale", 24f);
+                // Wind stays off until its own gate: the geometry comparisons must not see
+                // the blades move between two captures.
+                material.grassWindStrength = 0f;
+                material.grassWindSpeed = GetFloat(args, "--grass-wind-speed", 1.6f);
+                material.grassWindScale = GetFloat(args, "--grass-wind-scale", 22f);
+                material.grassOnCliff = 0f;
+                material.grassOnSnow = 0.15f;
+
+                TerrainDTO shotMeta = TerrainSystem.CreateMetadata(scene.Terrain, new float3(0f), material);
+                scene.SetGrassCamera(shotMeta,
+                    GetFloat(args, "--eye-height", 2.2f),
+                    GetFloat(args, "--look-distance", 26f),
+                    GetFloat(args, "--fov", 55f));
+                Console.WriteLine($"        camera: {scene.CameraTransform.position}, " +
+                    $"spacing={material.grassSpacing:F4}, height={material.grassHeight:F2}, " +
+                    $"radius={material.grassRadius:F1}");
+
+                float4[] grassImage = scene.Render(0);
+                float4[] grassMask = scene.Render(17);
+                float4[] grassPlacement = scene.Render(18);
+                SavePng(Path.Combine(outputDirectory, "grass.png"), width, height, grassImage);
+                SavePng(Path.Combine(outputDirectory, "grass_mask.png"), width, height, grassMask);
+                SavePng(Path.Combine(outputDirectory, "grass_placement.png"), width, height, grassPlacement);
+
+                // The bare terrain is both the "grass off" comparison image and the source of
+                // the placement masks: the mask debug view reports the height-field normal,
+                // which is what decides where grass grows (a blade hit would report the blade
+                // normal instead and classify itself as a cliff).
+                material.grassEnabled = false;
+                float4[] bareImage = scene.Render(0);
+                float4[] terrainMasks = scene.Render(15);
+                SavePng(Path.Combine(outputDirectory, "grass_off.png"), width, height, bareImage);
+                material.grassEnabled = true;
+
+                Gate("Grass covers the ground in front of the camera", () =>
+                {
+                    int blades = 0;
+                    double bladeLuma = 0;
+                    double groundLuma = 0;
+                    for (int i = 0; i < grassMask.Length; i++)
+                    {
+                        if (grassMask[i].x <= 0.9f) continue;
+                        blades++;
+                        bladeLuma += Luminance(grassImage[i]);
+                        groundLuma += Luminance(bareImage[i]);
+                    }
+                    double coverage = blades / (double)grassMask.Length;
+                    double difference = 0;
+                    for (int i = 0; i < grassImage.Length; i++)
+                        difference += System.Math.Abs(Luminance(grassImage[i]) - Luminance(bareImage[i]));
+                    difference /= grassImage.Length;
+                    double ratio = groundLuma > 1e-6 ? bladeLuma / groundLuma : 0;
+                    Console.WriteLine($"        blade luminance={bladeLuma / math.max(blades, 1):F3} vs bare " +
+                        $"ground {groundLuma / math.max(blades, 1):F3} (ratio {ratio:F2})");
+                    return (coverage > 0.05 && coverage < 0.99 && difference > 0.002,
+                        $"blade pixels={coverage:P1}, mean image change={difference:E2}");
+                });
+
+                Gate("Grass adds surface structure", () =>
+                {
+                    (double grassGradient, double bareGradient, int samples) =
+                        SmoothRegionGradient(grassImage, bareImage, width, height);
+                    double grassDetail = MeanAbsoluteLaplacian(grassImage, width, height);
+                    double bareDetail = MeanAbsoluteLaplacian(bareImage, width, height);
+                    return (samples > 500 && grassGradient > bareGradient * 1.5 && grassGradient > 0.002,
+                        $"gradient in bare-smooth regions: grass={grassGradient:E2}, " +
+                        $"bare={bareGradient:E2} ({samples}px); whole-image detail " +
+                        $"{grassDetail:E2} vs {bareDetail:E2}");
+                });
+
+                Gate("Grass does not leak into the sky", () =>
+                {
+                    // Sky pixels are the ones the bare-terrain mask view leaves at zero.
+                    double sum = 0;
+                    int count = 0;
+                    int blades = 0;
+                    for (int i = 0; i < grassImage.Length; i++)
+                    {
+                        float4 mask = terrainMasks[i];
+                        if (mask.x + mask.y + mask.z > 0f) continue;
+                        sum += System.Math.Abs(Luminance(grassImage[i]) - Luminance(bareImage[i]));
+                        if (grassMask[i].x > 0.9f) blades++;
+                        count++;
+                    }
+                    if (count < 100) return (false, $"only {count} sky pixels in view");
+                    double mean = sum / count;
+                    return (mean < 0.004 && blades == 0,
+                        $"{count} sky pixels: mean change={mean:E2}, blade pixels={blades}");
+                });
+
+                Gate("Grass respects the cliff mask", () =>
+                {
+                    // A flat patch has no cliffs, so this check moves the camera in front of the
+                    // steepest face the terrain has. Comparing pixel luminance there is not
+                    // enough: grass from flat ground in front of the cliff covers cliff pixels.
+                    // Instead the grass placement view (R = density on the surface that was hit)
+                    // is read only where the pixel hit the terrain (not a blade) and the bare
+                    // terrain's own steepness says it is a cliff.
+                    scene.SetCliffCamera(shotMeta, GetFloat(args, "--eye-height", 2.2f),
+                        GetFloat(args, "--cliff-distance", 45f), GetFloat(args, "--fov", 55f));
+
+                    material.grassEnabled = false;
+                    float4[] cliffMasks = scene.Render(15);
+                    SavePng(Path.Combine(outputDirectory, "grass_cliff_bare.png"), width, height,
+                        scene.Render(0));
+                    material.grassEnabled = true;
+
+                    material.grassOnCliff = 0f;
+                    float4[] bladeMask = scene.Render(17);
+                    float4[] placement = scene.Render(18);
+                    SavePng(Path.Combine(outputDirectory, "grass_cliff_blocked.png"), width, height,
+                        scene.Render(0));
+                    material.grassOnCliff = 1f;
+                    float4[] placementAllowed = scene.Render(18);
+                    SavePng(Path.Combine(outputDirectory, "grass_cliff_allowed.png"), width, height,
+                        scene.Render(0));
+                    material.grassOnCliff = 0f;
+
+                    // Restore the flat grass camera for the remaining checks.
+                    scene.SetGrassCamera(shotMeta, GetFloat(args, "--eye-height", 2.2f),
+                        GetFloat(args, "--look-distance", 26f), GetFloat(args, "--fov", 55f));
+
+                    double blockedSum = 0;
+                    double allowedSum = 0;
+                    int cliffCount = 0;
+                    for (int i = 0; i < cliffMasks.Length; i++)
+                    {
+                        // Cliff: steeper than 60 degrees on the bare terrain...
+                        if (cliffMasks[i].x < 0.5f) continue;
+                        // ...and the pixel hit the terrain itself, not a blade in front of it
+                        // (the grass mask view reports 1 for a blade, 0.5 for the ground).
+                        if (bladeMask[i].x > 0.9f || bladeMask[i].x < 0.1f) continue;
+                        blockedSum += placement[i].x;
+                        allowedSum += placementAllowed[i].x;
+                        cliffCount++;
+                    }
+                    if (cliffCount < 200) return (false, $"only {cliffCount} cliff pixels in view");
+
+                    double blocked = blockedSum / cliffCount;
+                    double allowed = allowedSum / cliffCount;
+                    return (blocked < 0.02 && allowed > 0.5,
+                        $"mean grass density on cliffs (steeper than 60 degrees): " +
+                        $"grassOnCliff=0 -> {blocked:F3}, grassOnCliff=1 -> {allowed:F3} ({cliffCount}px)");
+                });
+
+                Gate("Grass fades out at the configured radius", () =>
+                {
+                    int CountChanged(float4[] a, float4[] b)
+                    {
+                        int changed = 0;
+                        for (int i = 0; i < a.Length; i++)
+                            if (System.Math.Abs(Luminance(a[i]) - Luminance(b[i])) > 0.01) changed++;
+                        return changed;
+                    }
+
+                    material.grassRadius = 8f;
+                    float4[] nearGrass = scene.Render(0);
+                    int nearChanged = CountChanged(nearGrass, bareImage);
+                    material.grassRadius = 150f;
+                    float4[] farGrass = scene.Render(0);
+                    int farChanged = CountChanged(farGrass, bareImage);
+                    material.grassRadius = GetFloat(args, "--grass-radius", 45f);
+
+                    return (nearChanged > 0 && farChanged > nearChanged * 1.5,
+                        $"pixels changed by grass: radius 8 -> {nearChanged}, radius 150 -> {farChanged}");
+                });
+
+                Gate("Wind animates the grass", () =>
+                {
+                    // Same camera, ten frames apart. With no wind the two frames must be
+                    // identical; with wind the blades must move.
+                    material.grassWindStrength = 0f;
+                    float4[] stillA = scene.Render(0, 3);
+                    float4[] stillB = scene.Render(0, 13);
+                    double stillDifference = 0;
+                    for (int i = 0; i < stillA.Length; i++)
+                        stillDifference += System.Math.Abs(Luminance(stillA[i]) - Luminance(stillB[i]));
+                    stillDifference /= stillA.Length;
+
+                    material.grassWindStrength = GetFloat(args, "--grass-wind", 0.18f);
+                    float4[] windyA = scene.Render(0, 3);
+                    float4[] windyB = scene.Render(0, 13);
+                    SavePng(Path.Combine(outputDirectory, "grass_wind_a.png"), width, height, windyA);
+                    SavePng(Path.Combine(outputDirectory, "grass_wind_b.png"), width, height, windyB);
+                    double windyDifference = 0;
+                    for (int i = 0; i < windyA.Length; i++)
+                        windyDifference += System.Math.Abs(Luminance(windyA[i]) - Luminance(windyB[i]));
+                    windyDifference /= windyA.Length;
+
+                    return (stillDifference < 1e-4 && windyDifference > 1e-3,
+                        $"mean change over 10 frames: still={stillDifference:E2}, " +
+                        $"wind={windyDifference:E2}");
+                });
+
+                Gate("Grass rendering is deterministic", () =>
+                {
+                    material.grassWindStrength = 0f;
+                    float4[] again = scene.Render(0);
+                    float maxDiff = 0f;
+                    double meanDiff = 0;
+                    int changed = 0;
+                    for (int i = 0; i < again.Length; i++)
+                    {
+                        float diff = math.max(math.abs(again[i].x - grassImage[i].x),
+                            math.max(math.abs(again[i].y - grassImage[i].y),
+                                math.abs(again[i].z - grassImage[i].z)));
+                        maxDiff = math.max(maxDiff, diff);
+                        meanDiff += diff;
+                        if (diff > 0.02f) changed++;
+                    }
+                    meanDiff /= again.Length;
+                    return (maxDiff < 1e-4f,
+                        $"max={maxDiff:E2}, mean={meanDiff:E2}, pixels changed > 0.02: {changed}");
+                });
+
+                Gate("Terrain grass metadata matches on the GPU", () =>
+                {
+                    TerrainDTO meta = TerrainSystem.CreateMetadata(scene.Terrain, default, material);
+                    (bool pass, string detail) = ProbeTerrainMaterial(meta);
+                    return (pass, detail);
+                });
+
+                // ------------------------------------------------------------------
+                // Phase 3: compare the GPU grass mask against a CPU march of the same
+                // scene. The CPU model reads the baked height field the GPU reads, so any
+                // difference is in the blade field, the band or the march.
+                // ------------------------------------------------------------------
+                if (!HasFlag(args, "--no-reference"))
+                {
+                    // Reference proportions: the transcription's grid period is tied to its
+                    // blade height (0.25 demo units per 1.116667-unit blade).
+                    material.grassSpacing = referenceSpacing;
+                    material.grassWindStrength = 0f;
+                    float4[] gpuMask = scene.Render(17);
+                    SavePng(Path.Combine(outputDirectory, "grass_mask_gpu.png"), width, height, gpuMask);
+
+                    SDFWorldDTO world = SDFRenderSystem.PreparedWorldDTO;
+                    TerrainDTO liveMeta = TerrainSystem.AllTerrainMetadata is { Length: > 0 } metas
+                        ? metas[0] : shotMeta;
+                    float3 terrainPosition = new float3(0f);
+                    foreach (SDFObjectDTO sdfObject in SDFRenderSystem.PreparedSDFObjectsDTO)
+                    {
+                        if (sdfObject.type != 9) continue;
+                        terrainPosition = sdfObject.position;
+                        break;
+                    }
+
+                    GrassReferenceModel model = new()
+                    {
+                        Meta = liveMeta,
+                        Data = TerrainSystem.AllTerrainData ?? [],
+                        ChunkInfo = TerrainSystem.AllTerrainChunkInfo ?? [],
+                        Position = terrainPosition,
+                        Camera = world.cameraOrigin,
+                        EngineField = false,
+                        Spacing = material.grassSpacing,
+                        Height = material.grassHeight,
+                        Width = material.grassBladeWidth,
+                        Radius = material.grassRadius,
+                    };
+
+                    System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+                    (float4[] referenceMask, float4[] referenceShaded) =
+                        RenderGrassReferenceMask(model, world, width, height);
+                    watch.Stop();
+                    SavePng(Path.Combine(outputDirectory, "grass_mask_reference.png"), width, height, referenceMask);
+                    SavePng(Path.Combine(outputDirectory, "grass_reference_shaded.png"), width, height, referenceShaded);
+
+                    Gate("GPU grass mask matches the reference march", () =>
+                    {
+                        (double iou, double gpuCoverage, double referenceCoverage, int bladePixels) =
+                            CompareGrassMasks(gpuMask, referenceMask);
+                        return (bladePixels > 500 && iou > 0.35
+                            && CoverageMatches(gpuCoverage, referenceCoverage),
+                            $"IoU={iou:F3}, blade coverage gpu={gpuCoverage:P1} " +
+                            $"reference={referenceCoverage:P1} ({bladePixels} gpu blade px, " +
+                            $"reference march {watch.ElapsedMilliseconds} ms)");
+                    });
+
+                    Gate("GPU grass mask matches the engine field on the CPU", () =>
+                    {
+                        model.EngineField = true;
+                        (float4[] engineMask, float4[] engineShaded) =
+                            RenderGrassReferenceMask(model, world, width, height);
+                        SavePng(Path.Combine(outputDirectory, "grass_mask_engine_cpu.png"), width, height, engineMask);
+                        SavePng(Path.Combine(outputDirectory, "grass_engine_cpu_shaded.png"), width, height, engineShaded);
+
+                        (double iou, double gpuCoverage, double referenceCoverage, int bladePixels) =
+                            CompareGrassMasks(gpuMask, engineMask);
+                        model.EngineField = false;
+                        return (bladePixels > 500 && iou > 0.55
+                            && CoverageMatches(gpuCoverage, referenceCoverage),
+                            $"IoU={iou:F3}, blade coverage gpu={gpuCoverage:P1} " +
+                            $"cpu={referenceCoverage:P1} ({bladePixels} gpu blade px)");
+                    });
+                    material.grassSpacing = GetFloat(args, "--grass-spacing", referenceSpacing);
+                }
+
+                // ------------------------------------------------------------------
+                // Phase 4: cost. The frame time of the ground-level view with and without
+                // grass, using the same camera and scene.
+                // ------------------------------------------------------------------
+                Gate("Grass cost stays within the terrain budget", () =>
+                {
+                    // The pipeline benchmark is the same measurement `--cli bench` reports, so
+                    // the number here is directly comparable to the engine's frame-time gates.
+                    // Both configurations are measured twice and the second run is used: the
+                    // first benchmark of a scene pays for the pipeline's one-time setup.
+                    material.grassEnabled = false;
+                    scene.Pipeline.Benchmark(width, height, 8, 4);
+                    material.grassEnabled = true;
+                    scene.Pipeline.Benchmark(width, height, 8, 4);
+
+                    material.grassEnabled = false;
+                    RenderPipeline.BenchmarkResult bare = scene.Pipeline.Benchmark(width, height, 16, 4);
+                    material.grassEnabled = true;
+                    RenderPipeline.BenchmarkResult withGrass = scene.Pipeline.Benchmark(width, height, 16, 4);
+
+                    double ratio = bare.MedianMs > 1e-6 ? withGrass.MedianMs / bare.MedianMs : 0;
+                    Console.WriteLine($"        frame time ({width}x{height}): bare={bare.MedianMs:F1} ms " +
+                        $"(p95 {bare.P95Ms:F1}), grass={withGrass.MedianMs:F1} ms " +
+                        $"(p95 {withGrass.P95Ms:F1}), +{withGrass.MedianMs - bare.MedianMs:F1} ms, x{ratio:F2}");
+                    return (ratio > 0.5 && ratio < 20.0,
+                        $"grass frame time x{ratio:F2} the bare terrain");
+                });
+            }
+            finally
+            {
+                scene.Dispose();
+            }
+
+            Console.WriteLine();
+            Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed}}}");
+            Console.WriteLine(failed == 0 ? "terrain grass: PASS" : "terrain grass: FAIL");
+            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            return true;
+        }
+
+        /// <summary>
+        /// True when two blade coverage fractions describe the same amount of grass. Used by
+        /// the mask comparisons so a mask offset by a pixel or two does not fail them, while a
+        /// mask that is missing (or double) still does.
+        /// </summary>
+        private static bool CoverageMatches(double first, double second)
+        {
+            double larger = System.Math.Max(first, second);
+            double smaller = System.Math.Min(first, second);
+            return larger > 1e-6 && smaller / larger > 0.65;
+        }
+
+        #endregion
+
         #region project capture
 
         /// <summary>
@@ -3142,6 +4191,13 @@ namespace DivisionEngine.Editor
                 output[9] = meta.cliffMask;
                 output[10] = meta.snowMask;
                 output[11] = meta.detailParams;
+                output[12] = new float4((float)meta.grassEnabled, meta.grassParams.x,
+                    meta.grassParams.y, meta.grassParams.z);
+                output[13] = meta.grassWind;
+                output[14] = meta.grassColorA;
+                output[15] = meta.grassColorB;
+                output[16] = meta.grassMask;
+                output[17] = new float4(meta.grassParams.w, 0f, 0f, 0f);
             }
         }
 
@@ -3155,7 +4211,7 @@ namespace DivisionEngine.Editor
             {
                 using DivisionComputeContext context = new();
                 using StructuredBuffer<TerrainDTO> metaBuffer = context.CreateStructuredBuffer([meta]);
-                using RWBuffer<float4> output = context.CreateRWBuffer<float4>(12);
+                using RWBuffer<float4> output = context.CreateRWBuffer<float4>(18);
                 using DivisionShader shader = context.CompileShader(typeof(TerrainMaterialProbe));
                 shader.SetStructuredBuffer("terrainMetadata", metaBuffer);
                 shader.SetRWBuffer("output", output);
@@ -3198,6 +4254,21 @@ namespace DivisionEngine.Editor
                 Add("detailParams.x", meta.detailParams.x, gpu[11].x);
                 Add("detailParams.y", meta.detailParams.y, gpu[11].y);
                 Add("detailParams.z", meta.detailParams.z, gpu[11].z);
+
+                Add("grassEnabled", meta.grassEnabled, gpu[12].x);
+                Add("grassParams.x", meta.grassParams.x, gpu[12].y);
+                Add("grassParams.y", meta.grassParams.y, gpu[12].z);
+                Add("grassParams.z", meta.grassParams.z, gpu[12].w);
+                Add("grassParams.w", meta.grassParams.w, gpu[17].x);
+                Add("grassWind.x", meta.grassWind.x, gpu[13].x);
+                Add("grassWind.y", meta.grassWind.y, gpu[13].y);
+                Add("grassWind.z", meta.grassWind.z, gpu[13].z);
+                Add("grassWind.w", meta.grassWind.w, gpu[13].w);
+                Add("grassColorA.r", meta.grassColorA.x, gpu[14].x);
+                Add("grassColorA.b", meta.grassColorA.z, gpu[14].z);
+                Add("grassColorB.g", meta.grassColorB.y, gpu[15].y);
+                Add("grassMask.x", meta.grassMask.x, gpu[16].x);
+                Add("grassMask.y", meta.grassMask.y, gpu[16].y);
 
                 foreach ((string name, float expected, float actual) in fields)
                 {

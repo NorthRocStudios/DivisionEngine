@@ -257,6 +257,26 @@ namespace DivisionEngine.Rendering
         public float4 snowMask;
         /// <summary>(macro variation amount, 1 / macro scale, cliff strata scale, 0)</summary>
         public float4 detailParams;
+
+        // --- Terrain grass (SDFTerrainMaterial.grass*) -------------------------
+        // Grass blades are generated procedurally by the shader, so only their settings
+        // travel in the metadata: the blade grid and shape, the colors, the wind and the
+        // placement masks.
+
+        /// <summary>1 when the terrain grows SDF grass blades, 0 when the terrain surface is bare.</summary>
+        public int grassEnabled;
+        /// <summary>World units: (blade cell spacing, blade height, blade thickness, grass radius)</summary>
+        public float4 grassParams;
+        /// <summary>(wind tip offset as a fraction of the blade height, gust speed,
+        /// world units between gusts, world units per colour variation blob)</summary>
+        public float4 grassWind;
+        /// <summary>Young / fresh grass color.</summary>
+        public float4 grassColorA;
+        /// <summary>Old / dry grass color.</summary>
+        public float4 grassColorB;
+        /// <summary>(fraction of grass that survives on cliffs, fraction that survives
+        /// under snow, grazing-angle sheen, 0)</summary>
+        public float4 grassMask;
     }
 }
 
