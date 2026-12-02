@@ -13,11 +13,13 @@ using Avalonia.Data;
 using Avalonia.Data.Converters;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Styling;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using DivisionEngine.MathLib;
 using DivisionEngine.MathUtilities;
 using DivisionEngine.Projects;
@@ -89,6 +91,15 @@ public partial class AssetsWindow : EditorWindow
     private readonly Dictionary<Border, bool> tileHovered = [];
     private readonly Dictionary<string, AssetRowItem> rowItemsByIdentifier = [];
 
+    // Drag and drop
+    private const double AssetDragThreshold = 4.0;
+    private static readonly IBrush FolderDropHighlightBrush = EditorColor.FromRGB(96, 176, 112);
+    private static readonly IBrush RowDropHighlightBrush = EditorColor.FromRGB(44, 82, 52);
+    private PendingAssetDrag? pendingAssetDrag;
+    private (SelectionType Type, object? Value) selectionBeforeTablePress;
+    private AssetRowItem? activeTableDropRow;
+    private IBrush? activeTableDropRowBackground;
+
     static AssetsWindow() => SubscribeToProjectEvents();
 
     private static void SubscribeToProjectEvents()
@@ -150,6 +161,26 @@ public partial class AssetsWindow : EditorWindow
         });
         tableView.SelectionChanged += TableView_SelectionChanged;
         tableView.DoubleTapped += TableView_DoubleTapped;
+
+        // Table rows act as drag sources too. The handlers need to run even when the
+        // TableView has already handled the pointer event for its own selection logic.
+        tableView.AddHandler(PointerPressedEvent, TableView_PointerPressedCapture,
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        tableView.AddHandler(PointerPressedEvent, TableView_PointerPressed,
+            RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(PointerMovedEvent, OnAssetDragPointerMoved,
+            RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(PointerReleasedEvent, OnAssetDragPointerReleased,
+            RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(PointerCaptureLostEvent, OnAssetDragPointerCaptureLost,
+            RoutingStrategies.Bubble, handledEventsToo: true);
+
+        // Asset cards can be dropped on folder rows in the list view.
+        DragDrop.SetAllowDrop(tableView, true);
+        DragDrop.AddDragEnterHandler(tableView, TableView_DragOver);
+        DragDrop.AddDragOverHandler(tableView, TableView_DragOver);
+        DragDrop.AddDragLeaveHandler(tableView, (_, _) => ClearTableDropHighlight());
+        DragDrop.AddDropHandler(tableView, TableView_Drop);
 
         // Empty-state overlay (shown/hidden regardless of which view is active)
         emptyStateOverlay = new StackPanel
@@ -939,6 +970,305 @@ public partial class AssetsWindow : EditorWindow
     }
 
     #endregion
+    #region dragAndDrop
+
+    /// <summary>
+    /// One asset whose pointer is down but which has not yet moved far enough to
+    /// start a platform drag.
+    /// </summary>
+    private sealed class PendingAssetDrag
+    {
+        public required string AssetId { get; init; }
+        public required PointerPressedEventArgs PressArgs { get; init; }
+        public required Point StartPosition { get; init; }
+
+        /// <summary>
+        /// Selection from before a table row press. The TableView selects a row on
+        /// pointer-down; if that turn into a drag we restore this so the properties
+        /// panel stays on the entity whose AssetRef field is the drop target.
+        /// </summary>
+        public (SelectionType Type, object? Value)? PreviousSelection { get; init; }
+    }
+
+    private void OnAssetTilePointerPressed(PointerPressedEventArgs e, string assetId, Border tile)
+    {
+        if (!e.GetCurrentPoint(tile).Properties.IsLeftButtonPressed || e.ClickCount != 1) return;
+
+        pendingAssetDrag = new PendingAssetDrag
+        {
+            AssetId = assetId,
+            PressArgs = e,
+            StartPosition = e.GetPosition(this),
+        };
+        e.Pointer.Capture(tile);
+    }
+
+    /// <summary>
+    /// Captures the selection from before the TableView handles the press. Runs on the
+    /// tunnel route, ahead of the control's own selection logic.
+    /// </summary>
+    private void TableView_PointerPressedCapture(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.GetCurrentPoint(tableView).Properties.IsLeftButtonPressed)
+            selectionBeforeTablePress = (Selection.SelectedType, Selection.SelectedObj);
+    }
+
+    private void TableView_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(tableView).Properties.IsLeftButtonPressed || e.ClickCount != 1) return;
+
+        AssetRowItem? row = GetRowFromEvent(e);
+        if (row?.AssetId == null || row.IsEditing) return;
+
+        pendingAssetDrag = new PendingAssetDrag
+        {
+            AssetId = row.AssetId,
+            PressArgs = e,
+            StartPosition = e.GetPosition(this),
+            PreviousSelection = selectionBeforeTablePress,
+        };
+    }
+
+    /// <summary>
+    /// Restores the selection that was active before a table row press changed it. A
+    /// drag from the list then behaves like a drag from a tile: the properties panel
+    /// keeps showing the selected entity and its AssetRef fields remain droppable.
+    /// </summary>
+    private static void RestoreSelectionBeforeDrag(PendingAssetDrag drag)
+    {
+        if (drag.PreviousSelection is not { } previous) return;
+        if (Selection.SelectedType == previous.Type && Equals(Selection.SelectedObj, previous.Value)) return;
+
+        switch (previous.Type)
+        {
+            case SelectionType.Entity when previous.Value is uint entityId:
+                Selection.SelectEntity(entityId);
+                break;
+            case SelectionType.Asset when previous.Value is string assetId:
+                Selection.SelectAsset(assetId);
+                break;
+            case SelectionType.Other when previous.Value != null:
+                Selection.SelectObject(previous.Value);
+                break;
+            default:
+                Selection.Clear();
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Starts the platform drag once the pointer has moved past the click/drag
+    /// threshold. Keeping the original press event lets Avalonia capture and hand
+    /// the operation to the OS drag loop, which also makes drags work between the
+    /// docked assets window and floating properties windows.
+    /// </summary>
+    private async void OnAssetDragPointerMoved(object? sender, PointerEventArgs e)
+    {
+        PendingAssetDrag? drag = pendingAssetDrag;
+        if (drag == null) return;
+
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            pendingAssetDrag = null;
+            return;
+        }
+
+        Point position = e.GetPosition(this);
+        double dx = position.X - drag.StartPosition.X;
+        double dy = position.Y - drag.StartPosition.Y;
+        if ((dx * dx) + (dy * dy) < AssetDragThreshold * AssetDragThreshold) return;
+
+        pendingAssetDrag = null;
+        e.Pointer.Capture(null);
+        RestoreSelectionBeforeDrag(drag);
+
+        DataTransfer data = AssetDragDrop.CreateAssetData(drag.AssetId);
+        try
+        {
+            await DragDrop.DoDragDropAsync(drag.PressArgs, data,
+                DragDropEffects.Move | DragDropEffects.Copy);
+        }
+        catch (Exception ex)
+        {
+            Debug.Error("Assets window: drag operation failed", ex);
+        }
+        finally
+        {
+            ((IDisposable)data).Dispose();
+        }
+    }
+
+    private void OnAssetDragPointerReleased(object? sender, PointerReleasedEventArgs e) =>
+        pendingAssetDrag = null;
+
+    private void OnAssetDragPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e) =>
+        pendingAssetDrag = null;
+
+    /// <summary>
+    /// Reads the row under a routed event. TableView virtualizes rows, so the row is
+    /// resolved from the hit element's visual ancestors instead of cached state.
+    /// </summary>
+    private static AssetRowItem? GetRowFromEvent(RoutedEventArgs e)
+    {
+        if (e.Source is not Visual source) return null;
+
+        foreach (Visual visual in source.GetSelfAndVisualAncestors())
+        {
+            if (visual is TableViewRow row) return row.DataContext as AssetRowItem;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Makes a folder card a drop target for asset drags. The card highlights while
+    /// the drag is over it and only accepts drops that <see cref="AssetDatabase"/>
+    /// says can actually be performed.
+    /// </summary>
+    private void AttachFolderDropTarget(Border border, string folderPath)
+    {
+        IBrush originalBorderBrush = border.BorderBrush ?? TileDefaultBg;
+        Thickness originalBorderThickness = border.BorderThickness;
+        bool highlighted = false;
+
+        void SetHighlight(bool on)
+        {
+            if (highlighted == on) return;
+            highlighted = on;
+            border.BorderBrush = on ? FolderDropHighlightBrush : originalBorderBrush;
+            border.BorderThickness = on ? new Thickness(2) : originalBorderThickness;
+        }
+
+        DragDrop.SetAllowDrop(border, true);
+
+        void OnDragOver(object? sender, DragEventArgs e)
+        {
+            if (!TryGetFolderDropAsset(e, folderPath, out _))
+            {
+                e.DragEffects = DragDropEffects.None;
+                SetHighlight(false);
+                return;
+            }
+
+            e.DragEffects = DragDropEffects.Move;
+            e.Handled = true;
+            SetHighlight(true);
+        }
+
+        DragDrop.AddDragEnterHandler(border, OnDragOver);
+        DragDrop.AddDragOverHandler(border, OnDragOver);
+        DragDrop.AddDragLeaveHandler(border, (_, _) => SetHighlight(false));
+        DragDrop.AddDropHandler(border, (_, e) =>
+        {
+            SetHighlight(false);
+            if (!TryGetFolderDropAsset(e, folderPath, out string? assetId) || assetId == null)
+            {
+                e.DragEffects = DragDropEffects.None;
+                return;
+            }
+
+            e.DragEffects = DragDropEffects.Move;
+            e.Handled = true;
+            MoveAssetToFolder(assetId, folderPath);
+        });
+    }
+
+    private static bool TryGetFolderDropAsset(DragEventArgs e, string folderPath, out string? assetId)
+    {
+        assetId = AssetDragDrop.GetAssetId(e.DataTransfer);
+        if (assetId == null) return false;
+
+        AssetMoveResult result = AssetDatabase.CanMoveAsset(assetId, folderPath);
+        return result.Success && result.Moved;
+    }
+
+    private void TableView_DragOver(object? sender, DragEventArgs e)
+    {
+        AssetRowItem? row = GetRowFromEvent(e);
+        if (!TryGetFolderRowDrop(e, row, out _, out _))
+        {
+            e.DragEffects = DragDropEffects.None;
+            ClearTableDropHighlight();
+            return;
+        }
+
+        e.DragEffects = DragDropEffects.Move;
+        e.Handled = true;
+        SetTableDropHighlight(row);
+    }
+
+    private void TableView_Drop(object? sender, DragEventArgs e)
+    {
+        ClearTableDropHighlight();
+
+        AssetRowItem? row = GetRowFromEvent(e);
+        if (!TryGetFolderRowDrop(e, row, out string? assetId, out string? folderPath) ||
+            assetId == null || folderPath == null)
+        {
+            e.DragEffects = DragDropEffects.None;
+            return;
+        }
+
+        e.DragEffects = DragDropEffects.Move;
+        e.Handled = true;
+        MoveAssetToFolder(assetId, folderPath);
+    }
+
+    private static bool TryGetFolderRowDrop(DragEventArgs e, AssetRowItem? row,
+        out string? assetId, out string? folderPath)
+    {
+        assetId = null;
+        folderPath = null;
+
+        if (row is not { IsFolder: true }) return false;
+
+        string? id = AssetDragDrop.GetAssetId(e.DataTransfer);
+        if (id == null) return false;
+
+        AssetMoveResult result = AssetDatabase.CanMoveAsset(id, row.FullPath);
+        if (!result.Success || !result.Moved) return false;
+
+        assetId = id;
+        folderPath = row.FullPath;
+        return true;
+    }
+
+    private void SetTableDropHighlight(AssetRowItem? row)
+    {
+        if (ReferenceEquals(activeTableDropRow, row)) return;
+
+        ClearTableDropHighlight();
+        if (row == null) return;
+
+        activeTableDropRow = row;
+        activeTableDropRowBackground = row.RowBackground;
+        row.RowBackground = RowDropHighlightBrush;
+    }
+
+    private void ClearTableDropHighlight()
+    {
+        if (activeTableDropRow == null) return;
+
+        activeTableDropRow.RowBackground = activeTableDropRowBackground ?? TileDefaultBg;
+        activeTableDropRow = null;
+        activeTableDropRowBackground = null;
+    }
+
+    private static void MoveAssetToFolder(string assetId, string folderPath)
+    {
+        AssetMetadata? asset = AssetDatabase.GetAssetMetadataByID(assetId);
+        string name = asset != null ? Path.GetFileNameWithoutExtension(asset.FileName) : assetId;
+
+        AssetMoveResult result = AssetDatabase.MoveAsset(assetId, folderPath);
+        if (!result.Success)
+        {
+            Debug.Warning($"Could not move asset '{name}': {result.Error}");
+            return;
+        }
+
+        if (result.Moved) Debug.Info($"Moved asset '{name}' into '{folderPath}'");
+    }
+
+    #endregion
     #region tileView
 
     private Border BuildTile(Func<double, MaterialIcon> iconFactory, string name, string? subtitle,
@@ -1097,6 +1427,7 @@ public partial class AssetsWindow : EditorWindow
             onTap: () => SelectItem(folder.FullName),
             () => Dispatcher.UIThread.Post(() => Setup(folder.FullName)),
             BuildFolderContextMenu(folder, () => ShowInPlaceRename(border, folder.Name, folder.FullName, true)));
+        AttachFolderDropTarget(border, folder.FullName);
         assetsTileGrid.Children.Add(border);
     }
 
@@ -1163,6 +1494,14 @@ public partial class AssetsWindow : EditorWindow
             badgeText: badgeText,
             badgeBrush: badgeBrush,
             accentColor: accentColor);
+
+        // Treat a press-and-drag on the card as the start of a drag. The platform drag
+        // begins once the pointer clears the threshold, so ordinary clicks and
+        // double-clicks keep selecting/opening the asset through the existing handlers.
+        // The selection is intentionally not changed on press: otherwise dragging to an
+        // AssetRef field would replace the properties panel with the asset's inspector
+        // and the field being targeted would vanish mid-drag.
+        border.PointerPressed += (_, e) => OnAssetTilePointerPressed(e, asset.ID, border);
         assetsTileGrid.Children.Add(border);
     }
 

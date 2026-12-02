@@ -61,6 +61,7 @@ namespace DivisionEngine.Editor
                 switch (command)
                 {
                     case "arealighttest": return AreaLightTest.Run(args);
+                    case "assettest": return AssetMoveTest.Run(args);
                     case "bench": return RunBench(args);
                     case "compare": return RunCompare(args);
                     case "compute": return DivisionComputeCLI.TryRun(args);
@@ -506,6 +507,9 @@ namespace DivisionEngine.Editor
                             additivity of combined light rigs; exits 1 on failure
                             Options: --scene all|sphere|rect|mix|demo --width N --height N --out-dir <dir>
                                      --samples N --denoise 0|1   (demo scene only)
+                  assettest  Asset move checks: GUID and import-settings preservation, metadata
+                            consistency on disk and in memory, conflict/outside-Assets rejection,
+                            cached asset paths, and drag payload encoding; exits 1 on failure
                   bench     Render frames offscreen and report frame times
                             Options: --width N --height N --frames N --warmup N
                                      --voxel --voxel-resolution N

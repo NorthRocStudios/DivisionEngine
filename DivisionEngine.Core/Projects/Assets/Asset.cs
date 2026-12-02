@@ -29,9 +29,15 @@ namespace DivisionEngine.Projects.Assets
         public string ID { get; protected set; } = metadata.ID;
 
         /// <summary>
-        /// Path relative to the project assets folder for this asset.
+        /// Path relative to the project folder for this asset. Reads through to
+        /// <see cref="Metadata"/>, so a cached asset follows its file when the asset is
+        /// moved to another folder.
         /// </summary>
-        public string RelativePath { get; protected set; } = metadata.RelativePath;
+        public string RelativePath
+        {
+            get => Metadata.RelativePath;
+            protected set => Metadata.RelativePath = value;
+        }
 
         /// <summary>
         /// Metadata of this asset.

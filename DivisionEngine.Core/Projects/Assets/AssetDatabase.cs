@@ -11,6 +11,21 @@ using System.Text.Json;
 namespace DivisionEngine.Projects.Assets
 {
     /// <summary>
+    /// Result of an asset move request.
+    /// </summary>
+    /// <param name="Success">Whether the request is valid. A move to the current folder succeeds without doing anything.</param>
+    /// <param name="Moved">Whether a file was actually moved.</param>
+    /// <param name="Error">Human-readable reason when <paramref name="Success"/> is false.</param>
+    public readonly record struct AssetMoveResult(bool Success, bool Moved, string? Error)
+    {
+        /// <summary>A successful request. <paramref name="moved"/> is false for a same-folder no-op.</summary>
+        public static AssetMoveResult Ok(bool moved) => new(true, moved, null);
+
+        /// <summary>A rejected request.</summary>
+        public static AssetMoveResult Fail(string error) => new(false, false, error);
+    }
+
+    /// <summary>
     /// Manages the asset database for the currently loaded project.
     /// </summary>
     public static class AssetDatabase
@@ -53,6 +68,11 @@ namespace DivisionEngine.Projects.Assets
         /// Called when the asset database is modified.
         /// </summary>
         public static event Action? AssetsUpdated;
+
+        /// <summary>
+        /// Called after an asset file has been moved to another folder, with its GUID.
+        /// </summary>
+        public static event Action<string>? AssetMoved;
 
         /// <summary>
         /// Current project path, if loaded.
@@ -380,6 +400,91 @@ namespace DivisionEngine.Projects.Assets
             // GUID remains unchanged
         }
 
+        /// <summary>
+        /// Finds the in-memory folder metadata that owns an asset, first by file name and then
+        /// by GUID. Used before a move rewrites the asset's relative path.
+        /// </summary>
+        private static KeyValuePair<string, FolderMetadata>? FindFolderContainingAsset(AssetMetadata asset)
+        {
+            foreach (KeyValuePair<string, FolderMetadata> entry in Folders)
+            {
+                if (entry.Value.Assets.TryGetValue(asset.FileName, out AssetMetadata? candidate) &&
+                    ReferenceEquals(candidate, asset))
+                    return entry;
+            }
+
+            foreach (KeyValuePair<string, FolderMetadata> entry in Folders)
+            {
+                foreach (AssetMetadata candidate in entry.Value.Assets.Values)
+                {
+                    if (ReferenceEquals(candidate, asset) || candidate.ID == asset.ID) return entry;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Finds the in-memory folder key whose path matches <paramref name="folderPath"/>.
+        /// </summary>
+        private static string? FindFolderKey(string folderPath)
+        {
+            foreach (string key in Folders.Keys)
+            {
+                if (PathsEqual(Path.Combine(ProjectPath, key), folderPath)) return key;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Removes an asset entry from a folder by file name, falling back to its GUID when the
+        /// stored key differs (for example after an out-of-band rename).
+        /// </summary>
+        private static void RemoveAssetEntry(FolderMetadata folder, string fileName, AssetMetadata asset)
+        {
+            if (folder.Assets.Remove(fileName)) return;
+
+            foreach (KeyValuePair<string, AssetMetadata> entry in folder.Assets.ToList())
+            {
+                if (ReferenceEquals(entry.Value, asset) || entry.Value.ID == asset.ID)
+                    folder.Assets.Remove(entry.Key);
+            }
+        }
+
+        /// <summary>
+        /// Drops orphan-pool entries for an asset that has just been moved, so a watcher
+        /// refresh cannot adopt the same metadata object a second time.
+        /// </summary>
+        private static void RemoveOrphanEntries(AssetMetadata asset)
+        {
+            if (orphanPool.Count == 0) return;
+
+            foreach ((long Size, long Ticks) key in orphanPool
+                .Where(pair => ReferenceEquals(pair.Value, asset) || pair.Value.ID == asset.ID)
+                .Select(pair => pair.Key)
+                .ToList())
+            {
+                orphanPool.Remove(key);
+            }
+        }
+
+        /// <summary>
+        /// Whether <paramref name="path"/> equals <paramref name="root"/> or lives underneath it.
+        /// </summary>
+        private static bool IsSameOrChildPath(string root, string path)
+        {
+            string normalizedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+            string normalizedPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            if (PathsEqual(normalizedRoot, normalizedPath)) return true;
+            return normalizedPath.StartsWith(normalizedRoot + Path.DirectorySeparatorChar,
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool PathsEqual(string a, string b) =>
+            string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)),
+                          Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)),
+                          StringComparison.OrdinalIgnoreCase);
+
         private static AssetType DetermineAssetType(string filePath)
         {
             string ext = Path.GetExtension(filePath).ToLowerInvariant();
@@ -458,6 +563,168 @@ namespace DivisionEngine.Projects.Assets
         {
             AssetMetadata? asset = GetAssetMetadataByID(id);
             return asset != null ? Path.Combine(ProjectPath, asset.RelativePath) : null;
+        }
+
+        /// <summary>
+        /// Checks whether an asset can be moved into a folder without changing anything on disk.
+        /// Used by the assets window while a drag hovers a folder.
+        /// </summary>
+        /// <param name="assetId">GUID of the asset to move</param>
+        /// <param name="destinationFolderPath">Absolute path of the destination folder</param>
+        /// <returns>
+        /// A successful result with <see cref="AssetMoveResult.Moved"/> = false when the asset is
+        /// already in that folder, and a failure with a reason otherwise.
+        /// </returns>
+        public static AssetMoveResult CanMoveAsset(string assetId, string destinationFolderPath)
+        {
+            if (!ProjectManager.IsCurrentLoaded) return AssetMoveResult.Fail("No project is loaded.");
+            if (string.IsNullOrWhiteSpace(assetId)) return AssetMoveResult.Fail("No asset was specified.");
+
+            AssetMetadata? asset = GetAssetMetadataByID(assetId);
+            if (asset == null) return AssetMoveResult.Fail("The asset is not in the asset database.");
+
+            if (string.IsNullOrWhiteSpace(destinationFolderPath))
+                return AssetMoveResult.Fail("No destination folder was specified.");
+
+            string sourcePath, destinationPath;
+            try
+            {
+                sourcePath = Path.GetFullPath(Path.Combine(ProjectPath, asset.RelativePath));
+                destinationPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destinationFolderPath));
+            }
+            catch (Exception ex)
+            {
+                return AssetMoveResult.Fail($"Invalid path: {ex.Message}");
+            }
+
+            if (!File.Exists(sourcePath))
+                return AssetMoveResult.Fail($"The asset file '{asset.FileName}' does not exist.");
+
+            if (!Directory.Exists(destinationPath))
+                return AssetMoveResult.Fail("The destination folder does not exist.");
+
+            // Only asset files that live under the project Assets folder are tracked by the
+            // database, so refuse to move anything into a folder outside it.
+            if (!IsSameOrChildPath(Path.TrimEndingDirectorySeparator(Path.GetFullPath(AssetsPath)), destinationPath))
+                return AssetMoveResult.Fail("Assets can only be moved into the project's Assets folder.");
+
+            string sourceFolder = Path.GetDirectoryName(sourcePath) ?? string.Empty;
+            if (PathsEqual(sourceFolder, destinationPath)) return AssetMoveResult.Ok(false);
+
+            string destinationFile = Path.Combine(destinationPath, asset.FileName);
+            if (File.Exists(destinationFile))
+                return AssetMoveResult.Fail($"'{asset.FileName}' already exists in the destination folder.");
+
+            return AssetMoveResult.Ok(true);
+        }
+
+        /// <summary>
+        /// Moves an asset file into another folder, preserving its GUID and import settings
+        /// (custom metadata properties). The file is moved on disk and both folder metadata
+        /// files are updated in the same operation, so no watcher round-trip is needed for
+        /// the move to be seen by <see cref="AllAssetsByID"/>, <see cref="GetAssetFullPath"/>
+        /// or the asset manager's cached instances.
+        /// </summary>
+        /// <param name="assetId">GUID of the asset to move</param>
+        /// <param name="destinationFolderPath">Absolute path of the destination folder</param>
+        public static AssetMoveResult MoveAsset(string assetId, string destinationFolderPath)
+        {
+            AssetMoveResult check = CanMoveAsset(assetId, destinationFolderPath);
+            if (!check.Success || !check.Moved) return check;
+
+            AssetMetadata asset = GetAssetMetadataByID(assetId)!;
+            string destinationPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destinationFolderPath));
+            string sourcePath = Path.Combine(ProjectPath, asset.RelativePath);
+            string sourceFolder = Path.GetDirectoryName(sourcePath) ?? string.Empty;
+            string destinationFile = Path.Combine(destinationPath, asset.FileName);
+
+            // Find (and remember) the metadata folder currently owning the asset before the
+            // relative path is rewritten.
+            KeyValuePair<string, FolderMetadata>? sourceEntry = FindFolderContainingAsset(asset);
+
+            // A folder created after the project opened has no in-memory metadata yet. Scan it
+            // before the file appears so it cannot be mistaken for a brand-new asset later.
+            // FindFolderKey is case-insensitive, so a differently-cased path never creates a
+            // second in-memory folder entry for the same directory.
+            string? destinationKey = FindFolderKey(destinationPath);
+            if (destinationKey == null)
+            {
+                ProcessFolder(destinationPath);
+                destinationKey = FindFolderKey(destinationPath);
+            }
+            destinationKey ??= GetProjectRelativePath(destinationPath);
+            if (!Folders.TryGetValue(destinationKey, out FolderMetadata? destinationMetadata))
+            {
+                destinationMetadata = new FolderMetadata { FolderPath = destinationKey };
+                Folders[destinationKey] = destinationMetadata;
+            }
+
+            string oldFileName = Path.GetFileName(sourcePath);
+            try
+            {
+                File.Move(sourcePath, destinationFile);
+            }
+            catch (Exception ex)
+            {
+                return AssetMoveResult.Fail($"Could not move '{oldFileName}': {ex.Message}");
+            }
+
+            // Remove from the old folder, then move the very same metadata object to the new
+            // folder. Reusing the object keeps ID (GUID), Tags and CustomProperties intact.
+            if (sourceEntry is { } source)
+            {
+                RemoveAssetEntry(source.Value, oldFileName, asset);
+                source.Value.LastScanTime = DateTime.Now;
+            }
+
+            // Defensive: an unprocessed destination could still hold a stale entry for this name.
+            if (destinationMetadata.Assets.TryGetValue(asset.FileName, out AssetMetadata? replaced) &&
+                !ReferenceEquals(replaced, asset))
+            {
+                destinationMetadata.Assets.Remove(asset.FileName);
+                AllAssetsByID.Remove(replaced.ID);
+            }
+
+            asset.FileName = Path.GetFileName(destinationFile);
+            asset.RelativePath = GetProjectRelativePath(destinationFile);
+            asset.Type = DetermineAssetType(destinationFile);
+
+            FileInfo movedInfo = new(destinationFile);
+            asset.LastModified = movedInfo.LastWriteTime;
+            asset.FileSize = movedInfo.Length;
+
+            destinationMetadata.Assets[asset.FileName] = asset;
+            destinationMetadata.LastScanTime = DateTime.Now;
+            AllAssetsByID[asset.ID] = asset;
+
+            // A watcher refresh that already ran for the source folder may have parked the
+            // metadata in the orphan pool; it must not be adopted a second time now.
+            RemoveOrphanEntries(asset);
+
+            string? saveError = null;
+            try
+            {
+                if (sourceEntry is { } sourceToSave)
+                    SaveFolderMetadata(Path.Combine(ProjectPath, sourceToSave.Key), sourceToSave.Value);
+                SaveFolderMetadata(Path.Combine(ProjectPath, destinationKey), destinationMetadata);
+            }
+            catch (Exception ex)
+            {
+                saveError = ex.Message;
+                Debug.Error("Asset Database: failed to save metadata after moving an asset", ex);
+            }
+
+            AssetsUpdated?.Invoke();
+            FolderChanged?.Invoke(Path.Combine(ProjectPath, sourceEntry?.Key ?? GetProjectRelativePath(sourceFolder)));
+            FolderChanged?.Invoke(Path.Combine(ProjectPath, destinationKey));
+            AssetMoved?.Invoke(asset.ID);
+
+            Debug.Info($"Asset Database: moved '{oldFileName}' to '{destinationPath}' " +
+                       $"(GUID preserved: {asset.ID})");
+
+            return saveError == null
+                ? AssetMoveResult.Ok(true)
+                : AssetMoveResult.Fail($"The file was moved, but saving its metadata failed: {saveError}");
         }
 
         // Future items: Import, Delete, Rename (might be added later)

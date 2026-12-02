@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -23,7 +23,8 @@ namespace DivisionEngine.Projects.Assets
         public string FileName { get; set; } = string.Empty;
         
         /// <summary>
-        /// Relative path of asset file to assets folder.
+        /// Relative path of the asset file to the project folder (for example
+        /// <c>Assets\Textures\checker.png</c>).
         /// </summary>
         public string RelativePath { get; set; } = string.Empty;
         

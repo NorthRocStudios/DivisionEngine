@@ -185,6 +185,7 @@ public partial class PropertiesWindow : EditorWindow
         CustomPostProcessRegistry.Changed += OnCustomPostProcessRegistryChanged;
         CustomPostProcessRegistry.ShaderErrorChanged += OnCustomPostProcessRegistryChanged;
         ComponentEditorRegistry.Changed += OnComponentEditorRegistryChanged;
+        AssetDatabase.AssetMoved += OnAssetMoved;
 
         Unloaded += (_, _) =>
         {
@@ -192,6 +193,7 @@ public partial class PropertiesWindow : EditorWindow
             CustomPostProcessRegistry.Changed -= OnCustomPostProcessRegistryChanged;
             CustomPostProcessRegistry.ShaderErrorChanged -= OnCustomPostProcessRegistryChanged;
             ComponentEditorRegistry.Changed -= OnComponentEditorRegistryChanged;
+            AssetDatabase.AssetMoved -= OnAssetMoved;
         };
 
         if (W.EntityExists(LastSelected)) DisplayEntityComponents(LastSelected);
@@ -202,6 +204,17 @@ public partial class PropertiesWindow : EditorWindow
 
     private void OnCustomPostProcessRegistryChanged()
         => Dispatcher.UIThread.Post(ReloadSelectionForRegistryChange);
+
+    /// <summary>
+    /// Rebuilds the asset inspector when the selected asset is moved, so its path row
+    /// and any type-specific panel reflect the new location immediately.
+    /// </summary>
+    private void OnAssetMoved(string assetId)
+    {
+        if (!IsLoaded) return;
+        if (Selection.SelectedType != SelectionType.Asset || Selection.Asset != assetId) return;
+        Dispatcher.UIThread.Post(() => DisplayAssetProperties(assetId));
+    }
 
     private void OnComponentEditorRegistryChanged()
         => Dispatcher.UIThread.Post(ReloadSelectionForRegistryChange);
@@ -1755,10 +1768,16 @@ public partial class PropertiesWindow : EditorWindow
         string currentName = currentMeta != null ? Path.GetFileNameWithoutExtension(currentMeta.FileName) : (string.IsNullOrEmpty(currentId) ? "None" : "Missing");
 
         TextBlock assetRefButtonText = new() { Text = currentName, FontSize = 12, Foreground = EditorColor.FromRGB(200, 200, 200) };
+        MaterialIcon typeIcon = EditorUI.CreateAssetTypeIcon(expectedType, 12);
+        StackPanel buttonContent = new()
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 5,
+            Children = { typeIcon, assetRefButtonText },
+        };
         Button assetRefButton = new()
         {
-            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, 
-                Children = { EditorUI.CreateAssetTypeIcon(expectedType, 12), assetRefButtonText } },
+            Content = buttonContent,
             Background = EditorColor.FromRGB(17, 17, 17),
             BorderThickness = new Thickness(0),
             Padding = new Thickness(8, 4),
@@ -1766,13 +1785,74 @@ public partial class PropertiesWindow : EditorWindow
             HorizontalContentAlignment = HorizontalAlignment.Left,
         };
 
+        void UpdateAssetDisplay(AssetMetadata? metadata)
+        {
+            assetRefButtonText.Text = metadata != null
+                ? Path.GetFileNameWithoutExtension(metadata.FileName)
+                : "None";
+
+            // Untyped AssetRef fields take their icon from the assigned asset; typed
+            // fields keep the expected-type icon so an empty field still reads correctly.
+            AssetType displayType = expectedType != AssetType.None
+                ? expectedType
+                : metadata?.Type ?? AssetType.None;
+            typeIcon = EditorUI.CreateAssetTypeIcon(displayType, 12);
+            buttonContent.Children[0] = typeIcon;
+        }
+
+        // Dropping an asset card on the field assigns it, filtered by the field's
+        // expected asset type so a texture cannot land in an audio field.
+        IBrush normalBackground = assetRefButton.Background ?? EditorColor.FromRGB(17, 17, 17);
+        void SetDropHighlight(bool on)
+        {
+            assetRefButton.Background = on ? EditorColor.FromRGB(34, 58, 40) : normalBackground;
+            assetRefButton.BorderThickness = on ? new Thickness(1) : new Thickness(0);
+            if (on) assetRefButton.BorderBrush = EditorColor.FromRGB(96, 176, 112);
+        }
+
+        DragDrop.SetAllowDrop(assetRefButton, true);
+        void OnAssetDragOver(object? sender, DragEventArgs e)
+        {
+            if (!AssetDragDrop.TryGetCompatibleAsset(e.DataTransfer, expectedType, out _))
+            {
+                e.DragEffects = DragDropEffects.None;
+                SetDropHighlight(false);
+                return;
+            }
+
+            e.DragEffects = DragDropEffects.Copy;
+            e.Handled = true;
+            SetDropHighlight(true);
+        }
+
+        DragDrop.AddDragEnterHandler(assetRefButton, OnAssetDragOver);
+        DragDrop.AddDragOverHandler(assetRefButton, OnAssetDragOver);
+        DragDrop.AddDragLeaveHandler(assetRefButton, (_, _) => SetDropHighlight(false));
+        DragDrop.AddDropHandler(assetRefButton, (_, e) =>
+        {
+            SetDropHighlight(false);
+
+            if (!AssetDragDrop.TryGetCompatibleAsset(e.DataTransfer, expectedType, out AssetMetadata? asset) ||
+                asset == null)
+            {
+                e.DragEffects = DragDropEffects.None;
+                return;
+            }
+
+            e.DragEffects = DragDropEffects.Copy;
+            e.Handled = true;
+            SetAssetValue(field, component, asset.ID, entityId);
+            UpdateAssetDisplay(asset);
+            PropertiesRefreshSystem.OnFieldChanged(entityId, component.GetType().FullName);
+        });
+
         Flyout flyout = new();
         assetRefButton.Click += (_, _) =>
         {
             StackPanel panel = new() { MinWidth = 200 };
             panel.Children.Add(BuildAssetOptionButton("None", () => 
             {
-                SetAssetValue(field, component, null, entityId); assetRefButtonText.Text = "None"; flyout.Hide();
+                SetAssetValue(field, component, null, entityId); UpdateAssetDisplay(null); flyout.Hide();
             }));
             foreach (AssetMetadata? asset in AssetDatabase.GetAssetsByType(expectedType))
             {
@@ -1780,7 +1860,7 @@ public partial class PropertiesWindow : EditorWindow
                 string label = Path.GetFileNameWithoutExtension(asset.FileName);
                 panel.Children.Add(BuildAssetOptionButton(label, () => 
                 {
-                    SetAssetValue(field, component, asset.ID, entityId); assetRefButtonText.Text = label; flyout.Hide();
+                    SetAssetValue(field, component, asset.ID, entityId); UpdateAssetDisplay(asset); flyout.Hide();
                 }));
             }
             flyout.Content = panel;
