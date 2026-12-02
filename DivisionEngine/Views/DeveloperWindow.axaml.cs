@@ -28,17 +28,32 @@ namespace DivisionEngine.Editor;
 /// </summary>
 public partial class DeveloperWindow : EditorWindow
 {
+    /// <summary>Icon cards created per editor tick while the Icons tab fills in.</summary>
+    private const int IconBatchSize = 100;
+
+    /// <summary>
+    /// Every distinct Material icon glyph. The enum repeats aliases for the same glyph
+    /// value, so the deduplicated list is built once and shared by all windows.
+    /// </summary>
+    private static readonly MaterialIconKind[] IconKinds = BuildIconKinds();
+
     private readonly TabControl? tabControl;
     private ScrollViewer? colorScrollViewer;
     private ScrollViewer? iconScrollViewer;
     private StackPanel? colorPanel;
     private WrapPanel? iconPanel;
+    private TabItem? iconsTabItem;
     private TextBox? iconSearchBox;
     private TextBox? colorSearchBox;
     private ComboBox? iconSizeComboBox;
+    private TextBlock? iconStatsText;
     private string iconSearchFilter = string.Empty;
     private string colorSearchFilter = string.Empty;
     private int currentIconSize = 24;
+    private int iconCursor;
+    private bool iconsLoadStarted;
+    private bool iconsLoadComplete;
+    private bool iconBatchPending;
 
     public DeveloperWindow()
     {
@@ -59,13 +74,19 @@ public partial class DeveloperWindow : EditorWindow
             Content = colorsTab,
         });
 
-        // Icons Tab
+        // Icons Tab. There are thousands of glyphs, so the cards are only built once this
+        // tab is actually selected - and even then in small batches (see EnsureIconsLoaded).
         Grid iconsTab = CreateIconsTab();
-        tabControl.Items.Add(new TabItem
+        iconsTabItem = new TabItem
         {
             Header = "Material Icons",
             Content = iconsTab,
-        });
+        };
+        tabControl.Items.Add(iconsTabItem);
+        tabControl.SelectionChanged += (_, _) =>
+        {
+            if (ReferenceEquals(tabControl.SelectedItem, iconsTabItem)) EnsureIconsLoaded();
+        };
 
         mainPanel.Children.Add(tabControl);
 
@@ -213,7 +234,7 @@ public partial class DeveloperWindow : EditorWindow
         iconSizeComboBox.SelectionChanged += IconSize_SelectionChanged;
         sizePanel.Children.Add(iconSizeComboBox);
 
-        TextBlock statsText = new TextBlock
+        iconStatsText = new TextBlock
         {
             Text = "Loading...",
             Foreground = Brushes.Gray,
@@ -223,7 +244,7 @@ public partial class DeveloperWindow : EditorWindow
 
         controlsPanel.Children.Add(iconSearchBox);
         controlsPanel.Children.Add(sizePanel);
-        controlsPanel.Children.Add(statsText);
+        controlsPanel.Children.Add(iconStatsText);
 
         iconScrollViewer = new ScrollViewer // Icon grid
         {
@@ -242,7 +263,6 @@ public partial class DeveloperWindow : EditorWindow
         mainGrid.Children.Add(controlsPanel);
         mainGrid.Children.Add(iconScrollViewer);
 
-        LoadAllIcons((count) => Dispatcher.UIThread.Post(() => statsText.Text = $"{count} icons"));
         return mainGrid;
     }
 
@@ -379,29 +399,77 @@ public partial class DeveloperWindow : EditorWindow
         ApplyColorFilter();
     }
 
-    private void LoadAllIcons(Action<int> updateStats)
+    /// <summary>
+    /// Builds the icon grid the first time the Icons tab is shown. Creating every card in
+    /// one go used to freeze the editor for roughly a second whenever the window opened, so
+    /// the cards are added in small background batches and the pane stays interactive.
+    /// </summary>
+    private void EnsureIconsLoaded()
     {
-        Dispatcher.UIThread.Post(() =>
+        if (iconsLoadStarted) return;
+        iconsLoadStarted = true;
+
+        iconPanel?.Children.Clear();
+        iconCursor = 0;
+        UpdateIconStats();
+        QueueIconBatch();
+    }
+
+    private void QueueIconBatch()
+    {
+        if (iconBatchPending || iconsLoadComplete) return;
+
+        iconBatchPending = true;
+        Dispatcher.UIThread.Post(AddIconBatch, DispatcherPriority.Background);
+    }
+
+    private void AddIconBatch()
+    {
+        iconBatchPending = false;
+        if (iconsLoadComplete || iconPanel == null) return;
+
+        // The window was closed (or moved) while the grid was still filling in: stop here
+        // and let OnAttachedToVisualTree resume, instead of building cards nobody sees.
+        if (!IsLoaded) return;
+
+        int end = System.Math.Min(iconCursor + IconBatchSize, IconKinds.Length);
+        for (; iconCursor < end; iconCursor++)
         {
-            iconPanel?.Children.Clear();
-            MaterialIconKind[] iconValues = Enum.GetValues<MaterialIconKind>();
+            Border control = CreateIconDisplayControl(IconKinds[iconCursor]);
+            ApplyIconFilterTo(control);
+            iconPanel.Children.Add(control);
+        }
 
-            int iconCount = 0;
-            HashSet<string> iconIdentifiers = [];
-            foreach (MaterialIconKind kind in iconValues)
-            {
-                if (iconPanel == null) break;
-                if (iconIdentifiers.Contains(kind.ToString())) continue;
+        iconsLoadComplete = iconCursor >= IconKinds.Length;
+        UpdateIconStats();
+        if (!iconsLoadComplete) QueueIconBatch();
+    }
 
-                Border iconControl = CreateIconDisplayControl(kind);
-                iconPanel.Children.Add(iconControl);
-                iconIdentifiers.Add(kind.ToString());
-                iconCount++;
-            }
+    private void UpdateIconStats()
+    {
+        if (iconStatsText == null) return;
 
-            updateStats(iconCount);
-            ApplyIconFilter();
-        });
+        iconStatsText.Text = iconsLoadComplete
+            ? $"{IconKinds.Length} icons"
+            : $"{iconCursor} / {IconKinds.Length} icons";
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+
+        // A batch stopped while the window was detached; pick the list back up.
+        if (iconsLoadStarted && !iconsLoadComplete) QueueIconBatch();
+    }
+
+    private static MaterialIconKind[] BuildIconKinds()
+    {
+        HashSet<MaterialIconKind> seen = [];
+        List<MaterialIconKind> kinds = [];
+        foreach (MaterialIconKind kind in Enum.GetValues<MaterialIconKind>())
+            if (seen.Add(kind)) kinds.Add(kind);
+
+        return [.. kinds];
     }
 
     private Border CreateIconDisplayControl(MaterialIconKind kind)
@@ -477,19 +545,20 @@ public partial class DeveloperWindow : EditorWindow
     private void ApplyIconFilter()
     {
         if (iconPanel == null) return;
-        foreach (Control child in iconPanel.Children)
-        {
-            if (child is Border border && border.Child is StackPanel panel && panel.Children.Count > 1)
-            {
-                if (panel.Children[1] is TextBlock nameText)
-                {
-                    bool matches = string.IsNullOrWhiteSpace(iconSearchFilter) ||
-                                  nameText.Text!.Contains(iconSearchFilter, StringComparison.OrdinalIgnoreCase) ||
-                                  (ToolTip.GetTip(border) as string)?.Contains(iconSearchFilter, StringComparison.OrdinalIgnoreCase) == true;
-                    border.IsVisible = matches;
-                }
-            }
-        }
+        foreach (Control child in iconPanel.Children) ApplyIconFilterTo(child);
+    }
+
+    /// <summary>
+    /// Applies the current search text to one icon card. Called for every card as it is
+    /// added, so a filter typed while the grid is still filling in applies to everything.
+    /// </summary>
+    private void ApplyIconFilterTo(Control child)
+    {
+        if (child is not Border border || border.Child is not StackPanel panel || panel.Children.Count < 2) return;
+        if (panel.Children[1] is not TextBlock nameText) return;
+
+        border.IsVisible = string.IsNullOrWhiteSpace(iconSearchFilter)
+            || nameText.Text!.Contains(iconSearchFilter, StringComparison.OrdinalIgnoreCase);
     }
 
     private void IconSearchBox_TextChanged(object? sender, TextChangedEventArgs e)

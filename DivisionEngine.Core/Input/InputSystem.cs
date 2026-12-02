@@ -163,6 +163,26 @@ namespace DivisionEngine.Input
         public static float2 ScrollDelta { get { lock (Instance!.syncLock) return Instance.scrollDelta; } }
 
         /// <summary>
+        /// Reads the accumulated mouse UV delta and clears it in the same step, so one delta
+        /// can never be applied twice. Drag-to-look cameras should use this instead of
+        /// <see cref="MouseUVDelta"/>: the frame that normally clears the delta is skipped while
+        /// the engine is paused, and a stale delta would otherwise be re-applied every frame.
+        /// </summary>
+        /// <returns>Accumulated UV delta since the last read or input update.</returns>
+        public static float2 ConsumeMouseUVDelta()
+        {
+            InputSystem? instance = Instance;
+            if (instance == null) return float2.zero;
+
+            lock (instance.syncLock)
+            {
+                float2 delta = instance.mouseUVDelta;
+                instance.mouseUVDelta = float2.zero;
+                return delta;
+            }
+        }
+
+        /// <summary>
         /// Initializes a new input system singleton.
         /// </summary>
         /// <remarks>(this should only be called once)</remarks>

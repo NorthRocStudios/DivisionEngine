@@ -24,8 +24,13 @@ namespace DivisionEngine.Systems
 
         public override void EditorUpdate()
         {
-            if (!EngineCore.IsInPlayMode)
-                InputSystem.Instance!.InvokeInputUpdate();
+            // Clear the per-frame deltas whenever the editor loop is the one consuming
+            // input: while editing, and also while a play session is paused, because the
+            // play loop (and so FixedUpdate, which normally clears them) is skipped then.
+            // Without this the deltas pile up for as long as the pause lasts, and the
+            // editor camera re-applies the whole pile every frame - spinning away.
+            if (!EngineCore.IsInPlayMode || EngineCore.IsPaused)
+                InputSystem.Instance?.InvokeInputUpdate();
         }
     }
 }

@@ -6,14 +6,18 @@
 // for full license terms.
 //
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using DivisionEngine.Editor.Controls;
+using DivisionEngine.Editor.Systems;
 using DivisionEngine.MathLib;
 using DivisionEngine.Rendering;
 using DivisionEngine.Systems;
+using Material.Icons;
+using Material.Icons.Avalonia;
 using System;
 using System.Collections.Generic;
 
@@ -148,6 +152,32 @@ public partial class EnvironmentWindow : EditorWindow
             Margin = new Thickness(4, 2, 4, 2),
         };
 
+        Border cameraSeparator = new Border
+        {
+            Background = EditorColor.FromRGB(68, 68, 68),
+            Width = 1,
+            Height = 16,
+            Margin = new Thickness(4, 0),
+        };
+        Button resetCameraButton = new Button
+        {
+            Content = new MaterialIcon
+            {
+                Kind = MaterialIconKind.CameraRetake,
+                Width = 18,
+                Height = 18,
+                Foreground = EditorColor.FromRGB(80, 80, 80),
+            },
+            Background = EditorColor.FromRGB(12, 12, 12),
+            Margin = new Thickness(2, 2, 2, 2),
+            Padding = new Thickness(3, 1, 3, 1),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ToolTip.SetTip(resetCameraButton, "Reset the editor camera rotation (levels the view, keeps its position)");
+        // The button is icon-only, so give assistive tech (and UI tests) something to name.
+        AutomationProperties.SetName(resetCameraButton, "Reset camera rotation");
+        resetCameraButton.Click += (s, e) => EditorCameraSystem.ResetRotation();
+
         // Add controls to header
         headerPanel.Children.Add(debugModeText);
         headerPanel.Children.Add(debugMode);
@@ -157,6 +187,8 @@ public partial class EnvironmentWindow : EditorWindow
         headerPanel.Children.Add(boundsSeparator);
         headerPanel.Children.Add(boundsText);
         headerPanel.Children.Add(boundsToggle);
+        headerPanel.Children.Add(cameraSeparator);
+        headerPanel.Children.Add(resetCameraButton);
         headerPanel.Children.Add(widthHeightText);
         DockPanel.SetDock(headerPanel, Dock.Top);
         mainPanel.Children.Add(headerPanel);

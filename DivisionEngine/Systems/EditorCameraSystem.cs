@@ -105,6 +105,24 @@ namespace DivisionEngine.Editor.Systems
             Debug.Info($"Editor camera created with ID: {EditorCamera.EditorCameraId}");
         }
 
+        /// <summary>
+        /// Levels the editor camera by restoring its default orientation: level horizon,
+        /// looking down -Z with +Y up. The camera keeps its position; only the rotation is
+        /// reset, so it can recover from an awkward or rolled view.
+        /// </summary>
+        /// <returns>True when an editor camera existed and its rotation was reset.</returns>
+        public static bool ResetRotation()
+        {
+            if (WorldManager.CurrentWorld == null || !W.EntityExists(EditorCamera.EditorCameraId))
+                return false;
+
+            Transform? transform = W.GetComponent<Transform>(EditorCamera.EditorCameraId);
+            if (transform == null) return false;
+
+            transform.rotation = Quaternion.Identity;
+            return true;
+        }
+
         private static void HandleEditorCameraInput()
         {
             Transform? transform = W.GetComponent<Transform>(EditorCamera.EditorCameraId);
@@ -150,31 +168,33 @@ namespace DivisionEngine.Editor.Systems
 
         private static void HandleMouseLook(Transform transform, EditorCamera editorCamera)
         {
-            if (InputSystem.IsMousePressed(MouseCode.Right))
-            {
-                float2 mouseDelta = InputSystem.MouseUVDelta;
-                if (mouseDelta.x == 0f && mouseDelta.y == 0f) return;
+            // Always consume the accumulated delta, even when the look button is up: a delta
+            // left unread (the normal clear runs on the play loop, which is skipped while
+            // paused) would be re-applied on every editor frame and spin the camera away.
+            float2 mouseDelta = InputSystem.ConsumeMouseUVDelta();
 
-                EngineSettings settings = EngineSettings.Instance;
-                // Positive rotation about +Y turns the view to the left, so yaw is
-                // negated to keep "drag mouse right -> look right".
-                float yaw = -mouseDelta.x * editorCamera.mouseSensitivity * settings.MouseSensitivity;
-                float pitch = -mouseDelta.y * editorCamera.mouseSensitivity * settings.MouseSensitivity;
+            if (!InputSystem.IsMousePressed(MouseCode.Right)) return;
+            if (mouseDelta.x == 0f && mouseDelta.y == 0f) return;
 
-                float4 currentRot = transform.rotation;
-                float4 yawRot = Quaternion.CreateFromAxisAngle(new float3(0, 1, 0), yaw);
-                float4 pitchRot = Quaternion.CreateFromAxisAngle(new float3(1, 0, 0), pitch);
+            EngineSettings settings = EngineSettings.Instance;
+            // Positive rotation about +Y turns the view to the left, so yaw is
+            // negated to keep "drag mouse right -> look right".
+            float yaw = -mouseDelta.x * editorCamera.mouseSensitivity * settings.MouseSensitivity;
+            float pitch = -mouseDelta.y * editorCamera.mouseSensitivity * settings.MouseSensitivity;
 
-                // Pitch around the camera's LOCAL right axis, then yaw around WORLD up:
-                //     q' = Ry * q * Rx
-                // Keeping that order means q always stays a pure yaw-then-pitch rotation,
-                // so the camera's right vector never leaves the horizon (no barrel roll).
-                // The old order (pitchRot * q * yawRot) pitched around world X instead,
-                // which turns into roll as soon as the camera has any yaw.
-                float4 newRot = Quaternion.Multiply(currentRot, pitchRot);
-                newRot = Quaternion.Multiply(yawRot, newRot);
-                transform.rotation = newRot.Normalize();
-            }
+            float4 currentRot = transform.rotation;
+            float4 yawRot = Quaternion.CreateFromAxisAngle(new float3(0, 1, 0), yaw);
+            float4 pitchRot = Quaternion.CreateFromAxisAngle(new float3(1, 0, 0), pitch);
+
+            // Pitch around the camera's LOCAL right axis, then yaw around WORLD up:
+            //     q' = Ry * q * Rx
+            // Keeping that order means q always stays a pure yaw-then-pitch rotation,
+            // so the camera's right vector never leaves the horizon (no barrel roll).
+            // The old order (pitchRot * q * yawRot) pitched around world X instead,
+            // which turns into roll as soon as the camera has any yaw.
+            float4 newRot = Quaternion.Multiply(currentRot, pitchRot);
+            newRot = Quaternion.Multiply(yawRot, newRot);
+            transform.rotation = newRot.Normalize();
         }
     }
 }

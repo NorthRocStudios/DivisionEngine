@@ -9,6 +9,7 @@ using DivisionEngine.Components;
 using DivisionEngine.Components.SDFs;
 using DivisionEngine.Editor.Systems;
 using DivisionEngine.Editor.Undo;
+using DivisionEngine.Input;
 using DivisionEngine.Settings;
 using DivisionEngine.Projects.Assets;
 using DivisionEngine.Serialization;
@@ -27,7 +28,8 @@ namespace DivisionEngine.Editor
     /// <remarks>
     /// These cover the fixes that are easy to regress and cheap to verify without a GPU or a
     /// window: locale-independent serialization, matrix accessors, world snapshots, undo
-    /// trimming/coalescing, the play-mode single-step gate, and terrain noise range.
+    /// trimming/coalescing, the play-mode single-step gate, editor camera input while paused,
+    /// and terrain noise range.
     /// </remarks>
     internal static class EngineSelfTest
     {
@@ -46,6 +48,7 @@ namespace DivisionEngine.Editor
             Check("Selection defaults to SelectionType.None", () => Selection.SelectedType == SelectionType.None);
 
             Check("Play mode can be single-stepped while paused", CheckStepWhilePaused);
+            Check("Editor camera applies a mouse delta once while paused", CheckPausedEditorCameraLook);
 
             Check("Vector serialization is culture independent", CheckCultureRoundTrip);
             Check("Bicubic terrain saves load as Hermite", CheckTerrainInterpolationMigration);
@@ -113,6 +116,66 @@ namespace DivisionEngine.Editor
             {
                 EngineCore.Stop();
                 if (wasRunning) EngineCore.Start();
+            }
+        }
+
+        /// <summary>
+        /// A paused play session skips the play loop, so nothing clears the per-frame mouse
+        /// deltas there. The editor camera still drives the viewport in that state, and it used
+        /// to re-apply the same accumulated delta on every editor frame - spinning the view away.
+        /// </summary>
+        private static bool CheckPausedEditorCameraLook()
+        {
+            World? previousWorld = WorldManager.CurrentWorld;
+            World world = new("selftest_paused_camera");
+
+            world.AddEntityWithId(EditorCamera.EditorCameraId);
+            world.AddComponent(EditorCamera.EditorCameraId, new Transform { position = new float3(0, 2, 7) });
+            world.AddComponent(EditorCamera.EditorCameraId, new Camera { isActive = true });
+            world.AddComponent(EditorCamera.EditorCameraId, new EditorCamera());
+
+            WorldManager.SetWorld(world);
+            WorldManager.SwitchWorld(world.Name);
+
+            InputSystem input = InputSystem.Instance ?? new InputSystem();
+            bool enteredPlayMode = false;
+
+            try
+            {
+                EngineCore.EnterPlayMode();
+                enteredPlayMode = true;
+                EngineCore.Pause();
+
+                input.SetMouseKeyDown(MouseCode.Right);
+                input.AccumulateMouseUVDelta(new float2(0.1f, 0f));
+
+                EditorCameraSystem camera = new();
+                camera.EditorUpdate();
+
+                Transform transform = world.GetComponent<Transform>(EditorCamera.EditorCameraId)!;
+                float4 afterFirst = transform.rotation;
+
+                // Nothing moved since the last frame: the view must stay put. Before the fix
+                // the delta was still buffered, so every editor frame rotated further.
+                camera.EditorUpdate();
+                float4 afterSecond = transform.rotation;
+
+                bool looked = !Near(afterFirst, DivisionEngine.MathUtilities.Quaternion.Identity);
+                bool held = Near(afterFirst, afterSecond);
+                bool consumed = Near(InputSystem.MouseUVDelta, float2.zero);
+
+                return looked && held && consumed;
+            }
+            finally
+            {
+                input.SetMouseKeyUp(MouseCode.Right);
+                if (enteredPlayMode) EngineCore.ExitPlayMode();
+
+                if (previousWorld != null)
+                {
+                    WorldManager.SetWorld(previousWorld);
+                    WorldManager.SwitchWorld(previousWorld.Name);
+                }
             }
         }
 
@@ -430,6 +493,9 @@ namespace DivisionEngine.Editor
             foreach (Thread writer in writers) writer.Join();
             return failure == null;
         }
+        private static bool Near(float2 a, float2 b) =>
+            Math.Abs(a.x - b.x) < 1e-4f && Math.Abs(a.y - b.y) < 1e-4f;
+
         private static bool Near(float3 a, float3 b) =>
             Math.Abs(a.x - b.x) < 1e-4f && Math.Abs(a.y - b.y) < 1e-4f && Math.Abs(a.z - b.z) < 1e-4f;
 
