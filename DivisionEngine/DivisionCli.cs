@@ -71,6 +71,7 @@ namespace DivisionEngine.Editor
                     case "info": return RunInfo();
                     case "nodetest": return NodeGraphTest.Run(args);
                     case "selftest": return EngineSelfTest.Run();
+                    case "scripttest": return ScriptPipelineTest.Run(args);
                     case "shadowtest": return ShadowTest.Run(args);
                     case "skyprobe": return RunSkyProbe();
                     case "terrain": return TerrainTest.Run(args);
@@ -538,6 +539,12 @@ namespace DivisionEngine.Editor
                             evaluation, cycle rejection, serialization); exits 1 on failure
                   selftest  Run headless regression checks (locale serialization, snapshots,
                             undo, matrix accessors, terrain noise); exits 1 on any failure
+                  scripttest Run the script pipeline end-to-end: implicit usings, player/editor
+                            compilation, component and system registration, live recompilation,
+                            failure recovery and system exception isolation
+                            Options: --out <dir>  (artifacts directory, default artifacts/script-pipeline)
+                                     --project <dir>  import the .cs files from an existing project
+                                                      instead of running the generated test suite
                   shadowtest  Render a shadow scene and verify it numerically; exits 1 on failure
                             Options: --scene soft|colored|point  (colored checks glass tints combine;
                                      point checks occluders behind a point light cannot cast shadows)

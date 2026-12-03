@@ -43,7 +43,10 @@ namespace DivisionEngine.Projects.Assets
         // File watching
         private static FileSystemWatcher? watcher;
         private static Timer? debounceTimer;
-        private static string? pendingFolderToRefresh;
+        private static readonly HashSet<string> pendingFoldersToRefresh = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly Lock pendingFoldersLock = new();
+        private static DateTime watcherStartedUtc;
+        private static DateTime watcherSuppressUntilUtc;
         // Thread that started the watcher (the UI thread): refreshes are marshalled back to it
         // so Folders/AllAssetsByID are never mutated from a thread-pool callback.
         private static SynchronizationContext? refreshContext;
@@ -123,6 +126,11 @@ namespace DivisionEngine.Projects.Assets
                 IncludeSubdirectories = true,
                 EnableRaisingEvents = true
             };
+            watcherStartedUtc = DateTime.UtcNow;
+            // Creating the watcher can flush queued events for files written during the
+            // initial scan. Those files are already in the database; ignoring this short
+            // burst avoids a redundant project-wide recompile (and world reload) on open.
+            watcherSuppressUntilUtc = watcherStartedUtc.AddMilliseconds(500);
 
             // Simple file changed event handler
             watcher.Changed += OnWatcherEvent;
@@ -130,7 +138,7 @@ namespace DivisionEngine.Projects.Assets
             watcher.Deleted += OnWatcherEvent;
             watcher.Renamed += OnWatcherEvent;
 
-            debounceTimer = new Timer(RefreshScheduledFolder, null, Timeout.Infinite, Timeout.Infinite);
+            debounceTimer = new Timer(RefreshScheduledFolders, null, Timeout.Infinite, Timeout.Infinite);
             refreshContext = SynchronizationContext.Current;
             Debug.Info($"Asset Database: file watcher started on: {AssetsPath}");
         }
@@ -138,29 +146,57 @@ namespace DivisionEngine.Projects.Assets
         private static void OnWatcherEvent(object sender, FileSystemEventArgs e)
         {
             if (e.FullPath.EndsWith(".divmeta", StringComparison.OrdinalIgnoreCase)) return;
+            if (DateTime.UtcNow < watcherSuppressUntilUtc) return;
+
+            // The OS can deliver queued events for files that were already on disk when
+            // the watcher started (opening a project looks like every asset just changed,
+            // causing an unnecessary second world reload). Those files are already part
+            // of the initial database scan, so only react to genuinely newer writes.
+            try
+            {
+                if (e.ChangeType != WatcherChangeTypes.Deleted && File.Exists(e.FullPath) &&
+                    File.GetLastWriteTimeUtc(e.FullPath) < watcherStartedUtc.AddMilliseconds(-250))
+                    return;
+            }
+            catch
+            {
+                // The file can disappear between the event and this check; fall through.
+            }
+
             string? folder = Path.GetDirectoryName(e.FullPath);
             if (!string.IsNullOrEmpty(folder)) ScheduleFolderRefresh(folder);
         }
 
         private static void ScheduleFolderRefresh(string folderPath)
         {
-            if (folderPath?.EndsWith(".divmeta") == true) return; // Skip .divmeta files
-            pendingFolderToRefresh = folderPath;
+            if (string.IsNullOrEmpty(folderPath)) return;
+            if (folderPath.EndsWith(".divmeta", StringComparison.OrdinalIgnoreCase)) return;
+
+            // Several files can change inside the debounce window. Keep every folder:
+            // keeping only the last one silently dropped scripts created in another folder.
+            lock (pendingFoldersLock) pendingFoldersToRefresh.Add(folderPath);
             debounceTimer?.Change(50, Timeout.Infinite); // Debounce timer set at 50ms
         }
 
-        private static void RefreshScheduledFolder(object? state)
+        private static void RefreshScheduledFolders(object? state)
         {
-            string? folderPath = pendingFolderToRefresh;
-            if (string.IsNullOrEmpty(folderPath)) return;
-            pendingFolderToRefresh = null;
+            string[] folders;
+            lock (pendingFoldersLock)
+            {
+                if (pendingFoldersToRefresh.Count == 0) return;
+                folders = [.. pendingFoldersToRefresh];
+                pendingFoldersToRefresh.Clear();
+            }
 
             // This runs on a thread-pool thread while the UI thread reads the same dictionaries.
             // Marshal back to the thread that started the watcher so refreshes are serialized
             // with the UI (and with SaveAll).
             SynchronizationContext? context = refreshContext;
-            if (context != null) context.Post(_ => RefreshFolder(folderPath), null);
-            else RefreshFolder(folderPath);
+            foreach (string folderPath in folders)
+            {
+                if (context != null) context.Post(_ => RefreshFolder(folderPath), null);
+                else RefreshFolder(folderPath);
+            }
         }
 
         /// <summary>
@@ -186,7 +222,7 @@ namespace DivisionEngine.Projects.Assets
             debounceTimer?.Dispose();
             debounceTimer = null;
             refreshContext = null;
-            pendingFolderToRefresh = null;
+            lock (pendingFoldersLock) pendingFoldersToRefresh.Clear();
         }
 
         #endregion fileWatcher

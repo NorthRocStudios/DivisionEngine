@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -28,5 +28,15 @@ namespace DivisionEngine.Projects.Scripting
         /// Must not throw - surface all failures via <see cref="ScriptCompileResult"/>.
         /// </summary>
         ScriptCompileResult Compile(ScriptManifest manifest);
+
+        /// <summary>
+        /// Compiles the scripts described by <paramref name="manifest"/>, optionally
+        /// reporting progress. Backends that cannot report progress can keep
+        /// implementing only <see cref="Compile(ScriptManifest)"/>; the default
+        /// implementation forwards to it without emitting progress events.
+        /// </summary>
+        ScriptCompileResult Compile(
+            ScriptManifest manifest,
+            Action<ScriptCompilationProgress>? progress) => Compile(manifest);
     }
 }

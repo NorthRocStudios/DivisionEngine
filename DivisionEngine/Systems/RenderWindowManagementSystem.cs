@@ -22,16 +22,35 @@ namespace DivisionEngine.Editor.Systems
         /// </summary>
         public static bool RendererFocused { get; set; } = true;
 
-        public override void AppStart()
+        private bool subscribed;
+
+        public override void Awake()
         {
-            App.AppFocused += (f) => EditorFocused = f;
+            if (subscribed) return;
+            subscribed = true;
+
+            App.AppFocused += OnAppFocused;
             EntitySelectionSystem.CanSelect = true;
             EntitySelectionSystem.OnEntitySelected += Selection.SelectEntity;
-            EntitySelectionSystem.OnNoEntityFound += () =>
-            {
-                Selection.Clear();
-                PropertiesWindow.LoadWorldData(WorldManager.CurrentWorld);
-            };
+            EntitySelectionSystem.OnNoEntityFound += OnNoEntityFound;
+        }
+
+        public override void Unload()
+        {
+            if (!subscribed) return;
+            subscribed = false;
+
+            App.AppFocused -= OnAppFocused;
+            EntitySelectionSystem.OnEntitySelected -= Selection.SelectEntity;
+            EntitySelectionSystem.OnNoEntityFound -= OnNoEntityFound;
+        }
+
+        private static void OnAppFocused(bool focused) => EditorFocused = focused;
+
+        private static void OnNoEntityFound()
+        {
+            Selection.Clear();
+            PropertiesWindow.LoadWorldData(WorldManager.CurrentWorld);
         }
     }
 }

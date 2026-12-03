@@ -48,26 +48,34 @@ namespace DivisionEngine.Editor.Systems
         private static float4 dragStartRotation;
         private static float3 dragStartScaling;
 
-        public override void AppStart()
+        public override void Awake()
         {
-            Selection.OnSelectionChanged += (t) =>
-            {
-                if (Selection.SelectedType == SelectionType.Entity && t is uint entity)
-                {
-                    draggedEntity = entity;
-                    Debug.Info($"HandleInteraction: Entity selected {t}");
-                }
-                else
-                {
-                    draggedEntity = uint.MaxValue;
-                    RenderPipeline.Instance?.HideHandles();
-                    Debug.Info("HandleInteraction: No entity selected");
-                }
-            };
+            Selection.OnSelectionChanged += OnSelectionChanged;
             EngineCore.PlayModeChanged += EngineCore_PlayModeChanged;
         }
 
-        private void EngineCore_PlayModeChanged(bool inPlayMode)
+        public override void Unload()
+        {
+            Selection.OnSelectionChanged -= OnSelectionChanged;
+            EngineCore.PlayModeChanged -= EngineCore_PlayModeChanged;
+        }
+
+        private static void OnSelectionChanged(object? selection)
+        {
+            if (Selection.SelectedType == SelectionType.Entity && selection is uint entity)
+            {
+                draggedEntity = entity;
+                Debug.Info($"HandleInteraction: Entity selected {selection}");
+            }
+            else
+            {
+                draggedEntity = uint.MaxValue;
+                RenderPipeline.Instance?.HideHandles();
+                Debug.Info("HandleInteraction: No entity selected");
+            }
+        }
+
+        private static void EngineCore_PlayModeChanged(bool inPlayMode)
         {
             if (inPlayMode) RenderPipeline.Instance?.HideHandles();
         }

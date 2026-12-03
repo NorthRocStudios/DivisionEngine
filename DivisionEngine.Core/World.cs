@@ -8,7 +8,9 @@
 using DivisionEngine.Components;
 using DivisionEngine.Projects.Scripting;
 using DivisionEngine.Serialization;
+using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.Loader;
 
 namespace DivisionEngine
 {
@@ -45,6 +47,24 @@ namespace DivisionEngine
         private readonly List<SystemBase> appStartSystems, awakeSystems, 
             updateSystems, editorUpdateSystems, fixedUpdateSystems,
             unloadSystems, appExitSystems, renderSystems;
+
+        private readonly List<string> systemLoadErrors = [];
+
+        // AppStart is app-lifetime, not world-lifetime. Worlds are recreated on project
+        // load and script reload, so track which system types already ran it to avoid
+        // duplicate static-event subscriptions. Keyed by Assembly instance (weakly) so a
+        // recompiled script assembly gets a fresh AppStart even though deterministic
+        // builds can emit the same MVID for identical source.
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Assembly, HashSet<string>>
+            appStartedSystemTypes = new();
+        private static readonly Lock appStartGate = new();
+
+        /// <summary>
+        /// Human-readable problems encountered while discovering or instantiating systems.
+        /// The editor's Systems window surfaces these instead of leaving a missing system
+        /// unexplained.
+        /// </summary>
+        public IReadOnlyList<string> SystemLoadErrors => systemLoadErrors;
 
         // Guards the entity set and the component stores. The render thread enumerates them
         // (systems' Render) while the editor thread mutates them, so every access takes this
@@ -205,15 +225,12 @@ namespace DivisionEngine
         #region systems
 
         /// <summary>
-        /// Searches all assemblies in the Application Domain to find all classes that inherit from SystemBase and registers them automatically.
-        /// </summary>
-        /// <exception cref="NotImplementedException">Throws an exception if a system is not implemented correctly</exception>
-        /// <summary>
-        /// Searches all assemblies in the Application Domain to find all classes that
-        /// inherit from SystemBase and registers them automatically. Types are
-        /// deduplicated by fully-qualified name - if the same class exists in both an
-        /// old (still-alive) and new script assembly, only the first-encountered
-        /// instance is registered.
+        /// Searches every assembly the current application can see for classes that
+        /// inherit from <see cref="SystemBase"/> and registers them. Script assemblies
+        /// from the current load context are searched first; stale collectible script
+        /// assemblies left over from an earlier compile are ignored, so a recompiled
+        /// system never resolves to the previous assembly's type. Types are deduplicated
+        /// by fully-qualified name.
         /// </summary>
         public void RegisterAllSystems()
         {
@@ -226,42 +243,30 @@ namespace DivisionEngine
             unloadSystems.Clear();
             appExitSystems.Clear();
             renderSystems.Clear();
+            systemLoadErrors.Clear();
 
             HashSet<string> seenNames = new(StringComparer.Ordinal);
 
-            foreach (Assembly a in AppDomain.CurrentDomain.GetAssemblies())
+            foreach (Assembly assembly in EnumerateSystemAssemblies())
             {
-                if (a.IsDynamic) continue;
-
-                Type[] types;
-                try { types = a.GetTypes(); }
-                catch (ReflectionTypeLoadException ex)
+                foreach (Type type in GetLoadableTypes(assembly))
                 {
-                    types = [.. ex.Types.Where(t => t != null).Cast<Type>()];
-                    Debug.Warning($"World: partial type load from {a.GetName().Name}");
-                }
-                catch (Exception ex)
-                {
-                    Debug.Warning($"World: skipping assembly {a.GetName().Name}", ex);
-                    continue;
-                }
+                    if (!typeof(SystemBase).IsAssignableFrom(type)) continue;
+                    if (type.IsAbstract || type.IsInterface) continue;
 
-                foreach (Type t in types)
-                {
-                    if (!typeof(SystemBase).IsAssignableFrom(t)) continue;
-                    if (t.IsAbstract || t.IsInterface) continue;
-
-                    string? fullName = t.FullName;
+                    string? fullName = type.FullName;
                     if (fullName == null || !seenNames.Add(fullName)) continue;
 
                     try
                     {
-                        if (Activator.CreateInstance(t) is SystemBase sys) RegisterSystem(sys);
-                        else Debug.Warning($"World: could not instantiate {t.Name}");
+                        if (Activator.CreateInstance(type) is SystemBase system)
+                            RegisterSystem(system);
+                        else
+                            AddSystemLoadError($"Could not instantiate system '{fullName}'.");
                     }
                     catch (Exception ex)
                     {
-                        Debug.Warning($"World: failed to instantiate {t.Name}", ex);
+                        AddSystemLoadError($"Could not instantiate system '{fullName}': {ex.Message}");
                     }
                 }
             }
@@ -269,73 +274,153 @@ namespace DivisionEngine
 
         /// <summary>
         /// Registers any SystemBase types that are loaded in the current AppDomain
-        /// but not already present in this world. Preserves existing system instances
-        /// (and their state) - only genuinely new types are instantiated.
-        /// <para>
-        /// Matching is done by <see cref="Type.FullName"/> rather than Type reference
-        /// because recompiling scripts produces a new assembly with new Type objects
-        /// for the same classes, and the old load context can't be unloaded while
-        /// existing system instances still reference it. Matching by name keeps the
-        /// existing instances authoritative.
-        /// </para>
+        /// but not already present in this world. Engine systems keep their existing
+        /// instances; systems from a previous script assembly are removed and replaced
+        /// by the recompiled types so edited code actually runs even when the world is
+        /// not reloaded.
         /// </summary>
         public void RegisterNewSystems()
         {
-            // Match by fully-qualified name, not Type reference
-            HashSet<string> existingNames = new(StringComparer.Ordinal);
-            foreach (SystemBase sys in systems)
+            HashSet<string> currentScriptTypes = GetCurrentScriptSystemTypeNames();
+
+            // Drop systems that came from a previous script assembly. With world reload
+            // disabled (or when the old types outlive their collectible context), keeping
+            // them would mean edited system code never runs again.
+            List<SystemBase> stale = [];
+            foreach (SystemBase system in systems)
             {
-                string? name = sys.GetType().FullName;
-                if (name != null) existingNames.Add(name);
+                Type type = system.GetType();
+                AssemblyLoadContext? context = AssemblyLoadContext.GetLoadContext(type.Assembly);
+                bool collectible = context is { IsCollectible: true };
+                if (!collectible) continue;
+
+                if (!ReferenceEquals(context, ScriptCompilationPipeline.CurrentLoadContext) ||
+                    !currentScriptTypes.Contains(type.FullName ?? type.Name))
+                {
+                    stale.Add(system);
+                }
+            }
+
+            foreach (SystemBase system in stale)
+            {
+                Debug.Info($"World: removing stale system '{DescribeSystem(system)}'");
+                Execute([system], SystemCallback.Unload, static candidate => candidate.Unload());
+                RemoveSystem(system);
+            }
+
+            // Match by fully-qualified name, not Type reference.
+            Dictionary<string, SystemBase> existingByName = new(StringComparer.Ordinal);
+            foreach (SystemBase system in systems)
+            {
+                string? name = system.GetType().FullName;
+                if (name != null) existingByName[name] = system;
             }
 
             List<SystemBase> newSystems = [];
-            foreach (Assembly a in AppDomain.CurrentDomain.GetAssemblies())
+            foreach (Assembly assembly in EnumerateSystemAssemblies())
             {
-                if (a.IsDynamic) continue;
-
-                Type[] types;
-                try { types = a.GetTypes(); }
-                catch (ReflectionTypeLoadException ex)
+                foreach (Type type in GetLoadableTypes(assembly))
                 {
-                    types = [.. ex.Types.Where(t => t != null).Cast<Type>()];
-                    Debug.Warning($"World: partial type load from {a.GetName().Name}");
-                }
-                catch (Exception ex)
-                {
-                    Debug.Warning($"World: skipping assembly {a.GetName().Name}", ex);
-                    continue;
-                }
+                    if (!typeof(SystemBase).IsAssignableFrom(type)) continue;
+                    if (type.IsAbstract || type.IsInterface) continue;
 
-                foreach (Type t in types)
-                {
-                    if (!typeof(SystemBase).IsAssignableFrom(t)) continue;
-                    if (t.IsAbstract || t.IsInterface) continue;
+                    string? fullName = type.FullName;
+                    if (fullName == null) continue;
 
-                    string? fullName = t.FullName;
-                    if (fullName == null || existingNames.Contains(fullName)) continue;
-
-                    try
+                    if (existingByName.TryGetValue(fullName, out SystemBase? existing))
                     {
-                        if (Activator.CreateInstance(t) is SystemBase sys)
+                        // Same class name but a new assembly: this is a recompiled
+                        // script. Replace the instance so the new code actually runs.
+                        if (ReferenceEquals(existing.GetType().Assembly, type.Assembly)) continue;
+
+                        Debug.Info($"World: replacing recompiled system '{fullName}'");
+                        Execute([existing], SystemCallback.Unload, static candidate => candidate.Unload());
+                        RemoveSystem(existing);
+                        existingByName.Remove(fullName);
+
+                        if (TryCreateSystem(type, fullName, out SystemBase? replacement))
                         {
-                            RegisterSystem(sys);
-                            newSystems.Add(sys);
-                            existingNames.Add(fullName);
+                            RegisterSystem(replacement!);
+                            newSystems.Add(replacement!);
+                            existingByName[fullName] = replacement!;
                         }
+                        continue;
                     }
-                    catch (Exception ex)
+
+                    if (TryCreateSystem(type, fullName, out SystemBase? system))
                     {
-                        Debug.Warning($"World: failed to instantiate system {t.Name}", ex);
+                        RegisterSystem(system!);
+                        newSystems.Add(system!);
+                        existingByName[fullName] = system!;
                     }
                 }
             }
 
             if (newSystems.Count == 0) return;
-            foreach (SystemBase sys in newSystems) sys.Awake();
-            foreach (SystemBase sys in newSystems) sys.AppStart();
+
+            Execute(newSystems, SystemCallback.Awake, static system => system.Awake());
+
+            // AppStart is app-lifetime. Only call it for system types that have never
+            // started in this process, so replacing the world does not duplicate every
+            // static event subscription.
+            List<SystemBase> pendingAppStart = [];
+            foreach (SystemBase system in newSystems)
+                if (TryClaimAppStart(system)) pendingAppStart.Add(system);
+            Execute(pendingAppStart, SystemCallback.AppStart, static system => system.AppStart());
 
             Debug.Info($"World: registered {newSystems.Count} new system(s)");
+        }
+
+        private bool TryCreateSystem(Type type, string fullName, out SystemBase? system)
+        {
+            system = null;
+            try
+            {
+                if (Activator.CreateInstance(type) is SystemBase created)
+                {
+                    system = created;
+                    return true;
+                }
+
+                AddSystemLoadError($"Could not instantiate system '{fullName}'.");
+                return false;
+            }
+            catch (Exception ex)
+            {
+                AddSystemLoadError($"Could not instantiate system '{fullName}': {ex.Message}");
+                return false;
+            }
+        }
+
+        private HashSet<string> GetCurrentScriptSystemTypeNames()
+        {
+            HashSet<string> names = new(StringComparer.Ordinal);
+            ScriptLoadContext? context = ScriptCompilationPipeline.CurrentLoadContext;
+            if (context == null) return names;
+
+            foreach (Assembly assembly in context.LoadedAssemblies)
+            {
+                foreach (Type type in GetLoadableTypes(assembly))
+                {
+                    if (!typeof(SystemBase).IsAssignableFrom(type)) continue;
+                    if (type.IsAbstract || type.IsInterface) continue;
+                    if (type.FullName is { } name) names.Add(name);
+                }
+            }
+            return names;
+        }
+
+        private void RemoveSystem(SystemBase system)
+        {
+            systems.Remove(system);
+            appStartSystems.Remove(system);
+            awakeSystems.Remove(system);
+            updateSystems.Remove(system);
+            editorUpdateSystems.Remove(system);
+            fixedUpdateSystems.Remove(system);
+            unloadSystems.Remove(system);
+            appExitSystems.Remove(system);
+            renderSystems.Remove(system);
         }
 
         /// <summary>
@@ -346,25 +431,103 @@ namespace DivisionEngine
         {
             systems.Add(system);
 
-            int priority = system.Priority;
-            Type sysBaseType = typeof(SystemBase), sysType = system.GetType();
-            MethodInfo? appStartInfo = sysType.GetMethod("AppStart"),
-                awakeInfo = sysType.GetMethod("Awake"),
-                updateInfo = sysType.GetMethod("Update"),
-                editorUpdateInfo = sysType.GetMethod("EditorUpdate"),
-                fixedUpdateInfo = sysType.GetMethod("FixedUpdate"),
-                unloadInfo = sysType.GetMethod("Unload"),
-                appExitInfo = sysType.GetMethod("AppExit"),
-                renderInfo = sysType.GetMethod("Render");
+            try
+            {
+                int priority = system.Priority;
+                Type sysBaseType = typeof(SystemBase), sysType = system.GetType();
 
-            if (appStartInfo != null && appStartInfo.DeclaringType != sysBaseType) AddWithPriority(appStartSystems, system, priority);
-            if (awakeInfo != null && awakeInfo.DeclaringType != sysBaseType) AddWithPriority(awakeSystems, system, priority);
-            if (updateInfo != null && updateInfo.DeclaringType != sysBaseType) AddWithPriority(updateSystems, system, priority);
-            if (editorUpdateInfo != null && editorUpdateInfo.DeclaringType != sysBaseType) AddWithPriority(editorUpdateSystems, system, priority);
-            if (fixedUpdateInfo != null && fixedUpdateInfo.DeclaringType != sysBaseType) AddWithPriority(fixedUpdateSystems, system, priority);
-            if (unloadInfo != null && unloadInfo.DeclaringType != sysBaseType) AddWithPriority(unloadSystems, system, priority);
-            if (appExitInfo != null && appExitInfo.DeclaringType != sysBaseType) AddWithPriority(appExitSystems, system, priority);
-            if (renderInfo != null && renderInfo.DeclaringType != sysBaseType) AddWithPriority(renderSystems, system, priority);
+                if (FindCallback(sysType, "AppStart") is { } appStartInfo && appStartInfo.DeclaringType != sysBaseType)
+                    AddWithPriority(appStartSystems, system, priority);
+                if (FindCallback(sysType, "Awake") is { } awakeInfo && awakeInfo.DeclaringType != sysBaseType)
+                    AddWithPriority(awakeSystems, system, priority);
+                if (FindCallback(sysType, "Update") is { } updateInfo && updateInfo.DeclaringType != sysBaseType)
+                    AddWithPriority(updateSystems, system, priority);
+                if (FindCallback(sysType, "EditorUpdate") is { } editorUpdateInfo && editorUpdateInfo.DeclaringType != sysBaseType)
+                    AddWithPriority(editorUpdateSystems, system, priority);
+                if (FindCallback(sysType, "FixedUpdate") is { } fixedUpdateInfo && fixedUpdateInfo.DeclaringType != sysBaseType)
+                    AddWithPriority(fixedUpdateSystems, system, priority);
+                if (FindCallback(sysType, "Unload") is { } unloadInfo && unloadInfo.DeclaringType != sysBaseType)
+                    AddWithPriority(unloadSystems, system, priority);
+                if (FindCallback(sysType, "AppExit") is { } appExitInfo && appExitInfo.DeclaringType != sysBaseType)
+                    AddWithPriority(appExitSystems, system, priority);
+                if (FindCallback(sysType, "Render") is { } renderInfo && renderInfo.DeclaringType != sysBaseType)
+                    AddWithPriority(renderSystems, system, priority);
+            }
+            catch (Exception ex)
+            {
+                AddSystemLoadError(
+                    $"Could not inspect callbacks on system '{system.GetType().FullName}': {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Finds an overridable callback by exact name and parameterless signature.
+        /// Using the explicit signature avoids AmbiguousMatchException when a system
+        /// adds an overload (for example <c>Update(float)</c>).
+        /// </summary>
+        private static MethodInfo? FindCallback(Type systemType, string name) =>
+            systemType.GetMethod(name,
+                BindingFlags.Public | BindingFlags.Instance,
+                binder: null,
+                types: Type.EmptyTypes,
+                modifiers: null);
+
+        private void AddSystemLoadError(string message)
+        {
+            if (systemLoadErrors.Count < 50) systemLoadErrors.Add(message);
+            Debug.Warning($"World: {message}");
+        }
+
+        private static IEnumerable<Assembly> EnumerateSystemAssemblies()
+        {
+            HashSet<Assembly> seen = [];
+            ScriptLoadContext? currentContext = ScriptCompilationPipeline.CurrentLoadContext;
+
+            // Current script assembly first, so a recompiled type always wins over the
+            // stale type from a collectible context that has not been finalized yet.
+            if (currentContext != null)
+            {
+                foreach (Assembly assembly in currentContext.LoadedAssemblies)
+                    if (seen.Add(assembly)) yield return assembly;
+            }
+
+            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (assembly.IsDynamic || seen.Contains(assembly)) continue;
+
+                try
+                {
+                    AssemblyLoadContext? context = AssemblyLoadContext.GetLoadContext(assembly);
+                    if (context is { IsCollectible: true } && !ReferenceEquals(context, currentContext))
+                        continue;
+                }
+                catch
+                {
+                    // Some dynamic/reflection-only assemblies cannot report a context.
+                    continue;
+                }
+
+                seen.Add(assembly);
+                yield return assembly;
+            }
+        }
+
+        private static IEnumerable<Type> GetLoadableTypes(Assembly assembly)
+        {
+            try
+            {
+                return assembly.GetTypes();
+            }
+            catch (ReflectionTypeLoadException ex)
+            {
+                Debug.Warning($"World: partial type load from {assembly.GetName().Name}");
+                return ex.Types.Where(type => type != null).Cast<Type>();
+            }
+            catch (Exception ex)
+            {
+                Debug.Warning($"World: skipping assembly {assembly.GetName().Name}", ex);
+                return [];
+            }
         }
 
         private static void AddWithPriority(List<SystemBase> list, SystemBase system, int priority)
@@ -381,67 +544,115 @@ namespace DivisionEngine
         }
 
         /// <summary>
-        /// Calls all systems that implement "AppStart".
+        /// Calls all systems that implement "AppStart". AppStart is application-lifetime:
+        /// each system type runs it at most once until <see cref="ResetAppStartTracking"/>
+        /// is called (project close).
         /// </summary>
         public void CallAppStart()
         {
-            for (int i = 0; i < appStartSystems.Count; i++) appStartSystems[i].AppStart();
+            List<SystemBase> pending = [];
+            foreach (SystemBase system in appStartSystems)
+                if (TryClaimAppStart(system)) pending.Add(system);
+
+            Execute(pending, SystemCallback.AppStart, static system => system.AppStart());
+        }
+
+        /// <summary>
+        /// Forgets which system types have run AppStart. Called when a project closes so
+        /// reopening it starts application-lifetime systems again.
+        /// </summary>
+        public static void ResetAppStartTracking()
+        {
+            lock (appStartGate) appStartedSystemTypes.Clear();
+        }
+
+        private static bool TryClaimAppStart(SystemBase system)
+        {
+            Type type = system.GetType();
+            lock (appStartGate)
+            {
+                HashSet<string> started = appStartedSystemTypes.GetOrCreateValue(type.Assembly);
+                return started.Add(type.FullName ?? type.Name);
+            }
         }
 
         /// <summary>
         /// Calls all systems that implement "Awake".
         /// </summary>
-        public void CallAwake()
-        {
-            for (int i = 0; i < awakeSystems.Count; i++) awakeSystems[i].Awake();
-        }
+        public void CallAwake() =>
+            Execute(awakeSystems, SystemCallback.Awake, static system => system.Awake());
 
         /// <summary>
         /// Calls all systems that implement "Update".
         /// </summary>
-        public void CallUpdate()
-        {
-            for (int i = 0; i < updateSystems.Count; i++) updateSystems[i].Update();
-        }
+        public void CallUpdate() =>
+            Execute(updateSystems, SystemCallback.Update, static system => system.Update());
 
         /// <summary>
         /// Calls all systems that implement "EditorUpdate".
         /// </summary>
-        public void CallEditorUpdate()
-        {
-            for (int i = 0; i < editorUpdateSystems.Count; i++) editorUpdateSystems[i].EditorUpdate();
-        }
+        public void CallEditorUpdate() =>
+            Execute(editorUpdateSystems, SystemCallback.EditorUpdate, static system => system.EditorUpdate());
 
         /// <summary>
         /// Calls all systems that implement "FixedUpdate".
         /// </summary>
-        public void CallFixedUpdate()
-        {
-            for (int i = 0; i < fixedUpdateSystems.Count; i++) fixedUpdateSystems[i].FixedUpdate();
-        }
+        public void CallFixedUpdate() =>
+            Execute(fixedUpdateSystems, SystemCallback.FixedUpdate, static system => system.FixedUpdate());
 
         /// <summary>
         /// Calls all systems that implement "Unload".
         /// </summary>
-        public void CallUnload()
-        {
-            for (int i = 0; i < unloadSystems.Count; i++) unloadSystems[i].Unload();
-        }
+        public void CallUnload() =>
+            Execute(unloadSystems, SystemCallback.Unload, static system => system.Unload());
 
         /// <summary>
         /// Calls all systems that implement "AppExit".
         /// </summary>
-        public void CallAppExit()
-        {
-            for (int i = 0; i < appExitSystems.Count; i++) appExitSystems[i].AppExit();
-        }
+        public void CallAppExit() =>
+            Execute(appExitSystems, SystemCallback.AppExit, static system => system.AppExit());
 
         /// <summary>
         /// Calls all systems that implement "Render".
         /// </summary>
-        public void CallRender()
+        public void CallRender() =>
+            Execute(renderSystems, SystemCallback.Render, static system => system.Render());
+
+        /// <summary>
+        /// Invokes one callback on every system in <paramref name="systems"/>, timing it
+        /// and isolating exceptions. A throwing system is logged and skipped; the rest of
+        /// the world keeps running.
+        /// </summary>
+        private static void Execute(
+            List<SystemBase> systems, SystemCallback callback, Action<SystemBase> invoke)
         {
-            for (int i = 0; i < renderSystems.Count; i++) renderSystems[i].Render();
+            for (int i = 0; i < systems.Count; i++)
+            {
+                SystemBase system = systems[i];
+                long start = Stopwatch.GetTimestamp();
+
+                try
+                {
+                    invoke(system);
+                    system.RuntimeStats.RecordSuccess(callback, start);
+                }
+                catch (Exception ex)
+                {
+                    bool shouldLog = system.RuntimeStats.RecordFailure(callback, start, ex);
+                    if (shouldLog)
+                    {
+                        Debug.Error(
+                            $"System '{DescribeSystem(system)}' threw in {callback}. " +
+                            "The engine continued with the remaining systems.", ex);
+                    }
+                }
+            }
+        }
+
+        private static string DescribeSystem(SystemBase system)
+        {
+            Type type = system.GetType();
+            return type.FullName ?? type.Name;
         }
 
         /// <summary>

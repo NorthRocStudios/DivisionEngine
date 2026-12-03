@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -6,6 +6,7 @@
 // for full license terms.
 //
 using DivisionEngine.Projects.Assets;
+using DivisionEngine.Settings;
 
 namespace DivisionEngine.Projects.Scripting
 {
@@ -24,10 +25,18 @@ namespace DivisionEngine.Projects.Scripting
         private static ScriptCompileResult? lastResult;
         private static ScriptLoadContext? currentLoadContext;
         private static Timer? debounceTimer;
+        private static SynchronizationContext? pipelineContext;
         private static bool isDirty;
         private static bool isInitialized;
         private static bool isCompiling;
+        private static int compileGeneration;
+        private static long nextPassId;
+        private static long activePassId;
+        private static TaskCompletionSource<ScriptCompileResult>? compileCompletion;
+        private static ScriptCompilationProgress lastProgress = new(0f, "Idle");
         private static readonly Lock gate = new();
+        private static readonly Lock progressLock = new();
+        private static readonly SemaphoreSlim refreshGate = new(1, 1);
 
         /// <summary>
         /// Raised when a new manifest has been built.
@@ -38,6 +47,12 @@ namespace DivisionEngine.Projects.Scripting
         /// Raised at the start of a compile pass, before the manifest is built.
         /// </summary>
         public static event Action? CompilationStarted;
+
+        /// <summary>
+        /// Raised repeatedly while a compile pass runs. May be raised from a worker
+        /// thread, so UI subscribers must marshal to their dispatcher.
+        /// </summary>
+        public static event Action<ScriptCompilationProgress>? CompilationProgress;
 
         /// <summary>
         /// Raised when a compilation pass completes (success or failure).
@@ -58,6 +73,21 @@ namespace DivisionEngine.Projects.Scripting
         public static IScriptCompiler Compiler => compiler ??= new NullScriptCompiler();
 
         /// <summary>
+        /// Identifier of the compile pass currently reporting progress, or 0 between
+        /// passes. Subscribers use it to ignore progress from an older pass.
+        /// </summary>
+        public static long CurrentPassId => Interlocked.Read(ref activePassId);
+
+        /// <summary>Most recent progress value reported by the active compile pass.</summary>
+        public static ScriptCompilationProgress LastProgress
+        {
+            get
+            {
+                lock (progressLock) return lastProgress;
+            }
+        }
+
+        /// <summary>
         /// Installs a compiler backend. Call before <see cref="Initialize"/> if
         /// you want it used on the initial compile.
         /// </summary>
@@ -73,6 +103,12 @@ namespace DivisionEngine.Projects.Scripting
             AssetDatabase.AssetsUpdated += OnAssetsUpdated;
             AssetDatabase.FolderChanged += OnFolderChanged;
             debounceTimer = new Timer(OnDebounceElapsed, null, Timeout.Infinite, Timeout.Infinite);
+
+            // Remember which thread owns editor state. FileSystemWatcher and the debounce
+            // timer fire on pool threads; compiling and swapping the world there races the
+            // editor UI, so auto-recompiles are posted back to this context.
+            pipelineContext = SynchronizationContext.Current;
+            Interlocked.Increment(ref compileGeneration);
             isInitialized = true;
         }
 
@@ -83,6 +119,7 @@ namespace DivisionEngine.Projects.Scripting
             AssetDatabase.FolderChanged -= OnFolderChanged;
             debounceTimer?.Dispose();
             debounceTimer = null;
+            pipelineContext = null;
 
             if (currentLoadContext != null)
             {
@@ -98,6 +135,7 @@ namespace DivisionEngine.Projects.Scripting
             lastResult = null;
             isDirty = false;
             isInitialized = false;
+            Interlocked.Increment(ref compileGeneration);
         }
 
         public static async Task<ScriptManifest?> BuildManifestAsync()
@@ -108,41 +146,97 @@ namespace DivisionEngine.Projects.Scripting
                 return null;
             }
 
+            ReportProgress(0.03f, "Scanning project script assets");
+
             currentManifest = await ScriptManifest.BuildFromProjectAsync(
                 ProjectManager.CurrentProjectName!,
                 ProjectManager.CurrentProjectPath!);
             if (currentManifest == null) return null;
 
+            ReportProgress(0.10f,
+                $"Found {currentManifest.PlayerScripts.Count} player and " +
+                $"{currentManifest.EditorScripts.Count} editor script(s)");
+
             Debug.Info($"Script Pipeline: manifest built - {currentManifest.PlayerScripts.Count} player, " +
                        $"{currentManifest.EditorScripts.Count} editor script(s)");
-            ManifestBuilt?.Invoke(currentManifest);
+            try
+            {
+                ManifestBuilt?.Invoke(currentManifest);
+            }
+            catch (Exception ex)
+            {
+                Debug.Error("Script Pipeline: a ManifestBuilt subscriber threw", ex);
+            }
             return currentManifest;
         }
 
+        /// <summary>
+        /// Compiles the current manifest. If a compile is already running, waits for
+        /// that pass instead of starting a second one.
+        /// </summary>
         public static async Task<ScriptCompileResult> CompileAsync()
         {
+            TaskCompletionSource<ScriptCompileResult>? pending = null;
+            TaskCompletionSource<ScriptCompileResult> owner = null!;
+
             lock (gate)
             {
                 if (isCompiling)
                 {
-                    Debug.Info("Script Pipeline: compile already in progress; skipping.");
-                    return lastResult ?? ScriptCompileResult.Empty("compile already running");
+                    pending = compileCompletion;
                 }
-                isCompiling = true;
+                else
+                {
+                    isCompiling = true;
+                    owner = new TaskCompletionSource<ScriptCompileResult>(
+                        TaskCreationOptions.RunContinuationsAsynchronously);
+                    compileCompletion = owner;
+                }
             }
+
+            if (pending != null)
+            {
+                Debug.Info("Script Pipeline: compile already in progress; waiting for it.");
+                return await pending.Task;
+            }
+
+            ScriptCompileResult result = ScriptCompileResult.Empty("compilation did not run");
+            int generation = Volatile.Read(ref compileGeneration);
+            bool completionSuppressed = false;
 
             try
             {
                 if (currentManifest == null) await BuildManifestAsync();
-                if (currentManifest == null) return ScriptCompileResult.Empty("no manifest");
 
-                isDirty = false;
+                if (currentManifest == null)
+                {
+                    result = ScriptCompileResult.Empty("no manifest");
+                    Debug.Warning("Script Pipeline: no manifest, nothing to compile.");
+                    return result;
+                }
+
+                // This pass owns the dirty flag: changes that arrive while it runs set it
+                // again and are picked up by a follow-up pass.
+                lock (gate) isDirty = false;
+
+                ScriptManifest manifest = currentManifest;
+
+                ReportProgress(0.12f, "Compiling scripts");
                 Debug.Info($"Script Pipeline: compiling with '{Compiler.Name}'");
 
-                ScriptCompileResult result;
                 try
                 {
-                    result = Compiler.Compile(currentManifest);
+                    result = await Task.Run(() => Compiler.Compile(
+                        manifest,
+                        progress =>
+                        {
+                            // A closed project's compiler keeps running in the background;
+                            // its progress must not drive the new project's task bar.
+                            if (generation != Volatile.Read(ref compileGeneration)) return;
+                            ReportProgress(
+                                0.12f + progress.ClampedFraction * 0.84f,
+                                progress.Stage);
+                        }));
                 }
                 catch (Exception ex)
                 {
@@ -154,31 +248,104 @@ namespace DivisionEngine.Projects.Scripting
                         TimeSpan.Zero);
                 }
 
+                if (generation != Volatile.Read(ref compileGeneration) || !isInitialized)
+                {
+                    result = new ScriptCompileResult(
+                        false,
+                        [new ScriptDiagnostic(ScriptDiagnosticSeverity.Info,
+                            "Compilation cancelled because the project changed while it was running.")],
+                        result.Duration);
+                    Debug.Warning("Script Pipeline: discarded a compile that finished after its project closed.");
+                    completionSuppressed = true;
+                    return result;
+                }
+
                 lastResult = result;
 
                 if (result.Success && result.PlayerAssembly != null)
                 {
+                    ReportProgress(0.97f, "Loading compiled assemblies");
                     Debug.Info($"Script Pipeline: compilation succeeded in {result.Duration.TotalMilliseconds:F0}ms");
                     LoadCompiledAssemblies(result);
+                    ReportProgress(1f, "Script compilation complete");
                 }
                 else if (result.Success)
+                {
+                    ReportProgress(1f, "Script compilation produced no player assembly");
                     Debug.Warning("Script Pipeline: compiler reported success but produced no player assembly.");
-                else Debug.Error($"Script Pipeline: compilation failed with {result.Diagnostics.Count} diagnostic(s)");
+                }
+                else
+                {
+                    int errors = result.Diagnostics.Count(d => d.Severity == ScriptDiagnosticSeverity.Error);
+                    ReportProgress(1f, $"Script compilation failed with {errors} error(s)");
+                    Debug.Error($"Script Pipeline: compilation failed with {result.Diagnostics.Count} diagnostic(s)");
+                }
 
-                CompilationCompleted?.Invoke(result);
                 return result;
             }
             finally
             {
-                lock (gate) isCompiling = false;
+                // Clear the in-flight state before raising the event: a subscriber that
+                // starts another compile must see an idle pipeline rather than waiting on
+                // a completion that cannot be signalled until it returns.
+                lock (gate)
+                {
+                    isCompiling = false;
+                    if (ReferenceEquals(compileCompletion, owner)) compileCompletion = null;
+                }
+                owner.TrySetResult(result);
+
+                // Raised for every owned pass, including early "no manifest" exits, so
+                // progress UI never gets stuck on a task that will not complete. A pass
+                // whose project closed mid-flight is suppressed: its events belong to the
+                // previous project and must not complete the new project's task.
+                if (!completionSuppressed)
+                {
+                    try
+                    {
+                        CompilationCompleted?.Invoke(result);
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.Error("Script Pipeline: a CompilationCompleted subscriber threw", ex);
+                    }
+                }
+
+                // A change that arrived during this pass must not be lost. If the debounce
+                // timer is not already due, schedule one more pass.
+                SchedulePendingRecompileIfDirty();
             }
         }
 
         public static async Task<ScriptCompileResult> RefreshAndCompileAsync()
         {
-            CompilationStarted?.Invoke();
-            await BuildManifestAsync();
-            return await CompileAsync();
+            // Serialize refresh passes. Two sources can request one at the same time
+            // (file watcher and the Recompile button); building a manifest while a
+            // previous pass is still emitting used to compile the old manifest.
+            await refreshGate.WaitAsync();
+            try
+            {
+                long passId = Interlocked.Increment(ref nextPassId);
+                Interlocked.Exchange(ref activePassId, passId);
+
+                try
+                {
+                    CompilationStarted?.Invoke();
+                }
+                catch (Exception ex)
+                {
+                    Debug.Error("Script Pipeline: a CompilationStarted subscriber threw", ex);
+                }
+
+                ReportProgress(0f, "Starting script compilation");
+                await BuildManifestAsync();
+                return await CompileAsync();
+            }
+            finally
+            {
+                Interlocked.Exchange(ref activePassId, 0);
+                refreshGate.Release();
+            }
         }
 
         public static void MarkDirty()
@@ -190,9 +357,9 @@ namespace DivisionEngine.Projects.Scripting
             }
         }
 
-		#region assemblyLoading
+        #region assemblyLoading
 
-		private static void LoadCompiledAssemblies(ScriptCompileResult result)
+        private static void LoadCompiledAssemblies(ScriptCompileResult result)
         {
             // Drop the previous context. Unload() is asynchronous - the runtime
             // finalizes once all references to its assemblies are released.
@@ -229,13 +396,47 @@ namespace DivisionEngine.Projects.Scripting
             Debug.Info($"Script Pipeline: loaded {newContext.LoadedAssemblies.Count} " +
                        $"script assembl{(newContext.LoadedAssemblies.Count == 1 ? "y" : "ies")}");
 
-            ScriptsLoaded?.Invoke(newContext);
+            try
+            {
+                ScriptsLoaded?.Invoke(newContext);
+            }
+            catch (Exception ex)
+            {
+                Debug.Error("Script Pipeline: a ScriptsLoaded subscriber threw", ex);
+            }
         }
 
-		#endregion
-		#region eventHandlers
+        #endregion
+        #region progressAndScheduling
 
-		private static void OnAssetsUpdated() => MarkDirty();
+        private static void ReportProgress(float fraction, string stage)
+        {
+            ScriptCompilationProgress progress = new(
+                fraction, stage, Interlocked.Read(ref activePassId));
+            lock (progressLock) lastProgress = progress;
+            try
+            {
+                CompilationProgress?.Invoke(progress);
+            }
+            catch (Exception ex)
+            {
+                Debug.Error("Script Pipeline: a CompilationProgress subscriber threw", ex);
+            }
+        }
+
+        private static void SchedulePendingRecompileIfDirty()
+        {
+            lock (gate)
+            {
+                if (!isDirty || !isInitialized || !ProjectManager.IsCurrentLoaded) return;
+                debounceTimer?.Change(RecompileDebounceMs, Timeout.Infinite);
+            }
+        }
+
+        #endregion
+        #region eventHandlers
+
+        private static void OnAssetsUpdated() => MarkDirty();
         private static void OnFolderChanged(string _) => MarkDirty();
 
         private static async void OnDebounceElapsed(object? state)
@@ -244,8 +445,28 @@ namespace DivisionEngine.Projects.Scripting
             {
                 if (!isDirty || !isInitialized) return;
                 if (!ProjectManager.IsCurrentLoaded) return;
-                isDirty = false;
             }
+
+            // Timer callbacks run on a pool thread. In the editor, move the whole pass
+            // back to the context that created the pipeline (the UI thread).
+            SynchronizationContext? context = pipelineContext;
+            if (context != null && !ReferenceEquals(SynchronizationContext.Current, context))
+            {
+                context.Post(_ => _ = RunDebouncedCompileAsync(), null);
+                return;
+            }
+
+            await RunDebouncedCompileAsync();
+        }
+
+        private static async Task RunDebouncedCompileAsync()
+        {
+            if (!EngineSettings.Instance.AutoRecompileOnScriptChange)
+            {
+                Debug.Info("Script Pipeline: auto-recompile is disabled; keeping changes pending.");
+                return;
+            }
+
             try
             {
                 await RefreshAndCompileAsync();
@@ -256,6 +477,6 @@ namespace DivisionEngine.Projects.Scripting
             }
         }
 
-		#endregion
-	}
+        #endregion
+    }
 }

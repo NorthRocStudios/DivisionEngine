@@ -187,6 +187,8 @@ public partial class PropertiesWindow : EditorWindow
         ComponentEditorRegistry.Changed += OnComponentEditorRegistryChanged;
         AssetDatabase.AssetMoved += OnAssetMoved;
 
+        Loaded += (_, _) => ScriptCompilationPipeline.CompilationCompleted += OnScriptCompilationCompleted;
+
         Unloaded += (_, _) =>
         {
             renderInfoRefreshTimer?.Stop();
@@ -194,6 +196,7 @@ public partial class PropertiesWindow : EditorWindow
             CustomPostProcessRegistry.ShaderErrorChanged -= OnCustomPostProcessRegistryChanged;
             ComponentEditorRegistry.Changed -= OnComponentEditorRegistryChanged;
             AssetDatabase.AssetMoved -= OnAssetMoved;
+            ScriptCompilationPipeline.CompilationCompleted -= OnScriptCompilationCompleted;
         };
 
         if (W.EntityExists(LastSelected)) DisplayEntityComponents(LastSelected);
@@ -214,6 +217,26 @@ public partial class PropertiesWindow : EditorWindow
         if (!IsLoaded) return;
         if (Selection.SelectedType != SelectionType.Asset || Selection.Asset != assetId) return;
         Dispatcher.UIThread.Post(() => DisplayAssetProperties(assetId));
+    }
+
+    /// <summary>
+    /// Rebuilds the selected script's compilation panel after a compile finishes, so
+    /// its status banner and diagnostics reflect the pass that just completed.
+    /// </summary>
+    private void OnScriptCompilationCompleted(ScriptCompileResult result)
+    {
+        if (!IsLoaded) return;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!IsLoaded || Selection.SelectedType != SelectionType.Asset ||
+                string.IsNullOrEmpty(Selection.Asset))
+                return;
+
+            AssetMetadata? metadata = AssetDatabase.GetAssetMetadataByID(Selection.Asset);
+            if (metadata?.Type == AssetType.Script)
+                DisplayAssetProperties(Selection.Asset);
+        });
     }
 
     private void OnComponentEditorRegistryChanged()

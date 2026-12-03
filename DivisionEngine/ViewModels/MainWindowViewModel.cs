@@ -17,6 +17,7 @@ using DivisionEngine.Editor.Tasks;
 using DivisionEngine.Editor.Undo;
 using DivisionEngine.Editor.Windowing;
 using DivisionEngine.Projects;
+using DivisionEngine.Projects.Scripting;
 using DivisionEngine.Settings;
 using DivisionEngine.Systems;
 using Material.Icons.Avalonia;
@@ -508,6 +509,18 @@ namespace DivisionEngine.Editor.ViewModels
 
         [RelayCommand]
         private static void ReloadAllShaders() => ShaderReload.Run();
+
+        [RelayCommand]
+        private static async Task RecompileScripts()
+        {
+            if (!ProjectManager.IsCurrentLoaded)
+            {
+                Debug.Warning("Recompile Scripts: no project is loaded.");
+                return;
+            }
+
+            await ScriptCompilationPipeline.RefreshAndCompileAsync();
+        }
 
         [RelayCommand]
         private static void ClearShaderCache() => ShaderCacheTools.ClearAndRecompile();

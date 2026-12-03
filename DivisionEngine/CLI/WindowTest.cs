@@ -56,6 +56,7 @@ namespace DivisionEngine.Editor
             Check("geometry: tab insertion index", InsertionIndexGeometry);
             Check("geometry: same-group reorder compensation", ReorderCompensation);
             Check("window catalog duplicates concrete types", CatalogDuplication);
+            Check("Systems window is available in every zone and persists", SystemsWindowCatalog);
             Check("layout invariants hold after mixed operations", MixedOperationInvariants);
 
             Console.WriteLine($"windowtest: {passed} passed, {failed} failed");
@@ -627,6 +628,36 @@ namespace DivisionEngine.Editor
             if (ReferenceEquals(duplicate, original)) return "duplicate should be a new instance";
             if (duplicate.Title != original.Title) return "duplicate should keep the window title";
             return null;
+        }
+
+        private static string? SystemsWindowCatalog()
+        {
+            EditorWindowCatalogEntry? entry = EditorWindowCatalog.Entries.FirstOrDefault(
+                candidate => candidate.ViewModelType == typeof(SystemsWindowViewModel));
+            if (entry == null) return "Systems window is missing from the View menu catalog";
+            if (!string.Equals(entry.Title, "Systems", StringComparison.Ordinal))
+                return $"Systems window title is '{entry.Title}'";
+            foreach (string zone in new[] { "left", "center", "right", "bottom" })
+                if (!entry.AllowedZones.Contains(zone, StringComparer.OrdinalIgnoreCase))
+                    return $"Systems window cannot be added to the {zone} zone";
+
+            EditorWindowViewModel? created = DockLayoutSerialization.CreateViewModel("SystemsWindow");
+            if (created is not SystemsWindowViewModel)
+                return "layout serialization could not recreate the Systems window";
+
+            DockLayout layout = NewLayout();
+            DockGroupNode bottom = Zone(layout, "bottom");
+            layout.AddTab(bottom, created);
+
+            EditorLayoutData data = new();
+            DockLayoutSerialization.Capture(data, layout);
+            DockLayout restored = new();
+            DockLayoutSerialization.Apply(data, restored);
+            if (!restored.AllTabs.Any(tab => tab is SystemsWindowViewModel))
+                return "Systems window did not survive serialization";
+            if (!DockLayoutSerialization.Describe(restored.Root).Contains("SystemsWindow", StringComparison.Ordinal))
+                return "serialized layouts do not name the Systems window";
+            return Invariants(restored);
         }
 
         private static string? MixedOperationInvariants()

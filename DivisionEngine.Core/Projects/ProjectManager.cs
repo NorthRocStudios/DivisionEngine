@@ -272,8 +272,9 @@ namespace DivisionEngine.Projects
                 try { outgoing.CallUnload(); }
                 catch (Exception ex) { Debug.Warning("ProjectManager: CallUnload threw during world reload", ex); }
 
-                try { outgoing.CallAppExit(); }
-                catch (Exception ex) { Debug.Warning("ProjectManager: CallAppExit threw during world reload", ex); }
+                // AppExit is application-lifetime and runs when the project/editor closes.
+                // Calling it for every script recompile used to shut down audio, save
+                // settings, and cancel background work on each save.
             }
 
             World newWorld = new World(worldData.Name)
@@ -290,6 +291,11 @@ namespace DivisionEngine.Projects
             }
 
             newWorld.RegisterAllSystems();
+
+            // AppStart is app-lifetime (deduplicated by system type inside World), while
+            // Awake is per-world. Both matter after a project load: without AppStart the
+            // new world's notification/selection systems would never subscribe.
+            newWorld.CallAppStart();
             newWorld.CallAwake();
 
             WorldManager.SetWorld(newWorld);
@@ -487,6 +493,10 @@ namespace DivisionEngine.Projects
 
             // Now safe to forget the world
             WorldManager.ClearAllWorlds();
+
+            // The next project gets fresh application-lifetime system instances, so
+            // their AppStart callbacks must be allowed to run again.
+            World.ResetAppStartTracking();
 
             pendingWorldReload = null;
             firstCompileHandled = false;

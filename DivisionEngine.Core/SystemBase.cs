@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -17,6 +17,12 @@ namespace DivisionEngine
         /// Default is 0.
         /// </summary>
         public virtual int Priority => 0;
+
+        /// <summary>
+        /// Live call counts, timings and the last exception for this system. Populated by
+        /// the world while callbacks run; the editor's Systems window displays it.
+        /// </summary>
+        public SystemRuntimeStats RuntimeStats { get; } = new();
 
         /// <summary>
         /// Called once when the editor or player application is launched.
