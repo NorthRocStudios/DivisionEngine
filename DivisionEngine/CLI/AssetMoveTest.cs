@@ -58,6 +58,8 @@ namespace DivisionEngine.Editor
                 Check("drag payload round-trips an asset GUID", DragPayloadRoundTrip);
                 Check("drag payload handles an empty transfer", DragPayloadEmpty);
                 Check("asset type filter matches field types", AssetTypeFilter);
+                Check("export staging hides engine metadata", ExportStagingHidesMetadata);
+                Check("import names avoid overwriting files", ImportNamesAvoidOverwrites);
                 Check("project imports every test asset", ProjectImported);
                 Check("import settings are stored on disk", ImportSettingsPersistedBeforeMove);
 
@@ -276,6 +278,53 @@ namespace DivisionEngine.Editor
             AssetDragDrop.IsCompatible(AssetType.Material, AssetType.None) &&
             !AssetDragDrop.IsCompatible(AssetType.Texture, AssetType.Audio) &&
             !AssetDragDrop.IsCompatible(AssetType.None, AssetType.Texture);
+
+        private static bool ExportStagingHidesMetadata()
+        {
+            string sourceDirectory = Path.Combine(assetsDirectory, "StagingSource");
+            Directory.CreateDirectory(sourceDirectory);
+            File.WriteAllText(Path.Combine(sourceDirectory, "keep.txt"), "keep");
+            File.WriteAllText(Path.Combine(sourceDirectory, "skip.divmeta"), "skip");
+
+            AssetExportStage stage = AssetExportStage.CreateAsync(sourceDirectory, isFolder: true)
+                .GetAwaiter().GetResult();
+
+            bool disposed = false;
+            try
+            {
+                if (stage.StagedPath == null) return false;
+
+                string stagedDirectory = stage.StagedPath;
+                string stagingRoot = Path.GetDirectoryName(stagedDirectory) ?? string.Empty;
+
+                bool correctContents =
+                    File.Exists(Path.Combine(stagedDirectory, "keep.txt")) &&
+                    !File.Exists(Path.Combine(stagedDirectory, "skip.divmeta")) &&
+                    File.Exists(Path.Combine(sourceDirectory, "keep.txt"));
+
+                stage.Dispose();
+                disposed = true;
+                return correctContents && stagingRoot.Length > 0 && !Directory.Exists(stagingRoot);
+            }
+            finally
+            {
+                if (!disposed) stage.Dispose();
+                if (Directory.Exists(sourceDirectory)) Directory.Delete(sourceDirectory, recursive: true);
+            }
+        }
+
+        private static bool ImportNamesAvoidOverwrites()
+        {
+            string directory = Path.Combine(testRoot, "unique-name-test");
+            Directory.CreateDirectory(directory);
+
+            string first = AssetImport.GetUniquePath(directory, "file.png", isDirectory: false);
+            File.WriteAllText(first, "first");
+            string second = AssetImport.GetUniquePath(directory, "file.png", isDirectory: false);
+
+            return Path.GetFileName(first) == "file.png" &&
+                Path.GetFileName(second) == "file (1).png";
+        }
 
         #endregion
 

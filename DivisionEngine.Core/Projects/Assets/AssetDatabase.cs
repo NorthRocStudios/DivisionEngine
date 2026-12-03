@@ -566,6 +566,68 @@ namespace DivisionEngine.Projects.Assets
         }
 
         /// <summary>
+        /// Whether a folder is part of the current project's Assets tree and can receive
+        /// imported files. External drops use this to reject destinations the asset database
+        /// does not track.
+        /// </summary>
+        public static bool IsAssetFolderPath(string folderPath)
+        {
+            if (!ProjectManager.IsCurrentLoaded || string.IsNullOrWhiteSpace(folderPath)) return false;
+
+            try
+            {
+                string fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folderPath));
+                if (!Directory.Exists(fullPath)) return false;
+                return IsSameOrChildPath(Path.TrimEndingDirectorySeparator(Path.GetFullPath(AssetsPath)), fullPath);
+            }
+            catch (Exception ex)
+            {
+                Debug.Warning($"Asset Database: invalid asset folder path '{folderPath}'", ex);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Scans a folder and all of its subfolders for new, changed or removed files.
+        /// Used after importing a directory tree, where the file watcher's per-folder
+        /// debounce can miss some of the newly created nested folders.
+        /// </summary>
+        /// <param name="folderPath">Folder to scan (must be inside the project Assets folder)</param>
+        public static void RefreshFolderTree(string folderPath)
+        {
+            if (!ProjectManager.IsCurrentLoaded || string.IsNullOrWhiteSpace(folderPath)) return;
+
+            string fullPath;
+            try { fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folderPath)); }
+            catch (Exception ex)
+            {
+                Debug.Warning($"Asset Database: invalid folder tree path '{folderPath}'", ex);
+                return;
+            }
+
+            if (!IsSameOrChildPath(Path.TrimEndingDirectorySeparator(Path.GetFullPath(AssetsPath)), fullPath)) return;
+            if (!Directory.Exists(fullPath)) return;
+
+            List<string> folders = [fullPath];
+            try
+            {
+                folders.AddRange(Directory.GetDirectories(fullPath, "*", SearchOption.AllDirectories));
+            }
+            catch (Exception ex)
+            {
+                Debug.Warning($"Asset Database: could not enumerate imported folder tree '{fullPath}'", ex);
+            }
+
+            foreach (string folder in folders)
+            {
+                try { ProcessFolder(folder); }
+                catch (Exception ex) { Debug.Error($"Asset Database: failed to scan imported folder '{folder}'", ex); }
+            }
+
+            FolderChanged?.Invoke(fullPath);
+        }
+
+        /// <summary>
         /// Checks whether an asset can be moved into a folder without changing anything on disk.
         /// Used by the assets window while a drag hovers a folder.
         /// </summary>

@@ -17,6 +17,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -58,6 +59,7 @@ public partial class AssetsWindow : EditorWindow
     private readonly ObservableCollection<AssetRowItem> rowItems = [];
     private readonly StackPanel emptyStateOverlay;
     private readonly TextBlock emptyStateText;
+    private readonly Border mainBorder;
     private ContextMenu? backgroundContextMenu;
 
     // Header
@@ -99,6 +101,9 @@ public partial class AssetsWindow : EditorWindow
     private (SelectionType Type, object? Value) selectionBeforeTablePress;
     private AssetRowItem? activeTableDropRow;
     private IBrush? activeTableDropRowBackground;
+    private IBrush? externalDropBorderBrush;
+    private Thickness externalDropBorderThickness;
+    private bool externalDropHighlighted;
 
     static AssetsWindow() => SubscribeToProjectEvents();
 
@@ -334,9 +339,11 @@ public partial class AssetsWindow : EditorWindow
         grid.Children.Add(header);
         grid.Children.Add(separatorBorder);
         grid.Children.Add(contentArea);
-        this.FindControl<Border>("MainBorder")!.Child = grid;
+        mainBorder = this.FindControl<Border>("MainBorder")!;
+        mainBorder.Child = grid;
 
         AttachBackgroundContextMenu();
+        AttachExternalDropTarget();
 
         currentPath = string.Empty;
         currentWindows.Add(this);
@@ -978,7 +985,10 @@ public partial class AssetsWindow : EditorWindow
     /// </summary>
     private sealed class PendingAssetDrag
     {
-        public required string AssetId { get; init; }
+        /// <summary>GUID for an asset drag; null for a folder drag.</summary>
+        public string? AssetId { get; init; }
+        public required string FullPath { get; init; }
+        public bool IsFolder { get; init; }
         public required PointerPressedEventArgs PressArgs { get; init; }
         public required Point StartPosition { get; init; }
 
@@ -990,13 +1000,30 @@ public partial class AssetsWindow : EditorWindow
         public (SelectionType Type, object? Value)? PreviousSelection { get; init; }
     }
 
-    private void OnAssetTilePointerPressed(PointerPressedEventArgs e, string assetId, Border tile)
+    private void OnAssetTilePointerPressed(PointerPressedEventArgs e, AssetMetadata asset, string fullPath,
+        Border tile)
     {
         if (!e.GetCurrentPoint(tile).Properties.IsLeftButtonPressed || e.ClickCount != 1) return;
 
         pendingAssetDrag = new PendingAssetDrag
         {
-            AssetId = assetId,
+            AssetId = asset.ID,
+            FullPath = fullPath,
+            IsFolder = false,
+            PressArgs = e,
+            StartPosition = e.GetPosition(this),
+        };
+        e.Pointer.Capture(tile);
+    }
+
+    private void OnFolderTilePointerPressed(PointerPressedEventArgs e, string folderPath, Border tile)
+    {
+        if (!e.GetCurrentPoint(tile).Properties.IsLeftButtonPressed || e.ClickCount != 1) return;
+
+        pendingAssetDrag = new PendingAssetDrag
+        {
+            FullPath = folderPath,
+            IsFolder = true,
             PressArgs = e,
             StartPosition = e.GetPosition(this),
         };
@@ -1018,11 +1045,14 @@ public partial class AssetsWindow : EditorWindow
         if (!e.GetCurrentPoint(tableView).Properties.IsLeftButtonPressed || e.ClickCount != 1) return;
 
         AssetRowItem? row = GetRowFromEvent(e);
-        if (row?.AssetId == null || row.IsEditing) return;
+        if (row == null || row.IsEditing) return;
+        if (row.AssetId == null && !row.IsFolder) return;
 
         pendingAssetDrag = new PendingAssetDrag
         {
             AssetId = row.AssetId,
+            FullPath = row.FullPath,
+            IsFolder = row.IsFolder,
             PressArgs = e,
             StartPosition = e.GetPosition(this),
             PreviousSelection = selectionBeforeTablePress,
@@ -1082,7 +1112,18 @@ public partial class AssetsWindow : EditorWindow
         e.Pointer.Capture(null);
         RestoreSelectionBeforeDrag(drag);
 
-        DataTransfer data = AssetDragDrop.CreateAssetData(drag.AssetId);
+        // Hand Explorer a staged hard-link/copy so dropping outside the editor can never
+        // move the project's real file, and folder exports don't include .divmeta files.
+        using AssetExportStage stage = await AssetExportStage.CreateAsync(drag.FullPath, drag.IsFolder);
+
+        // Staging a large folder can take long enough for the user to release the
+        // button; starting OLE's modal drag loop after that would leave it stuck.
+        if (!drag.PressArgs.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+
+        IStorageItem? storageItem = await TryCreateStorageItemAsync(
+            stage.StagedPath ?? drag.FullPath, drag.IsFolder);
+        DataTransfer data = AssetDragDrop.CreateDragData(drag.AssetId, storageItem,
+            drag.IsFolder ? "folder" : "asset");
         try
         {
             await DragDrop.DoDragDropAsync(drag.PressArgs, data,
@@ -1095,6 +1136,28 @@ public partial class AssetsWindow : EditorWindow
         finally
         {
             ((IDisposable)data).Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Resolves a local path through the window's storage provider so the drag payload
+    /// exposes a real file/folder to Explorer and other external applications.
+    /// </summary>
+    private async Task<IStorageItem?> TryCreateStorageItemAsync(string fullPath, bool isFolder)
+    {
+        try
+        {
+            TopLevel? topLevel = TopLevel.GetTopLevel(this);
+            if (topLevel == null) return null;
+
+            return isFolder
+                ? await topLevel.StorageProvider.TryGetFolderFromPathAsync(fullPath)
+                : await topLevel.StorageProvider.TryGetFileFromPathAsync(fullPath);
+        }
+        catch (Exception ex)
+        {
+            Debug.Warning($"Assets window: could not expose '{fullPath}' to external drop targets", ex);
+            return null;
         }
     }
 
@@ -1142,33 +1205,56 @@ public partial class AssetsWindow : EditorWindow
 
         void OnDragOver(object? sender, DragEventArgs e)
         {
-            if (!TryGetFolderDropAsset(e, folderPath, out _))
+            if (TryGetFolderDropAsset(e, folderPath, out _))
             {
-                e.DragEffects = DragDropEffects.None;
-                SetHighlight(false);
+                e.DragEffects = DragDropEffects.Move;
+                e.Handled = true;
+                SetHighlight(true);
                 return;
             }
 
-            e.DragEffects = DragDropEffects.Move;
-            e.Handled = true;
-            SetHighlight(true);
+            // Files dragged in from Explorer (or another app) are imported into this
+            // folder. Invalid external folders claim the event so the window-level
+            // handler cannot silently redirect the drop to the current folder.
+            bool external = IsExternalDrop(e.DataTransfer);
+            if (external && AssetDatabase.IsAssetFolderPath(folderPath))
+            {
+                e.DragEffects = DragDropEffects.Copy;
+                e.Handled = true;
+                SetHighlight(true);
+                return;
+            }
+
+            e.DragEffects = DragDropEffects.None;
+            SetHighlight(false);
+            if (external) e.Handled = true;
         }
 
         DragDrop.AddDragEnterHandler(border, OnDragOver);
         DragDrop.AddDragOverHandler(border, OnDragOver);
         DragDrop.AddDragLeaveHandler(border, (_, _) => SetHighlight(false));
-        DragDrop.AddDropHandler(border, (_, e) =>
+        DragDrop.AddDropHandler(border, async (_, e) =>
         {
             SetHighlight(false);
-            if (!TryGetFolderDropAsset(e, folderPath, out string? assetId) || assetId == null)
+            if (TryGetFolderDropAsset(e, folderPath, out string? assetId) && assetId != null)
             {
-                e.DragEffects = DragDropEffects.None;
+                e.DragEffects = DragDropEffects.Move;
+                e.Handled = true;
+                MoveAssetToFolder(assetId, folderPath);
                 return;
             }
 
-            e.DragEffects = DragDropEffects.Move;
-            e.Handled = true;
-            MoveAssetToFolder(assetId, folderPath);
+            bool external = IsExternalDrop(e.DataTransfer);
+            if (external && AssetDatabase.IsAssetFolderPath(folderPath))
+            {
+                e.DragEffects = DragDropEffects.Copy;
+                e.Handled = true;
+                await ImportExternalDropAsync(e.DataTransfer, folderPath);
+                return;
+            }
+
+            e.DragEffects = DragDropEffects.None;
+            if (external) e.Handled = true;
         });
     }
 
@@ -1184,33 +1270,52 @@ public partial class AssetsWindow : EditorWindow
     private void TableView_DragOver(object? sender, DragEventArgs e)
     {
         AssetRowItem? row = GetRowFromEvent(e);
-        if (!TryGetFolderRowDrop(e, row, out _, out _))
+        if (TryGetFolderRowDrop(e, row, out _, out _))
         {
-            e.DragEffects = DragDropEffects.None;
-            ClearTableDropHighlight();
+            e.DragEffects = DragDropEffects.Move;
+            e.Handled = true;
+            SetTableDropHighlight(row);
             return;
         }
 
-        e.DragEffects = DragDropEffects.Move;
-        e.Handled = true;
-        SetTableDropHighlight(row);
+        if (IsExternalDrop(e.DataTransfer) && row is { IsFolder: true } &&
+            AssetDatabase.IsAssetFolderPath(row.FullPath))
+        {
+            e.DragEffects = DragDropEffects.Copy;
+            e.Handled = true;
+            SetTableDropHighlight(row);
+            return;
+        }
+
+        e.DragEffects = DragDropEffects.None;
+        ClearTableDropHighlight();
     }
 
-    private void TableView_Drop(object? sender, DragEventArgs e)
+    private async void TableView_Drop(object? sender, DragEventArgs e)
     {
         ClearTableDropHighlight();
 
         AssetRowItem? row = GetRowFromEvent(e);
-        if (!TryGetFolderRowDrop(e, row, out string? assetId, out string? folderPath) ||
-            assetId == null || folderPath == null)
+        if (TryGetFolderRowDrop(e, row, out string? assetId, out string? folderPath) &&
+            assetId != null && folderPath != null)
         {
-            e.DragEffects = DragDropEffects.None;
+            e.DragEffects = DragDropEffects.Move;
+            e.Handled = true;
+            MoveAssetToFolder(assetId, folderPath);
             return;
         }
 
-        e.DragEffects = DragDropEffects.Move;
-        e.Handled = true;
-        MoveAssetToFolder(assetId, folderPath);
+        if (IsExternalDrop(e.DataTransfer) && row is { IsFolder: true } &&
+            AssetDatabase.IsAssetFolderPath(row.FullPath))
+        {
+            e.DragEffects = DragDropEffects.Copy;
+            e.Handled = true;
+            await ImportExternalDropAsync(e.DataTransfer, row.FullPath);
+            return;
+        }
+
+        e.DragEffects = DragDropEffects.None;
+        if (IsExternalDrop(e.DataTransfer) && row is { IsFolder: true }) e.Handled = true;
     }
 
     private static bool TryGetFolderRowDrop(DragEventArgs e, AssetRowItem? row,
@@ -1266,6 +1371,153 @@ public partial class AssetsWindow : EditorWindow
         }
 
         if (result.Moved) Debug.Info($"Moved asset '{name}' into '{folderPath}'");
+    }
+
+    /// <summary>
+    /// Makes the whole assets window accept file/folder drags from outside the editor.
+    /// Folder cards and folder rows override this with a more specific destination;
+    /// drops on the background import into the folder currently being viewed.
+    /// </summary>
+    private void AttachExternalDropTarget()
+    {
+        externalDropBorderBrush = mainBorder.BorderBrush;
+        externalDropBorderThickness = mainBorder.BorderThickness;
+
+        DragDrop.SetAllowDrop(this, true);
+        DragDrop.AddDragEnterHandler(this, OnExternalDragOver);
+        DragDrop.AddDragOverHandler(this, OnExternalDragOver);
+        DragDrop.AddDragLeaveHandler(this, (_, _) => SetExternalDropHighlight(false));
+        DragDrop.AddDropHandler(this, OnExternalDrop);
+    }
+
+    /// <summary>
+    /// Whether a transfer is a file/folder or image drop from another application.
+    /// Internal drags also expose files (so they can be dropped on Explorer), so the
+    /// internal marker has to be excluded here.
+    /// </summary>
+    private static bool IsExternalDrop(IDataTransfer dataTransfer) =>
+        !AssetDragDrop.IsInternalDrag(dataTransfer) &&
+        (dataTransfer.Contains(DataFormat.File) || dataTransfer.Contains(DataFormat.Bitmap));
+
+    private static bool IsExternalImageDrop(IDataTransfer dataTransfer) =>
+        !AssetDragDrop.IsInternalDrag(dataTransfer) &&
+        !dataTransfer.Contains(DataFormat.File) && dataTransfer.Contains(DataFormat.Bitmap);
+
+    private static IStorageItem[]? GetExternalItems(IDataTransfer dataTransfer)
+    {
+        if (!IsExternalDrop(dataTransfer) || IsExternalImageDrop(dataTransfer)) return null;
+
+        IStorageItem[]? items = dataTransfer.TryGetFiles();
+        return items is { Length: > 0 } ? items : null;
+    }
+
+    private static Bitmap? GetExternalImage(IDataTransfer dataTransfer) =>
+        IsExternalImageDrop(dataTransfer) ? dataTransfer.TryGetValue(DataFormat.Bitmap) : null;
+
+    private void OnExternalDragOver(object? sender, DragEventArgs e)
+    {
+        if (e.Handled) return;
+
+        // The window-level target also catches drags over tiles/rows whose specific
+        // handler rejected them. Clear the source's effect there instead of leaving
+        // a misleading "drop allowed" cursor for an internal asset/folder drag.
+        if (!IsExternalDrop(e.DataTransfer))
+        {
+            e.DragEffects = DragDropEffects.None;
+            return;
+        }
+
+        if (!AssetDatabase.IsAssetFolderPath(currentPath))
+        {
+            e.DragEffects = DragDropEffects.None;
+            SetExternalDropHighlight(false);
+            e.Handled = true;
+            return;
+        }
+
+        e.DragEffects = DragDropEffects.Copy;
+        e.Handled = true;
+        SetExternalDropHighlight(true);
+    }
+
+    private async void OnExternalDrop(object? sender, DragEventArgs e)
+    {
+        SetExternalDropHighlight(false);
+        if (e.Handled) return;
+
+        if (!IsExternalDrop(e.DataTransfer))
+        {
+            e.DragEffects = DragDropEffects.None;
+            return;
+        }
+
+        AssetRowItem? row = GetRowFromEvent(e);
+        string destination = row is { IsFolder: true } ? row.FullPath : currentPath;
+        bool hasPayload = GetExternalItems(e.DataTransfer) != null || GetExternalImage(e.DataTransfer) != null;
+
+        if (!hasPayload || !AssetDatabase.IsAssetFolderPath(destination))
+        {
+            e.DragEffects = DragDropEffects.None;
+            e.Handled = true;
+            Debug.Warning(!hasPayload
+                ? "Asset import: the drop did not contain any files, folders or images."
+                : $"Asset import: cannot import into '{destination}'.");
+            return;
+        }
+
+        e.DragEffects = DragDropEffects.Copy;
+        e.Handled = true;
+        await ImportExternalDropAsync(e.DataTransfer, destination);
+    }
+
+    private void SetExternalDropHighlight(bool on)
+    {
+        if (externalDropHighlighted == on) return;
+        externalDropHighlighted = on;
+
+        mainBorder.BorderBrush = on ? FolderDropHighlightBrush : externalDropBorderBrush;
+        mainBorder.BorderThickness = on ? new Thickness(2) : externalDropBorderThickness;
+    }
+
+    private static async Task ImportExternalDropAsync(IDataTransfer dataTransfer, string destinationFolder)
+    {
+        IStorageItem[]? items = GetExternalItems(dataTransfer);
+        if (items != null)
+        {
+            await ImportExternalItemsAsync(items, destinationFolder);
+            return;
+        }
+
+        Bitmap? image = GetExternalImage(dataTransfer);
+        if (image != null) ImportExternalBitmap(image, destinationFolder);
+    }
+
+    private static async Task ImportExternalItemsAsync(IStorageItem[] items, string destinationFolder)
+    {
+        try
+        {
+            AssetImportResult result = await AssetImport.ImportAsync(items, destinationFolder);
+            LogImportResult(result, destinationFolder);
+        }
+        catch (Exception ex)
+        {
+            Debug.Error($"Asset import: failed to import into '{destinationFolder}'", ex);
+        }
+    }
+
+    private static void ImportExternalBitmap(Bitmap bitmap, string destinationFolder)
+    {
+        AssetImportResult result = AssetImport.ImportBitmap(bitmap, destinationFolder);
+        LogImportResult(result, destinationFolder);
+    }
+
+    private static void LogImportResult(AssetImportResult result, string destinationFolder)
+    {
+        foreach (string error in result.Errors)
+            Debug.Warning($"Asset import: {error}");
+
+        if (result.Imported > 0)
+            Debug.Info($"Imported {result.Imported} item(s) into '{destinationFolder}'");
     }
 
     #endregion
@@ -1427,6 +1679,10 @@ public partial class AssetsWindow : EditorWindow
             onTap: () => SelectItem(folder.FullName),
             () => Dispatcher.UIThread.Post(() => Setup(folder.FullName)),
             BuildFolderContextMenu(folder, () => ShowInPlaceRename(border, folder.Name, folder.FullName, true)));
+
+        // Folder cards can be dragged out to Explorer (and other apps) as real folders.
+        // They are not moved between folders inside the editor yet.
+        border.PointerPressed += (_, e) => OnFolderTilePointerPressed(e, folder.FullName, border);
         AttachFolderDropTarget(border, folder.FullName);
         assetsTileGrid.Children.Add(border);
     }
@@ -1501,7 +1757,7 @@ public partial class AssetsWindow : EditorWindow
         // The selection is intentionally not changed on press: otherwise dragging to an
         // AssetRef field would replace the properties panel with the asset's inspector
         // and the field being targeted would vanish mid-drag.
-        border.PointerPressed += (_, e) => OnAssetTilePointerPressed(e, asset.ID, border);
+        border.PointerPressed += (_, e) => OnAssetTilePointerPressed(e, asset, fullPath, border);
         assetsTileGrid.Children.Add(border);
     }
 

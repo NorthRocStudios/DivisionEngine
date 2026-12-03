@@ -6,7 +6,9 @@
 // for full license terms.
 //
 using Avalonia.Input;
+using Avalonia.Platform.Storage;
 using DivisionEngine.Projects.Assets;
+using System;
 
 namespace DivisionEngine.Editor;
 
@@ -24,14 +26,63 @@ internal static class AssetDragDrop
         DataFormat.CreateStringApplicationFormat("DivisionEngine.AssetId");
 
     /// <summary>
-    /// Builds the transfer object for an asset drag. The caller owns and disposes it.
+    /// Marker format present on every drag started by the assets window. External
+    /// drops use it to distinguish an internal move/assignment from a real import,
+    /// even though internal drags also expose a file for Explorer.
     /// </summary>
-    public static DataTransfer CreateAssetData(string assetId)
+    public static readonly DataFormat<string> InternalDragFormat =
+        DataFormat.CreateStringApplicationFormat("DivisionEngine.InternalDrag");
+
+    /// <summary>
+    /// Windows' CFSTR_PREFERREDDROPEFFECT. Telling the drop target that Copy is the
+    /// preferred effect makes dragging out to Explorer copy instead of moving the
+    /// project's file; internal targets can still return Move from their drop handler.
+    /// </summary>
+    public static readonly DataFormat<byte[]> PreferredDropEffectFormat =
+        DataFormat.CreateBytesPlatformFormat("Preferred DropEffect");
+
+    private static readonly byte[] CopyDropEffect = BitConverter.GetBytes(1u); // DROPEFFECT_COPY
+
+    /// <summary>
+    /// Builds the transfer object for a drag started in the assets window. The caller
+    /// owns and disposes it.
+    /// </summary>
+    /// <param name="assetId">GUID for an asset drag, or null for a folder drag</param>
+    /// <param name="storageItem">File/folder exposed to external drop targets such as Explorer</param>
+    /// <param name="kind">Internal marker value ("asset" or "folder")</param>
+    public static DataTransfer CreateDragData(string? assetId, IStorageItem? storageItem, string kind)
     {
         DataTransfer data = new();
-        data.Add(DataTransferItem.Create(AssetIdFormat, assetId));
+        data.Add(DataTransferItem.Create(InternalDragFormat, kind));
+
+        if (!string.IsNullOrEmpty(assetId))
+            data.Add(DataTransferItem.Create(AssetIdFormat, assetId));
+
+        if (storageItem != null)
+        {
+            data.Add(DataTransferItem.Create(DataFormat.File, storageItem));
+
+            // Only Windows understands CFSTR_PREFERREDDROPEFFECT; on other platforms
+            // the format would be passed through as an arbitrary MIME type.
+            if (OperatingSystem.IsWindows())
+                data.Add(DataTransferItem.Create(PreferredDropEffectFormat, CopyDropEffect));
+        }
+
         return data;
     }
+
+    /// <summary>
+    /// Builds an asset-only transfer object. Used by tests and as a fallback when the
+    /// platform cannot provide a storage item for the file.
+    /// </summary>
+    public static DataTransfer CreateAssetData(string assetId) =>
+        CreateDragData(assetId, null, "asset");
+
+    /// <summary>
+    /// Whether a drag payload originated in this assets window (asset or folder drag).
+    /// </summary>
+    public static bool IsInternalDrag(IDataTransfer? dataTransfer) =>
+        dataTransfer?.Contains(InternalDragFormat) == true;
 
     /// <summary>
     /// Reads the asset GUID from a drag payload, or null when this is not an asset drag.
