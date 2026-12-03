@@ -961,7 +961,7 @@ public partial class PropertiesWindow : EditorWindow
         StackPanel fieldsPanel = new() { Margin = new Thickness(8, 4, 4, 8) };
         foreach (FieldInfo field in GetEditableFields(compType))
         {
-            StackPanel? fieldEditor = CreateFieldEditor(field, instance, entityId,
+            Control? fieldEditor = CreateFieldEditor(field, instance, entityId,
                 () => RefreshComponent(entityId, compType));
             if (fieldEditor != null) fieldsPanel.Children.Add(fieldEditor);
         }
@@ -1124,7 +1124,7 @@ public partial class PropertiesWindow : EditorWindow
         fieldsPanel.Children.Clear();
         foreach (FieldInfo field in GetEditableFields(compType))
         {
-            StackPanel? fieldEditor = CreateFieldEditor(field, fresh, entityId, () => RefreshComponent(entityId, compType));
+            Control? fieldEditor = CreateFieldEditor(field, fresh, entityId, () => RefreshComponent(entityId, compType));
             if (fieldEditor != null) fieldsPanel.Children.Add(fieldEditor);
         }
     }
@@ -1184,7 +1184,7 @@ public partial class PropertiesWindow : EditorWindow
         UndoManager.Execute(new ModifyFieldCommand(entityId, component.GetType(), field.Name, oldValue, newValue));
     }
 
-    private static StackPanel? CreateFieldEditor(FieldInfo field, IComponent component, uint entityId, Action onReset)
+    private static Control? CreateFieldEditor(FieldInfo field, IComponent component, uint entityId, Action onReset)
     {
         Type fieldType = field.FieldType;
         object? fieldValue = field.GetValue(component);
@@ -1192,7 +1192,20 @@ public partial class PropertiesWindow : EditorWindow
         float topMargin = field.GetCustomAttribute<SpaceAttribute>()?.Space ?? 0f;
         HeaderAttribute? headerAttr = field.GetCustomAttribute<HeaderAttribute>();
 
-        StackPanel fieldPanel = new() { Orientation = Orientation.Horizontal, MinHeight = 20, Margin = new Thickness(0, topMargin, 0, 0) };
+        // Label on the left, editor in a star column so it takes whatever width is left.
+        // A horizontal StackPanel here measured its children with infinite width, which is
+        // why narrow Properties windows used to clip fields instead of shrinking them.
+        Grid fieldPanel = new()
+        {
+            MinHeight = 20,
+            Margin = new Thickness(0, topMargin, 0, 0),
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(GridLength.Auto),
+                new ColumnDefinition(new GridLength(1, GridUnitType.Star)),
+                new ColumnDefinition(GridLength.Auto),
+            },
+        };
         StackPanel superFieldPanel = new() { Orientation = Orientation.Vertical, MinHeight = 20, Margin = new Thickness(0, topMargin, 0, 0) };
         if (headerAttr != null)
         {
@@ -1206,9 +1219,19 @@ public partial class PropertiesWindow : EditorWindow
         string formattedFieldName = displayNameAttr?.Name
             ?? Thread.CurrentThread.CurrentCulture.TextInfo.ToTitleCase(FormattedFieldRegex().Replace(field.Name, "$1 $2"));
         TextBlock nameLabel = new() { Text = formattedFieldName, FontSize = 12, 
-            Foreground = Brushes.LightGray, VerticalAlignment = VerticalAlignment.Center };
-        fieldPanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, 
-            Margin = new Thickness(0, 0, 4, 0), Children = { nameLabel } });
+            Foreground = Brushes.LightGray, VerticalAlignment = VerticalAlignment.Center,
+            MaxWidth = 150, TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 0, 4, 0) };
+        fieldPanel.Children.Add(nameLabel);
+
+        // Never let the name take more than ~45% of the row: in a narrow pane the label
+        // ellipsizes so the editor keeps enough room to actually show its value.
+        fieldPanel.SizeChanged += (_, e) =>
+        {
+            nameLabel.MaxWidth = e.NewSize.Width > 0
+                ? System.Math.Clamp(e.NewSize.Width * 0.45, 60, 160)
+                : 150;
+        };
 
         // Reset to default.
         object? defaultValue = GetDefaultFieldValue(component.GetType(), field.Name);
@@ -1279,12 +1302,8 @@ public partial class PropertiesWindow : EditorWindow
             if (rangeAttr != null)
             {
                 NumericUpDown box = CreateFloatNumericBox(value, f => ApplyFieldEdit(entityId, component, field, f), false, lo, hi);
-                editorControl = new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Children = { CreateFloatSlider(value, rangeAttr.Min, rangeAttr.Max, f =>
-                    { ApplyFieldEdit(entityId, component, field, f); box.Value = (decimal)f; }), box }
-                };
+                editorControl = BuildSliderRow(CreateFloatSlider(value, rangeAttr.Min, rangeAttr.Max, f =>
+                { ApplyFieldEdit(entityId, component, field, f); box.Value = (decimal)f; }), box);
             }
             else editorControl = CreateFloatNumericBox(value, f => ApplyFieldEdit(entityId, component, field, f), true, lo, hi);
         }
@@ -1295,9 +1314,8 @@ public partial class PropertiesWindow : EditorWindow
             if (rangeAttr != null)
             {
                 NumericUpDown box = CreateIntegerNumericBox(value, f => ApplyFieldEdit(entityId, component, field, f), false, lo, hi);
-                editorControl = new StackPanel { Orientation = Orientation.Horizontal, 
-                    Children = { CreateIntegerSlider(value, (int)rangeAttr.Min, (int)rangeAttr.Max, i => 
-                    { ApplyFieldEdit(entityId, component, field, i); box.Value = i; }), box } };
+                editorControl = BuildSliderRow(CreateIntegerSlider(value, (int)rangeAttr.Min, (int)rangeAttr.Max, i =>
+                { ApplyFieldEdit(entityId, component, field, i); box.Value = i; }), box);
             }
             else editorControl = CreateIntegerNumericBox(value, f => ApplyFieldEdit(entityId, component, field, f), true, lo, hi);
         }
@@ -1382,6 +1400,7 @@ public partial class PropertiesWindow : EditorWindow
             editorControl = CreateAssetRefEditor(field, component, entityId);
 
         ApplyTooltip(editorControl, field);
+        Grid.SetColumn(editorControl, 1);
         fieldPanel.Children.Add(editorControl);
 
         if (field.GetCustomAttribute<TooltipAttribute>() != null) // Adds tooltips to fields
@@ -1390,6 +1409,7 @@ public partial class PropertiesWindow : EditorWindow
                 Margin = new Thickness(4, 0, 0, 0), Foreground = EditorColor.FromRGB(148, 148, 148), VerticalAlignment = VerticalAlignment.Center };
             ApplyTooltip(tooltipIcon, field);
             ApplyTooltip(nameLabel, field);
+            Grid.SetColumn(tooltipIcon, 2);
             fieldPanel.Children.Add(tooltipIcon);
         }
 
@@ -1397,19 +1417,33 @@ public partial class PropertiesWindow : EditorWindow
     }
 
     /// <summary>
-    /// Builds a horizontal row of labeled NumericUpDown boxes - shared by float2/float3/float4/rotation.
+    /// Builds a row of labeled NumericUpDown boxes - shared by float2/float3/float4/rotation.
+    /// Each box sits in its own star column so the row divides the available width evenly
+    /// instead of keeping fixed widths that overflow a narrow window.
     /// </summary>
-    private static StackPanel BuildAxisRow(string[] labels, float[] initial, Action<int, float> onAxisChanged, out NumericUpDown[] boxes)
+    private static Grid BuildAxisRow(string[] labels, float[] initial, Action<int, float> onAxisChanged, out NumericUpDown[] boxes)
     {
-        StackPanel panel = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        Grid panel = new()
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
         boxes = new NumericUpDown[labels.Length];
         for (int i = 0; i < labels.Length; i++)
         {
             int axis = i;
-            panel.Children.Add(new TextBlock { Text = labels[i], Foreground = Brushes.LightGray, FontSize = 9, 
-                VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 2, 0) });
+            panel.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+            panel.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(1, GridUnitType.Star)));
+
+            TextBlock axisLabel = new() { Text = labels[i], Foreground = Brushes.LightGray, FontSize = 9,
+                VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(i == 0 ? 2 : 4, 0, 2, 0) };
             NumericUpDown box = CreateFloatNumericBox(initial[i], v => onAxisChanged(axis, v));
+            box.MinWidth = 30;
             boxes[i] = box;
+
+            Grid.SetColumn(axisLabel, i * 2);
+            Grid.SetColumn(box, i * 2 + 1);
+            panel.Children.Add(axisLabel);
             panel.Children.Add(box);
         }
         return panel;
@@ -1418,7 +1452,7 @@ public partial class PropertiesWindow : EditorWindow
     #endregion
     #region enumEditor
 
-    private static StackPanel CreateEnumEditor(FieldInfo field, IComponent component, Type enumType, object? currentValue, uint entityId)
+    private static Control CreateEnumEditor(FieldInfo field, IComponent component, Type enumType, object? currentValue, uint entityId)
     {
         List<EnumItem> items = [];
         int selectedIndex = 0, index = 0;
@@ -1432,8 +1466,9 @@ public partial class PropertiesWindow : EditorWindow
         ComboBox comboBox = new()
         {
             Classes = { "field-editor" },
-            MinWidth = 100,
-            MaxWidth = 200,
+            MinWidth = 70,
+            MaxWidth = 240,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             PlaceholderText = "Select value...",
             ItemsSource = items,
             SelectedIndex = selectedIndex,
@@ -1446,7 +1481,7 @@ public partial class PropertiesWindow : EditorWindow
             try { ApplyFieldEdit(entityId, component, field, selected.Value); PropertiesRefreshSystem.OnFieldChanged(entityId, component.GetType().FullName); }
             catch (Exception ex) { Debug.Error($"Failed to set enum value for {field.Name}", ex); }
         };
-        return new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Spacing = 4, Children = { comboBox } };
+        return comboBox;
     }
 
     private class EnumItem
@@ -1575,13 +1610,13 @@ public partial class PropertiesWindow : EditorWindow
     #endregion
     #region colorRotationEditors
 
-    private static StackPanel? CreateColorFieldEditor(FieldInfo field, IComponent component, ColorAttribute colorAttr, uint entityId)
+    private static Control? CreateColorFieldEditor(FieldInfo field, IComponent component, ColorAttribute colorAttr, uint entityId)
     {
         if (field.GetValue(component) is not float4 colorValue) return null;
 
         ColorPicker colorPicker = new()
         {
-            Width = 150,
+            MinWidth = 110,
             Height = 20,
             Color = EditorColor.FromColor(colorValue).Color,
             Background = EditorColor.FromRGB(32, 32, 32),
@@ -1596,7 +1631,7 @@ public partial class PropertiesWindow : EditorWindow
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             FontSize = 12,
         };
         colorPicker.ColorChanged += (_, _) =>
@@ -1605,17 +1640,16 @@ public partial class PropertiesWindow : EditorWindow
             ApplyFieldEdit(entityId, component, field, new float4(c.R / 255f, c.G / 255f, c.B / 255f, c.A / 255f));
             PropertiesRefreshSystem.OnFieldChanged(entityId, component.GetType().FullName);
         };
-        return new StackPanel { Orientation = Orientation.Horizontal, MinHeight = 10, 
-            VerticalAlignment = VerticalAlignment.Center, Children = { colorPicker } };
+        return colorPicker;
     }
 
-    private static StackPanel? CreateColorFieldEditorF3(FieldInfo field, IComponent component, uint entityId)
+    private static Control? CreateColorFieldEditorF3(FieldInfo field, IComponent component, uint entityId)
     {
         if (field.GetValue(component) is not float3 colorValue) return null;
 
         ColorPicker colorPicker = new()
         {
-            Width = 150,
+            MinWidth = 110,
             Height = 20,
             Color = EditorColor.FromColor(colorValue).Color,
             Background = EditorColor.FromRGB(32, 32, 32),
@@ -1630,7 +1664,7 @@ public partial class PropertiesWindow : EditorWindow
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             FontSize = 12,
         };
         colorPicker.ColorChanged += (_, _) =>
@@ -1639,23 +1673,17 @@ public partial class PropertiesWindow : EditorWindow
             ApplyFieldEdit(entityId, component, field, new float3(c.R / 255f, c.G / 255f, c.B / 255f));
             PropertiesRefreshSystem.OnFieldChanged(entityId, component.GetType().FullName);
         };
-        return new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            MinHeight = 10,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { colorPicker }
-        };
+        return colorPicker;
     }
 
-    private static StackPanel? CreateRotationFieldEditor(FieldInfo field, IComponent component, RotationAttribute rotAttr, uint entityId)
+    private static Control? CreateRotationFieldEditor(FieldInfo field, IComponent component, RotationAttribute rotAttr, uint entityId)
     {
         if (field.GetValue(component) is not float4 quatValue) return null;
 
         float3 eulerState = MathUtilities.Math.QuaternionToEuler(quatValue);
         if (rotAttr.Degrees) eulerState = new float3(eulerState.x * math.Rad2Deg, eulerState.y * math.Rad2Deg, eulerState.z * math.Rad2Deg);
 
-        StackPanel panel = BuildAxisRow(["X", "Y", "Z"], [eulerState.x, eulerState.y, eulerState.z], (axis, v) =>
+        Grid panel = BuildAxisRow(["X", "Y", "Z"], [eulerState.x, eulerState.y, eulerState.z], (axis, v) =>
         {
             switch (axis) { case 0: eulerState.x = v; break; case 1: eulerState.y = v; break; default: eulerState.z = v; break; }
             float3 radians = rotAttr.Degrees ? new float3(eulerState.x * math.Deg2Rad, 
@@ -1666,7 +1694,7 @@ public partial class PropertiesWindow : EditorWindow
 
         if (rotAttr.Degrees) foreach (NumericUpDown b in boxes) b.Increment = 5;
 
-        panel.Children.Add(new MaterialIcon
+        MaterialIcon unitIcon = new()
         {
             Kind = rotAttr.Degrees ? MaterialIconKind.Rotate360 : MaterialIconKind.Pi,
             Foreground = Brushes.LightGray,
@@ -1674,7 +1702,10 @@ public partial class PropertiesWindow : EditorWindow
             Height = 12,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(2, 0, 2, 0),
-        });
+        };
+        panel.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        Grid.SetColumn(unitIcon, panel.ColumnDefinitions.Count - 1);
+        panel.Children.Add(unitIcon);
         return panel;
     }
 
@@ -1726,21 +1757,43 @@ public partial class PropertiesWindow : EditorWindow
         return box;
     }
 
-    private static StackPanel CreateFloatSlider(float initialVal, float min, float max, Action<float> onValueChanged)
+    private static Slider CreateFloatSlider(float initialVal, float min, float max, Action<float> onValueChanged)
     {
-        Slider slider = new() { Classes = { "field-editor" }, Minimum = min, Maximum = max, Value = initialVal, Width = 100 };
+        Slider slider = new() { Classes = { "field-editor" }, Minimum = min, Maximum = max, Value = initialVal, MinWidth = 40 };
         slider.ValueChanged += (_, _) => onValueChanged((float)slider.Value);
-        return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, 
-            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0), Children = { slider } };
+        return slider;
     }
 
-    private static StackPanel CreateIntegerSlider(int initialVal, int min, int max, Action<int> onValueChanged)
+    private static Slider CreateIntegerSlider(int initialVal, int min, int max, Action<int> onValueChanged)
     {
         Slider slider = new() { Classes = { "field-editor" }, Minimum = min, Maximum = max, 
-            Value = initialVal, Width = 100, TickFrequency = 1, IsSnapToTickEnabled = true };
+            Value = initialVal, MinWidth = 40, TickFrequency = 1, IsSnapToTickEnabled = true };
         slider.ValueChanged += (_, _) => onValueChanged((int)slider.Value);
-        return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, 
-            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0), Children = { slider } };
+        return slider;
+    }
+
+    /// <summary>
+    /// Lays a slider and its value box side by side: the slider takes the leftover width
+    /// while the box keeps a stable width, so ranged fields shrink instead of overflowing.
+    /// </summary>
+    private static Grid BuildSliderRow(Slider slider, NumericUpDown box)
+    {
+        Grid row = new()
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(new GridLength(1, GridUnitType.Star)),
+                new ColumnDefinition(GridLength.Auto),
+            },
+        };
+        slider.Margin = new Thickness(0, 0, 8, 0);
+        box.MinWidth = 48;
+        Grid.SetColumn(slider, 0);
+        Grid.SetColumn(box, 1);
+        row.Children.Add(slider);
+        row.Children.Add(box);
+        return row;
     }
 
     private static object? GetDefaultFieldValue(Type compType, string fieldName)
@@ -1767,22 +1820,32 @@ public partial class PropertiesWindow : EditorWindow
         AssetMetadata? currentMeta = string.IsNullOrEmpty(currentId) ? null : AssetDatabase.GetAssetMetadataByID(currentId);
         string currentName = currentMeta != null ? Path.GetFileNameWithoutExtension(currentMeta.FileName) : (string.IsNullOrEmpty(currentId) ? "None" : "Missing");
 
-        TextBlock assetRefButtonText = new() { Text = currentName, FontSize = 12, Foreground = EditorColor.FromRGB(200, 200, 200) };
+        TextBlock assetRefButtonText = new() { Text = currentName, FontSize = 12, Foreground = EditorColor.FromRGB(200, 200, 200),
+            VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
         MaterialIcon typeIcon = EditorUI.CreateAssetTypeIcon(expectedType, 12);
-        StackPanel buttonContent = new()
+        typeIcon.VerticalAlignment = VerticalAlignment.Center;
+        typeIcon.Margin = new Thickness(0, 0, 5, 0);
+        Grid buttonContent = new()
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 5,
-            Children = { typeIcon, assetRefButtonText },
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(GridLength.Auto),
+                new ColumnDefinition(new GridLength(1, GridUnitType.Star)),
+            },
         };
+        Grid.SetColumn(typeIcon, 0);
+        Grid.SetColumn(assetRefButtonText, 1);
+        buttonContent.Children.Add(typeIcon);
+        buttonContent.Children.Add(assetRefButtonText);
         Button assetRefButton = new()
         {
             Content = buttonContent,
             Background = EditorColor.FromRGB(17, 17, 17),
             BorderThickness = new Thickness(0),
             Padding = new Thickness(8, 4),
-            MinWidth = 150,
-            HorizontalContentAlignment = HorizontalAlignment.Left,
+            MinWidth = 90,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
 
         void UpdateAssetDisplay(AssetMetadata? metadata)

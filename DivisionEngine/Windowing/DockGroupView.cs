@@ -14,6 +14,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 using DivisionEngine.Editor.ViewModels;
 using Material.Icons;
 using Material.Icons.Avalonia;
@@ -285,14 +286,33 @@ namespace DivisionEngine.Editor.Windowing
             return item;
         }
 
-        private static TabItem? FindTabItem(Control? control)
+        private TabItem? FindTabItem(Control? control)
         {
             while (control != null)
             {
-                if (control is TabItem tabItem) return tabItem;
+                if (control is TabItem tabItem)
+                    return IsGroupTab(tabItem) ? tabItem : null;
                 control = control.Parent as Control;
             }
             return null;
+        }
+
+        /// <summary>
+        /// True only for tabs in this group's own tab strip. Window content can host its own
+        /// TabControl (the Properties window's World Stats tabs, the Developer window's
+        /// Colors/Icons tabs). Those TabItems are logical ancestors of their content, so a
+        /// plain "nearest TabItem" lookup made dragging a card - or the window background -
+        /// start a docking drag of the whole window.
+        /// </summary>
+        private bool IsGroupTab(TabItem tabItem)
+        {
+            for (Control? parent = tabItem.Parent as Control; parent != null; parent = parent.Parent as Control)
+                if (parent is TabControl owner) return ReferenceEquals(owner, tabControl);
+
+            for (Visual? parent = tabItem.GetVisualParent(); parent != null; parent = parent.GetVisualParent())
+                if (parent is TabControl owner) return ReferenceEquals(owner, tabControl);
+
+            return false;
         }
 
         #endregion
