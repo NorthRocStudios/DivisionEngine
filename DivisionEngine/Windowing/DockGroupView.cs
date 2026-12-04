@@ -7,7 +7,6 @@
 //
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
 using Avalonia.Data;
 using Avalonia.Input;
@@ -16,7 +15,6 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.VisualTree;
 using DivisionEngine.Editor.ViewModels;
-using Material.Icons;
 using Material.Icons.Avalonia;
 using System;
 using System.Collections.Specialized;

@@ -66,6 +66,7 @@ namespace DivisionEngine.Editor
                     case "compare": return RunCompare(args);
                     case "compute": return DivisionComputeCLI.TryRun(args);
                     case "ctsstest": return CtssTest.Run(args);
+                    case "curvetest": return CurveTest.Run(args);
                     case "custompost": return CustomPostProcessTest.Run(args);
                     case "denoisetest": return DenoiseTest.Run(args);
                     case "info": return RunInfo();
@@ -522,6 +523,11 @@ namespace DivisionEngine.Editor
                             Options: --width N --height N --fixed-frame N --out <dir>
                             Exits 1 when CTSS touches <0.2% of pixels or does not
                             reduce their error against the reference by 25%
+                  curvetest Run headless animation curve checks (evaluation, tangents, weights,
+                            wrap modes, key editing, cloning, project serialization);
+                            exits 1 on failure
+                            Options: --ui  also render the inspector field to --out <file>
+                                     (default artifacts/curve-field.png)
                   custompost  End-to-end custom post-process test: compiles a script-asset
                             lens-distortion shader and component, renders before/after,
                             hot-reloads the shader, and verifies error isolation

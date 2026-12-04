@@ -7,7 +7,6 @@
 //
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
-using DivisionEngine.Rendering.ShaderUtilities;
 
 namespace DivisionEngine.Rendering.Terrain
 {

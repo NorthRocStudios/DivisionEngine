@@ -5,6 +5,7 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
+using DivisionEngine.MathUtilities;
 using DivisionEngine.Projects.Assets;
 using System.Globalization;
 using System.Reflection;
@@ -96,6 +97,12 @@ namespace DivisionEngine.Serialization
                     {
                         float4x4 matrix = (float4x4)fieldVal;
                         serializedField = Serialize4x4Matrix(matrix);
+                    }
+                    else if (fieldType == typeof(Curve))
+                    {
+                        // Curve has its own compact text format so keys, tangents and wrap
+                        // modes survive the dictionary-of-strings world format.
+                        serializedField = ((Curve)fieldVal).ToString();
                     }
 
                     serialized.Add(field.Name, serializedField);

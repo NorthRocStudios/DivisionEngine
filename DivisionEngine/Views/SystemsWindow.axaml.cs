@@ -11,7 +11,6 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
-using DivisionEngine.Editor.Tasks;
 using DivisionEngine.Projects.Scripting;
 using Material.Icons;
 using Material.Icons.Avalonia;

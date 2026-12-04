@@ -6,6 +6,7 @@
 // for full license terms.
 //
 using DivisionEngine.Components.SDFs;
+using DivisionEngine.MathUtilities;
 using DivisionEngine.Projects.Assets;
 using System.Globalization;
 using System.Reflection;
@@ -177,6 +178,15 @@ namespace DivisionEngine.Serialization
                         ParseFloat(parts[12]), ParseFloat(parts[13]), ParseFloat(parts[14]), ParseFloat(parts[15])
                     );
                 }
+            }
+            else if (targetType == typeof(Curve))
+            {
+                // Handles the compact "(Curve:...)" format written by Serialize. Older
+                // save files cannot contain curve fields, so a parse failure is just a
+                // malformed value; fall back to an empty curve instead of dropping the field.
+                if (Curve.TryParse(value, out Curve? curve) && curve != null) return curve;
+                Debug.Warning($"Failed to parse curve value: {value}");
+                return new Curve();
             }
             else if (targetType == typeof(string))
             {

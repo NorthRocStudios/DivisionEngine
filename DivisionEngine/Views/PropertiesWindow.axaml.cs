@@ -23,6 +23,7 @@ using DivisionEngine.Editor.Systems;
 using DivisionEngine.Editor.Undo;
 using DivisionEngine.Rendering;
 using DivisionEngine.MathLib;
+using DivisionEngine.MathUtilities;
 using DivisionEngine.Projects;
 using DivisionEngine.Projects.Assets;
 using DivisionEngine.Projects.Scripting;
@@ -1318,7 +1319,11 @@ public partial class PropertiesWindow : EditorWindow
         RangeAttribute? rangeAttr = field.GetCustomAttribute<RangeAttribute>();
 
         Control editorControl = new();
-        if (fieldValue != null && fieldType == typeof(float)) // Float fields and sliders
+        if (fieldType == typeof(Curve)) // Compact curve thumbnail that opens the curve editor
+        {
+            editorControl = CreateCurvePreviewField(field, component, entityId);
+        }
+        else if (fieldValue != null && fieldType == typeof(float)) // Float fields and sliders
         {
             float value = (float)fieldValue;
             float lo = minAttr?.Min ?? -2000000000f, hi = maxAttr?.Max ?? 2000000000f;
@@ -1437,6 +1442,21 @@ public partial class PropertiesWindow : EditorWindow
         }
 
         return headerAttr != null ? superFieldPanel : fieldPanel;
+    }
+
+    /// <summary>
+    /// Builds the compact curve field: a mini curve thumbnail that opens the larger
+    /// curve editor in a popup. The field row stays the same height as every other
+    /// inspector field; authorship happens in the popup.
+    /// </summary>
+    private static Control CreateCurvePreviewField(FieldInfo field, IComponent component, uint entityId)
+    {
+        CurveFieldPreview curveField = new(field.GetValue(component) as Curve)
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        curveField.CurveChanged += (_, e) => ApplyFieldEdit(entityId, component, field, e.Curve);
+        return curveField;
     }
 
     /// <summary>

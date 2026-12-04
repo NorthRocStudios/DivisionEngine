@@ -7,7 +7,6 @@
 //
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
@@ -16,7 +15,6 @@ using Avalonia.Threading;
 using DivisionEngine.Editor.Tasks;
 using DivisionEngine.Editor.ViewModels;
 using DivisionEngine.Editor.Windowing;
-using DivisionEngine.MathLib;
 using DivisionEngine.MathUtilities;
 using DivisionEngine.Projects;
 using DivisionEngine.Settings;
@@ -24,10 +22,8 @@ using Material.Icons;
 using Material.Icons.Avalonia;
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading.Tasks;
-using Vector = Avalonia.Vector;
 
 namespace DivisionEngine.Editor
 {

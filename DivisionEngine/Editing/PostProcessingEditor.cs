@@ -7,7 +7,6 @@
 //
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using DivisionEngine.Components.SDFs.Effects;

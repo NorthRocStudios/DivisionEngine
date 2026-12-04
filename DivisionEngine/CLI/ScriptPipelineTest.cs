@@ -8,7 +8,6 @@
 using DivisionEngine.Components;
 using DivisionEngine.Components.Lights;
 using DivisionEngine.Projects;
-using DivisionEngine.Projects.Assets;
 using DivisionEngine.Projects.Scripting;
 using DivisionEngine.Serialization;
 using System;

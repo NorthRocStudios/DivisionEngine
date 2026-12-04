@@ -11,7 +11,6 @@
 //
 #pragma warning disable CA1416 // Validate platform compatibility
 
-using System;
 using DivisionEngine.MathLib;
 
 namespace DivisionEngine.Editor
