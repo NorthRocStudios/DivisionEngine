@@ -76,6 +76,11 @@ namespace DivisionEngine.Editor
                 Check("move to the current folder is a no-op", SameFolderIsNoOp);
 
                 Check("moving audio and materials preserves their GUIDs", MoveMoreAssetTypes);
+                Check("rename refuses a name that already exists", RenameConflictIsRejected);
+                Check("rename preserves texture GUID and import settings", RenameTexturePreservesMetadata);
+                Check("rename preserves audio GUID and type", RenameAudioPreservesMetadata);
+                Check("folder rename remaps every asset path", RenameFolderPreservesAssets);
+                Check("rename preserves script GUID and compile target", RenameScriptPreservesMetadata);
                 Check("metadata survives a project close and reopen", ProjectReopenKeepsMetadata);
 
                 Console.WriteLine($"assettest: {passed} passed, {failed} failed");
@@ -525,6 +530,191 @@ namespace DivisionEngine.Editor
                 AssetDatabase.GetAllAssets().Count() == 5;
         }
 
+        private static bool RenameConflictIsRejected()
+        {
+            string sourcePath = Path.Combine(movedDirectory, "checker.png");
+
+            AssetRenameResult result = AssetDatabase.RenameAsset(textureId, "collision.png");
+
+            AssetMetadata? texture = AssetDatabase.GetAssetMetadataByID(textureId);
+            return !result.Success &&
+                result.Error != null && result.Error.Contains("already exists", StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(sourcePath) &&
+                texture != null &&
+                texture.RelativePath == AssetDatabase.GetProjectRelativePath(sourcePath);
+        }
+
+        private static bool RenameTexturePreservesMetadata()
+        {
+            string oldPath = Path.Combine(movedDirectory, "checker.png");
+            string newPath = Path.Combine(movedDirectory, "renamed-checker.png");
+            bool eventFired = false;
+
+            void OnRenamed(string assetId)
+            {
+                if (assetId == textureId) eventFired = true;
+            }
+
+            AssetDatabase.AssetRenamed += OnRenamed;
+            AssetRenameResult result;
+            try { result = AssetDatabase.RenameAsset(textureId, "renamed-checker.png"); }
+            finally { AssetDatabase.AssetRenamed -= OnRenamed; }
+
+            AssetMetadata? texture = AssetDatabase.GetAssetMetadataByID(textureId);
+            TextureAsset? cached = ProjectManager.AssetManager?.Get<TextureAsset>(textureId);
+            if (texture == null || cached == null) return false;
+
+            using JsonDocument metadata = ReadFolderMetadata(Path.Combine(movedDirectory, "Moved.divmeta"));
+            bool metadataUpdated =
+                !TryGetAsset(metadata.RootElement, "checker.png", out _) &&
+                TryGetAsset(metadata.RootElement, "renamed-checker.png", out JsonElement renamed) &&
+                renamed.GetProperty("ID").GetString() == textureId &&
+                renamed.GetProperty("CustomProperties").GetProperty("Sampling").GetString() == "Point";
+
+            (uint[] pixels, int width, int height) = cached.GetPixelData();
+
+            return result.Success && eventFired &&
+                !File.Exists(oldPath) && File.Exists(newPath) &&
+                texture.ID == textureId &&
+                texture.FileName == "renamed-checker.png" &&
+                texture.RelativePath == AssetDatabase.GetProjectRelativePath(newPath) &&
+                texture.CustomProperties.TryGetValue("Sampling", out object? sampling) &&
+                sampling.ToString() == "Point" &&
+                texture.CustomProperties.TryGetValue("MaxMipmap", out object? mip) &&
+                mip.ToString() == "7" &&
+                texture.Tags.Contains("move-test-tag") &&
+                cached.RelativePath == texture.RelativePath &&
+                width == 4 && height == 4 && pixels.Length == 16 &&
+                metadataUpdated;
+        }
+
+        private static bool RenameAudioPreservesMetadata()
+        {
+            string oldPath = Path.Combine(movedDirectory, "Sounds", "beep.wav");
+            string newPath = Path.Combine(movedDirectory, "Sounds", "renamed-beep.wav");
+
+            AssetRenameResult result = AssetDatabase.RenameAsset(audioId, "renamed-beep.wav");
+            AssetMetadata? audio = AssetDatabase.GetAssetMetadataByID(audioId);
+            if (audio == null) return false;
+
+            using JsonDocument metadata = ReadFolderMetadata(
+                Path.Combine(movedDirectory, "Sounds", "Sounds.divmeta"));
+            bool metadataUpdated =
+                !TryGetAsset(metadata.RootElement, "beep.wav", out _) &&
+                TryGetAsset(metadata.RootElement, "renamed-beep.wav", out JsonElement renamed) &&
+                renamed.GetProperty("ID").GetString() == audioId;
+
+            return result.Success &&
+                !File.Exists(oldPath) && File.Exists(newPath) &&
+                audio.ID == audioId && audio.Type == AssetType.Audio &&
+                audio.FileName == "renamed-beep.wav" &&
+                audio.RelativePath == AssetDatabase.GetProjectRelativePath(newPath) &&
+                metadataUpdated;
+        }
+
+        private static bool RenameFolderPreservesAssets()
+        {
+            string renamedDirectory = Path.Combine(assetsDirectory, "RenamedMoved");
+            string oldRelativeFolder = AssetDatabase.GetProjectRelativePath(movedDirectory);
+            string newRelativeFolder = AssetDatabase.GetProjectRelativePath(renamedDirectory);
+
+            AssetRenameResult result = AssetDatabase.RenameFolder(movedDirectory, "RenamedMoved");
+            AssetMetadata? texture = AssetDatabase.GetAssetMetadataByID(textureId);
+            AssetMetadata? audio = AssetDatabase.GetAssetMetadataByID(audioId);
+            AssetMetadata? material = AssetDatabase.GetAssetMetadataByID(materialId);
+            AssetMetadata? collision = AssetDatabase.GetAssetMetadataByID(movedCollisionId);
+            TextureAsset? cached = ProjectManager.AssetManager?.Get<TextureAsset>(textureId);
+
+            if (texture == null || audio == null || material == null || collision == null || cached == null)
+                return false;
+
+            string newMetadataPath = Path.Combine(renamedDirectory, "RenamedMoved.divmeta");
+            string newSoundsMetadataPath = Path.Combine(renamedDirectory, "Sounds", "Sounds.divmeta");
+            if (!File.Exists(newMetadataPath) || !File.Exists(newSoundsMetadataPath)) return false;
+            if (File.Exists(Path.Combine(renamedDirectory, "Moved.divmeta"))) return false;
+
+            using JsonDocument metadata = ReadFolderMetadata(newMetadataPath);
+            using JsonDocument soundsMetadata = ReadFolderMetadata(newSoundsMetadataPath);
+
+            bool folderKeysRemapped =
+                !AssetDatabase.Folders.ContainsKey(oldRelativeFolder) &&
+                AssetDatabase.Folders.ContainsKey(newRelativeFolder) &&
+                AssetDatabase.Folders.ContainsKey(Path.Combine(newRelativeFolder, "Sounds"));
+
+            bool pathsRemapped =
+                texture.RelativePath == AssetDatabase.GetProjectRelativePath(
+                    Path.Combine(renamedDirectory, "renamed-checker.png")) &&
+                audio.RelativePath == AssetDatabase.GetProjectRelativePath(
+                    Path.Combine(renamedDirectory, "Sounds", "renamed-beep.wav")) &&
+                material.RelativePath == AssetDatabase.GetProjectRelativePath(
+                    Path.Combine(renamedDirectory, "thing.mat")) &&
+                collision.RelativePath == AssetDatabase.GetProjectRelativePath(
+                    Path.Combine(renamedDirectory, "collision.png")) &&
+                cached.RelativePath == texture.RelativePath;
+
+            bool idsPreserved =
+                texture.ID == textureId && audio.ID == audioId &&
+                material.ID == materialId && collision.ID == movedCollisionId &&
+                AssetDatabase.GetAllAssets().Count() == 5;
+
+            bool metadataRemapped =
+                metadata.RootElement.GetProperty("FolderPath").GetString() == newRelativeFolder &&
+                TryGetAsset(metadata.RootElement, "renamed-checker.png", out JsonElement movedTexture) &&
+                movedTexture.GetProperty("RelativePath").GetString() == texture.RelativePath &&
+                soundsMetadata.RootElement.GetProperty("FolderPath").GetString() ==
+                    AssetDatabase.GetProjectRelativePath(Path.Combine(renamedDirectory, "Sounds")) &&
+                TryGetAsset(soundsMetadata.RootElement, "renamed-beep.wav", out JsonElement movedAudio) &&
+                movedAudio.GetProperty("RelativePath").GetString() == audio.RelativePath;
+
+            if (result.Success && folderKeysRemapped && pathsRemapped && idsPreserved && metadataRemapped)
+            {
+                movedDirectory = renamedDirectory;
+                return true;
+            }
+            return false;
+        }
+
+        private static bool RenameScriptPreservesMetadata()
+        {
+            string scriptsDirectory = Path.Combine(assetsDirectory, "Scripts");
+            Directory.CreateDirectory(scriptsDirectory);
+            string sourcePath = Path.Combine(scriptsDirectory, "OldScript.cs");
+            File.WriteAllText(sourcePath, "public class OldScript { }\n");
+
+            AssetDatabase.RefreshFolderTree(scriptsDirectory);
+            AssetMetadata? script = AssetDatabase.GetAllAssets().FirstOrDefault(
+                asset => asset.RelativePath == AssetDatabase.GetProjectRelativePath(sourcePath));
+            if (script == null) return false;
+
+            string scriptId = script.ID;
+            ScriptAsset? cached = ProjectManager.AssetManager?
+                .LoadAssetAsync<ScriptAsset>(scriptId).GetAwaiter().GetResult();
+            if (cached == null) return false;
+
+            string renamedPath = Path.Combine(scriptsDirectory, "RenamedScript.cs");
+            AssetRenameResult result = AssetDatabase.RenameAsset(scriptId, "RenamedScript.cs");
+            AssetMetadata? renamed = AssetDatabase.GetAssetMetadataByID(scriptId);
+
+            bool renamedCorrectly = result.Success &&
+                renamed != null &&
+                renamed.ID == scriptId &&
+                renamed.Type == AssetType.Script &&
+                renamed.FileName == "RenamedScript.cs" &&
+                renamed.RelativePath == AssetDatabase.GetProjectRelativePath(renamedPath) &&
+                !File.Exists(sourcePath) && File.Exists(renamedPath) &&
+                cached.RelativePath == renamed.RelativePath &&
+                cached.CompileTarget == ScriptCompileTarget.Player;
+
+            // Remove the temporary script and its metadata so the remaining checks and
+            // the final project count keep their original baseline.
+            if (File.Exists(renamedPath)) File.Delete(renamedPath);
+            AssetDatabase.RefreshFolderTree(scriptsDirectory);
+
+            return renamedCorrectly &&
+                AssetDatabase.GetAssetMetadataByID(scriptId) == null &&
+                AssetDatabase.GetAllAssets().Count() == 5;
+        }
+
         private static bool ProjectReopenKeepsMetadata()
         {
             ProjectManager.CloseProject();
@@ -546,16 +736,16 @@ namespace DivisionEngine.Editor
 
             return texture.ID == textureId &&
                 texture.RelativePath == AssetDatabase.GetProjectRelativePath(
-                    Path.Combine(movedDirectory, "checker.png")) &&
+                    Path.Combine(movedDirectory, "renamed-checker.png")) &&
                 texture.CustomProperties.TryGetValue("Sampling", out object? sampling) &&
                 sampling.ToString() == "Point" &&
                 texture.CustomProperties.TryGetValue("MaxMipmap", out object? mip) &&
                 mip.ToString() == "7" &&
                 texture.Tags.Contains("move-test-tag") &&
-                AssetDatabase.Folders[movedKey].Assets.ContainsKey("checker.png") &&
+                AssetDatabase.Folders[movedKey].Assets.ContainsKey("renamed-checker.png") &&
                 audio.RelativePath == AssetDatabase.GetProjectRelativePath(
-                    Path.Combine(movedDirectory, "Sounds", "beep.wav")) &&
-                AssetDatabase.Folders[soundsKey].Assets.ContainsKey("beep.wav") &&
+                    Path.Combine(movedDirectory, "Sounds", "renamed-beep.wav")) &&
+                AssetDatabase.Folders[soundsKey].Assets.ContainsKey("renamed-beep.wav") &&
                 material.RelativePath == AssetDatabase.GetProjectRelativePath(
                     Path.Combine(movedDirectory, "thing.mat")) &&
                 loaded != null && loaded.RelativePath == texture.RelativePath &&

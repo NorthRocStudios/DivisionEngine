@@ -72,6 +72,7 @@ public partial class PropertiesWindow : EditorWindow
     // Static dictionary to persist expanded state across all instances and rebuilds
     private static readonly Dictionary<string, bool> cardExpandedState = [];
     private static readonly Lock stateLock = new();
+    private bool entityRefreshQueued;
 
     // Rendering-info tab: live system stats, refreshed on a timer while the World view is open
     private DispatcherTimer? renderInfoRefreshTimer;
@@ -186,7 +187,8 @@ public partial class PropertiesWindow : EditorWindow
         CustomPostProcessRegistry.Changed += OnCustomPostProcessRegistryChanged;
         CustomPostProcessRegistry.ShaderErrorChanged += OnCustomPostProcessRegistryChanged;
         ComponentEditorRegistry.Changed += OnComponentEditorRegistryChanged;
-        AssetDatabase.AssetMoved += OnAssetMoved;
+        AssetDatabase.AssetMoved += OnAssetPathChanged;
+        AssetDatabase.AssetRenamed += OnAssetPathChanged;
 
         Loaded += (_, _) => ScriptCompilationPipeline.CompilationCompleted += OnScriptCompilationCompleted;
 
@@ -196,7 +198,8 @@ public partial class PropertiesWindow : EditorWindow
             CustomPostProcessRegistry.Changed -= OnCustomPostProcessRegistryChanged;
             CustomPostProcessRegistry.ShaderErrorChanged -= OnCustomPostProcessRegistryChanged;
             ComponentEditorRegistry.Changed -= OnComponentEditorRegistryChanged;
-            AssetDatabase.AssetMoved -= OnAssetMoved;
+            AssetDatabase.AssetMoved -= OnAssetPathChanged;
+            AssetDatabase.AssetRenamed -= OnAssetPathChanged;
             ScriptCompilationPipeline.CompilationCompleted -= OnScriptCompilationCompleted;
         };
 
@@ -210,14 +213,38 @@ public partial class PropertiesWindow : EditorWindow
         => Dispatcher.UIThread.Post(ReloadSelectionForRegistryChange);
 
     /// <summary>
-    /// Rebuilds the asset inspector when the selected asset is moved, so its path row
-    /// and any type-specific panel reflect the new location immediately.
+    /// Rebuilds the asset inspector when the selected asset is moved or renamed, so
+    /// its path row and any type-specific panel reflect the new location immediately.
     /// </summary>
-    private void OnAssetMoved(string assetId)
+    private void OnAssetPathChanged(string assetId)
     {
         if (!IsLoaded) return;
-        if (Selection.SelectedType != SelectionType.Asset || Selection.Asset != assetId) return;
-        Dispatcher.UIThread.Post(() => DisplayAssetProperties(assetId));
+
+        if (Selection.SelectedType == SelectionType.Asset && Selection.Asset == assetId)
+        {
+            Dispatcher.UIThread.Post(() => DisplayAssetProperties(assetId));
+            return;
+        }
+
+        // An entity's AssetRef fields show the referenced file name, so rebuild the
+        // entity inspector after a referenced asset's path changes. Coalesce the
+        // folder-rename case, which fires one event per contained asset.
+        if (Selection.SelectedType == SelectionType.Entity && Selection.Entity != uint.MaxValue)
+            QueueEntityRefresh();
+    }
+
+    private void QueueEntityRefresh()
+    {
+        if (entityRefreshQueued) return;
+        entityRefreshQueued = true;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            entityRefreshQueued = false;
+            if (!IsLoaded) return;
+            if (Selection.SelectedType != SelectionType.Entity || Selection.Entity == uint.MaxValue) return;
+            if (W.EntityExists(Selection.Entity)) DisplayEntityComponents(Selection.Entity);
+        }, DispatcherPriority.Background);
     }
 
     /// <summary>

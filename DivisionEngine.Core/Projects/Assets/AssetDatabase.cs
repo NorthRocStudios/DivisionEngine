@@ -26,6 +26,20 @@ namespace DivisionEngine.Projects.Assets
     }
 
     /// <summary>
+    /// Result of an asset rename request.
+    /// </summary>
+    /// <param name="Success">Whether the rename was applied</param>
+    /// <param name="Error">Human-readable reason when <paramref name="Success"/> is false</param>
+    public readonly record struct AssetRenameResult(bool Success, string? Error)
+    {
+        /// <summary>A successful rename (including a same-name no-op).</summary>
+        public static AssetRenameResult Ok() => new(true, null);
+
+        /// <summary>A rejected rename.</summary>
+        public static AssetRenameResult Fail(string error) => new(false, error);
+    }
+
+    /// <summary>
     /// Manages the asset database for the currently loaded project.
     /// </summary>
     public static class AssetDatabase
@@ -76,6 +90,11 @@ namespace DivisionEngine.Projects.Assets
         /// Called after an asset file has been moved to another folder, with its GUID.
         /// </summary>
         public static event Action<string>? AssetMoved;
+
+        /// <summary>
+        /// Called after an asset file has been renamed in place, with its GUID.
+        /// </summary>
+        public static event Action<string>? AssetRenamed;
 
         /// <summary>
         /// Current project path, if loaded.
@@ -823,6 +842,272 @@ namespace DivisionEngine.Projects.Assets
             return saveError == null
                 ? AssetMoveResult.Ok(true)
                 : AssetMoveResult.Fail($"The file was moved, but saving its metadata failed: {saveError}");
+        }
+
+        /// <summary>
+        /// Renames an asset file in place, preserving its GUID, import settings and every
+        /// AssetRef that points at it. The folder metadata is updated synchronously instead
+        /// of relying on the file watcher's rename heuristic.
+        /// </summary>
+        /// <param name="assetId">GUID of the asset to rename</param>
+        /// <param name="newFileName">New file name including the existing extension</param>
+        public static AssetRenameResult RenameAsset(string assetId, string newFileName)
+        {
+            if (!ProjectManager.IsCurrentLoaded) return AssetRenameResult.Fail("No project is loaded.");
+            if (string.IsNullOrWhiteSpace(assetId)) return AssetRenameResult.Fail("No asset was specified.");
+
+            AssetMetadata? asset = GetAssetMetadataByID(assetId);
+            if (asset == null) return AssetRenameResult.Fail("The asset is not in the asset database.");
+
+            if (string.IsNullOrWhiteSpace(newFileName))
+                return AssetRenameResult.Fail("The new name is empty.");
+
+            newFileName = newFileName.Trim();
+            if (newFileName != Path.GetFileName(newFileName) ||
+                newFileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                return AssetRenameResult.Fail("The new name contains invalid file name characters.");
+
+            string sourcePath;
+            try { sourcePath = Path.GetFullPath(Path.Combine(ProjectPath, asset.RelativePath)); }
+            catch (Exception ex) { return AssetRenameResult.Fail($"Invalid asset path: {ex.Message}"); }
+
+            if (!File.Exists(sourcePath))
+                return AssetRenameResult.Fail($"The asset file '{asset.FileName}' does not exist.");
+
+            string folderPath = Path.GetDirectoryName(sourcePath) ?? string.Empty;
+            if (folderPath.Length == 0) return AssetRenameResult.Fail("The asset has no parent folder.");
+
+            string oldFileName = Path.GetFileName(sourcePath);
+            string destinationPath = Path.Combine(folderPath, newFileName);
+            if (string.Equals(oldFileName, newFileName, StringComparison.Ordinal))
+                return AssetRenameResult.Ok();
+
+            // The editor's rename box edits the base name and keeps the extension, so
+            // changing the extension here would silently change the asset type.
+            if (!string.Equals(Path.GetExtension(oldFileName), Path.GetExtension(newFileName),
+                    StringComparison.OrdinalIgnoreCase))
+                return AssetRenameResult.Fail("Renaming an asset cannot change its file extension.");
+
+            bool caseOnly = PathsEqual(sourcePath, destinationPath);
+            if (!caseOnly && (File.Exists(destinationPath) || Directory.Exists(destinationPath)))
+                return AssetRenameResult.Fail($"'{newFileName}' already exists in this folder.");
+
+            KeyValuePair<string, FolderMetadata>? folderEntry = FindFolderContainingAsset(asset);
+
+            try
+            {
+                if (caseOnly)
+                {
+                    // Windows treats the two paths as the same file, so a direct move
+                    // fails when only the casing changes. Round-trip through a temp name.
+                    string temporaryPath = Path.Combine(folderPath,
+                        $".{oldFileName}.{Guid.NewGuid():N}.rename");
+                    File.Move(sourcePath, temporaryPath);
+                    try { File.Move(temporaryPath, destinationPath); }
+                    catch
+                    {
+                        try { File.Move(temporaryPath, sourcePath); } catch { /* best effort */ }
+                        throw;
+                    }
+                }
+                else
+                {
+                    File.Move(sourcePath, destinationPath);
+                }
+            }
+            catch (Exception ex)
+            {
+                return AssetRenameResult.Fail($"Could not rename '{oldFileName}': {ex.Message}");
+            }
+
+            if (folderEntry is { } sourceFolder)
+            {
+                RemoveAssetEntry(sourceFolder.Value, oldFileName, asset);
+                sourceFolder.Value.LastScanTime = DateTime.Now;
+            }
+
+            asset.FileName = newFileName;
+            asset.RelativePath = GetProjectRelativePath(destinationPath);
+            asset.Type = DetermineAssetType(destinationPath);
+
+            FileInfo renamedInfo = new(destinationPath);
+            asset.LastModified = renamedInfo.LastWriteTime;
+            asset.FileSize = renamedInfo.Length;
+
+            string? saveError = null;
+            if (folderEntry is { } destinationFolder)
+            {
+                destinationFolder.Value.Assets[asset.FileName] = asset;
+                try { SaveFolderMetadata(Path.Combine(ProjectPath, destinationFolder.Key), destinationFolder.Value); }
+                catch (Exception ex)
+                {
+                    saveError = ex.Message;
+                    Debug.Error("Asset Database: failed to save metadata after renaming an asset", ex);
+                }
+            }
+
+            RemoveOrphanEntries(asset);
+
+            AssetsUpdated?.Invoke();
+            FolderChanged?.Invoke(folderPath);
+            AssetRenamed?.Invoke(asset.ID);
+
+            Debug.Info($"Asset Database: renamed '{oldFileName}' to '{newFileName}' " +
+                       $"(GUID preserved: {asset.ID})");
+
+            return saveError == null
+                ? AssetRenameResult.Ok()
+                : AssetRenameResult.Fail($"The file was renamed, but saving its metadata failed: {saveError}");
+        }
+
+        /// <summary>
+        /// Renames a folder inside the project Assets tree and remaps every folder key
+        /// and asset relative path below it. Asset GUIDs, import settings and tags are
+        /// preserved, so AssetRefs and saved worlds do not break.
+        /// </summary>
+        /// <param name="folderPath">Absolute path of the folder to rename</param>
+        /// <param name="newName">New leaf folder name (no path separators)</param>
+        public static AssetRenameResult RenameFolder(string folderPath, string newName)
+        {
+            if (!ProjectManager.IsCurrentLoaded) return AssetRenameResult.Fail("No project is loaded.");
+            if (string.IsNullOrWhiteSpace(folderPath)) return AssetRenameResult.Fail("No folder was specified.");
+
+            newName = newName.Trim();
+            if (string.IsNullOrWhiteSpace(newName) || newName != Path.GetFileName(newName) ||
+                newName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                return AssetRenameResult.Fail("The new folder name is invalid.");
+
+            string sourcePath;
+            try { sourcePath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folderPath)); }
+            catch (Exception ex) { return AssetRenameResult.Fail($"Invalid folder path: {ex.Message}"); }
+
+            if (!Directory.Exists(sourcePath))
+                return AssetRenameResult.Fail("The folder does not exist.");
+
+            string assetsRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AssetsPath));
+            if (PathsEqual(sourcePath, assetsRoot))
+                return AssetRenameResult.Fail("The project Assets root folder cannot be renamed.");
+            if (!IsSameOrChildPath(assetsRoot, sourcePath))
+                return AssetRenameResult.Fail("Only folders inside the project's Assets folder can be renamed.");
+
+            string? parentPath = Path.GetDirectoryName(sourcePath);
+            if (string.IsNullOrEmpty(parentPath))
+                return AssetRenameResult.Fail("The folder has no parent folder.");
+
+            string destinationPath = Path.Combine(parentPath, newName);
+            if (string.Equals(sourcePath, destinationPath, StringComparison.Ordinal))
+                return AssetRenameResult.Ok();
+
+            bool caseOnly = PathsEqual(sourcePath, destinationPath);
+            if (!caseOnly && (Directory.Exists(destinationPath) || File.Exists(destinationPath)))
+                return AssetRenameResult.Fail($"'{newName}' already exists in this folder.");
+
+            string oldRelativeFolder = GetProjectRelativePath(sourcePath);
+            string newRelativeFolder = GetProjectRelativePath(destinationPath);
+
+            List<(string OldKey, string NewKey, FolderMetadata Metadata)> remappedFolders = [];
+            foreach (KeyValuePair<string, FolderMetadata> entry in Folders)
+            {
+                if (!IsSameOrChildRelativePath(oldRelativeFolder, entry.Key)) continue;
+
+                string suffix = entry.Key.Length == oldRelativeFolder.Length
+                    ? string.Empty
+                    : entry.Key[(oldRelativeFolder.Length + 1)..];
+                string remappedKey = suffix.Length == 0
+                    ? newRelativeFolder
+                    : Path.Combine(newRelativeFolder, suffix);
+
+                remappedFolders.Add((entry.Key, remappedKey, entry.Value));
+            }
+
+            try
+            {
+                if (caseOnly)
+                {
+                    string temporaryPath = Path.Combine(parentPath,
+                        $".{Path.GetFileName(sourcePath)}.{Guid.NewGuid():N}.rename");
+                    Directory.Move(sourcePath, temporaryPath);
+                    try { Directory.Move(temporaryPath, destinationPath); }
+                    catch
+                    {
+                        try { Directory.Move(temporaryPath, sourcePath); } catch { /* best effort */ }
+                        throw;
+                    }
+                }
+                else
+                {
+                    Directory.Move(sourcePath, destinationPath);
+                }
+            }
+            catch (Exception ex)
+            {
+                return AssetRenameResult.Fail($"Could not rename folder: {ex.Message}");
+            }
+
+            // Update every asset below the renamed folder, whether or not its folder
+            // metadata is currently loaded.
+            List<AssetMetadata> movedAssets = [];
+            foreach (AssetMetadata asset in AllAssetsByID.Values)
+            {
+                if (!IsSameOrChildRelativePath(oldRelativeFolder, asset.RelativePath)) continue;
+                if (asset.RelativePath.Length <= oldRelativeFolder.Length) continue;
+
+                string suffix = asset.RelativePath[(oldRelativeFolder.Length + 1)..];
+                asset.RelativePath = Path.Combine(newRelativeFolder, suffix);
+                movedAssets.Add(asset);
+            }
+
+            foreach (var remappedFolder in remappedFolders)
+                Folders.Remove(remappedFolder.OldKey);
+
+            string? saveError = null;
+            foreach ((string OldKey, string NewKey, FolderMetadata metadata) in remappedFolders)
+            {
+                metadata.FolderPath = NewKey;
+                metadata.LastScanTime = DateTime.Now;
+                Folders[NewKey] = metadata;
+
+                string newFolderPath = Path.Combine(ProjectPath, NewKey);
+                try
+                {
+                    SaveFolderMetadata(newFolderPath, metadata);
+
+                    // The top-level folder's .divmeta file changes name with the folder.
+                    string oldMetadataName = Path.GetFileName(Path.Combine(ProjectPath, OldKey)) + ".divmeta";
+                    string newMetadataName = Path.GetFileName(newFolderPath) + ".divmeta";
+                    if (!string.Equals(oldMetadataName, newMetadataName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string oldMetadataPath = Path.Combine(newFolderPath, oldMetadataName);
+                        if (File.Exists(oldMetadataPath)) File.Delete(oldMetadataPath);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    saveError = ex.Message;
+                    Debug.Error($"Asset Database: failed to save renamed folder metadata '{NewKey}'", ex);
+                }
+            }
+
+            foreach (AssetMetadata asset in movedAssets) RemoveOrphanEntries(asset);
+
+            AssetsUpdated?.Invoke();
+            FolderChanged?.Invoke(sourcePath);
+            FolderChanged?.Invoke(destinationPath);
+            foreach (AssetMetadata asset in movedAssets) AssetMoved?.Invoke(asset.ID);
+
+            Debug.Info($"Asset Database: renamed folder '{oldRelativeFolder}' to '{newRelativeFolder}' " +
+                       $"({movedAssets.Count} asset(s) preserved)");
+
+            return saveError == null
+                ? AssetRenameResult.Ok()
+                : AssetRenameResult.Fail($"The folder was renamed, but saving its metadata failed: {saveError}");
+        }
+
+        private static bool IsSameOrChildRelativePath(string rootRelativePath, string relativePath)
+        {
+            if (string.Equals(rootRelativePath, relativePath, StringComparison.OrdinalIgnoreCase)) return true;
+            return relativePath.StartsWith(rootRelativePath + Path.DirectorySeparatorChar,
+                StringComparison.OrdinalIgnoreCase);
         }
 
         // Future items: Import, Delete, Rename (might be added later)

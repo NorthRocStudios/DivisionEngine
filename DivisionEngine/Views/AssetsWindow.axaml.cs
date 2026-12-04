@@ -17,6 +17,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using Avalonia.Styling;
 using Avalonia.Threading;
@@ -105,6 +106,11 @@ public partial class AssetsWindow : EditorWindow
     private Thickness externalDropBorderThickness;
     private bool externalDropHighlighted;
 
+    // Slow double-click (click an already-selected item again) renames it.
+    private const double SlowDoubleClickMaxMs = 1500;
+    private string? lastTileTapIdentifier;
+    private long lastTileTapTimestamp;
+
     static AssetsWindow() => SubscribeToProjectEvents();
 
     private static void SubscribeToProjectEvents()
@@ -166,6 +172,8 @@ public partial class AssetsWindow : EditorWindow
         });
         tableView.SelectionChanged += TableView_SelectionChanged;
         tableView.DoubleTapped += TableView_DoubleTapped;
+        tableView.AddHandler(TappedEvent, TableView_Tapped, RoutingStrategies.Bubble,
+            handledEventsToo: true);
 
         // Table rows act as drag sources too. The handlers need to run even when the
         // TableView has already handled the pointer event for its own selection logic.
@@ -1614,6 +1622,7 @@ public partial class AssetsWindow : EditorWindow
 
         border.Child = contentGrid;
         border.Tapped += (_, _) => onTap();
+        border.DoubleTapped += (_, _) => ResetSlowDoubleClick();
         border.DoubleTapped += (_, _) => onDoubleTap();
         border.ContextMenu = contextMenu;
 
@@ -1676,7 +1685,12 @@ public partial class AssetsWindow : EditorWindow
                 Foreground = EditorColor.FromColor(ColorPalette.Mint),
             },
             folder.Name, null,
-            onTap: () => SelectItem(folder.FullName),
+            onTap: () =>
+            {
+                if (TryBeginSlowDoubleClickRename(folder.FullName,
+                    () => ShowInPlaceRename(border, folder.Name, folder.FullName, true))) return;
+                SelectItem(folder.FullName);
+            },
             () => Dispatcher.UIThread.Post(() => Setup(folder.FullName)),
             BuildFolderContextMenu(folder, () => ShowInPlaceRename(border, folder.Name, folder.FullName, true)));
 
@@ -1693,7 +1707,13 @@ public partial class AssetsWindow : EditorWindow
         border = BuildTile(
             size => CreateFileIcon(file.Extension, size),
             Path.GetFileNameWithoutExtension(file.Name), file.Extension.ToUpperInvariant(),
-            onTap: () => SelectItem(file.FullName),
+            onTap: () =>
+            {
+                if (TryBeginSlowDoubleClickRename(file.FullName,
+                    () => ShowInPlaceRename(border, Path.GetFileNameWithoutExtension(file.Name),
+                        file.FullName, false, file.Extension))) return;
+                SelectItem(file.FullName);
+            },
             () => EditorUI.OpenFile(file),
             BuildFileContextMenu(file, () => 
             ShowInPlaceRename(border, Path.GetFileNameWithoutExtension(file.Name), file.FullName, false, file.Extension)));
@@ -1738,13 +1758,16 @@ public partial class AssetsWindow : EditorWindow
             Path.GetFileNameWithoutExtension(asset.FileName), GetAssetTypeDisplayName(asset.Type),
             onTap: () =>
             {
+                if (TryBeginSlowDoubleClickRename(asset.ID,
+                    () => ShowInPlaceRename(border, Path.GetFileNameWithoutExtension(asset.FileName),
+                        fullPath, false, Path.GetExtension(asset.FileName), asset.ID))) return;
                 Selection.SelectAsset(asset.ID);
                 SelectItem(asset.ID);
             },
             () => OpenAssetDoubleTap(asset),
             BuildAssetContextMenu(asset, () => ShowInPlaceRename(border,
                 Path.GetFileNameWithoutExtension(asset.FileName), fullPath, false,
-                Path.GetExtension(asset.FileName))),
+                Path.GetExtension(asset.FileName), asset.ID)),
             asset.ID,
             thumbnailLoader: thumbnailLoader,
             badgeText: badgeText,
@@ -1967,6 +1990,7 @@ public partial class AssetsWindow : EditorWindow
 
     private void TableView_DoubleTapped(object? sender, TappedEventArgs e)
     {
+        ResetSlowDoubleClick();
         if (tableView.SelectedItem is not AssetRowItem item || item.IsEditing) return;
         if (item.IsFolder) Dispatcher.UIThread.Post(() => Setup(item.FullPath));
         else if (item.AssetMetadata?.Type == AssetType.Script && ProjectManager.IsCurrentLoaded)
@@ -1975,6 +1999,63 @@ public partial class AssetsWindow : EditorWindow
             VisualStudioLauncher.OpenSolution(ProjectManager.CurrentProjectPath!, fullPath);
         }
         else EditorUI.OpenFile(new FileInfo(item.FullPath));
+    }
+
+    private void TableView_Tapped(object? sender, TappedEventArgs e)
+    {
+        AssetRowItem? row = GetRowFromEvent(e);
+        if (row == null || row.IsEditing) return;
+
+        string identifier = row.AssetId ?? row.FullPath;
+        if (TryBeginSlowDoubleClickRename(identifier, () => row.IsEditing = true))
+            e.Handled = true;
+    }
+
+    /// <summary>
+    /// Windows Explorer-style slow double-click: clicking an already-selected item
+    /// again after the normal double-click window renames it instead of opening it.
+    /// Fast double-clicks remain unaffected because the second tap lands inside the
+    /// platform's double-tap time.
+    /// </summary>
+    private bool TryBeginSlowDoubleClickRename(string identifier, Action beginRename)
+    {
+        long now = Environment.TickCount64;
+        long elapsed = now - lastTileTapTimestamp;
+        bool wasSelected = string.Equals(selectedItemPath, identifier, StringComparison.Ordinal);
+        bool sameItem = string.Equals(lastTileTapIdentifier, identifier, StringComparison.Ordinal);
+
+        lastTileTapIdentifier = identifier;
+        lastTileTapTimestamp = now;
+
+        double doubleTapMs = GetDoubleTapMilliseconds();
+        if (!wasSelected || !sameItem ||
+            elapsed <= doubleTapMs + 50 || elapsed > SlowDoubleClickMaxMs)
+            return false;
+
+        lastTileTapIdentifier = null;
+        // Run after the click's focus processing so the inline TextBox does not lose
+        // focus immediately to the tile/row that was just clicked.
+        Dispatcher.UIThread.Post(beginRename, DispatcherPriority.ApplicationIdle);
+        return true;
+    }
+
+    private void ResetSlowDoubleClick()
+    {
+        lastTileTapIdentifier = null;
+        lastTileTapTimestamp = 0;
+    }
+
+    private double GetDoubleTapMilliseconds()
+    {
+        try
+        {
+            IPlatformSettings? settings = this.GetPlatformSettings();
+            return settings?.GetDoubleTapTime(PointerType.Mouse).TotalMilliseconds ?? 500;
+        }
+        catch
+        {
+            return 500;
+        }
     }
 
     #endregion
@@ -2069,7 +2150,8 @@ public partial class AssetsWindow : EditorWindow
         return await new ConfirmationDialog($"Delete {itemType}", message).ShowDialog<bool>(App.MainWindow!);
     }
 
-    private static void ShowInPlaceRename(Border targetBorder, string currentName, string currentFullPath, bool isFolder, string extension = "")
+    private static void ShowInPlaceRename(Border targetBorder, string currentName, string currentFullPath,
+        bool isFolder, string extension = "", string? assetId = null)
     {
         Control? originalContent = targetBorder.Child;
         TextBox nameBox = new()
@@ -2133,7 +2215,13 @@ public partial class AssetsWindow : EditorWindow
         {
             if (completed) return;
             completed = true;
-            if (!cancel) TryRenameOnDisk(currentFullPath, nameBox.Text ?? string.Empty, isFolder, extension);
+            if (!cancel)
+            {
+                if (!isFolder && assetId != null)
+                    TryRenameAsset(assetId, nameBox.Text ?? string.Empty, extension);
+                else
+                    TryRenameOnDisk(currentFullPath, nameBox.Text ?? string.Empty, isFolder, extension);
+            }
             targetBorder.Child = originalContent;
         }
 
@@ -2142,13 +2230,56 @@ public partial class AssetsWindow : EditorWindow
             if (e.Key == Key.Enter) { Complete(false); e.Handled = true; }
             else if (e.Key == Key.Escape) { Complete(true); e.Handled = true; }
         };
-        nameBox.LostFocus += (_, _) => Dispatcher.UIThread.Post(() => Complete(true), DispatcherPriority.Background);
+        nameBox.LostFocus += (_, _) =>
+            Dispatcher.UIThread.Post(() => Complete(true), DispatcherPriority.Background);
+    }
+
+    private static bool TryRenameAsset(string assetId, string rawNewName, string extension)
+    {
+        string newName = SanitizeFileName(rawNewName);
+        if (string.IsNullOrEmpty(newName)) return false;
+
+        // The rename box edits only the base name, but be forgiving if the typed name
+        // already includes the extension shown next to the box.
+        if (!string.IsNullOrEmpty(extension) &&
+            newName.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+        {
+            newName = newName[..^extension.Length].TrimEnd();
+            if (newName.Length == 0) return false;
+        }
+
+        AssetRenameResult result = AssetDatabase.RenameAsset(assetId, newName + extension);
+        if (!result.Success)
+        {
+            Debug.Warning($"Could not rename asset: {result.Error}");
+            return false;
+        }
+        return true;
     }
 
     private static bool TryRenameOnDisk(string currentFullPath, string rawNewName, bool isFolder, string extension)
     {
         string newName = SanitizeFileName(rawNewName);
         if (string.IsNullOrEmpty(newName)) return false;
+
+        if (isFolder && AssetDatabase.IsAssetFolderPath(currentFullPath))
+        {
+            string assetsRoot = Path.TrimEndingDirectorySeparator(AssetDatabase.AssetsPath);
+            string currentFolder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(currentFullPath));
+            if (string.Equals(assetsRoot, currentFolder, StringComparison.OrdinalIgnoreCase))
+            {
+                Debug.Warning("The project Assets root folder cannot be renamed.");
+                return false;
+            }
+
+            AssetRenameResult folderResult = AssetDatabase.RenameFolder(currentFullPath, newName);
+            if (!folderResult.Success)
+            {
+                Debug.Warning($"Could not rename folder: {folderResult.Error}");
+                return false;
+            }
+            return true;
+        }
 
         string directory = Path.GetDirectoryName(currentFullPath)!;
         string newPath = Path.Combine(directory, isFolder ? newName : newName + extension);
@@ -2336,7 +2467,12 @@ public partial class AssetsWindow : EditorWindow
 
         public void CommitRename(string rawNewName)
         {
-            TryRenameOnDisk(FullPath, rawNewName, IsFolder, IsFolder ? string.Empty : Path.GetExtension(FullPath));
+            if (!IsFolder && AssetId != null)
+                TryRenameAsset(AssetId, rawNewName, Path.GetExtension(FullPath));
+            else
+                TryRenameOnDisk(FullPath, rawNewName, IsFolder,
+                    IsFolder ? string.Empty : Path.GetExtension(FullPath));
+
             IsEditing = false;
         }
 
