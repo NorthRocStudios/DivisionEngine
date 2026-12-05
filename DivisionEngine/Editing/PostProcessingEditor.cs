@@ -56,12 +56,9 @@ namespace DivisionEngine.Editor.Editing
                 Spacing = 1,
             };
 
-            foreach (FieldInfo field in context.GetEditableFields())
-            {
-                Control? editor = context.BuildFieldEditor(field);
-                if (editor != null) root.Children.Add(editor);
-            }
-
+            // The built-in settings are grouped into collapsible [Foldout] cards so the
+            // long effect list stays compact; custom effects follow outside those groups.
+            root.Children.Add(context.BuildFieldGroups(context.GetEditableFields()));
             root.Children.Add(BuildCustomEffectsSection(context));
             return root;
         }

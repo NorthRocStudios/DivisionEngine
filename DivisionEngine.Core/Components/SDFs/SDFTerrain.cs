@@ -27,7 +27,7 @@ namespace DivisionEngine.Components.SDFs
             Hermite = 1,
         }
 
-        [Header("Terrain Settings")]
+        [Foldout("Terrain Settings", true)]
         [Tooltip("Generate an endless terrain that follows the camera using a quadtree of heightmap chunks")]
         public bool infinite = false;
 
@@ -38,16 +38,18 @@ namespace DivisionEngine.Components.SDFs
         [Range(1f, 1000f)] public float height = 70f;
 
         [Tooltip("Terrain feature frequency in world units (1 / metres per height-function unit)")]
-        [Range(0.0001f, 0.05f)] public float frequency = 0.0015f;
+        [Range(0.0001f, 0.05f)]
+        [EndFoldout] public float frequency = 0.0015f;
 
-        [Header("Heightmap")]
+        [Foldout("Heightmap")]
         [Tooltip("Filtering used between heightmap texels")]
         public Interpolation interpolation = Interpolation.Hermite;
 
         [Tooltip("Texels per side of a fixed terrain heightmap")]
-        [Range(32, 4096)] public int heightmapSize = 1024;
+        [Range(32, 4096)]
+        [EndFoldout] public int heightmapSize = 1024;
 
-        [Header("Infinite Terrain Quadtree")]
+        [Foldout("Infinite Terrain Quadtree")]
         [Tooltip("Number of LOD levels in the quadtree")]
         [Range(2, 10)] public int levels = 8;
 
@@ -64,9 +66,10 @@ namespace DivisionEngine.Components.SDFs
         [Range(1, 16)] public int bakeThreads = 4;
 
         [Tooltip("Maximum number of finished chunks uploaded to the GPU per frame")]
-        [Range(1, 32)] public int chunksPerFrame = 6;
+        [Range(1, 32)]
+        [EndFoldout] public int chunksPerFrame = 6;
 
-        [Header("Erosion Filter")]
+        [Foldout("Erosion Filter")]
         [Tooltip("Apply the procedural erosion filter while baking the heightmap")]
         public bool erosion = true;
 
@@ -95,14 +98,17 @@ namespace DivisionEngine.Components.SDFs
         [Range(0.2f, 2f)] public float erosionCellScale = 0.7f;
 
         [Tooltip("How aggressively the stripe magnitude is normalized")]
-        [Range(0f, 1f)] public float erosionNormalization = 0.5f;
+        [Range(0f, 1f)]
+        [EndFoldout] public float erosionNormalization = 0.5f;
 
-        [Header("Ridge Noise")]
+        [Foldout("Ridge Noise")]
         [Range(0f, 1f)] public float ridgeBlend = 0f;
-        [Range(0f, 2f)] public float ridgeWeight = 0.5f;
+        [Range(0f, 2f)]
+        [EndFoldout] public float ridgeWeight = 0.5f;
 
-        [Header("Edge Falloff")]
-        [Range(0f, 1f)] public float edgeFalloff = 0.1f;
+        [Foldout("Edge Falloff")]
+        [Range(0f, 1f)]
+        [EndFoldout] public float edgeFalloff = 0.1f;
 
         public IComponent Clone() => new SDFTerrain
         {

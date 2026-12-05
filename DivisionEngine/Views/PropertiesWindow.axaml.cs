@@ -1010,13 +1010,113 @@ public partial class PropertiesWindow : EditorWindow
     private StackPanel BuildDefaultFieldsPanel(Type compType, IComponent instance, uint entityId)
     {
         StackPanel fieldsPanel = new() { Margin = new Thickness(8, 4, 4, 8) };
-        foreach (FieldInfo field in GetEditableFields(compType))
-        {
-            Control? fieldEditor = CreateFieldEditor(field, instance, entityId,
-                () => RefreshComponent(entityId, compType));
-            if (fieldEditor != null) fieldsPanel.Children.Add(fieldEditor);
-        }
+        AddFieldsToPanel(fieldsPanel, GetEditableFields(compType), instance, entityId,
+            () => RefreshComponent(entityId, compType));
         return fieldsPanel;
+    }
+
+    /// <summary>
+    /// Builds a field list with <see cref="FoldoutAttribute"/> groups. Shared by the default
+    /// component inspector and custom component editors so both present the same groups.
+    /// </summary>
+    private void AddFieldsToPanel(
+        StackPanel panel,
+        IEnumerable<FieldInfo> fields,
+        IComponent component,
+        uint entityId,
+        Action onReset)
+    {
+        StackPanel? groupContent = null;
+        string groupTitle = string.Empty;
+        string groupKey = string.Empty;
+        bool groupExpanded = false;
+        int groupIndex = 0;
+
+        void CloseGroup()
+        {
+            if (groupContent is null) return;
+
+            if (groupContent.Children.Count > 0)
+            {
+                panel.Children.Add(BuildCard(
+                    groupTitle,
+                    MaterialIconKind.Tune,
+                    groupContent,
+                    cardKey: groupKey,
+                    defaultExpanded: groupExpanded,
+                    compact: true));
+            }
+
+            groupContent = null;
+            groupTitle = string.Empty;
+            groupKey = string.Empty;
+            groupExpanded = false;
+        }
+
+        foreach (FieldInfo field in fields)
+        {
+            FoldoutAttribute? foldout = field.GetCustomAttribute<FoldoutAttribute>();
+            if (foldout != null)
+            {
+                // A new foldout closes any group still open; groups do not nest.
+                CloseGroup();
+                groupContent = new StackPanel { Spacing = 1 };
+                groupTitle = ResolveFoldoutTitle(field, foldout);
+                groupExpanded = foldout.Expanded;
+                groupKey = $"Foldout_{component.GetType().Name}_{entityId}_{groupIndex++}_{groupTitle}";
+            }
+
+            Control? fieldEditor = CreateFieldEditor(field, component, entityId, onReset);
+            if (fieldEditor != null)
+            {
+                if (groupContent is not null) groupContent.Children.Add(fieldEditor);
+                else panel.Children.Add(fieldEditor);
+            }
+
+            if (field.GetCustomAttribute<EndFoldoutAttribute>() != null)
+                CloseGroup();
+        }
+
+        CloseGroup();
+    }
+
+    private static string ResolveFoldoutTitle(FieldInfo field, FoldoutAttribute foldout)
+    {
+        if (!string.IsNullOrWhiteSpace(foldout.Title)) return foldout.Title!;
+
+        HeaderAttribute? header = field.GetCustomAttribute<HeaderAttribute>();
+        if (header != null && !string.IsNullOrWhiteSpace(header.Header)) return header.Header;
+
+        DisplayNameAttribute? displayName = field.GetCustomAttribute<DisplayNameAttribute>();
+        if (displayName != null && !string.IsNullOrWhiteSpace(displayName.Name)) return displayName.Name;
+
+        return Thread.CurrentThread.CurrentCulture.TextInfo.ToTitleCase(
+            FormattedFieldRegex().Replace(field.Name, "$1 $2"));
+    }
+
+    /// <summary>
+    /// Custom-editor entry point for the same foldout-aware field list used by the default
+    /// component inspector.
+    /// </summary>
+    internal Control BuildFieldGroupsForCustomEditor(
+        IReadOnlyList<FieldInfo> fields,
+        IComponent component,
+        uint entityId)
+    {
+        StackPanel panel = new() { Spacing = 1 };
+        AddFieldsToPanel(panel, fields, component, entityId, () => LoadEntityComponents(entityId));
+        return panel;
+    }
+
+    /// <summary>
+    /// Builds the default reflection-based field list for a component. Used by inspector
+    /// previews and tests that need the normal component path without a selected entity.
+    /// </summary>
+    internal Control BuildDefaultFieldGroups(IComponent component, uint entityId)
+    {
+        StackPanel panel = new() { Spacing = 1 };
+        AddFieldsToPanel(panel, GetEditableFields(component.GetType()), component, entityId, () => { });
+        return panel;
     }
 
     /// <summary>
@@ -1032,51 +1132,74 @@ public partial class PropertiesWindow : EditorWindow
         field.GetCustomAttribute<RotationAttribute>() != null ||
         field.GetCustomAttribute<TooltipAttribute>() != null ||
         field.GetCustomAttribute<HeaderAttribute>() != null ||
+        field.GetCustomAttribute<FoldoutAttribute>() != null ||
+        field.GetCustomAttribute<EndFoldoutAttribute>() != null ||
         field.GetCustomAttribute<SpaceAttribute>() != null ||
         field.GetCustomAttribute<MultilineAttribute>() != null;
 
     /// <summary>
+    /// A card returned by <see cref="BuildCard"/> that can be expanded or collapsed from
+    /// code. The header click and the automated inspector test both use this same path.
+    /// </summary>
+    internal sealed class CardPanel : StackPanel
+    {
+        internal string Title { get; init; } = string.Empty;
+        internal Border HeaderBorder { get; init; } = null!;
+        internal DockPanel HeaderPanel { get; init; } = null!;
+        internal Border ContentBorder { get; init; } = null!;
+        internal Border? SeparatorBorder { get; init; }
+        internal Action<bool>? SetExpandedAction { get; init; }
+
+        /// <summary>Expands or collapses the card and persists the new state.</summary>
+        public void SetExpanded(bool expanded) => SetExpandedAction?.Invoke(expanded);
+    }
+
+    /// <summary>
     /// Builds a collapsible card. Used for component editors and for the World-view info cards.
     /// </summary>
-    private StackPanel BuildCard(string title, MaterialIconKind icon, Control content,
-        Action? onRemove = null, string? cardKey = null)
+    private CardPanel BuildCard(string title, MaterialIconKind icon, Control content,
+        Action? onRemove = null, string? cardKey = null, bool defaultExpanded = true,
+        bool compact = false)
     {
         // Use the cardKey or generate one from the title and current selection
         string key = cardKey ?? $"{title}_{currentSelection ?? "world"}";
 
-        // Get saved state or default to true (expanded)
+        // Get saved state or fall back to the caller's default
         bool expanded;
         lock (stateLock)
         {
-            // Default to true if not found
-            expanded = !cardExpandedState.TryGetValue(key, out bool state) || state;
+            expanded = !cardExpandedState.TryGetValue(key, out bool state) ? defaultExpanded : state;
         }
 
         Border headerBorder = new()
         {
-            BorderThickness = new Thickness(0, 0, 1, 1),
-            BorderBrush = EditorColor.FromRGB(17, 17, 17),
-            Background = EditorColor.FromRGB(44, 44, 44),
+            BorderThickness = compact ? new Thickness(0, 0, 1, 0) : new Thickness(0, 0, 1, 1),
+            BorderBrush = compact ? EditorColor.FromRGB(10, 10, 10) : EditorColor.FromRGB(17, 17, 17),
+            Background = compact ? EditorColor.FromRGB(26, 26, 26) : EditorColor.FromRGB(44, 44, 44),
             CornerRadius = new CornerRadius(4, 4, 0, 0),
-            Margin = new Thickness(4, 8, 12, 0),
+            Margin = compact ? new Thickness(0, 6, 0, 0) : new Thickness(4, 8, 12, 0),
             Padding = new Thickness(4, 4),
             Cursor = new Cursor(StandardCursorType.Hand),
         };
         DockPanel headerPanel = new();
-        MaterialIcon headerCompIcon = new()
+        MaterialIcon? headerCompIcon = null;
+        if (!compact)
         {
-            Kind = icon,
-            Width = 16,
-            Height = 16,
-            Margin = new Thickness(6, 2, 6, 2),
-            Foreground = EditorColor.FromRGB(148, 148, 148),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
+            headerCompIcon = new MaterialIcon
+            {
+                Kind = icon,
+                Width = 16,
+                Height = 16,
+                Margin = new Thickness(6, 2, 6, 2),
+                Foreground = EditorColor.FromRGB(148, 148, 148),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+        }
         TextBlock titleText = new()
         {
             Text = title,
             FontSize = 14,
-            Foreground = EditorColor.FromRGB(200, 200, 200),
+            Foreground = compact ? EditorColor.FromRGB(205, 205, 205) : EditorColor.FromRGB(200, 200, 200),
             VerticalAlignment = VerticalAlignment.Center,
         };
         MaterialIcon chevronIcon = new()
@@ -1089,11 +1212,14 @@ public partial class PropertiesWindow : EditorWindow
             Margin = new Thickness(4, 0, 4, 0),
         };
 
-        DockPanel.SetDock(headerCompIcon, Dock.Left);
         DockPanel.SetDock(titleText, Dock.Left);
         DockPanel.SetDock(chevronIcon, Dock.Left);
         headerPanel.Children.Add(chevronIcon);
-        headerPanel.Children.Add(headerCompIcon);
+        if (headerCompIcon != null)
+        {
+            DockPanel.SetDock(headerCompIcon, Dock.Left);
+            headerPanel.Children.Add(headerCompIcon);
+        }
         headerPanel.Children.Add(titleText);
 
         if (onRemove != null)
@@ -1113,43 +1239,71 @@ public partial class PropertiesWindow : EditorWindow
         Border contentBorder = new()
         {
             BorderThickness = new Thickness(0, 0, 1, 1),
-            BorderBrush = EditorColor.FromRGB(10, 10, 10),
-            Background = EditorColor.FromRGB(20, 20, 20),
+            BorderBrush = compact ? EditorColor.FromRGB(6, 6, 6) : EditorColor.FromRGB(10, 10, 10),
+            Background = compact ? EditorColor.FromRGB(12, 12, 12) : EditorColor.FromRGB(20, 20, 20),
             CornerRadius = new CornerRadius(0, 0, 4, 4),
-            Margin = new Thickness(4, 0, 12, 0),
-            Padding = new Thickness(8, 4, 4, 4),
+            Margin = compact ? new Thickness(0, 0, 0, 0) : new Thickness(4, 0, 12, 0),
+            Padding = compact ? new Thickness(6, 2, 2, 2) : new Thickness(8, 4, 4, 4),
             Child = content,
             IsVisible = expanded,
         };
         contentBorder.PointerEntered += (_, _) =>
         {
             contentBorder.BorderThickness = new Thickness(0, 0, 2, 2);
-            contentBorder.BorderBrush = EditorColor.FromRGB(12, 12, 12);
-            contentBorder.Background = EditorColor.FromRGB(24, 24, 24);
+            contentBorder.BorderBrush = compact ? EditorColor.FromRGB(8, 8, 8) : EditorColor.FromRGB(12, 12, 12);
+            contentBorder.Background = compact ? EditorColor.FromRGB(16, 16, 16) : EditorColor.FromRGB(24, 24, 24);
         };
         contentBorder.PointerExited += (_, _) =>
         {
             contentBorder.BorderThickness = new Thickness(0, 0, 1, 1);
-            contentBorder.BorderBrush = EditorColor.FromRGB(10, 10, 10);
-            contentBorder.Background = EditorColor.FromRGB(20, 20, 20);
+            contentBorder.BorderBrush = compact ? EditorColor.FromRGB(6, 6, 6) : EditorColor.FromRGB(10, 10, 10);
+            contentBorder.Background = compact ? EditorColor.FromRGB(12, 12, 12) : EditorColor.FromRGB(20, 20, 20);
         };
 
-        // When toggling, save the state to the static dictionary
-        headerBorder.Tapped += (_, _) =>
+        // Compact foldouts get an extra-dark rule between the header and their settings,
+        // so the group boundary stays legible after the header is darkened.
+        Border? separatorBorder = compact
+            ? new Border
+            {
+                Height = 1,
+                Background = EditorColor.FromRGB(3, 3, 3),
+                IsVisible = expanded,
+            }
+            : null;
+
+        void ApplyExpanded(bool value, bool persist)
         {
-            expanded = !expanded;
+            expanded = value;
             contentBorder.IsVisible = expanded;
+            if (separatorBorder != null) separatorBorder.IsVisible = expanded;
             chevronIcon.Kind = expanded ? MaterialIconKind.ChevronDown : MaterialIconKind.ChevronRight;
             headerBorder.CornerRadius = expanded ? new CornerRadius(4, 4, 0, 0) : new CornerRadius(4, 4, 4, 4);
 
-            // Save the state persistently
-            lock (stateLock)
+            if (persist)
             {
-                cardExpandedState[key] = expanded;
+                lock (stateLock)
+                {
+                    cardExpandedState[key] = expanded;
+                }
             }
-        };
+        }
 
-        return new StackPanel { Children = { headerBorder, contentBorder } };
+        ApplyExpanded(expanded, persist: false);
+        headerBorder.Tapped += (_, _) => ApplyExpanded(!expanded, persist: true);
+
+        CardPanel card = new()
+        {
+            Title = title,
+            HeaderBorder = headerBorder,
+            HeaderPanel = headerPanel,
+            ContentBorder = contentBorder,
+            SeparatorBorder = separatorBorder,
+            SetExpandedAction = value => ApplyExpanded(value, persist: true),
+        };
+        card.Children.Add(headerBorder);
+        if (separatorBorder != null) card.Children.Add(separatorBorder);
+        card.Children.Add(contentBorder);
+        return card;
     }
 
     /// <summary>
@@ -1173,11 +1327,8 @@ public partial class PropertiesWindow : EditorWindow
         if (fresh == null) return;
 
         fieldsPanel.Children.Clear();
-        foreach (FieldInfo field in GetEditableFields(compType))
-        {
-            Control? fieldEditor = CreateFieldEditor(field, fresh, entityId, () => RefreshComponent(entityId, compType));
-            if (fieldEditor != null) fieldsPanel.Children.Add(fieldEditor);
-        }
+        AddFieldsToPanel(fieldsPanel, GetEditableFields(compType), fresh, entityId,
+            () => RefreshComponent(entityId, compType));
     }
 
     /// <summary>

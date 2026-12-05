@@ -71,6 +71,7 @@ namespace DivisionEngine.Editor
                     case "denoisetest": return DenoiseTest.Run(args);
                     case "info": return RunInfo();
                     case "nodetest": return NodeGraphTest.Run(args);
+                    case "posttest": return PostProcessTest.Run(args);
                     case "selftest": return EngineSelfTest.Run();
                     case "scripttest": return ScriptPipelineTest.Run(args);
                     case "shadowtest": return ShadowTest.Run(args);
@@ -543,6 +544,11 @@ namespace DivisionEngine.Editor
                   info      Print engine/runtime information
                   nodetest  Run headless node graph model checks (registry, typed connections,
                             evaluation, cycle rejection, serialization); exits 1 on failure
+                  posttest  Lens-distortion, chromatic-aberration and colour-curve checks;
+                            renders synthetic shader probes and default-world frames, writes
+                            PNGs under artifacts/post-work, exits 1 on failure
+                            Options: --width N --height N --out <dir> --ui (also render the
+                                     PostProcessing inspector offscreen)
                   selftest  Run headless regression checks (locale serialization, snapshots,
                             undo, matrix accessors, terrain noise); exits 1 on any failure
                   scripttest Run the script pipeline end-to-end: implicit usings, player/editor

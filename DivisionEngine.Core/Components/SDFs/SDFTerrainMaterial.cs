@@ -47,7 +47,7 @@ namespace DivisionEngine.Components.SDFs
     /// </remarks>
     public class SDFTerrainMaterial : IComponent
     {
-        [Header("Ground Layer")]
+        [Foldout("Ground Layer", true)]
         [Tooltip("Albedo texture of the ground layer (grass, dirt, ...). Tiled in world space from above")]
         public AssetRef<TextureAsset> groundAlbedoMap = default;
         [Tooltip("Normal map of the ground layer")]
@@ -61,9 +61,10 @@ namespace DivisionEngine.Components.SDFs
         [Tooltip("Strength of the ground normal map")]
         [Range(0f, 2f)] public float groundNormalStrength = 1f;
         [Tooltip("Ground roughness, used where no roughness texture is assigned")]
-        [Range(0f, 1f)] public float groundRoughness = 0.92f;
+        [Range(0f, 1f)]
+        [EndFoldout] public float groundRoughness = 0.92f;
 
-        [Header("Cliff Layer")]
+        [Foldout("Cliff Layer")]
         [Tooltip("Albedo texture of the cliff layer (rock, exposed strata, ...)")]
         public AssetRef<TextureAsset> cliffAlbedoMap = default;
         [Tooltip("Normal map of the cliff layer")]
@@ -83,9 +84,10 @@ namespace DivisionEngine.Components.SDFs
         [Tooltip("Steepness where the cliff layer starts to appear (0 = flat, 1 = vertical)")]
         [Range(0f, 1f)] public float cliffStart = 0.15f;
         [Tooltip("Steepness where the cliff layer is fully blended in (0 = flat, 1 = vertical)")]
-        [Range(0f, 1f)] public float cliffEnd = 0.40f;
+        [Range(0f, 1f)]
+        [EndFoldout] public float cliffEnd = 0.40f;
 
-        [Header("Snow Layer")]
+        [Foldout("Snow Layer")]
         [Tooltip("Albedo texture of the snow layer")]
         public AssetRef<TextureAsset> snowAlbedoMap = default;
         [Tooltip("Normal map of the snow layer")]
@@ -107,15 +109,17 @@ namespace DivisionEngine.Components.SDFs
         [Tooltip("Fraction of snow that still sticks to fully steep faces")]
         [Range(0f, 1f)] public float snowOnCliff = 0.25f;
         [Tooltip("Normal.y at which snow reaches full coverage (higher = snow only sticks to flatter ground)")]
-        [Range(0.05f, 0.9f)] public float snowSlopeStart = 0.45f;
+        [Range(0.05f, 0.9f)]
+        [EndFoldout] public float snowSlopeStart = 0.45f;
 
-        [Header("Detail")]
+        [Foldout("Detail")]
         [Tooltip("Low frequency albedo variation that breaks up texture repetition")]
         [Range(0f, 1f)] public float macroVariation = 0.3f;
         [Tooltip("World units covered by one macro variation blob")]
-        [Range(4f, 4000f)] public float macroScale = 140f;
+        [Range(4f, 4000f)]
+        [EndFoldout] public float macroScale = 140f;
 
-        [Header("Grass")]
+        [Foldout("Grass")]
         [Tooltip("Grow procedural grass blades on the ground layer (the most expensive terrain feature)")]
         public bool grassEnabled = false;
         [Tooltip("World distance between grass blades. Smaller is denser and more expensive")]
@@ -166,7 +170,7 @@ namespace DivisionEngine.Components.SDFs
         [Range(0f, 1f)] public float grassOnSnow = 0.15f;
         [Tooltip("Let the blades cast shadows: the terrain's shadow ray then marches through the " +
             "blade field as well, which darkens the ground under the grass but is expensive")]
-        public bool grassCastShadows = false;
+        [EndFoldout] public bool grassCastShadows = false;
 
         /// <summary>Shape of a single grass blade.</summary>
         public enum BladeShape

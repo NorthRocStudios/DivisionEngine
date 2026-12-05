@@ -67,6 +67,14 @@ namespace DivisionEngine.Editor.Editing
             => owner.BuildFieldEditorForCustomEditor(field, component, EntityId);
 
         /// <summary>
+        /// Builds a field list that honours <c>[Foldout]</c>/<c>[EndFoldout]</c> groups.
+        /// Use this instead of adding every field editor directly when the component has
+        /// grouped fields.
+        /// </summary>
+        public Control BuildFieldGroups(IReadOnlyList<FieldInfo> fields)
+            => owner.BuildFieldGroupsForCustomEditor(fields, Component, EntityId);
+
+        /// <summary>
         /// Builds a collapsible card using the same chrome and saved expand/collapse
         /// state as the default component cards. Use a stable key per card.
         /// </summary>

@@ -38,6 +38,7 @@ DivisionEngine.Editor.exe --cli voxeltest     # voxel SDF clipmap
 DivisionEngine.Editor.exe --cli shadowtest
 DivisionEngine.Editor.exe --cli nodetest      # node graph evaluation
 DivisionEngine.Editor.exe --cli curvetest     # animation curve evaluation and serialization
+DivisionEngine.Editor.exe --cli posttest      # lens distortion, chromatic aberration and colour curves
 DivisionEngine.Editor.exe --cli custompost    # custom post-process effects end to end
 DivisionEngine.Editor.exe --cli bench         # timings
 DivisionEngine.Editor.exe --cli compare       # diff against a reference

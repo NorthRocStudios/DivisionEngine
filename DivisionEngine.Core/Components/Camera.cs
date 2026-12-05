@@ -39,13 +39,13 @@ namespace DivisionEngine.Components
         /// <summary>
         /// Whether this camera is currently active for rendering.
         /// </summary>
+        [Foldout("Camera Setup", true)]
         [Tooltip("Whether this camera is currently active for rendering")]
         public bool isActive = true;
 
         /// <summary>
         /// The viewing angle of the camera.
         /// </summary>
-        [Header("Camera Setup")]
         [Tooltip("The viewing angle of the camera")]
         public float fieldOfView = 75f;
         /// <summary>
@@ -57,24 +57,24 @@ namespace DivisionEngine.Components
         /// Far clip plane that the camera stops rendering at.
         /// </summary>
         [Tooltip("Far clip plane that the camera stops rendering at")]
-        public float farClip = 10000f;
+        [EndFoldout] public float farClip = 10000f;
 
         /// <summary>
         /// Max number of trace steps.
         /// </summary>
-        [Header("SDF Rendering")]
+        [Foldout("SDF Rendering")]
         [Tooltip("Max number of trace steps")]
         public int maxRaySteps = 256;
         /// <summary>
         /// Max trace steps for shadows.
         /// </summary>
         [Tooltip("Max trace steps for shadows")]
-        public int maxShadowRaySteps = 256;
+        [EndFoldout] public int maxShadowRaySteps = 256;
 
         /// <summary>
         /// Enable the unified reflection/refraction denoiser.
         /// </summary>
-        [Header("Denoising")]
+        [Foldout("Denoising")]
         [Tooltip("Enable the unified reflection/refraction denoiser")]
         public bool enableDenoise = true;
         /// <summary>
@@ -106,12 +106,12 @@ namespace DivisionEngine.Components
         /// </summary>
         [Tooltip("Temporal current-frame weight: lower = more stable, higher = less lag")]
         [Range(0.02f, 0.5f)]
-        public float denoiseTemporalWeight = 0.08f;
+        [EndFoldout] public float denoiseTemporalWeight = 0.08f;
 
         /// <summary>
         /// Anti-aliasing method: none, FXAA, or SDF-specific cone-traced supersampling.
         /// </summary>
-        [Header("Anti-Aliasing")]
+        [Foldout("Anti-Aliasing")]
         [Tooltip("Anti-aliasing method (FXAA or cone-traced supersampling)")]
         public AntiAliasingMode antiAliasing = AntiAliasingMode.CTSS;
         /// <summary>
@@ -142,7 +142,7 @@ namespace DivisionEngine.Components
         [Space(6f)]
         [DisplayName("AA Debug")]
         [Tooltip("Anti-aliasing debug view (FXAA threshold/direction or CTSS samples/coverage)")]
-        public AntiAliasingDebugMode debugCTSS = AntiAliasingDebugMode.Disabled;
+        [EndFoldout] public AntiAliasingDebugMode debugCTSS = AntiAliasingDebugMode.Disabled;
 
 
         public IComponent Clone() => new Camera

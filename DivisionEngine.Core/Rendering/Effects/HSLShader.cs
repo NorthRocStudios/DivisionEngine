@@ -35,8 +35,20 @@ namespace DivisionEngine.Rendering.Effects
         /// <summary>Contrast multiplier, 0 to 1 (1 = normal).</summary>
         public float contrast;
 
+        /// <summary>
+        /// How strongly the baked colour-correction curves replace the graded colour,
+        /// from 0 (off) to 1 (full).
+        /// </summary>
+        public float colorCurveStrength;
+
         /// <summary>Input render texture.</summary>
         [ShaderResource] public RWTexture2D<float4> inputTexture;
+
+        /// <summary>
+        /// Baked colour-correction curves: r/g/b hold the per-channel output for the texel's
+        /// input value on a 0..1 ramp. Filled by <see cref="DivisionPostProcess"/>.
+        /// </summary>
+        [ShaderResource] public Texture2D<float4> colorCurveLut;
 
         /// <summary>Graded output texture.</summary>
         [ShaderResource] public RWTexture2D<float4> outputTexture;
@@ -101,6 +113,23 @@ namespace DivisionEngine.Rendering.Effects
                 Hue2RGB(p, q, h - 1f / 3f));
         }
 
+        /// <summary>
+        /// Samples the baked colour-correction LUT at one value. The red, green and blue
+        /// components are the corrected output for that input level on each channel.
+        /// </summary>
+        private float4 LookupColorCurve(float value)
+        {
+            float position = math.saturate(value) * 255f;
+            float basePosition = math.floor(position);
+            int lowTexel = (int)basePosition;
+            int highTexel = math.min(lowTexel + 1, 255);
+            float fraction = position - basePosition;
+
+            float4 low = colorCurveLut.Load(new int2(lowTexel, 0));
+            float4 high = colorCurveLut.Load(new int2(highTexel, 0));
+            return math.lerp(low, high, fraction);
+        }
+
         /// <summary>Grades one texel per thread.</summary>
         [Kernel(8, 8, 1)]
         public void Execute(uint3 id)
@@ -118,6 +147,16 @@ namespace DivisionEngine.Rendering.Effects
             float3 rgb = HslToRgb(hsl); // Convert back to RGB
             float3 contrastColor = (rgb - 0.5f) * contrast + 0.5f; // Apply contrast
             contrastColor = math.clamp(contrastColor, 0f, 1f);
+
+            if (colorCurveStrength > 0f)
+            {
+                float3 curved = new float3(
+                    LookupColorCurve(contrastColor.x).x,
+                    LookupColorCurve(contrastColor.y).y,
+                    LookupColorCurve(contrastColor.z).z);
+                contrastColor = math.lerp(contrastColor, curved, math.saturate(colorCurveStrength));
+                contrastColor = math.saturate(contrastColor);
+            }
 
             outputTexture[pixel] = new float4(contrastColor, color.w);
         }

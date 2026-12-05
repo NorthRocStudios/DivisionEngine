@@ -11,9 +11,9 @@ Both compile through the normal project script pipeline. The editor reloads the
 script assembly, the effect registry refreshes, and DivisionCompute translates and
 compiles the shader at runtime. No engine rebuild and no editor restart is needed.
 
-The engine's own post effects (DOF, FXAA, colour grading, bloom, chromatic
-aberration, vignette) keep their existing settings. Custom effects run **after** that
-built-in chain and can be reordered per camera.
+The engine's own post effects (DOF, FXAA, colour correction, lens distortion, bloom,
+chromatic aberration, vignette) keep their existing settings. Custom effects run **after**
+that built-in chain and can be reordered per camera.
 
 ## Shader contract
 
@@ -137,11 +137,7 @@ public class MyComponentEditor : IComponentEditor
     public Control BuildEditor(ComponentEditorContext context)
     {
         StackPanel panel = new();
-        foreach (var field in context.GetEditableFields())
-        {
-            Control? editor = context.BuildFieldEditor(field);
-            if (editor != null) panel.Children.Add(editor);
-        }
+        panel.Children.Add(context.BuildFieldGroups(context.GetEditableFields()));
 
         panel.Children.Add(context.BuildCard(
             "Advanced",
@@ -155,9 +151,11 @@ public class MyComponentEditor : IComponentEditor
 ```
 
 `ComponentEditorContext` exposes the component and entity, the default field editor,
-collapsible cards with the editor's styling and saved expand state, undo-aware field
-writes, and component add/remove helpers. The editor registry refreshes with the
-script pipeline, so inspector scripts hot reload too.
+foldout-aware field groups, collapsible cards with the editor's styling and saved expand
+state, undo-aware field writes, and component add/remove helpers. `BuildFieldGroups` honours
+`[Foldout]`/`[EndFoldout]`, so a component script's editor can present the same condensed
+groups as the default inspector. The editor registry refreshes with the script pipeline, so
+inspector scripts hot reload too.
 
 ## Limits
 

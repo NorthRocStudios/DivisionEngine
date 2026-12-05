@@ -9,6 +9,7 @@ using DivisionEngine.Components;
 using DivisionEngine.Components.SDFs.Effects;
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
+using DivisionEngine.MathUtilities;
 using DivisionEngine.Rendering.AntiAliasing;
 using DivisionEngine.Rendering.Effects;
 using DivisionEngine.Systems;
@@ -18,8 +19,8 @@ namespace DivisionEngine.Rendering
 {
     /// <summary>
     /// Runs the post-processing stage on DivisionCompute: depth of field, FXAA, the
-    /// built-in effect chain (blur, HSL grading, bloom, chromatic aberration, vignette)
-    /// and the camera's custom post-process effects.
+    /// built-in effect chain (blur, colour correction, lens distortion, bloom,
+    /// chromatic aberration, vignette) and the camera's custom post-process effects.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -37,6 +38,8 @@ namespace DivisionEngine.Rendering
     /// </remarks>
     internal sealed class DivisionPostProcess : IDisposable
     {
+        private const int ColorCurveLutSize = 256;
+
         private readonly DivisionComputeContext context;
         private readonly Dictionary<Type, DivisionShader> shaders = [];
 
@@ -53,6 +56,12 @@ namespace DivisionEngine.Rendering
         private RWTexture2D<float4>? blurTemp;
         private RWTexture2D<float4>? bloomBright;
         private RWTexture2D<float4>? bloomTemp;
+        private Texture2D<float4>? colorCurveLut;
+        private Curve? cachedToneCurve;
+        private Curve? cachedRedCurve;
+        private Curve? cachedGreenCurve;
+        private Curve? cachedBlueCurve;
+        private bool colorCurveLutValid;
         private int width;
         private int height;
 
@@ -87,12 +96,47 @@ namespace DivisionEngine.Rendering
                 || settings.enableDepthOfField
                 || settings.enableBlur
                 || settings.enableBloom
+                || settings.enableLensDistortion
                 || settings.enableChromaticAberration
                 || settings.enableVignette
                 || settings.hueShift != 0f
                 || settings.saturation != 1f
                 || settings.lightness != 1f
-                || settings.contrast != 1f;
+                || settings.contrast != 1f
+                || HasColorCurveCorrection(settings);
+        }
+
+        /// <summary>
+        /// True when the curve blend is enabled and at least one colour-correction curve
+        /// departs from a straight 0..1 ramp.
+        /// </summary>
+        private static bool HasColorCurveCorrection(PostProcessing settings)
+        {
+            if (settings.colorCurveStrength <= 0f) return false;
+
+            return !IsIdentityCurve(settings.toneCurve)
+                || !IsIdentityCurve(settings.redCurve)
+                || !IsIdentityCurve(settings.greenCurve)
+                || !IsIdentityCurve(settings.blueCurve);
+        }
+
+        /// <summary>
+        /// Checks a curve against the identity ramp on a fixed sample grid. Curves are plain
+        /// data, so there is no dirty flag to rely on; this is what decides whether the
+        /// colour-correction pass runs and whether the LUT needs re-uploading.
+        /// </summary>
+        private static bool IsIdentityCurve(Curve? curve)
+        {
+            if (curve is null) return true;
+
+            for (int i = 0; i <= 32; i++)
+            {
+                float time = i / 32f;
+                if (MathF.Abs(curve.Evaluate(time) - time) > 0.0005f)
+                    return false;
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -200,8 +244,11 @@ namespace DivisionEngine.Rendering
             }
 
             if (settings.hueShift != 0f || settings.saturation != 1f ||
-                settings.lightness != 1f || settings.contrast != 1f)
+                settings.lightness != 1f || settings.contrast != 1f ||
+                HasColorCurveCorrection(settings))
             {
+                EnsureColorCurveLut(settings);
+
                 RWTexture2D<float4> target = Target();
                 DivisionShader shader = GetShader(typeof(HSLShader));
                 shader.SetFloat("width", frameWidth);
@@ -210,6 +257,27 @@ namespace DivisionEngine.Rendering
                 shader.SetFloat("saturation", settings.saturation);
                 shader.SetFloat("lightness", settings.lightness);
                 shader.SetFloat("contrast", settings.contrast);
+                shader.SetFloat("colorCurveStrength",
+                    HasColorCurveCorrection(settings) ? settings.colorCurveStrength : 0f);
+                shader.SetTexture2D("colorCurveLut", colorCurveLut!);
+                shader.SetRWTexture2D("inputTexture", current);
+                shader.SetRWTexture2D("outputTexture", target);
+                shader.Dispatch2D(shader.FindKernel("Execute"), frameWidth, frameHeight);
+                current = target;
+            }
+
+            if (settings.enableLensDistortion)
+            {
+                RWTexture2D<float4> target = Target();
+                DivisionShader shader = GetShader(typeof(LensDistortionShader));
+                shader.SetFloat("width", frameWidth);
+                shader.SetFloat("height", frameHeight);
+                shader.SetInt("mode", (int)settings.lensDistortionMode);
+                shader.SetFloat("intensity", settings.lensDistortionIntensity);
+                shader.SetFloat("scale", settings.lensDistortionScale);
+                shader.SetFloat("fieldOfView", settings.lensDistortionFieldOfView);
+                shader.SetVector("center", settings.lensDistortionCenter);
+                shader.SetInt("edgeMode", (int)settings.lensDistortionEdgeMode);
                 shader.SetRWTexture2D("inputTexture", current);
                 shader.SetRWTexture2D("outputTexture", target);
                 shader.Dispatch2D(shader.FindKernel("Execute"), frameWidth, frameHeight);
@@ -243,7 +311,11 @@ namespace DivisionEngine.Rendering
                 DivisionShader shader = GetShader(typeof(ChromaticAberrationShader));
                 shader.SetFloat("width", frameWidth);
                 shader.SetFloat("height", frameHeight);
+                shader.SetInt("mode", (int)settings.chromaticAberrationMode);
+                shader.SetInt("colorMode", (int)settings.chromaticAberrationColorMode);
                 shader.SetFloat("intensity", settings.chromaticIntensity);
+                shader.SetFloat("falloff", settings.chromaticFalloff);
+                shader.SetVector("center", settings.chromaticCenter);
                 shader.SetRWTexture2D("inputTexture", current);
                 shader.SetRWTexture2D("outputTexture", target);
                 shader.Dispatch2D(shader.FindKernel("Execute"), frameWidth, frameHeight);
@@ -652,6 +724,58 @@ namespace DivisionEngine.Rendering
             return shader;
         }
 
+        /// <summary>
+        /// Bakes the four colour-correction curves into a 256x1 RGBA LUT, where each texel
+        /// holds the final red/green/blue value for one input level. The master curve is
+        /// composed into each channel on the CPU so the shader only needs one lookup per
+        /// channel. The upload is skipped while the curve snapshots are unchanged.
+        /// </summary>
+        private void EnsureColorCurveLut(PostProcessing settings)
+        {
+            colorCurveLut ??= context.CreateTexture2D<float4>(ColorCurveLutSize, 1);
+
+            if (colorCurveLutValid &&
+                CurvesEqual(cachedToneCurve, settings.toneCurve) &&
+                CurvesEqual(cachedRedCurve, settings.redCurve) &&
+                CurvesEqual(cachedGreenCurve, settings.greenCurve) &&
+                CurvesEqual(cachedBlueCurve, settings.blueCurve))
+            {
+                return;
+            }
+
+            float4[] lut = new float4[ColorCurveLutSize];
+            for (int i = 0; i < ColorCurveLutSize; i++)
+            {
+                float input = i / (float)(ColorCurveLutSize - 1);
+                float tone = settings.toneCurve?.Evaluate(input) ?? input;
+                float red = settings.redCurve?.Evaluate(tone) ?? tone;
+                float green = settings.greenCurve?.Evaluate(tone) ?? tone;
+                float blue = settings.blueCurve?.Evaluate(tone) ?? tone;
+                lut[i] = new float4(red, green, blue, 1f);
+            }
+
+            colorCurveLut.SetData(context.Context, lut);
+            cachedToneCurve = settings.toneCurve?.Clone();
+            cachedRedCurve = settings.redCurve?.Clone();
+            cachedGreenCurve = settings.greenCurve?.Clone();
+            cachedBlueCurve = settings.blueCurve?.Clone();
+            colorCurveLutValid = true;
+        }
+
+        private static bool CurvesEqual(Curve? left, Curve? right)
+            => ReferenceEquals(left, right) || (left is not null && left.Equals(right));
+
+        private void DisposeColorCurveLut()
+        {
+            colorCurveLut?.Dispose();
+            colorCurveLut = null;
+            cachedToneCurve = null;
+            cachedRedCurve = null;
+            cachedGreenCurve = null;
+            cachedBlueCurve = null;
+            colorCurveLutValid = false;
+        }
+
         private void EnsureTexture(ref RWTexture2D<float4>? texture)
         {
             texture ??= context.CreateRWTexture2D<float4>(width, height);
@@ -680,6 +804,7 @@ namespace DivisionEngine.Rendering
 
             DisposeCustomShaders();
             DisposeTextures();
+            DisposeColorCurveLut();
 
             // The context is owned by the render pipeline, not by this stage.
         }
