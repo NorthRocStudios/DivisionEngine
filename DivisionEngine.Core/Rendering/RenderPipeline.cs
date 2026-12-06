@@ -124,6 +124,25 @@ namespace DivisionEngine.Rendering
         /// </summary>
         public uint[]? CustomShapeIds { get; private set; }
 
+        /// <summary>
+        /// True once the editor ID buffers (<see cref="ObjectIDs"/>, <see cref="HandleIds"/>,
+        /// <see cref="IconIds"/> and <see cref="CustomShapeIds"/>) have been copied back for
+        /// the current render size. Picking code checks this before reading them: the
+        /// readback only happens on request, so before the first request the arrays are
+        /// still the zero-initialised ones and would resolve to entity/gizmo 0.
+        /// </summary>
+        public bool HasIdReadback { get; private set; }
+
+        // Picking buffers are copied back to the CPU only for frames that need them.
+        private volatile bool idReadbackRequested;
+
+        /// <summary>
+        /// Requests that the next rendered frame copies the editor ID buffers back to the
+        /// CPU. Picking only needs them around a click or a pointer move over the render
+        /// view, so the render thread skips the readback (and its GPU stall) otherwise.
+        /// </summary>
+        public void RequestIdReadback() => idReadbackRequested = true;
+
         public enum RunMode { Windowed, Embedded }
         public RunMode Mode { get; private set; } = RunMode.Windowed;
 
@@ -1010,13 +1029,14 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
-        /// When true (the default), the renderer builds the optimized variant of the exact
-        /// SDF shader in the background after the fast variant is ready and swaps it in when
-        /// it finishes. That build is minutes of CPU and several GB of D3DCompiler memory
-        /// every time the shader changes, so the editor exposes it as a setting.
-        /// `DIVISION_SDF_SHADER_OD=1` disables it for a single run.
+        /// When true, the renderer builds the optimized variant of the exact SDF shader in
+        /// the background after the fast variant is ready and swaps it in when it finishes.
+        /// That build is minutes of CPU and several GB of D3DCompiler memory every time the
+        /// shader changes, so it is off by default; the editor exposes it as a setting and
+        /// `DIVISION_SDF_SHADER_OPT=1` builds the optimized variant directly instead.
+        /// `DIVISION_SDF_SHADER_OD=1` still disables it for a single run.
         /// </summary>
-        public static bool CompileOptimizedSdfShader { get; set; } = true;
+        public static bool CompileOptimizedSdfShader { get; set; } = false;
 
         /// <summary>
         /// Starts the one-time optimized compile in the background. The editor renders
@@ -1683,6 +1703,15 @@ namespace DivisionEngine.Rendering
 
             try
             {
+                // Resolve the camera before the frame targets are created: whether the
+                // denoiser targets are needed decides which of them get allocated. The
+                // same camera (and entity) drives the post-process stage below.
+                (Camera? renderCamera, PostProcessing? renderPostProcess, uint? renderCameraEntityId) =
+                    FindPostProcessCamera();
+                // Denoise settings live on the camera (the PostProcessing component carries
+                // the rest of the post chain).
+                bool denoiseWanted = renderCamera is { enableDenoise: true, denoiseStrength: > 0f };
+
                 lock (SyncLock)
                 {
                     // Build render texture
@@ -1728,34 +1757,48 @@ namespace DivisionEngine.Rendering
                         postProcessTex = Context!.CreateRWTexture2D<float4>(texWidth, texHeight);
                     }
 
-                    // Unified denoiser targets: per-pixel material G-buffer, the original
-                    // reflection/refraction radiance, and one ping-pong pair per channel.
-                    bool denoiseHistoryResized =
-                        historyReflectionA == null || historyReflectionA.Width != texWidth ||
-                        historyReflectionA.Height != texHeight ||
-                        historyReflectionB == null || historyReflectionB.Width != texWidth ||
-                        historyReflectionB.Height != texHeight ||
-                        historyRefractionA == null || historyRefractionA.Width != texWidth ||
-                        historyRefractionA.Height != texHeight ||
-                        historyRefractionB == null || historyRefractionB.Width != texWidth ||
-                        historyRefractionB.Height != texHeight ||
-                        prevDepthNormalsTex == null || prevDepthNormalsTex.Width != texWidth ||
-                        prevDepthNormalsTex.Height != texHeight;
-                    if (denoiseHistoryResized) ResetDenoiseHistory();
-
+                    // Unified denoiser targets. The material G-buffer and the raw
+                    // reflection/refraction radiance are written by the SDF pass itself, so
+                    // they always exist. The filter ping-pong pairs, scratch target and
+                    // temporal history are only used while the denoiser is on: allocating
+                    // them unconditionally costs 11 extra full-resolution RGBA32F targets
+                    // (1.36 GiB at 4K) even on frames that are never denoised.
                     EnsureDenoiseTexture(ref materialTex, texWidth, texHeight);
                     EnsureDenoiseTexture(ref reflectionTex, texWidth, texHeight);
                     EnsureDenoiseTexture(ref refractionTex, texWidth, texHeight);
-                    EnsureDenoiseTexture(ref reflectionA, texWidth, texHeight);
-                    EnsureDenoiseTexture(ref reflectionB, texWidth, texHeight);
-                    EnsureDenoiseTexture(ref refractionA, texWidth, texHeight);
-                    EnsureDenoiseTexture(ref refractionB, texWidth, texHeight);
-                    EnsureDenoiseTexture(ref denoiseScratch, texWidth, texHeight);
-                    EnsureDenoiseTexture(ref historyReflectionA, texWidth, texHeight);
-                    EnsureDenoiseTexture(ref historyReflectionB, texWidth, texHeight);
-                    EnsureDenoiseTexture(ref historyRefractionA, texWidth, texHeight);
-                    EnsureDenoiseTexture(ref historyRefractionB, texWidth, texHeight);
-                    EnsureDenoiseTexture(ref prevDepthNormalsTex, texWidth, texHeight);
+
+                    if (denoiseWanted)
+                    {
+                        bool denoiseHistoryResized =
+                            historyReflectionA == null || historyReflectionA.Width != texWidth ||
+                            historyReflectionA.Height != texHeight ||
+                            historyReflectionB == null || historyReflectionB.Width != texWidth ||
+                            historyReflectionB.Height != texHeight ||
+                            historyRefractionA == null || historyRefractionA.Width != texWidth ||
+                            historyRefractionA.Height != texHeight ||
+                            historyRefractionB == null || historyRefractionB.Width != texWidth ||
+                            historyRefractionB.Height != texHeight ||
+                            prevDepthNormalsTex == null || prevDepthNormalsTex.Width != texWidth ||
+                            prevDepthNormalsTex.Height != texHeight;
+                        if (denoiseHistoryResized) ResetDenoiseHistory();
+
+                        EnsureDenoiseTexture(ref reflectionA, texWidth, texHeight);
+                        EnsureDenoiseTexture(ref reflectionB, texWidth, texHeight);
+                        EnsureDenoiseTexture(ref refractionA, texWidth, texHeight);
+                        EnsureDenoiseTexture(ref refractionB, texWidth, texHeight);
+                        EnsureDenoiseTexture(ref denoiseScratch, texWidth, texHeight);
+                        EnsureDenoiseTexture(ref historyReflectionA, texWidth, texHeight);
+                        EnsureDenoiseTexture(ref historyReflectionB, texWidth, texHeight);
+                        EnsureDenoiseTexture(ref historyRefractionA, texWidth, texHeight);
+                        EnsureDenoiseTexture(ref historyRefractionB, texWidth, texHeight);
+                        EnsureDenoiseTexture(ref prevDepthNormalsTex, texWidth, texHeight);
+                    }
+                    else
+                    {
+                        // Denoising is off for this frame: release the filter targets and
+                        // their history instead of keeping them alive for the session.
+                        ReleaseDenoiseTargets();
+                    }
 
                     // Build depth and normal texture
                     if (depthNormalsTex == null || depthNormalsTex.Width != texWidth || depthNormalsTex.Height != texHeight || DepthNormalPixels == null)
@@ -1777,6 +1820,8 @@ namespace DivisionEngine.Rendering
                         objectIdBuffer?.Dispose();
                         objectIdBuffer = Context!.CreateRWBuffer<uint2>(texWidth * texHeight);
                         ObjectIDs = new uint2[texWidth * texHeight];
+                        // The fresh array is all zeroes until the next on-demand readback.
+                        HasIdReadback = false;
                     }
 
 
@@ -1786,6 +1831,7 @@ namespace DivisionEngine.Rendering
                         handleIdBuffer?.Dispose();
                         handleIdBuffer = Context!.CreateRWBuffer<uint>(texWidth * texHeight);
                         HandleIds = new uint[texWidth * texHeight];
+                        HasIdReadback = false;
                     }
 
                     // Build custom shape ID buffer
@@ -1794,6 +1840,7 @@ namespace DivisionEngine.Rendering
                         customShapeIdBuffer?.Dispose();
                         customShapeIdBuffer = Context!.CreateRWBuffer<uint>(texWidth * texHeight);
                         CustomShapeIds = new uint[texWidth * texHeight];
+                        HasIdReadback = false;
                     }
 
                     // Build icon ID buffer
@@ -1802,6 +1849,7 @@ namespace DivisionEngine.Rendering
                         iconIdBuffer?.Dispose();
                         iconIdBuffer = Context!.CreateRWBuffer<uint>(texWidth * texHeight);
                         IconIds = new uint[texWidth * texHeight];
+                        HasIdReadback = false;
                     }
 
                     // Build kernel buffer
@@ -2022,27 +2070,8 @@ namespace DivisionEngine.Rendering
                 RWTexture2D<float4>? currentTexture = renderTex;
                 #region postProcessing
 
-                // Pick the camera the frame is post-processed with: the first one that
-                // carries PostProcessing settings, falling back to any camera.
-                Camera? renderCamera = null;
-                PostProcessing? renderPostProcess = null;
-                uint? renderCameraEntityId = null;
-                foreach (var (cameraId, _, camera, postProcess) in boundWorld?.QueryData<Transform, Camera, PostProcessing>() ?? [])
-                {
-                    renderCamera = camera;
-                    renderPostProcess = postProcess;
-                    renderCameraEntityId = cameraId;
-                    break;
-                }
-                if (renderCamera is null)
-                {
-                    foreach (var (cameraId, _, camera) in boundWorld?.QueryData<Transform, Camera>() ?? [])
-                    {
-                        renderCamera = camera;
-                        renderCameraEntityId = cameraId;
-                        break;
-                    }
-                }
+                // The camera was resolved before the frame targets were created (it also
+                // decides whether the denoiser targets are needed).
 
                 // Resolve (and optionally denoise) the frame. The SDF pass wrote three
                 // linear radiance terms into separate targets; the filter ping-pongs the
@@ -2057,8 +2086,6 @@ namespace DivisionEngine.Rendering
                     renderCamera is { } postCamera &&
                     renderTex != null && postProcessTex != null &&
                     reflectionTex != null && refractionTex != null &&
-                    reflectionA != null && reflectionB != null &&
-                    refractionA != null && refractionB != null && denoiseScratch != null &&
                     materialTex != null && depthNormalsTex != null &&
                     objectIdBuffer != null && kernelBuffer != null)
                 {
@@ -2070,7 +2097,12 @@ namespace DivisionEngine.Rendering
                         RWTexture2D<float4> filteredReflection = reflectionTex;
                         RWTexture2D<float4> filteredRefraction = refractionTex;
 
-                        if (postCamera.enableDenoise && postCamera.denoiseStrength > 0f)
+                        // The filter targets are only allocated while denoising is on; the
+                        // resolve below must still run when they are absent.
+                        bool spatialDenoise = postCamera.enableDenoise && postCamera.denoiseStrength > 0f &&
+                            reflectionA != null && reflectionB != null &&
+                            refractionA != null && refractionB != null && denoiseScratch != null;
+                        if (spatialDenoise)
                         {
                             DivisionShader denoise = GetShader(typeof(UnifiedDenoiseShader));
                             denoise.SetFloat("width", texWidth);
@@ -2093,8 +2125,8 @@ namespace DivisionEngine.Rendering
                             int[] reflectionSteps = [1, 1, 2, 4, 4, 8];
                             int reflectionStepIndex = 0;
                             RWTexture2D<float4> reflectionSource = reflectionTex;
-                            RWTexture2D<float4> reflectionTarget = reflectionA;
-                            RWTexture2D<float4> reflectionSpare = reflectionB;
+                            RWTexture2D<float4> reflectionTarget = reflectionA!; // spatialDenoise checked them
+                            RWTexture2D<float4> reflectionSpare = reflectionB!;
 
                             // A-trous wavelet passes for reflections: steps 1, 2, 4, 4, ...
                             // The per-pixel roughness gate inside the shader means a smooth
@@ -2124,8 +2156,8 @@ namespace DivisionEngine.Rendering
                             int refractionPasses = math.clamp(postCamera.refractionDenoisePasses, 1, 4);
                             int[] frostSteps = [2, 2, 5, 10];
                             RWTexture2D<float4> refractionSource = refractionTex;
-                            RWTexture2D<float4> refractionTarget = refractionA;
-                            RWTexture2D<float4> refractionSpare = refractionB;
+                            RWTexture2D<float4> refractionTarget = refractionA!; // spatialDenoise checked them
+                            RWTexture2D<float4> refractionSpare = refractionB!;
                             for (int i = 0; i < refractionPasses; i++)
                             {
                                 denoise.SetInt("stepSize", frostSteps[math.min(i, frostSteps.Length - 1)]);
@@ -2384,13 +2416,25 @@ namespace DivisionEngine.Rendering
 
                 #endregion handlesAndIcons
 
-                // Copy final result for OpenGL display and editor picking
+                // Copy the final colour (OpenGL display / editor view) and the depth+normal
+                // buffer (depth-of-field autofocus) back every frame.
                 depthNormalsTex?.GetData(Context!.Context, DepthNormalPixels!);
-                objectIdBuffer?.GetData(Context!.Context, ObjectIDs!);
-                handleIdBuffer?.GetData(Context!.Context, HandleIds!);
-                iconIdBuffer?.GetData(Context!.Context, IconIds!);
-                customShapeIdBuffer?.GetData(Context!.Context, CustomShapeIds!);
                 currentTexture?.GetData(Context!.Context, Pixels!);
+
+                // The editor ID buffers only drive picking. They are read back when the
+                // editor asks for them (a click, or the pointer moving over the render
+                // view) instead of every frame; offscreen renders keep the eager readback
+                // because the CLI tests inspect the IDs. At 4K the four buffers are
+                // 20 B/px, i.e. ~166 MB of copy per frame that on-demand readback avoids.
+                if (idReadbackRequested || offscreenRendering)
+                {
+                    idReadbackRequested = false;
+                    objectIdBuffer?.GetData(Context!.Context, ObjectIDs!);
+                    handleIdBuffer?.GetData(Context!.Context, HandleIds!);
+                    iconIdBuffer?.GetData(Context!.Context, IconIds!);
+                    customShapeIdBuffer?.GetData(Context!.Context, CustomShapeIds!);
+                    HasIdReadback = true;
+                }
             }
             catch (ObjectDisposedException ex)
             {
@@ -2476,6 +2520,62 @@ namespace DivisionEngine.Rendering
             if (texture != null && texture.Width == width && texture.Height == height) return;
             texture?.Dispose();
             texture = Context!.CreateRWTexture2D<float4>(width, height);
+        }
+
+        /// <summary>
+        /// Releases the denoiser-only targets. Called while denoising is disabled so the
+        /// ping-pong pairs and their temporal history do not stay resident for a session
+        /// that never denoises. Idempotent.
+        /// </summary>
+        private void ReleaseDenoiseTargets()
+        {
+            if (reflectionA == null && reflectionB == null && refractionA == null &&
+                refractionB == null && denoiseScratch == null && historyReflectionA == null &&
+                historyReflectionB == null && historyRefractionA == null &&
+                historyRefractionB == null && prevDepthNormalsTex == null)
+                return;
+
+            reflectionA?.Dispose();
+            reflectionA = null;
+            reflectionB?.Dispose();
+            reflectionB = null;
+            refractionA?.Dispose();
+            refractionA = null;
+            refractionB?.Dispose();
+            refractionB = null;
+            denoiseScratch?.Dispose();
+            denoiseScratch = null;
+            historyReflectionA?.Dispose();
+            historyReflectionA = null;
+            historyReflectionB?.Dispose();
+            historyReflectionB = null;
+            historyRefractionA?.Dispose();
+            historyRefractionA = null;
+            historyRefractionB?.Dispose();
+            historyRefractionB = null;
+            prevDepthNormalsTex?.Dispose();
+            prevDepthNormalsTex = null;
+
+            denoiseHistoryReady = false;
+            hasPreviousCameraFrame = false;
+        }
+
+        /// <summary>
+        /// Picks the camera the frame is post-processed with: the first one that carries
+        /// <see cref="PostProcessing"/> settings, falling back to any camera. Run before the
+        /// frame targets are created because the denoiser targets are only allocated for
+        /// frames that will actually denoise.
+        /// </summary>
+        private (Camera? Camera, PostProcessing? PostProcess, uint? EntityId) FindPostProcessCamera()
+        {
+            World? world = boundWorld;
+            if (world == null) return (null, null, null);
+
+            foreach (var (cameraId, _, camera, postProcess) in world.QueryData<Transform, Camera, PostProcessing>())
+                return (camera, postProcess, cameraId);
+            foreach (var (cameraId, _, camera) in world.QueryData<Transform, Camera>())
+                return (camera, null, cameraId);
+            return (null, null, null);
         }
 
         /// <summary>
@@ -2751,6 +2851,7 @@ namespace DivisionEngine.Rendering
             reflectionB?.Dispose();
             refractionA?.Dispose();
             refractionB?.Dispose();
+            denoiseScratch?.Dispose();
             historyReflectionA?.Dispose();
             historyReflectionB?.Dispose();
             historyRefractionA?.Dispose();
@@ -2808,6 +2909,7 @@ namespace DivisionEngine.Rendering
             reflectionB = null;
             refractionA = null;
             refractionB = null;
+            denoiseScratch = null;
             historyReflectionA = null;
             historyReflectionB = null;
             historyRefractionA = null;
@@ -2826,6 +2928,8 @@ namespace DivisionEngine.Rendering
             handleIdBuffer = null;
             iconIdBuffer = null;
             customShapeIdBuffer = null;
+            HasIdReadback = false;
+            idReadbackRequested = false;
             sdfObjBuffer = null;
             lightsBuffer = null;
             kernelBuffer = null;

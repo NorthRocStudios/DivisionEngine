@@ -55,6 +55,16 @@ public partial class PropertiesWindow : EditorWindow
 {
     private static readonly List<PropertiesWindow?> currentWindows = [];
 
+    // Texture previews are shown in a 290x190 box, so decoding them at this width covers a
+    // 2x DPI display. Decoding at native size cost 16-48 MB of native Skia memory per
+    // selection (a 2048x2048 texture, or a 4096x3072 sky); this is ~1.6 MB at most.
+    private const int PreviewDecodeWidth = 640;
+
+    // Previews attached to the current panel. Tracked so they are disposed when the panel
+    // is rebuilt or the window goes away instead of waiting for finalization.
+    private readonly List<Bitmap> previewBitmaps = [];
+    private bool previewBitmapsReleased;
+
     private readonly StackPanel propertiesPanel;
     private readonly ScrollViewer scrollViewer;
     private readonly TabControl worldTabs;
@@ -190,11 +200,28 @@ public partial class PropertiesWindow : EditorWindow
         AssetDatabase.AssetMoved += OnAssetPathChanged;
         AssetDatabase.AssetRenamed += OnAssetPathChanged;
 
-        Loaded += (_, _) => ScriptCompilationPipeline.CompilationCompleted += OnScriptCompilationCompleted;
+        Loaded += (_, _) =>
+        {
+            ScriptCompilationPipeline.CompilationCompleted += OnScriptCompilationCompleted;
+
+            // The window may have been detached (tab drag or layout change) and had its
+            // image previews released while it was gone. Rebuild the panel so the current
+            // selection is shown again.
+            if (!previewBitmapsReleased) return;
+            previewBitmapsReleased = false;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (IsLoaded) OnSelectedObject(Selection.SelectedObj);
+            });
+        };
 
         Unloaded += (_, _) =>
         {
             renderInfoRefreshTimer?.Stop();
+            // Release the preview images (and any decoded texture inside them) now that the
+            // window is off the visual tree; Loaded rebuilds them if it is reattached.
+            ReleasePreviewBitmaps();
+            previewBitmapsReleased = true;
             CustomPostProcessRegistry.Changed -= OnCustomPostProcessRegistryChanged;
             CustomPostProcessRegistry.ShaderErrorChanged -= OnCustomPostProcessRegistryChanged;
             ComponentEditorRegistry.Changed -= OnComponentEditorRegistryChanged;
@@ -484,6 +511,9 @@ public partial class PropertiesWindow : EditorWindow
         scrollViewer.IsVisible = true;
 
         PropertiesRefreshSystem.OnEntitySelected(entityId);
+        // Drop the previous panel's preview images (native Skia memory) before the cards
+        // that reference them are discarded.
+        ReleasePreviewBitmaps();
         propertiesPanel.Children.Clear();
         componentFieldPanels.Clear();
 
@@ -522,6 +552,7 @@ public partial class PropertiesWindow : EditorWindow
         worldTabs.IsVisible = false;
         scrollViewer.IsVisible = true;
 
+        ReleasePreviewBitmaps();
         propertiesPanel.Children.Clear();
         componentFieldPanels.Clear();
 
@@ -626,12 +657,17 @@ public partial class PropertiesWindow : EditorWindow
 
             // If the panel was rebuilt while we were decoding (user selected a
             // different asset), our loading indicator is no longer a child of this
-            // panel. Silently bail in that case.
+            // panel and the preview is no longer needed - release it.
             int idx = panel.Children.IndexOf(loadingPanel);
-            if (idx < 0) return;
+            if (idx < 0)
+            {
+                preview?.Dispose();
+                return;
+            }
 
             if (preview != null)
             {
+                previewBitmaps.Add(preview);
                 panel.Children.RemoveAt(idx);
                 AddTexturePreview(panel, preview, metadata);
             }
@@ -2289,15 +2325,30 @@ public partial class PropertiesWindow : EditorWindow
     {
         try
         {
-            // Read the file asynchronously
+            // Read the file asynchronously, decoding straight to the preview size instead of
+            // the texture's native resolution (a 2048x2048 texture is a 16 MB bitmap at
+            // native size, but only ~1.6 MB at the 640 px the panel can show).
             using var stream = File.OpenRead(filePath);
-            return await Task.Run(() => new Bitmap(stream));
+            return await Task.Run(() => Bitmap.DecodeToWidth(stream, PreviewDecodeWidth));
         }
         catch (Exception ex)
         {
             Debug.Error($"Failed to load texture preview: {ex.Message}");
             return null;
         }
+    }
+
+    /// <summary>
+    /// Disposes every texture preview attached to the current panel. Called before the
+    /// panel is rebuilt and when the window is unloaded so the decoded images (native
+    /// Skia memory) do not outlive the cards that display them.
+    /// </summary>
+    private void ReleasePreviewBitmaps()
+    {
+        if (previewBitmaps.Count == 0) return;
+
+        foreach (Bitmap preview in previewBitmaps) preview.Dispose();
+        previewBitmaps.Clear();
     }
 
     /// <summary>

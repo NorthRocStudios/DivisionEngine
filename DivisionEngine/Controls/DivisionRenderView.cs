@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -134,14 +134,23 @@ public class DivisionRenderView : Control
         App.UserInput?.SetMousePosition(pos);
         App.UserInput?.SetRelativeMousePosition(pos, new float2((float)Bounds.Width, (float)Bounds.Height));
         if (!HandleInteractionSystem.IsDragging)
+        {
+            // Handle hover reads the picking buffer, which is only copied back on request.
+            App.Renderer?.RequestIdReadback();
             App.Renderer?.UpdateHoveredHandle((int)pos.x, (int)pos.y);
+        }
     }
 
     private void OnPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         Focus();
         PointerPointProperties props = e.GetCurrentPoint(this).Properties;
-        if (props.IsLeftButtonPressed) App.UserInput?.SetMouseKeyDown(MouseCode.Left);
+        if (props.IsLeftButtonPressed)
+        {
+            // A click is about to need the picking buffers for entity/handle selection.
+            App.Renderer?.RequestIdReadback();
+            App.UserInput?.SetMouseKeyDown(MouseCode.Left);
+        }
 
         if (props.IsRightButtonPressed)
         {

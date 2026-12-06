@@ -106,12 +106,13 @@ namespace DivisionEngine.Editor.Settings
         /// Build the optimized variant of the exact SDF raymarch shader in the background
         /// and swap it in when it finishes. The fast variant renders in the meantime.
         /// That background build costs minutes of CPU and several GB of D3DCompiler memory
-        /// every time the shader changes; turn it off while iterating on shader code.
+        /// every time the shader changes, so it is off by default; enable it for a final
+        /// build or while profiling.
         /// </summary>
         [JsonIgnore]
         public bool OptimizeSdfShaderInBackground
         {
-            get => Get(nameof(OptimizeSdfShaderInBackground), true);
+            get => Get(nameof(OptimizeSdfShaderInBackground), false);
             set => Set(nameof(OptimizeSdfShaderInBackground), value);
         }
 

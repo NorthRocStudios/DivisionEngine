@@ -27,6 +27,10 @@ namespace DivisionEngine.Editor.Systems
         private static uint selectedHandle = 0;
         private static uint draggedEntity = uint.MaxValue;
 
+        // Last pointer position the hover picking data was requested for.
+        private static int lastHoverPixelX = -1;
+        private static int lastHoverPixelY = -1;
+
         // Translation state
         private static float3 currentPosition;
         private static float2 lastMousePos;
@@ -117,12 +121,28 @@ namespace DivisionEngine.Editor.Systems
 
             // Only update hover if mouse is within bounds
             if (!IsDragging && pixelX >= 0 && pixelX < width && pixelY >= 0 && pixelY < height)
+            {
+                // The handle IDs are only copied back on request. Ask for them when the
+                // pointer moves so the highlight follows the cursor without the renderer
+                // reading the picking buffers back every frame.
+                if (pixelX != lastHoverPixelX || pixelY != lastHoverPixelY)
+                {
+                    lastHoverPixelX = pixelX;
+                    lastHoverPixelY = pixelY;
+                    RenderPipeline.Instance!.RequestIdReadback();
+                }
+
                 RenderPipeline.Instance!.UpdateHoveredHandle(pixelX, pixelY);
+            }
 
             // Start dragging
             bool mouseDown = InputSystem.IsMousePressed(MouseCode.Left);
             if (mouseDown && !IsDragging)
             {
+                // Make sure the click is picked against a readback that includes the
+                // current frame (one frame of latency at most, not a stale buffer).
+                RenderPipeline.Instance!.RequestIdReadback();
+
                 uint handleId = 0;
                 if (pixelX >= 0 && pixelX < width && pixelY >= 0 && pixelY < height)
                     handleId = RenderPipeline.Instance.GetHandleAtPosition(pixelX, pixelY);

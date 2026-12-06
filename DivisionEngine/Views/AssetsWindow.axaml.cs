@@ -53,6 +53,17 @@ public partial class AssetsWindow : EditorWindow
 
     private static readonly List<AssetsWindow?> currentWindows = [];
 
+    // Tile thumbnails are decoded straight to this width (the tiles draw them at 48 px,
+    // so 96 covers high-DPI displays). Decoding the source at full resolution for every
+    // tile used to cost 16-48 MB per texture; a 2048px texture now costs ~24 KB here.
+    private const int ThumbnailDecodeWidth = 96;
+
+    // Decoded thumbnails for the tiles currently on screen, tracked so their native Skia
+    // memory is released as soon as the grid is rebuilt or the window is closed instead of
+    // waiting for finalization.
+    private readonly List<Bitmap> tileThumbnails = [];
+    private bool tileThumbnailsReleased;
+
     // Display panels
     private readonly ScrollViewer scrollViewer;
     private readonly UniformGrid assetsTileGrid;
@@ -365,6 +376,30 @@ public partial class AssetsWindow : EditorWindow
         }
 
         Selection.OnSelectionChanged += OnGlobalSelectionChanged; // subscribe to selection
+
+        // Docked windows are detached when their tab moves or the layout changes. Drop the
+        // decoded thumbnails then and rebuild them if the same instance is reattached, so
+        // a discarded window does not keep native image memory alive.
+        Loaded += (_, _) =>
+        {
+            if (!tileThumbnailsReleased) return;
+
+            tileThumbnailsReleased = false;
+            if (!currentWindows.Contains(this)) currentWindows.Add(this);
+            if (!ProjectManager.IsCurrentLoaded) return;
+
+            SubscribeToFolderEventsIfNeeded();
+            SyncAssetManagerSubscription();
+            if (!string.IsNullOrEmpty(currentPath))
+                Dispatcher.UIThread.Post(() => { if (IsLoaded) LoadAssetsAtPathNew(currentPath); });
+        };
+        Unloaded += (_, _) =>
+        {
+            UnsubscribeAll();
+            ReleaseTileThumbnails();
+            tileThumbnailsReleased = true;
+        };
+
         Dispatcher.UIThread.Post(() => Setup(GetDefaultAssetsPath()));
     }
 
@@ -415,13 +450,15 @@ public partial class AssetsWindow : EditorWindow
 
     /// <summary>
     /// Loads a texture preview bitmap from disk, for thumbnailing texture asset tiles.
+    /// The image is decoded at <see cref="ThumbnailDecodeWidth"/>, not at native size, so a
+    /// large texture costs kilobytes of native memory instead of tens of megabytes.
     /// </summary>
     private static async Task<Bitmap?> LoadTexturePreviewAsync(string filePath)
     {
         try
         {
             using FileStream stream = File.OpenRead(filePath);
-            return await Task.Run(() => new Bitmap(stream));
+            return await Task.Run(() => Bitmap.DecodeToWidth(stream, ThumbnailDecodeWidth));
         }
         catch (Exception ex)
         {
@@ -797,6 +834,7 @@ public partial class AssetsWindow : EditorWindow
         itemCountText.Text = "0 items";
 
         assetTintSetters.Clear();
+        ReleaseTileThumbnails();
         assetsTileGrid.Children.Clear();
         rowItems.Clear();
         tileIdentifiers.Clear();
@@ -840,6 +878,9 @@ public partial class AssetsWindow : EditorWindow
         try
         {
             assetTintSetters.Clear();
+            // Free the previous tiles' thumbnails before the grid (and their Image
+            // controls) are discarded.
+            ReleaseTileThumbnails();
             assetsTileGrid.Children.Clear();
             rowItems.Clear();
             tileIdentifiers.Clear();
@@ -1636,7 +1677,7 @@ public partial class AssetsWindow : EditorWindow
     /// once ready. If the tile has since been discarded (folder navigated away from before
     /// the load finished), the icon is no longer in the panel and the swap is silently skipped.
     /// </summary>
-    private static async Task LoadAndApplyThumbnailAsync(Func<Task<Bitmap?>> loader, StackPanel stack, MaterialIcon icon)
+    private async Task LoadAndApplyThumbnailAsync(Func<Task<Bitmap?>> loader, StackPanel stack, MaterialIcon icon)
     {
         Bitmap? bitmap;
         try { bitmap = await loader(); }
@@ -1646,8 +1687,15 @@ public partial class AssetsWindow : EditorWindow
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             int index = stack.Children.IndexOf(icon);
-            if (index < 0) return; // tile discarded before the load finished
+            if (index < 0)
+            {
+                // Tile discarded before the load finished: release the decoded thumbnail
+                // instead of leaving it for the finalizer.
+                bitmap.Dispose();
+                return;
+            }
 
+            tileThumbnails.Add(bitmap);
             stack.Children[index] = new Image
             {
                 Source = bitmap,
@@ -1657,6 +1705,18 @@ public partial class AssetsWindow : EditorWindow
                 Margin = icon.Margin,
             };
         });
+    }
+
+    /// <summary>
+    /// Releases every decoded tile thumbnail. Called before the tile grid is rebuilt and
+    /// when the window is unloaded, so native image memory never outlives the tiles.
+    /// </summary>
+    private void ReleaseTileThumbnails()
+    {
+        if (tileThumbnails.Count == 0) return;
+
+        foreach (Bitmap thumbnail in tileThumbnails) thumbnail.Dispose();
+        tileThumbnails.Clear();
     }
 
     private void UpdateTileBackground(Border border)

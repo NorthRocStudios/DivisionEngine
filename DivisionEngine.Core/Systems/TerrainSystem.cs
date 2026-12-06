@@ -63,8 +63,11 @@ namespace DivisionEngine.Systems
         /// </summary>
         public static void ConsumeTerrainUploads(List<(int Offset, int Count)> destination)
         {
-            destination.AddRange(pendingUploads);
-            pendingUploads.Clear();
+            lock (stateLock)
+            {
+                destination.AddRange(pendingUploads);
+                pendingUploads.Clear();
+            }
         }
 
         /// <summary>
@@ -120,6 +123,12 @@ namespace DivisionEngine.Systems
         private static DivisionShader? bakeShader;
         private static DivisionShader? chunkStreamShader;
 
+        // The terrain state is static, so the world's render thread and a project teardown
+        // on the UI thread can touch it at the same time. Every access goes through this
+        // lock; render frames hold it for the whole update because the streamer mutates the
+        // same per-terrain arrays it publishes.
+        private static readonly Lock stateLock = new();
+
         /// <summary>Debug counters for tools and tests.</summary>
         public static int LoadedChunkCount { get; private set; }
         /// <summary>Number of chunk bake jobs currently in flight.</summary>
@@ -130,10 +139,72 @@ namespace DivisionEngine.Systems
         public static long CpuStreamedChunkCount { get; private set; }
 
         /// <summary>
+        /// Releases the baked heightmaps, terrain metadata and GPU bake shaders. Called when
+        /// the world is torn down or the project closes. The state is static so it survives
+        /// a play-mode cycle, which is exactly why it has to be released explicitly here.
+        /// </summary>
+        public override void Unload()
+        {
+            lock (stateLock)
+            {
+                ReleaseAllTerrainState();
+            }
+        }
+
+        /// <summary>
+        /// Drops every cached terrain heightmap and the GPU-facing buffers. The render
+        /// pipeline is told to rebuild its terrain buffers so the old GPU copies go too.
+        /// Idempotent. Must be called with <see cref="stateLock"/> held.
+        /// </summary>
+        private static void ReleaseAllTerrainState()
+        {
+            if (stateOrder.Count == 0 && terrainStates.Count == 0 &&
+                (AllTerrainData?.Length ?? 0) == 0 &&
+                (AllTerrainMetadata?.Length ?? 0) == 0 &&
+                (AllTerrainChunkInfo?.Length ?? 0) == 0)
+                return;
+
+            foreach (TerrainState state in stateOrder)
+            {
+                state.Pending.Clear();
+                state.Desired.Clear();
+                while (state.Completed.TryDequeue(out _)) { }
+            }
+            stateOrder.Clear();
+            terrainStates.Clear();
+            pendingUploads.Clear();
+
+            AllTerrainData = [];
+            AllTerrainMetadata = [];
+            AllTerrainChunkInfo = [];
+            DataVersion++;
+            ChunkInfoVersion++;
+            LoadedChunkCount = 0;
+            PendingChunkCount = 0;
+
+            bakeShader?.Dispose();
+            bakeShader = null;
+            chunkStreamShader?.Dispose();
+            chunkStreamShader = null;
+
+            // The pipeline rebuilds its terrain buffers from these empty arrays, which
+            // releases the GPU copies that were sized but now hold nothing.
+            UpdatedTerrainData?.Invoke();
+        }
+
+        /// <summary>
         /// Per-frame terrain update: rebuild changed heightmaps, drive the
         /// asynchronous quadtree streamer and publish GPU-ready buffers.
         /// </summary>
         public override void Render()
+        {
+            lock (stateLock)
+            {
+                RenderLocked();
+            }
+        }
+
+        private void RenderLocked()
         {
             List<(uint Id, SDFTerrain Terrain, Transform? Transform)> terrains = [];
             foreach ((uint id, SDFTerrain terrain) in W.QueryData<SDFTerrain>())

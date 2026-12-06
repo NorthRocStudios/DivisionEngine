@@ -152,10 +152,20 @@ namespace DivisionEngine.Systems
             foreach (AssetMetadata meta in AssetDatabase.GetAssetsByType(AssetType.Texture))
                 currentIds.Add(meta.ID);
 
+            // Remember the snapshot that was just compared. Without storing it the
+            // comparison was true for every update once the project had a texture, so any
+            // unrelated asset event (import, move, rename, script add) re-decoded the whole
+            // project's textures. Only an actual change to the texture set should reload.
+            bool changed;
             lock (knownTextureLock)
             {
-                if (!currentIds.SetEquals(knownTextureIds)) MarkDirty();
+                changed = !currentIds.SetEquals(knownTextureIds);
+                if (changed) knownTextureIds = currentIds;
             }
+
+            // MarkDirty takes loadSync and the documented lock order is loadSync first,
+            // so it is called after knownTextureLock is released.
+            if (changed) MarkDirty();
         }
 
         private static void OnProjectLoaded()
