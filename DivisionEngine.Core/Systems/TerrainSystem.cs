@@ -118,11 +118,16 @@ namespace DivisionEngine.Systems
         private static readonly Dictionary<uint, TerrainState> terrainStates = [];
         private static readonly List<TerrainState> stateOrder = [];
         private static DivisionShader? bakeShader;
+        private static DivisionShader? chunkStreamShader;
 
         /// <summary>Debug counters for tools and tests.</summary>
         public static int LoadedChunkCount { get; private set; }
         /// <summary>Number of chunk bake jobs currently in flight.</summary>
         public static int PendingChunkCount { get; private set; }
+        /// <summary>Streamed chunks baked by the GPU since the process started.</summary>
+        public static long GpuStreamedChunkCount { get; private set; }
+        /// <summary>Streamed chunks baked by the CPU worker fallback since the process started.</summary>
+        public static long CpuStreamedChunkCount { get; private set; }
 
         /// <summary>
         /// Per-frame terrain update: rebuild changed heightmaps, drive the
@@ -261,13 +266,20 @@ namespace DivisionEngine.Systems
             hash.Add(t.infinite);
             hash.Add(t.size);
             hash.Add(t.height);
+            hash.Add(t.terrainScale);
+            hash.Add(t.seed);
             hash.Add(t.frequency);
+            hash.Add(t.heightOctaves);
+            hash.Add(t.heightLacunarity);
+            hash.Add(t.heightGain);
             hash.Add(t.interpolation);
             hash.Add(t.heightmapSize);
             hash.Add(t.levels);
             hash.Add(t.chunksPerLevel);
             hash.Add(t.chunkResolution);
             hash.Add(t.chunkSize);
+            hash.Add(t.smoothStartDistance);
+            hash.Add(TerrainCurves.Signature(t.heightCurve));
             hash.Add(t.erosion);
             hash.Add(t.erosionStrength);
             hash.Add(t.erosionGullyWeight);
@@ -355,6 +367,15 @@ namespace DivisionEngine.Systems
         public static TerrainDTO CreateMetadata(SDFTerrain terrain, float3 position,
             SDFTerrainMaterial? material = null, SDFMaterial? legacyMaterial = null)
         {
+            // Terrain Scale is a horizontal world-space size multiplier: it divides the base
+            // frequency, so every feature is stretched across that many times the ground while
+            // Height Scale stays the vertical amplitude of the noise.
+            float terrainScale = math.clamp(terrain.terrainScale, 0.01f, 1000f);
+
+            TerrainCurves.Bake(terrain.heightCurve,
+                out float4 curve0, out float4 curve1, out float4 curve2, out float4 curve3,
+                out int curveEnabled);
+
             TerrainDTO meta = new TerrainDTO
             {
                 heightScale = math.max(terrain.height, 1f),
@@ -366,12 +387,20 @@ namespace DivisionEngine.Systems
                 hasErosion = terrain.erosion ? 1 : 0,
                 normalStrength = 1f,
 
-                frequency = math.max(terrain.frequency, 1e-6f),
+                frequency = math.max(terrain.frequency, 1e-6f) / terrainScale,
                 heightFrequency = 3f,
                 heightAmp = 0.125f,
-                heightOctaves = 3,
-                heightLacunarity = 2f,
-                heightGain = 0.1f,
+                heightOctaves = System.Math.Clamp(terrain.heightOctaves, 1, 12),
+                heightLacunarity = math.clamp(terrain.heightLacunarity, 1.01f, 8f),
+                heightGain = math.clamp(terrain.heightGain, 0.01f, 1f),
+
+                seedOffset = SeedOffset(terrain.seed, 0),
+                erosionOffset = SeedOffset(terrain.seed, 1),
+                terrainCurveEnabled = curveEnabled,
+                terrainCurve0 = curve0,
+                terrainCurve1 = curve1,
+                terrainCurve2 = curve2,
+                terrainCurve3 = curve3,
 
                 erosionStrength = terrain.erosionStrength,
                 erosionGullyWeight = terrain.erosionGullyWeight,
@@ -403,6 +432,7 @@ namespace DivisionEngine.Systems
                 meta.chunkStride = stride;
                 meta.lodBaseRadius = chunkSize * gridSize * 0.5f;
                 meta.lodCenter = new float2(0f, 0f);
+                meta.smoothStartDistance = math.max(terrain.smoothStartDistance, 0f);
             }
             else
             {
@@ -423,7 +453,86 @@ namespace DivisionEngine.Systems
             else if (legacyMaterial != null) SDFTerrainMaterial.ApplyLegacy(ref meta, legacyMaterial.albedoColor, legacyMaterial.roughness);
             else SDFTerrainMaterial.ApplyLegacy(ref meta, ColorPalette.ForestGreen, 1f);
 
+            // Lowest world height: a bounded terrain uses it as the bottom of its solid block.
+            // Without a height curve the historical -3 * height slab is kept (the noise range
+            // never reaches it), with a curve the surface can be pushed anywhere in 0..1 of the
+            // unit range, so the block follows the curve's own minimum.
+            float heightFloor = -meta.heightScale * 3.0f;
+            if (curveEnabled == 1)
+            {
+                float minSample = 1f;
+                minSample = math.min(minSample, math.min(math.min(curve0.x, curve0.y), math.min(curve0.z, curve0.w)));
+                minSample = math.min(minSample, math.min(math.min(curve1.x, curve1.y), math.min(curve1.z, curve1.w)));
+                minSample = math.min(minSample, math.min(math.min(curve2.x, curve2.y), math.min(curve2.z, curve2.w)));
+                minSample = math.min(minSample, math.min(math.min(curve3.x, curve3.y), math.min(curve3.z, curve3.w)));
+                float unitToWorld = meta.heightScale / (meta.heightAmp * TerrainRendering.BASE_UNIT_AMPLITUDE);
+                heightFloor = (minSample - 0.5f) * unitToWorld + meta.heightOffset
+                    + TerrainRendering.ErosionCenterOffset(meta) - meta.heightScale * 0.25f;
+            }
+            meta.heightFloor = heightFloor;
+
             return meta;
+        }
+
+        /// <summary>Largest seed offset applied to the base height noise, in height-function
+        /// domain units.</summary>
+        /// <remarks>
+        /// The offsets are deliberately small. The noise hash is a float32 function of
+        /// <c>x*x*y*(x+y)</c>, so its fractional part loses precision as the cell coordinate
+        /// grows (a few hundred units already quantize it into visible blocks). Two domain units
+        /// are still six cells of the largest noise octave - far enough to land in a completely
+        /// different part of the field, so every seed gets an unrelated landscape - while keeping
+        /// the hash well inside its precise range. The erosion map uses a sub-cell offset, because
+        /// the erosion filter multiplies the domain by about ten.
+        /// </remarks>
+        private const float BaseSeedOffsetRange = 2f;
+
+        /// <summary>Largest seed offset applied to the erosion noise, in height-function
+        /// domain units.</summary>
+        /// <remarks>
+        /// Sub-cell: the Phacelle noise repeats its random cell values on integer cells, so a
+        /// fractional offset re-hashes every cell (a whole-number one would just translate the
+        /// same pattern), while keeping the erosion filter's already-scaled domain well inside
+        /// the hash's precise range.
+        /// </remarks>
+        private const float ErosionSeedOffsetRange = 0.05f;
+
+        /// <summary>
+        /// Offset that a terrain seed applies to one of its noise maps. The offset shifts the
+        /// noise domain instead of changing the noise function, so every seed samples a
+        /// different part of the same infinite field and the result is still chunk-continuous
+        /// (neighbouring chunks share the same constant offset). Seed 0 is the identity, so
+        /// scenes authored before seeds existed keep their exact terrain.
+        /// </summary>
+        /// <param name="seed">Terrain seed</param>
+        /// <param name="channel">Which map the offset is for: 0 = base height, 1 = erosion</param>
+        private static float2 SeedOffset(int seed, int channel)
+        {
+            if (seed == 0) return new float2(0f, 0f);
+
+            uint state = (uint)seed * 0x9E3779B1u + (uint)(channel + 1) * 0x85EBCA77u + 0xC2B2AE3Du;
+            float range = channel == 0 ? BaseSeedOffsetRange : ErosionSeedOffsetRange;
+            float x = (SeedUnit(ref state) * 2f - 1f) * range;
+            float y = (SeedUnit(ref state) * 2f - 1f) * range;
+            return new float2(x, y);
+        }
+
+        /// <summary>Next pseudo-random value in [0,1] of a seed stream.</summary>
+        private static float SeedUnit(ref uint state)
+        {
+            state = Mix(state + 0x9E3779B9u);
+            return (state & 0xFFFFFFu) / 16777215f;
+        }
+
+        /// <summary>32-bit integer avalanche (a variant of MurmurHash3's finalizer).</summary>
+        private static uint Mix(uint value)
+        {
+            value ^= value >> 16;
+            value *= 0x7FEB352Du;
+            value ^= value >> 15;
+            value *= 0x846CA68Bu;
+            value ^= value >> 16;
+            return value;
         }
 
         private static void AssignBufferOffsets()
@@ -448,6 +557,87 @@ namespace DivisionEngine.Systems
             TerrainClipmap.CollectDesiredChunks(cameraXZ, state.Anchor, state.ChunkSize,
                 state.Levels, state.GridSize, state.Desired);
 
+            // Stream on the GPU when the render context is available: one batch dispatch
+            // and one readback per frame instead of a bake job per chunk. The CPU worker
+            // path stays as the fallback (headless tools, device loss, shader failure).
+            DivisionComputeContext? context = RenderPipeline.Instance?.Context;
+            if (context != null && UpdateInfiniteTerrainGpu(state, context, dirtyRanges)) return;
+
+            UpdateInfiniteTerrainCpu(state, dirtyRanges);
+        }
+
+        /// <summary>
+        /// Bakes this frame's missing streamed chunks on the GPU, in one batch.
+        /// </summary>
+        /// <returns><c>false</c> when the GPU bake failed and the CPU path should run
+        /// instead; <c>true</c> when the frame is complete (including "nothing to do").</returns>
+        private static bool UpdateInfiniteTerrainGpu(TerrainState state, DivisionComputeContext context,
+            List<(int Offset, int Count)> dirtyRanges)
+        {
+            int budget = System.Math.Max(1, state.Settings.chunksPerFrame);
+            int stride = state.Stride;
+            int chunkTexels = stride * stride;
+
+            List<TerrainChunkRequest> requests = [];
+            List<TerrainChunkKey> requestKeys = [];
+            List<int> requestSlots = [];
+
+            foreach (TerrainChunkKey key in state.Desired)
+            {
+                if (requests.Count >= budget) break;
+
+                int slot = TerrainClipmap.SlotIndex(key.Level, key.ChunkX, key.ChunkZ, state.GridSize);
+                int4 info = state.ChunkInfo[slot];
+                if (info.z != 0 && info.x == key.ChunkX && info.y == key.ChunkZ) continue;
+                // A CPU job can still be in flight from an earlier fallback frame.
+                if (state.Pending.Contains(key)) continue;
+
+                float levelSize = TerrainClipmap.LevelSize(state.ChunkSize, key.Level);
+                requests.Add(new TerrainChunkRequest
+                {
+                    chunkOrigin = new float2(
+                        state.Anchor.x + key.ChunkX * levelSize,
+                        state.Anchor.y + key.ChunkZ * levelSize),
+                    levelSize = levelSize,
+                    outputOffset = requests.Count * chunkTexels,
+                    terrainIndex = 0,
+                });
+                requestKeys.Add(key);
+                requestSlots.Add(slot);
+            }
+
+            if (requests.Count == 0) return true;
+
+            float4[] baked;
+            try
+            {
+                baked = BakeChunksOnGpu(context, state.Meta, requests, state.Resolution, stride);
+            }
+            catch (Exception ex)
+            {
+                Debug.Warning($"TerrainSystem: GPU chunk stream bake failed, falling back to CPU ({ex.Message})");
+                return false;
+            }
+
+            for (int i = 0; i < requests.Count; i++)
+            {
+                float4[] chunk = new float4[chunkTexels];
+                Array.Copy(baked, requests[i].outputOffset, chunk, 0, chunkTexels);
+                TerrainChunkBaker.SmoothSlopes(chunk, stride);
+                ApplyChunk(state, requestKeys[i], requestSlots[i], chunk, dirtyRanges);
+            }
+
+            GpuStreamedChunkCount += requests.Count;
+            return true;
+        }
+
+        /// <summary>
+        /// Streams chunks on background worker threads. Used when there is no GPU context
+        /// (headless tools/tests) or after a failed GPU bake.
+        /// </summary>
+        private static void UpdateInfiniteTerrainCpu(TerrainState state,
+            List<(int Offset, int Count)> dirtyRanges)
+        {
             // Enqueue missing chunks while leaving room for queued work.
             int maxInFlight = System.Math.Max(1, state.Settings.bakeThreads) * 2;
             foreach (TerrainChunkKey key in state.Desired)
@@ -497,27 +687,66 @@ namespace DivisionEngine.Systems
                 if (result.Epoch != state.Epoch) continue;
                 if (!IsDesired(state, result.Key)) continue;
 
-                int chunkTexels = state.Stride * state.Stride;
-                int slotOffset = result.Slot * chunkTexels;
-                Array.Copy(result.Data, 0, state.Data, slotOffset, chunkTexels);
-
-                // Patch the GPU-facing concatenated buffers in place. The pipeline
-                // uploads exactly these ranges, so updating only the per-terrain
-                // array would leave the GPU reading the zeros from initialization.
-                int globalTexel = state.Meta.bufferOffset + slotOffset;
-                if (AllTerrainData != null && globalTexel >= 0
-                    && globalTexel + chunkTexels <= AllTerrainData.Length)
-                    Array.Copy(result.Data, 0, AllTerrainData, globalTexel, chunkTexels);
-
-                state.ChunkInfo[result.Slot] = new int4(result.Key.ChunkX, result.Key.ChunkZ, 1, result.Epoch);
-                int globalInfo = state.Meta.chunkInfoOffset + result.Slot;
-                if (AllTerrainChunkInfo != null && globalInfo >= 0
-                    && globalInfo < AllTerrainChunkInfo.Length)
-                    AllTerrainChunkInfo[globalInfo] = state.ChunkInfo[result.Slot];
-
-                dirtyRanges.Add((globalTexel, chunkTexels));
+                ApplyChunk(state, result.Key, result.Slot, result.Data, dirtyRanges);
+                CpuStreamedChunkCount++;
                 applied++;
             }
+        }
+
+        /// <summary>
+        /// Copies one baked chunk into its toroidal slot and publishes the GPU-visible
+        /// identity record and upload range.
+        /// </summary>
+        private static void ApplyChunk(TerrainState state, TerrainChunkKey key, int slot,
+            float4[] chunk, List<(int Offset, int Count)> dirtyRanges)
+        {
+            int chunkTexels = state.Stride * state.Stride;
+            int slotOffset = slot * chunkTexels;
+            Array.Copy(chunk, 0, state.Data, slotOffset, chunkTexels);
+
+            // Patch the GPU-facing concatenated buffers in place. The pipeline
+            // uploads exactly these ranges, so updating only the per-terrain
+            // array would leave the GPU reading the zeros from initialization.
+            int globalTexel = state.Meta.bufferOffset + slotOffset;
+            if (AllTerrainData != null && globalTexel >= 0
+                && globalTexel + chunkTexels <= AllTerrainData.Length)
+                Array.Copy(chunk, 0, AllTerrainData, globalTexel, chunkTexels);
+
+            state.ChunkInfo[slot] = new int4(key.ChunkX, key.ChunkZ, 1, state.Epoch);
+            int globalInfo = state.Meta.chunkInfoOffset + slot;
+            if (AllTerrainChunkInfo != null && globalInfo >= 0
+                && globalInfo < AllTerrainChunkInfo.Length)
+                AllTerrainChunkInfo[globalInfo] = state.ChunkInfo[slot];
+
+            dirtyRanges.Add((globalTexel, chunkTexels));
+        }
+
+        /// <summary>
+        /// Bakes a batch of streamed chunks with <see cref="TerrainChunkStreamShader"/>.
+        /// </summary>
+        /// <returns>Chunk-major packed texels: chunk <c>i</c> starts at
+        /// <c>i * stride * stride</c>.</returns>
+        public static float4[] BakeChunksOnGpu(DivisionComputeContext context, TerrainDTO meta,
+            IReadOnlyList<TerrainChunkRequest> requests, int resolution, int stride)
+        {
+            int count = System.Math.Max(1, requests.Count);
+            TerrainChunkRequest[] requestData = new TerrainChunkRequest[count];
+            for (int i = 0; i < requests.Count; i++) requestData[i] = requests[i];
+
+            using StructuredBuffer<TerrainChunkRequest> requestBuffer = context.CreateStructuredBuffer(requestData);
+            using StructuredBuffer<TerrainDTO> metaBuffer = context.CreateStructuredBuffer([meta]);
+            using RWBuffer<float4> output = context.CreateRWBuffer<float4>(count * stride * stride);
+
+            chunkStreamShader ??= context.CompileShader(typeof(TerrainChunkStreamShader));
+            chunkStreamShader.SetInt("chunkCount", requests.Count);
+            chunkStreamShader.SetInt("resolution", resolution);
+            chunkStreamShader.SetInt("stride", stride);
+            chunkStreamShader.SetStructuredBuffer("chunks", requestBuffer);
+            chunkStreamShader.SetStructuredBuffer("terrainMetadata", metaBuffer);
+            chunkStreamShader.SetRWBuffer("output", output);
+            chunkStreamShader.Dispatch2D(chunkStreamShader.FindKernel("Execute"), stride, count * stride);
+
+            return output.GetData(context.Context);
         }
 
         private static bool IsDesired(TerrainState state, TerrainChunkKey key)

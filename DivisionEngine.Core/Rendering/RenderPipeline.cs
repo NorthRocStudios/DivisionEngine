@@ -457,6 +457,24 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
+        /// Creates the compute device if it does not exist yet and reports whether one is
+        /// available.
+        /// </summary>
+        /// <remarks>
+        /// A pipeline only creates its <see cref="Context"/> when it renders a frame, which
+        /// systems that render independently (GPU terrain chunk streaming) then use. Tools
+        /// and tests that drive those systems headlessly call this first so they exercise the
+        /// GPU path instead of the CPU fallback, without paying for a full frame (and the
+        /// large raymarch shader) just to create the device.
+        /// </remarks>
+        /// <returns><c>true</c> when a compute device is available.</returns>
+        public bool EnsureDevice()
+        {
+            Context ??= EnsureContext();
+            return Context != null;
+        }
+
+        /// <summary>
         /// Updates the DPI scaling factor for input coordinate conversion.
         /// </summary>
         public void UpdateDpiScale(float scale) => currentDpiScale = scale;

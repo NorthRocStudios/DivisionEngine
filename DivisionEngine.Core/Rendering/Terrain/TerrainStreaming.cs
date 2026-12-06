@@ -178,15 +178,10 @@ namespace DivisionEngine.Rendering.Terrain
                     float4 c11 = data[texelBase + (z0 + 1) * stride + x0 + 1];
                     float4 bilinear = TerrainRendering.BilinearTerrain4(c00, c10, c01, c11, fx, fz,
                         texelWorldSize, texelWorldSize);
-                    if (meta.worldSpace == 1)
-                    {
-                        float maxRadius = meta.lodBaseRadius * (1 << (meta.levels - 1));
-                        float fadeStart = maxRadius * 0.85f;
-                        float fade = math.saturate((maxRadius - cameraDistance) / math.max(maxRadius - fadeStart, 1e-3f));
-                        bilinear.x *= fade;
-                        bilinear.y *= fade;
-                        bilinear.z *= fade;
-                    }
+                    float fade = OuterRingFade(meta, cameraDistance);
+                    bilinear.x *= fade;
+                    bilinear.y *= fade;
+                    bilinear.z *= fade;
                     found = 1;
                     levelUsed = level;
                     return bilinear;
@@ -206,15 +201,10 @@ namespace DivisionEngine.Rendering.Terrain
 
                 float4 result = TerrainRendering.Hermite4(p00, p10, p01, p11, tx, tz,
                     texelWorldSize, texelWorldSize);
-                if (meta.worldSpace == 1)
-                {
-                    float maxRadius = meta.lodBaseRadius * (1 << (meta.levels - 1));
-                    float fadeStart = maxRadius * 0.85f;
-                    float fade = math.saturate((maxRadius - cameraDistance) / math.max(maxRadius - fadeStart, 1e-3f));
-                    result.x *= fade;
-                    result.y *= fade;
-                    result.z *= fade;
-                }
+                float hermiteFade = OuterRingFade(meta, cameraDistance);
+                result.x *= hermiteFade;
+                result.y *= hermiteFade;
+                result.z *= hermiteFade;
                 found = 1;
                 levelUsed = level;
                 return result;
@@ -227,6 +217,20 @@ namespace DivisionEngine.Rendering.Terrain
 
             found = 1;
             return new float4(0f, 0f, 0f, 0.5f);
+        }
+
+        /// <summary>
+        /// Fade of an infinite terrain's outer ring towards sea level. Matches the
+        /// shader: 0 disables the fade, otherwise it starts at the configured distance
+        /// and reaches zero at the outer edge of the streamed rings.
+        /// </summary>
+        public static float OuterRingFade(TerrainDTO meta, float cameraDistance)
+        {
+            if (meta.worldSpace != 1 || meta.smoothStartDistance <= 0f) return 1.0f;
+
+            float maxRadius = meta.lodBaseRadius * (1 << (meta.levels - 1));
+            float fadeStart = math.min(meta.smoothStartDistance, maxRadius);
+            return math.saturate((maxRadius - cameraDistance) / math.max(maxRadius - fadeStart, 1e-3f));
         }
     }
 

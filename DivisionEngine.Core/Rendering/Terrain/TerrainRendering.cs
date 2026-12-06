@@ -55,6 +55,14 @@ namespace DivisionEngine.Rendering.Terrain
         // ---------------------------------------------------------------------
 
         // Hash required by Phacelle noise (and gradient noise).
+        //
+        // Note for the FBM controls: this is a float32 function whose fractional part is taken
+        // from x*x*y*(x+y), so it loses precision as the cell coordinate grows. The height
+        // function stays well inside its useful range at the default octave settings, and the
+        // seed offsets are kept small for the same reason. Raising both the octave count and the
+        // persistence evaluates the finest octaves at large cell coordinates, where the GPU and
+        // CPU bakers round differently: the landscape is the same, but the finest detail can
+        // differ slightly between the GPU-baked fixed terrain and the CPU-baked streamed chunks.
         public static float2 Hash(float2 x)
         {
             float2 k = new float2(0.3183099f, 0.3678794f);
@@ -285,21 +293,55 @@ namespace DivisionEngine.Rendering.Terrain
         }
 
         /// <summary>
+        /// Applies a terrain's height curve to a normalized unit height and its slope.
+        /// </summary>
+        /// <remarks>
+        /// The curve remaps the normalized 0..1 height, so its own slope (the segment's finite
+        /// difference) has to scale the height field's gradient as well - otherwise the
+        /// shading normals would keep describing the un-remapped surface.
+        /// </remarks>
+        /// <param name="meta">Terrain metadata (carries the baked curve table)</param>
+        /// <param name="unitHeight">Height in unit space (0..1 is the normal range)</param>
+        /// <param name="unitSlope">d(unitHeight)/dp</param>
+        /// <returns>(remapped height, remapped slope x, remapped slope y)</returns>
+        public static float3 ApplyHeightCurve(TerrainDTO meta, float unitHeight, float2 unitSlope)
+        {
+            if (meta.terrainCurveEnabled == 0)
+                return new float3(unitHeight, unitSlope.x, unitSlope.y);
+
+            float2 remapped = CurveLut(meta.terrainCurve0, meta.terrainCurve1,
+                meta.terrainCurve2, meta.terrainCurve3, math.saturate(unitHeight));
+            return new float3(remapped.x, unitSlope.x * remapped.y, unitSlope.y * remapped.y);
+        }
+
+        /// <summary>
         /// Base (un-eroded) terrain height and slope at a world XZ position. The
         /// returned height is relative to the terrain origin; y and z hold the
         /// world-space slope d(height)/dx and d(height)/dz.
         /// </summary>
         public static float3 BaseHeight(float2 worldXZ, TerrainDTO meta)
         {
-            float2 p = worldXZ * meta.frequency;
+            // The seed shifts the noise domain rather than changing the noise function, so
+            // every seed samples another part of the same infinite field.
+            float2 p = worldXZ * meta.frequency + meta.seedOffset;
             float3 n = FractalNoise(p, meta.heightFrequency, meta.heightOctaves,
                 meta.heightLacunarity, meta.heightGain) * meta.heightAmp;
 
             float unitToWorld = meta.heightScale / (meta.heightAmp * BASE_UNIT_AMPLITUDE);
-            float height = n.x * BASE_UNIT_AMPLITUDE * unitToWorld + meta.heightOffset
-                + ErosionCenterOffset(meta);
-            float2 slope = new float2(n.y, n.z) * BASE_UNIT_AMPLITUDE * unitToWorld * meta.frequency;
+            if (meta.terrainCurveEnabled == 0)
+            {
+                float plainHeight = n.x * BASE_UNIT_AMPLITUDE * unitToWorld + meta.heightOffset
+                    + ErosionCenterOffset(meta);
+                float2 plainSlope = new float2(n.y, n.z) * BASE_UNIT_AMPLITUDE * unitToWorld * meta.frequency;
+                return new float3(plainHeight, plainSlope.x, plainSlope.y);
+            }
 
+            float3 curved = ApplyHeightCurve(meta,
+                n.x * BASE_UNIT_AMPLITUDE + 0.5f,
+                new float2(n.y, n.z) * BASE_UNIT_AMPLITUDE);
+            float height = (curved.x - 0.5f) * unitToWorld + meta.heightOffset
+                + ErosionCenterOffset(meta);
+            float2 slope = new float2(curved.y, curved.z) * unitToWorld * meta.frequency;
             return new float3(height, slope.x, slope.y);
         }
 
@@ -312,7 +354,8 @@ namespace DivisionEngine.Rendering.Terrain
         /// </summary>
         public static float4 Heightmap(float2 worldXZ, TerrainDTO meta, out float ridgeMap, out float erosionAmount)
         {
-            float2 p = worldXZ * meta.frequency;
+            float2 domain = worldXZ * meta.frequency;
+            float2 p = domain + meta.seedOffset;
             float3 n = FractalNoise(p, meta.heightFrequency, meta.heightOctaves,
                 meta.heightLacunarity, meta.heightGain) * meta.heightAmp;
 
@@ -329,7 +372,10 @@ namespace DivisionEngine.Rendering.Terrain
             if (meta.hasErosion == 1)
             {
                 float debug;
-                float4 h = ErosionFilter(p, n01, fadeTarget,
+                // The erosion filter has its own seed phase: the gullies are drawn from a
+                // Phacelle noise field, and offsetting it independently of the height map keeps
+                // two seeds from producing the same drainage pattern over similar terrain.
+                float4 h = ErosionFilter(domain + meta.erosionOffset, n01, fadeTarget,
                     meta.erosionStrength, meta.erosionGullyWeight, meta.erosionDetail,
                     meta.erosionRounding, meta.erosionOnset, meta.erosionAssumedSlope,
                     meta.erosionScale, meta.erosionOctaves, meta.erosionLacunarity,
@@ -349,12 +395,108 @@ namespace DivisionEngine.Rendering.Terrain
                 erosionAmount = 0.5f;
             }
 
+            // The terrain's height curve remaps the normalized height at the very end, so it
+            // also shapes erosion (the filter works on the noise before the remap).
+            if (meta.terrainCurveEnabled == 1)
+            {
+                float3 curved = ApplyHeightCurve(meta, unitHeight, unitSlope);
+                unitHeight = curved.x;
+                unitSlope = new float2(curved.y, curved.z);
+            }
+
             float height = (unitHeight - 0.5f) * unitToWorld + meta.heightOffset
                 + ErosionCenterOffset(meta);
             float2 slope = unitSlope * unitToWorld * meta.frequency;
 
             ridgeMap = ridge * 0.5f + 0.5f;
             return new float4(height, slope.x, slope.y, ridgeMap);
+        }
+
+        // ---------------------------------------------------------------------
+        // Height curves
+        // ---------------------------------------------------------------------
+
+        /// <summary>
+        /// Number of samples in a height remap curve lookup table.
+        /// </summary>
+        /// <remarks>
+        /// The curves are authored as <see cref="MathUtilities.Curve"/> keys, which a shader
+        /// cannot evaluate. They are baked on the CPU into this many evenly spaced samples and
+        /// interpolated linearly, which is enough resolution for a height remap and keeps the
+        /// bake shader and the raymarcher free of curve-evaluation code.
+        /// </remarks>
+        public const int CurveSampleCount = 16;
+
+        /// <summary>
+        /// Samples a 16-entry curve lookup table at a normalized position.
+        /// </summary>
+        /// <remarks>
+        /// The table is evaluated as a sum of tent weights
+        /// (<c>sum(value[i] * max(0, 1 - |x - i|))</c>), which is exactly piecewise-linear
+        /// interpolation but written entirely as vector arithmetic - no conditionals. That
+        /// matters because these helpers are inlined into the raymarcher once per grass sample
+        /// site, and a chain of nested ternaries at that size overwhelms the shader compiler.
+        /// </remarks>
+        /// <param name="c0">Samples 0-3</param>
+        /// <param name="c1">Samples 4-7</param>
+        /// <param name="c2">Samples 8-11</param>
+        /// <param name="c3">Samples 12-15</param>
+        /// <param name="t">Curve position in [0, 1]</param>
+        public static float CurveLutValue(float4 c0, float4 c1, float4 c2, float4 c3, float t)
+        {
+            float x = math.saturate(t) * (CurveSampleCount - 1);
+            float4 w0 = math.saturate(new float4(
+                1.0f - math.abs(x - 0.0f), 1.0f - math.abs(x - 1.0f),
+                1.0f - math.abs(x - 2.0f), 1.0f - math.abs(x - 3.0f)));
+            float4 w1 = math.saturate(new float4(
+                1.0f - math.abs(x - 4.0f), 1.0f - math.abs(x - 5.0f),
+                1.0f - math.abs(x - 6.0f), 1.0f - math.abs(x - 7.0f)));
+            float4 w2 = math.saturate(new float4(
+                1.0f - math.abs(x - 8.0f), 1.0f - math.abs(x - 9.0f),
+                1.0f - math.abs(x - 10.0f), 1.0f - math.abs(x - 11.0f)));
+            float4 w3 = math.saturate(new float4(
+                1.0f - math.abs(x - 12.0f), 1.0f - math.abs(x - 13.0f),
+                1.0f - math.abs(x - 14.0f), 1.0f - math.abs(x - 15.0f)));
+            return math.dot(c0, w0) + math.dot(c1, w1) + math.dot(c2, w2) + math.dot(c3, w3);
+        }
+
+        /// <summary>
+        /// Slope of a 16-entry curve lookup table at a normalized position.
+        /// </summary>
+        /// <remarks>
+        /// The interpolation is piecewise linear, so its slope is the current segment's finite
+        /// difference. It is measured with a tiny central difference of the tent filter instead
+        /// of a conditional segment lookup.
+        /// </remarks>
+        /// <param name="c0">Samples 0-3</param>
+        /// <param name="c1">Samples 4-7</param>
+        /// <param name="c2">Samples 8-11</param>
+        /// <param name="c3">Samples 12-15</param>
+        /// <param name="t">Curve position in [0, 1]</param>
+        public static float CurveLutSlope(float4 c0, float4 c1, float4 c2, float4 c3, float t)
+        {
+            // Two percent of a sample on either side: far enough to stay inside float
+            // precision, close enough that the difference quotient only averages two segments
+            // right at a sample boundary.
+            float delta = 0.02f / (CurveSampleCount - 1);
+            float high = CurveLutValue(c0, c1, c2, c3, t + delta);
+            float low = CurveLutValue(c0, c1, c2, c3, t - delta);
+            return (high - low) / (2.0f * delta);
+        }
+
+        /// <summary>
+        /// Samples a 16-entry curve lookup table: value and slope in one call.
+        /// </summary>
+        /// <param name="c0">Samples 0-3</param>
+        /// <param name="c1">Samples 4-7</param>
+        /// <param name="c2">Samples 8-11</param>
+        /// <param name="c3">Samples 12-15</param>
+        /// <param name="t">Curve position in [0, 1]</param>
+        /// <returns>(value at t, slope at t)</returns>
+        public static float2 CurveLut(float4 c0, float4 c1, float4 c2, float4 c3, float t)
+        {
+            return new float2(CurveLutValue(c0, c1, c2, c3, t),
+                CurveLutSlope(c0, c1, c2, c3, t));
         }
 
         // ---------------------------------------------------------------------

@@ -7,8 +7,10 @@
 //
 using DivisionEngine.Components.FieldAttributes;
 using DivisionEngine.MathLib;
+using DivisionEngine.MathUtilities;
 using DivisionEngine.Projects.Assets;
 using DivisionEngine.Rendering;
+using DivisionEngine.Rendering.Terrain;
 
 namespace DivisionEngine.Components.SDFs
 {
@@ -168,6 +170,21 @@ namespace DivisionEngine.Components.SDFs
         [Range(0f, 1f)] public float grassOnCliff = 0f;
         [Tooltip("Fraction of grass that still grows through snow")]
         [Range(0f, 1f)] public float grassOnSnow = 0.15f;
+        [Tooltip("How much the blade height varies across the field: 0 gives every blade the " +
+            "same height, higher values grow taller and shorter patches over the terrain")]
+        [Range(0f, 10f)] public float grassHeightVariation = 0.9f;
+        [Tooltip("World units covered by one grass height variation blob")]
+        [Range(0.5f, 500f)] public float grassHeightScale = 12f;
+        [Tooltip("Remaps the grass height variation. The horizontal axis is the normalized patch " +
+            "height (0 = shortest allowed, 1 = tallest) and the vertical axis the new normalized " +
+            "height: a curve above the diagonal grows more tall patches, below it more short ones. " +
+            "Empty or a straight ramp leaves the variation unchanged")]
+        [DisplayName("Height Curve")]
+        public Curve grassHeightCurve = Curve.Linear(0f, 0f, 1f, 1f);
+        [Tooltip("How much distant blades blend into the ground layer's albedo at the field's " +
+            "edge. 0 keeps the grass colors all the way to grassRadius; 1 dissolves the outer " +
+            "field into the ground texture")]
+        [Range(0f, 1f)] public float grassDistanceColorBlend = 0f;
         [Tooltip("Let the blades cast shadows: the terrain's shadow ray then marches through the " +
             "blade field as well, which darkens the ground under the grass but is expensive")]
         [EndFoldout] public bool grassCastShadows = false;
@@ -256,9 +273,22 @@ namespace DivisionEngine.Components.SDFs
             meta.grassMask = new float4(math.saturate(grassOnCliff), math.saturate(grassOnSnow),
                 math.saturate(grassSheen), math.clamp(grassOcclusion, 0.05f, 1f));
             meta.grassParams2 = new float4(math.saturate(grassTranslucency),
-                math.saturate(grassClumpTurn), bladeThickness, (float)(int)grassBladeShape);
+                math.saturate(grassClumpTurn), bladeThickness, (int)grassBladeShape);
             meta.grassShape = new float4(math.clamp(grassSlopeStart, 0.3f, 1f),
                 math.clamp(grassSlopeEnd, 0.1f, 0.95f), 0f, 0f);
+            TerrainCurves.Bake(grassHeightCurve,
+                out float4 curve0, out float4 curve1, out float4 curve2, out float4 curve3,
+                out int curveEnabled);
+            meta.grassCurveEnabled = curveEnabled;
+            meta.grassCurve0 = curve0;
+            meta.grassCurve1 = curve1;
+            meta.grassCurve2 = curve2;
+            meta.grassCurve3 = curve3;
+            meta.grassParams3 = new float4(
+                math.clamp(grassHeightVariation, 0f, TerrainGrass.HeightVariationMax),
+                math.max(grassHeightScale, 0.5f),
+                math.saturate(grassDistanceColorBlend),
+                0f);
             meta.grassCastShadows = grassCastShadows ? 1 : 0;
         }
 
@@ -340,6 +370,10 @@ namespace DivisionEngine.Components.SDFs
             grassWindScale = grassWindScale,
             grassSlopeStart = grassSlopeStart,
             grassSlopeEnd = grassSlopeEnd,
+            grassHeightVariation = grassHeightVariation,
+            grassHeightScale = grassHeightScale,
+            grassHeightCurve = new Curve(grassHeightCurve),
+            grassDistanceColorBlend = grassDistanceColorBlend,
             grassCastShadows = grassCastShadows,
             grassOnCliff = grassOnCliff,
             grassOnSnow = grassOnSnow,

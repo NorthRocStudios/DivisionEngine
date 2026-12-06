@@ -67,7 +67,7 @@ namespace DivisionEngine.Rendering.Effects
                     samplePos.y < 0 || samplePos.y >= (int)height)
                     continue;
 
-                float weight = GaussianWeight((float)i, sigma);
+                float weight = GaussianWeight(i, sigma);
                 result = result + inputTexture[samplePos] * weight;
                 totalWeight = totalWeight + weight;
             }

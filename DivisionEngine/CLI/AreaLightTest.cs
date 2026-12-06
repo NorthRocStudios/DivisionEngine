@@ -331,7 +331,7 @@ namespace DivisionEngine.Editor
                             0f, 1f, 0f, 0f, 1f / 3.141592654f, 0.0001f);
                         mirrored += brdf * (cosLight * NoL / falloff);
                     }
-                    mirrored = mirrored * color.rgb * (intensity / (float)light.samples);
+                    mirrored = mirrored * color.rgb * (intensity / light.samples);
 
                     // TraceRay adds the primary hit's direct light twice: once through
                     // finalColor += contribution * directLight and once through surfaceColor.

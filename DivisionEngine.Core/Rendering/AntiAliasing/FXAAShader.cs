@@ -77,9 +77,9 @@ namespace DivisionEngine.Rendering.AntiAliasing
 
             finalColor = finalColor / count;
             int2 leftPix = new int2(math.max(0, pixel.x - 1), pixel.y);
-            int2 rightPix = new int2(math.min((int)width - 1, pixel.x + 1), pixel.y);
+            int2 rightPix = new int2(math.min(width - 1, pixel.x + 1), pixel.y);
             int2 upPix = new int2(pixel.x, math.max(0, pixel.y - 1));
-            int2 downPix = new int2(pixel.x, math.min((int)height - 1, pixel.y + 1));
+            int2 downPix = new int2(pixel.x, math.min(height - 1, pixel.y + 1));
             float4 left = inputTexture[leftPix];
             float4 right = inputTexture[rightPix];
             float4 up = inputTexture[upPix];

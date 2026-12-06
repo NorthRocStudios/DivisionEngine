@@ -11,11 +11,13 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using DivisionEngine.Components;
 using DivisionEngine.Components.FieldAttributes;
 using DivisionEngine.Components.SDFs;
 using DivisionEngine.Components.SDFs.Effects;
 using DivisionEngine.Editor.Editing;
+using DivisionEngine.Rendering.Terrain;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -191,7 +193,17 @@ namespace DivisionEngine.Editor
                 string expandedPath = Path.Combine(outputDirectory, "inspector-foldouts-expanded.png");
                 RenderControl(host, expandedPath);
 
-                Console.WriteLine($"posttest: inspector screenshots -> {topPath}, {bottomPath}, {expandedPath}");
+                // Terrain inspector: the height curve fields are new, and they have to show a
+                // usable linear ramp by default (they used to default to an empty curve, which
+                // drew nothing and made the field look broken).
+                if (!CheckCurveFieldsForCustomEditor(owner, out string? curveDetail))
+                    return (false, curveDetail);
+
+                string terrainPath = Path.Combine(outputDirectory, "inspector-terrain.png");
+                RenderTerrainInspector(owner, window, terrainPath);
+
+                Console.WriteLine($"posttest: inspector screenshots -> {topPath}, {bottomPath}, " +
+                    $"{expandedPath}, {terrainPath}");
                 return (true, null);
             }
             catch (Exception ex)
@@ -250,12 +262,138 @@ namespace DivisionEngine.Editor
             if (!cameraOk) return (false, cameraDetail);
 
             (bool terrainOk, string? terrainDetail) = CheckFoldoutGroups(owner, new SDFTerrain(), entityId: 0,
-                ["Terrain Settings", "Heightmap", "Infinite Terrain Quadtree",
+                ["Terrain Settings", "Base Noise", "Heightmap", "Infinite Terrain Quadtree",
                  "Erosion Filter", "Ridge Noise", "Edge Falloff"]);
             if (!terrainOk) return (false, terrainDetail);
 
             return CheckFoldoutGroups(owner, new SDFTerrainMaterial(), entityId: 0,
                 ["Ground Layer", "Cliff Layer", "Snow Layer", "Detail", "Grass"]);
+        }
+
+        /// <summary>
+        /// Checks that the terrain components expose a working curve field: one
+        /// <see cref="CurveFieldPreview"/> per component, showing the default linear ramp, with
+        /// the properties-window change handler attached.
+        /// </summary>
+        private static bool CheckCurveFieldsForCustomEditor(PropertiesWindow owner, out string? detail)
+        {
+            string? failure = null;
+
+            bool Check(IComponent component, string fieldLabel)
+            {
+                Control fields = owner.BuildDefaultFieldGroups(component, entityId: 0);
+                List<CurveFieldPreview> previews = FindDescendants<CurveFieldPreview>(fields);
+                if (previews.Count != 1)
+                {
+                    failure = $"{component.GetType().Name} should have one curve field, found {previews.Count}";
+                    return false;
+                }
+
+                CurveFieldPreview preview = previews[0];
+                if (!TerrainCurves.IsIdentity(preview.Curve) || preview.Curve.Length != 2)
+                {
+                    failure = $"{component.GetType().Name}.{fieldLabel} default curve is not the " +
+                        $"linear ramp ({preview.Curve.Length} keys)";
+                    return false;
+                }
+
+                System.Reflection.FieldInfo? changedField = typeof(CurveFieldPreview).GetField(
+                    "CurveChanged", System.Reflection.BindingFlags.Instance
+                        | System.Reflection.BindingFlags.NonPublic);
+                if (changedField?.GetValue(preview) is not Delegate)
+                {
+                    failure = $"{component.GetType().Name}.{fieldLabel} curve field has no change handler";
+                    return false;
+                }
+
+                // Drive the same static entry point the curve field's change handler uses, and
+                // check the edit lands on the live component. That closes the loop the user could
+                // not see: widget -> handler -> component -> terrain rebake.
+                System.Reflection.FieldInfo? curveField = component.GetType().GetField(fieldLabel);
+                if (curveField == null)
+                {
+                    failure = $"{component.GetType().Name} has no {fieldLabel} field";
+                    return false;
+                }
+
+                Curve edited = TerrainCurves.Power(2.4f);
+                int before = TerrainCurves.Signature(curveField.GetValue(component) as Curve);
+                try
+                {
+                    PropertiesWindow.ApplyFieldEditForCustomEditor(0, component, curveField, edited);
+                }
+                catch (Exception)
+                {
+                    // Undo bookkeeping can be unavailable headless; the field assignment runs
+                    // first, which is what this check is about.
+                }
+
+                int after = TerrainCurves.Signature(curveField.GetValue(component) as Curve);
+                if (after == before || TerrainCurves.IsIdentity(curveField.GetValue(component) as Curve))
+                {
+                    failure = $"{component.GetType().Name}.{fieldLabel} did not take the panel edit";
+                    return false;
+                }
+
+                return true;
+            }
+
+            bool pass = Check(new SDFTerrain(), "heightCurve")
+                && Check(new SDFTerrainMaterial(), "grassHeightCurve");
+            detail = pass ? null : failure;
+            return pass;
+        }
+
+        /// <summary>
+        /// Renders the SDFTerrain inspector (with the Base Noise group open) so the default
+        /// linear height-curve field can be inspected in a screenshot.
+        /// </summary>
+        private static void RenderTerrainInspector(PropertiesWindow owner, Window window, string path)
+        {
+            Control fields = owner.BuildDefaultFieldGroups(new SDFTerrain(), entityId: 0);
+            foreach (PropertiesWindow.CardPanel card in FindCards(fields))
+            {
+                if (card.Title == "Base Noise") card.SetExpanded(true);
+            }
+
+            ScrollViewer viewer = new()
+            {
+                Width = 420,
+                Height = 1000,
+                Content = fields,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Background = new SolidColorBrush(Color.FromRgb(34, 34, 34)),
+            };
+            Border host = new()
+            {
+                Background = new SolidColorBrush(Color.FromRgb(34, 34, 34)),
+                Padding = new Thickness(8),
+                Child = viewer,
+            };
+
+            window.Content = host;
+            window.Width = 440;
+            window.Height = 1040;
+            host.Measure(new Size(440, double.PositiveInfinity));
+            host.Arrange(new Rect(host.DesiredSize));
+            Dispatcher.UIThread.RunJobs();
+            viewer.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            RenderControl(host, path);
+        }
+
+        private static List<T> FindDescendants<T>(Control root) where T : Control
+        {
+            List<T> found = [];
+            void Walk(Control control)
+            {
+                if (control is T match) found.Add(match);
+                foreach (Control child in control.GetVisualChildren().OfType<Control>())
+                    Walk(child);
+            }
+            Walk(root);
+            return found;
         }
 
         private static (bool Success, string? Detail) CheckFoldoutGroups(

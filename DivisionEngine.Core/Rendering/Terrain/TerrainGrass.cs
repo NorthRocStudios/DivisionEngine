@@ -102,6 +102,14 @@ namespace DivisionEngine.Rendering.Terrain
         /// <summary>Clump size in blade cells (larger = broader patches of shared direction).</summary>
         public const float ClumpCells = 7.0f;
 
+        /// <summary>Largest blade height variation a material can ask for (a multiple of the
+        /// nominal blade height).</summary>
+        public const float HeightVariationMax = 10.0f;
+
+        /// <summary>Smallest height multiplier the field can return, so a very strong variation
+        /// can shrink a patch to almost nothing but never mirror the blades.</summary>
+        public const float MinHeightFactor = 0.05f;
+
 
         // ---------------------------------------------------------------------
         // Hashing
@@ -283,7 +291,7 @@ namespace DivisionEngine.Rendering.Terrain
             {
                 for (int dx = -1; dx <= 1; ++dx)
                 {
-                    float2 cellOffset = new float2((float)dx, (float)dy);
+                    float2 cellOffset = new float2(dx, dy);
                     float2 neighbourId = id + cellOffset;
                     float2 neighbourLocal = cellLocal - cellOffset * cellSize;
 
@@ -416,6 +424,74 @@ namespace DivisionEngine.Rendering.Terrain
         // ---------------------------------------------------------------------
         // Placement
         // ---------------------------------------------------------------------
+
+        /// <summary>
+        /// Blade height multiplier at a terrain position, from the same low frequency gradient
+        /// noise that breaks the grass colors into patches.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// A field where every blade reaches the same height reads as a lawn; stretching the
+        /// height along the noise makes the field grow in taller and shorter stretches that
+        /// follow the terrain. The variation is smooth over <paramref name="scale"/> world
+        /// units, so it is effectively constant within one blade cell, which is what lets the
+        /// guard band use the value at the sample point and still cover every blade the field
+        /// can evaluate there.
+        /// </para>
+        /// <para>
+        /// The returned multiplier is in [1 - variation, 1 + variation] (clamped to at least
+        /// <see cref="MinHeightFactor"/> so a very strong variation cannot mirror a blade), and
+        /// the material's blade height stays the nominal height.
+        /// </para>
+        /// </remarks>
+        /// <param name="localXZ">Sample position in terrain-local space</param>
+        /// <param name="scale">World units covered by one height variation blob</param>
+        /// <param name="variation">How much the height may vary, as a fraction of the nominal
+        /// height (0 = every blade the same height)</param>
+        public static float HeightFactor(float2 localXZ, float scale, float variation)
+        {
+            return HeightFactorCurved(localXZ, scale, variation,
+                new float4(0f, 0f, 0f, 0f), new float4(0f, 0f, 0f, 0f),
+                new float4(0f, 0f, 0f, 0f), new float4(0f, 0f, 0f, 0f), 0);
+        }
+
+        /// <summary>
+        /// <see cref="HeightFactor"/> with an authored height curve applied to the normalized
+        /// patch value.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The noise is normalized to 0..1, remapped by the curve and mapped back to
+        /// <c>[1 - variation, 1 + variation]</c>, so the curve reshapes the distribution of
+        /// heights (more tall patches, more short ones, a plateau, ...) without changing the
+        /// range the guard band has to cover.
+        /// </para>
+        /// <para>
+        /// The curve flag is a parameter instead of a second function so the raymarcher
+        /// inlines this helper once per call site: two copies of the noise graph would make the
+        /// shader's compile time (and code size) jump for a feature that is usually off.
+        /// </para>
+        /// </remarks>
+        /// <param name="localXZ">Sample position in terrain-local space</param>
+        /// <param name="scale">World units covered by one height variation blob</param>
+        /// <param name="variation">How much the height may vary</param>
+        /// <param name="c0">Curve table samples 0-3</param>
+        /// <param name="c1">Curve table samples 4-7</param>
+        /// <param name="c2">Curve table samples 8-11</param>
+        /// <param name="c3">Curve table samples 12-15</param>
+        /// <param name="curveEnabled">1 to remap the normalized patch value through the curve</param>
+        public static float HeightFactorCurved(float2 localXZ, float scale, float variation,
+            float4 c0, float4 c1, float4 c2, float4 c3, int curveEnabled)
+        {
+            float amount = math.clamp(variation, 0.0f, HeightVariationMax);
+            if (amount <= 1e-4f) return 1.0f;
+
+            float noise = math.clamp(TerrainRendering.Noised(localXZ / math.max(scale, 0.5f)).x, -1.0f, 1.0f);
+            float normalized = math.saturate(0.5f + 0.5f * noise);
+            if (curveEnabled == 1)
+                normalized = TerrainRendering.CurveLutValue(c0, c1, c2, c3, normalized);
+            return math.max(1.0f + amount * (normalized * 2.0f - 1.0f), MinHeightFactor);
+        }
 
         /// <summary>
         /// Fraction of the blades that grow at a surface point. Grass follows the ground

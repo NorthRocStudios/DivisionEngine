@@ -683,7 +683,7 @@ namespace DivisionEngine.Editor
 
             (uint gx, uint gy, uint gz) = GetGroupSize(typeof(BufferProbe), KernelName);
             int kernel = shader.FindKernel(KernelName);
-            uint groups = (uint)((count + gx - 1) / gx);
+            uint groups = (count + gx - 1) / gx;
 
             shader.Dispatch(kernel, groups, 1, 1); // warmup
 
@@ -800,7 +800,7 @@ namespace DivisionEngine.Editor
 
             int kernel = shader.FindKernel(KernelName);
             (uint gx, uint gy, uint gz) = GetGroupSize(typeof(LightLayoutProbe), KernelName);
-            uint groups = (uint)((count + gx - 1) / gx);
+            uint groups = (count + gx - 1) / gx;
             shader.Dispatch(kernel, groups, 1, 1); // warmup
 
             Stopwatch sw = Stopwatch.StartNew();
@@ -869,7 +869,7 @@ namespace DivisionEngine.Editor
 
             int kernel = shader.FindKernel(KernelName);
             (uint gx, uint gy, uint gz) = GetGroupSize(typeof(TypedBufferProbe), KernelName);
-            uint groups = (uint)((count + gx - 1) / gx);
+            uint groups = (count + gx - 1) / gx;
             shader.Dispatch(kernel, groups, 1, gz); // warmup
 
             Stopwatch sw = Stopwatch.StartNew();

@@ -285,6 +285,55 @@ namespace DivisionEngine.Rendering
         public float4 grassShape;
         /// <summary>1 when the blades also take part in the terrain's shadow march.</summary>
         public int grassCastShadows;
+        /// <summary>(fraction the blade height varies by over the field, world units per height
+        /// variation blob, how much distant blades blend into the ground colour, 0)</summary>
+        public float4 grassParams3;
+
+        // --- Terrain generation seed ------------------------------------------
+        // A seed shifts the noise domain instead of changing the noise function, so every
+        // seed samples a different part of the same infinite noise field. The base height map
+        // and the erosion map get independent offsets, so two seeds differ in both the
+        // landscape and the drainage pattern carved into it.
+
+        /// <summary>2D offset added to the base height noise (0,0 for seed 0).</summary>
+        public float2 seedOffset;
+        /// <summary>2D offset added to the erosion noise (0,0 for seed 0).</summary>
+        public float2 erosionOffset;
+
+        /// <summary>Distance from the LOD anchor where an infinite terrain starts smoothing
+        /// into sea level at its outer edge. 0 never smooths.</summary>
+        public float smoothStartDistance;
+
+        // --- Height remap curves ----------------------------------------------
+        // Authored 0..1 -> 0..1 curves, baked into 16-sample lookup tables (see
+        // TerrainRendering.CurveLut). `enabled` is 0 for the identity ramp, so a scene
+        // without curves does not even sample the tables.
+
+        /// <summary>1 when <see cref="terrainCurve0"/>..3 remap the terrain height.</summary>
+        public int terrainCurveEnabled;
+        /// <summary>Terrain height curve samples 0-3 (each 1/15 apart).</summary>
+        public float4 terrainCurve0;
+        /// <summary>Terrain height curve samples 4-7.</summary>
+        public float4 terrainCurve1;
+        /// <summary>Terrain height curve samples 8-11.</summary>
+        public float4 terrainCurve2;
+        /// <summary>Terrain height curve samples 12-15.</summary>
+        public float4 terrainCurve3;
+        /// <summary>1 when <see cref="grassCurve0"/>..3 remap the grass height factor.</summary>
+        public int grassCurveEnabled;
+        /// <summary>Grass height curve samples 0-3.</summary>
+        public float4 grassCurve0;
+        /// <summary>Grass height curve samples 4-7.</summary>
+        public float4 grassCurve1;
+        /// <summary>Grass height curve samples 8-11.</summary>
+        public float4 grassCurve2;
+        /// <summary>Grass height curve samples 12-15.</summary>
+        public float4 grassCurve3;
+
+        /// <summary>Lowest terrain height in world units. A bounded terrain uses it as the
+        /// bottom of its solid block, so a height curve that pushes the surface down still
+        /// leaves a closed shape to march inside.</summary>
+        public float heightFloor;
     }
 }
 

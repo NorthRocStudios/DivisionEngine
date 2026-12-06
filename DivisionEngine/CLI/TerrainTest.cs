@@ -57,6 +57,7 @@ namespace DivisionEngine.Editor
                     case "textures": return RunTextures(args);
                     case "glass": return RunGlass(args);
                     case "grass": return RunGrass(args);
+                    case "stream": return RunStream(args);
                     case "project": return RunProject(args);
                     case "default": return RunDefaultWorld(args);
                     case "help":
@@ -91,6 +92,9 @@ namespace DivisionEngine.Editor
                 Commands:
                   image    Render CPU height/ridge/erosion/shaded reference images
                            Options: --out <dir> --size N --terrain-size N --terrain-height N
+                                    --terrain-scale F --terrain-seed N --terrain-octaves N
+                                    --terrain-lacunarity F --terrain-persistence F
+                                    --terrain-curve-power F
                                     --terrain-frequency F --no-erosion
                   bench    Benchmark CPU chunk baking
                            Options: --chunk N --iterations N
@@ -99,10 +103,17 @@ namespace DivisionEngine.Editor
                            Options: --chunk N
                   preview  Ray-march the CPU height field into a reference render
                            Options: --out <file> --width N --height N --grid N
-                                    --terrain-size N --terrain-height N --terrain-frequency F --no-erosion
+                                    --terrain-size N --terrain-height N
+                                    --terrain-scale F --terrain-seed N --terrain-octaves N
+                                    --terrain-lacunarity F --terrain-persistence F
+                                    --terrain-curve-power F
+                                    --terrain-frequency F --no-erosion
                   shot     Render a dedicated eroded-terrain scene
                            Options: --out <file> --width N --height N --fixed-frame N
                                     --terrain-size N --terrain-height N
+                                    --terrain-scale F --terrain-seed N --terrain-octaves N
+                                    --terrain-lacunarity F --terrain-persistence F
+                                    --terrain-curve-power F
                                     --terrain-frequency F --heightmap-size N
                                     --interpolation bilinear|hermite
                                     --textures procedural|flat|none  (terrain material layers)
@@ -112,7 +123,11 @@ namespace DivisionEngine.Editor
                                     --glass-box  (opaque box behind the glass)
                                     --ground-tiling N --cliff-tiling N --snow-tiling N
                                     --cliff-start F --cliff-end F --snow-start F --snow-end F
-                                    --infinite --no-erosion --pos x,y,z --look x,y,z
+                                    --infinite --levels N --chunks-per-level N
+                                    --chunk-resolution N --chunk-size F
+                                    --terrain-smooth F  (infinite: distance where the outer
+                                                         rings start smoothing; 0 = never)
+                                    --no-erosion --pos x,y,z --look x,y,z
                                     --no-post --voxel (use the voxel clipmap renderer)
                                     --grass --grass-spacing F --grass-height F --grass-radius F
                                     --no-shadows  (disable terrain shadow casting)
@@ -127,16 +142,22 @@ namespace DivisionEngine.Editor
                                     --glass-roughness F --glass-absorption F
                   grass    Check the SDF grass blade field (CPU), then render a ground-level
                            scene with and without grass and verify coverage, structure,
-                           layer masks, the distance cutoff, wind, cost and the agreement with
-                           a CPU reference march of the reference technique
+                           layer masks, the distance cutoff, wind, height variation, colour
+                           continuity, cost and the agreement with a CPU reference march of
+                           the reference technique
                            Options: --out <dir> --width N --height N
                                     --grass-height F --grass-spacing F --grass-width F
                                     --grass-radius F --grass-wind F
+                                    --grass-height-variation F --grass-height-scale F
+                                    --grass-color-blend F --grass-curve-power F
                                     --eye-height F --look-distance F --fov F
                                     --grass-slope-start F --grass-slope-end F
                                     --grass-shadows  (let the blades cast shadows)
                                     --cpu-only  (skip everything that needs the GPU)
                                     --no-reference  (skip the CPU reference march)
+                  stream   Stream an infinite terrain on the GPU and check the result
+                           Options: --levels N --chunks-per-level N --chunk-resolution N
+                                    --chunk-size F --terrain-smooth F --no-erosion
                   help     Show this message
                 """);
         }
@@ -175,14 +196,20 @@ namespace DivisionEngine.Editor
             {
                 size = GetFloat(args, "--terrain-size", 500f),
                 height = GetFloat(args, "--terrain-height", 90f),
+                terrainScale = GetFloat(args, "--terrain-scale", 1f),
+                seed = GetInt(args, "--terrain-seed", 0),
+                heightOctaves = GetInt(args, "--terrain-octaves", 3),
+                heightLacunarity = GetFloat(args, "--terrain-lacunarity", 2f),
+                heightGain = GetFloat(args, "--terrain-persistence", 0.1f),
                 frequency = GetFloat(args, "--terrain-frequency", 0.0015f),
                 heightmapSize = GetInt(args, "--heightmap-size", 1024),
                 infinite = HasFlag(args, "--infinite"),
                 erosion = !HasFlag(args, "--no-erosion"),
-                levels = GetInt(args, "--levels", 8),
-                chunkResolution = GetInt(args, "--chunk-resolution", 80),
-                chunkSize = GetFloat(args, "--chunk-size", 24f),
-                chunksPerLevel = GetInt(args, "--chunks-per-level", 5),
+                levels = GetInt(args, "--levels", 9),
+                chunkResolution = GetInt(args, "--chunk-resolution", 128),
+                chunkSize = GetFloat(args, "--chunk-size", 40f),
+                chunksPerLevel = GetInt(args, "--chunks-per-level", 3),
+                smoothStartDistance = GetFloat(args, "--terrain-smooth", 0f),
             };
 
             // --interpolation bilinear|hermite (case-insensitive; "bicubic" is the
@@ -198,6 +225,12 @@ namespace DivisionEngine.Editor
                     throw new ArgumentException(
                         $"--interpolation must be bilinear or hermite (got '{interpolation}').");
             }
+
+            // --terrain-curve-power F builds a simple y = x^F height remap curve for the
+            // tools; the editor exposes the full curve field.
+            float curvePower = GetFloat(args, "--terrain-curve-power", 1f);
+            if (math.abs(curvePower - 1f) > 1e-4f)
+                terrain.heightCurve = TerrainCurves.Power(curvePower);
 
             return terrain;
         }
@@ -379,6 +412,422 @@ namespace DivisionEngine.Editor
                     if (erosion < 0f || erosion > 1f) return false;
                 }
                 return true;
+            });
+
+            Check("Terrain seed shifts the whole landscape and stays deterministic", () =>
+            {
+                SDFTerrain unseeded = MakeTerrain(args);
+                unseeded.seed = 0;
+                TerrainDTO noSeed = TerrainSystem.CreateMetadata(unseeded, default);
+
+                SDFTerrain seededTerrain = MakeTerrain(args);
+                seededTerrain.seed = 4242;
+                TerrainDTO seeded = TerrainSystem.CreateMetadata(seededTerrain, default);
+                TerrainDTO seededAgain = TerrainSystem.CreateMetadata(seededTerrain, default);
+
+                // Seed 0 must be the identity, so scenes authored before seeds keep their terrain.
+                if (noSeed.seedOffset.x != 0f || noSeed.seedOffset.y != 0f
+                    || noSeed.erosionOffset.x != 0f || noSeed.erosionOffset.y != 0f) return false;
+
+                // Both maps move, and the same seed always produces the same offsets.
+                if (math.abs(seeded.seedOffset.x - seeded.erosionOffset.x) < 1e-3f
+                    && math.abs(seeded.seedOffset.y - seeded.erosionOffset.y) < 1e-3f) return false;
+                if (seeded.seedOffset.x != seededAgain.seedOffset.x
+                    || seeded.seedOffset.y != seededAgain.seedOffset.y
+                    || seeded.erosionOffset.x != seededAgain.erosionOffset.x
+                    || seeded.erosionOffset.y != seededAgain.erosionOffset.y) return false;
+
+                double sum = 0;
+                float maxDifference = 0f;
+                float maxRidgeDifference = 0f;
+                int samples = 0;
+                for (int i = 0; i < 800; i++)
+                {
+                    float x = (i % 40 - 20) * noSeed.size * 0.04f;
+                    float z = (i / 40 - 10) * noSeed.size * 0.04f;
+                    float4 a = TerrainRendering.Heightmap(new float2(x, z), noSeed, out float ridgeA, out _);
+                    float4 b = TerrainRendering.Heightmap(new float2(x, z), seeded, out float ridgeB, out _);
+                    sum += math.abs(a.x - b.x);
+                    maxDifference = math.max(maxDifference, math.abs(a.x - b.x));
+                    maxRidgeDifference = math.max(maxRidgeDifference, math.abs(ridgeA - ridgeB));
+                    samples++;
+                }
+                double mean = sum / samples;
+                Console.WriteLine($"        mean |dh|={mean:F2} m, max |dh|={maxDifference:F2} m, " +
+                    $"max |dridge|={maxRidgeDifference:F3}, offsets={seeded.seedOffset}/{seeded.erosionOffset}");
+                return mean > noSeed.heightScale * 0.1f
+                    && maxDifference > noSeed.heightScale * 0.5f
+                    && maxRidgeDifference > 0.05f;
+            });
+
+            Check("Terrain scale stretches the terrain horizontally", () =>
+            {
+                const float scale = 2.5f;
+                SDFTerrain baseTerrain = MakeTerrain(args);
+                baseTerrain.seed = 0;
+                baseTerrain.terrainScale = 1f;
+                TerrainDTO small = TerrainSystem.CreateMetadata(baseTerrain, default);
+                baseTerrain.terrainScale = scale;
+                TerrainDTO large = TerrainSystem.CreateMetadata(baseTerrain, default);
+
+                // Terrain Scale divides the noise frequency, so the same feature lands at scale
+                // times the world position: the landscape keeps its height and its shape,
+                // stretched over scale times the ground. World slopes get shallower by the same
+                // factor (a wider mountain with the same rise).
+                double sum = 0;
+                double maxError = 0;
+                float maxSlopeError = 0f;
+                int samples = 0;
+                for (int i = 0; i < 400; i++)
+                {
+                    float x = (i % 20 - 10) * small.size * 0.03f;
+                    float z = (i / 20 - 10) * small.size * 0.03f;
+                    float4 a = TerrainRendering.Heightmap(new float2(x * scale, z * scale), large, out _, out _);
+                    float4 b = TerrainRendering.Heightmap(new float2(x, z), small, out _, out _);
+                    double error = System.Math.Abs(a.x - b.x);
+                    sum += error;
+                    maxError = System.Math.Max(maxError, error);
+                    maxSlopeError = math.max(maxSlopeError,
+                        math.max(math.abs(a.y - b.y / scale), math.abs(a.z - b.z / scale)));
+                    samples++;
+                }
+                double meanError = sum / samples;
+                Console.WriteLine($"        height error mean/max={meanError:F4}/{maxError:F4} m, " +
+                    $"slope error max={maxSlopeError:E2}, frequency {small.frequency:E3} -> {large.frequency:E3}");
+                return meanError < small.heightScale * 1e-3 && maxError < small.heightScale * 5e-3
+                    && maxSlopeError < 2e-2f;
+            });
+
+            Check("Terrain octaves, lacunarity and persistence shape the base noise", () =>
+            {
+                SDFTerrain baseTerrain = MakeTerrain(args);
+                baseTerrain.seed = 0;
+                baseTerrain.erosion = false;
+                baseTerrain.terrainScale = 1f;
+                baseTerrain.heightOctaves = 3;
+                baseTerrain.heightLacunarity = 2f;
+                baseTerrain.heightGain = 0.1f;
+                TerrainDTO defaults = TerrainSystem.CreateMetadata(baseTerrain, default);
+
+                // The defaults are the values the terrain generator used before they were
+                // exposed, so an untouched terrain still generates exactly the same landscape.
+                if (defaults.heightOctaves != 3 || defaults.heightLacunarity != 2f
+                    || defaults.heightGain != 0.1f) return false;
+
+                // Octaves only add detail in proportion to persistence, so the octave test uses
+                // a persistent noise: at the default 0.1 gain each extra octave is 10x weaker
+                // than the one before and is deliberately invisible.
+                baseTerrain.heightGain = 0.5f;
+                baseTerrain.heightOctaves = 2;
+                TerrainDTO fewOctaves = TerrainSystem.CreateMetadata(baseTerrain, default);
+                baseTerrain.heightOctaves = 7;
+                TerrainDTO manyOctaves = TerrainSystem.CreateMetadata(baseTerrain, default);
+
+                baseTerrain.heightOctaves = 3;
+                baseTerrain.heightGain = 0.1f;
+                baseTerrain.heightLacunarity = 3.4f;
+                TerrainDTO lacunarity = TerrainSystem.CreateMetadata(baseTerrain, default);
+                baseTerrain.heightLacunarity = 2f;
+                baseTerrain.heightGain = 0.7f;
+                TerrainDTO persistence = TerrainSystem.CreateMetadata(baseTerrain, default);
+
+                double Difference(TerrainDTO a, TerrainDTO b)
+                {
+                    double sum = 0;
+                    for (int i = 0; i < 300; i++)
+                    {
+                        float x = (i % 20 - 10) * defaults.size * 0.05f;
+                        float z = (i / 20 - 7) * defaults.size * 0.05f;
+                        float ha = TerrainRendering.Heightmap(new float2(x, z), a, out _, out _).x;
+                        float hb = TerrainRendering.Heightmap(new float2(x, z), b, out _, out _).x;
+                        sum += math.abs(ha - hb);
+                    }
+                    return sum / 300;
+                }
+
+                double octaveDifference = Difference(fewOctaves, manyOctaves);
+                double lacunarityDifference = Difference(defaults, lacunarity);
+                double persistenceDifference = Difference(defaults, persistence);
+                Console.WriteLine($"        mean |dh| (octaves at gain 0.5): {octaveDifference:F2} m, " +
+                    $"lacunarity: {lacunarityDifference:F2} m, persistence: {persistenceDifference:F2} m");
+                return octaveDifference > defaults.heightScale * 0.02
+                    && lacunarityDifference > defaults.heightScale * 0.01
+                    && persistenceDifference > defaults.heightScale * 0.01;
+            });
+
+            Check("Terrain height curve remaps the normalized height and its slopes", () =>
+            {
+                SDFTerrain plain = MakeTerrain(args);
+                plain.seed = 0;
+                plain.erosion = false;
+                plain.heightCurve = new Curve();
+                TerrainDTO identity = TerrainSystem.CreateMetadata(plain, default);
+
+                plain.heightCurve = TerrainCurves.Power(2f);
+                TerrainDTO curved = TerrainSystem.CreateMetadata(plain, default);
+
+                // An empty curve is disabled (the shaders skip the table entirely), a real one
+                // is baked and enabled.
+                if (identity.terrainCurveEnabled != 0 || curved.terrainCurveEnabled != 1) return false;
+
+                float unitToWorld = identity.heightScale
+                    / (identity.heightAmp * TerrainRendering.BASE_UNIT_AMPLITUDE);
+                double maxHeightError = 0;
+                double maxSlopeError = 0;
+                int samples = 0;
+                for (int i = 0; i < 300; i++)
+                {
+                    float x = (i % 20 - 10) * identity.size * 0.05f;
+                    float z = (i / 20 - 7) * identity.size * 0.05f;
+                    float4 a = TerrainRendering.Heightmap(new float2(x, z), identity, out _, out _);
+                    float4 b = TerrainRendering.Heightmap(new float2(x, z), curved, out _, out _);
+
+                    // Recover the normalized height the curve receives from the un-curved
+                    // sample, then compare the remapped height and the slope the curve's own
+                    // derivative must produce.
+                    float t = math.saturate((a.x - identity.heightOffset
+                        - TerrainRendering.ErosionCenterOffset(identity)) / unitToWorld + 0.5f);
+                    float2 lut = TerrainRendering.CurveLut(curved.terrainCurve0, curved.terrainCurve1,
+                        curved.terrainCurve2, curved.terrainCurve3, t);
+                    float expectedHeight = (lut.x - 0.5f) * unitToWorld + curved.heightOffset
+                        + TerrainRendering.ErosionCenterOffset(curved);
+                    maxHeightError = System.Math.Max(maxHeightError,
+                        System.Math.Abs(b.x - expectedHeight));
+                    maxSlopeError = System.Math.Max(maxSlopeError,
+                        System.Math.Abs(b.y - a.y * lut.y));
+                    samples++;
+                }
+
+                Console.WriteLine($"        {samples} samples: max height error={maxHeightError:E2} m, " +
+                    $"max slope error={maxSlopeError:E2}");
+                bool pass = maxHeightError < identity.heightScale * 1e-4
+                    && maxSlopeError < 1e-3
+                    && math.abs(identity.heightScale - curved.heightScale) < 1e-5f;
+
+                // A bounded terrain's solid block now follows the curve: without one it keeps
+                // the historical -3 * height floor, with one it reaches the curve's minimum so
+                // the surface cannot fall through the bottom of the block.
+                float expectedFloor = (0f - 0.5f) * unitToWorld + curved.heightOffset
+                    + TerrainRendering.ErosionCenterOffset(curved) - curved.heightScale * 0.25f;
+                bool floorOk = math.abs(identity.heightFloor + identity.heightScale * 3f) < 1e-3f
+                    && math.abs(curved.heightFloor - expectedFloor) < 1e-2f
+                    && curved.heightFloor < -curved.heightScale * 3f;
+                Console.WriteLine($"        block floor: identity={identity.heightFloor:F1} m, " +
+                    $"curved={curved.heightFloor:F1} m (expected {expectedFloor:F1})");
+                return pass && floorOk;
+            });
+
+            Check("Height curve metadata matches on the GPU", () =>
+            {
+                SDFTerrain probeTerrain = MakeTerrain(args);
+                probeTerrain.heightCurve = TerrainCurves.Power(1.7f);
+                SDFTerrainMaterial probeMaterial = new SDFTerrainMaterial
+                {
+                    grassHeightCurve = TerrainCurves.Power(0.6f),
+                    grassHeightVariation = 1.5f,
+                };
+                TerrainDTO probeMeta = TerrainSystem.CreateMetadata(probeTerrain, default, probeMaterial);
+                (bool pass, string detail) = ProbeTerrainMaterial(probeMeta);
+                Console.WriteLine($"        {detail}");
+                return pass
+                    && probeMeta.terrainCurveEnabled == 1
+                    && probeMeta.grassCurveEnabled == 1
+                    && math.abs(probeMeta.grassParams3.x - 1.5f) < 1e-5f;
+            });
+
+            Check("Editing the terrain height curve rebakes the heightmap", () =>
+            {
+                // Reproduces the editor flow: a terrain is baked once, the inspector replaces
+                // the curve on the live component, and the next frame has to notice and rebake.
+                World world = new("terrain-curve-edit");
+                WorldManager.SetWorld(world);
+                WorldManager.SwitchWorld(world.Name);
+
+                uint entity = world.CreateTransformEntity("Terrain");
+                world.GetComponent<Transform>(entity)!.position = new float3(0f, 0f, 0f);
+                SDFTerrain editable = new SDFTerrain
+                {
+                    size = 300f,
+                    height = 90f,
+                    frequency = 0.002f,
+                    heightmapSize = 128,
+                    erosion = false,
+                };
+                world.AddComponent(entity, editable);
+                world.AddComponent(entity, new SDFTerrainMaterial());
+
+                TerrainSystem system = new();
+                try
+                {
+                    float Height(float x, float z)
+                    {
+                        if (!TerrainSystem.TryGetTerrainMetadata(entity, out TerrainDTO m)) return float.NaN;
+                        float4 sample = TerrainSampling.Sample(m, TerrainSystem.AllTerrainData!,
+                            TerrainSystem.AllTerrainChunkInfo!, new float2(x, z), out _, out _);
+                        return sample.x;
+                    }
+
+                    system.Render();
+                    float beforeA = Height(10f, 10f);
+                    float beforeB = Height(-40f, 25f);
+
+                    // A linear curve is the identity and must not change anything.
+                    editable.heightCurve = Curve.Linear(0f, 0f, 1f, 1f);
+                    system.Render();
+                    float linearA = Height(10f, 10f);
+
+                    // A real curve edit has to reach the baked texels on the next frame.
+                    editable.heightCurve = TerrainCurves.Power(2f);
+                    system.Render();
+                    float curvedA = Height(10f, 10f);
+                    float curvedB = Height(-40f, 25f);
+
+                    // And going back to linear has to restore the original heights.
+                    editable.heightCurve = Curve.Linear(0f, 0f, 1f, 1f);
+                    system.Render();
+                    float restoredA = Height(10f, 10f);
+
+                    Console.WriteLine($"        h(10,10): baked={beforeA:F2}, linear={linearA:F2}, " +
+                        $"curved={curvedA:F2}, restored={restoredA:F2}; h(-40,25) {beforeB:F2} -> {curvedB:F2}");
+                    bool pass = math.abs(linearA - beforeA) < 1e-3f
+                        && math.abs(curvedA - beforeA) > 1f
+                        && math.abs(curvedB - beforeB) > 1f
+                        && curvedA != curvedB
+                        && math.abs(restoredA - beforeA) < 1e-3f;
+                    return pass;
+                }
+                finally
+                {
+                    world.DestroyEntity(entity);
+                    system.Render();
+                    WorldManager.ClearAllWorlds();
+                }
+            });
+
+            Check("Tall curves survive the world serialization round-trip", () =>
+            {
+                SDFTerrain authored = new SDFTerrain
+                {
+                    heightCurve = TerrainCurves.Power(2.3f),
+                    seed = 11,
+                    terrainScale = 4f,
+                };
+                SDFTerrainMaterial authoredMaterial = new SDFTerrainMaterial
+                {
+                    grassHeightCurve = TerrainCurves.Power(0.45f),
+                };
+
+                System.Collections.Generic.Dictionary<string, string> terrainProperties =
+                    DivisionEngine.Serialization.Serialize.Component(authored);
+                System.Collections.Generic.Dictionary<string, string> materialProperties =
+                    DivisionEngine.Serialization.Serialize.Component(authoredMaterial);
+
+                SDFTerrain loaded = new SDFTerrain();
+                DivisionEngine.Serialization.Deserialize.SetComponentProperties(loaded, terrainProperties);
+                SDFTerrainMaterial loadedMaterial = new SDFTerrainMaterial();
+                DivisionEngine.Serialization.Deserialize.SetComponentProperties(loadedMaterial, materialProperties);
+
+                bool curvesKept = TerrainCurves.Signature(loaded.heightCurve)
+                        == TerrainCurves.Signature(authored.heightCurve)
+                    && TerrainCurves.Signature(loadedMaterial.grassHeightCurve)
+                        == TerrainCurves.Signature(authoredMaterial.grassHeightCurve);
+                bool fieldsKept = loaded.seed == 11
+                    && math.abs(loaded.terrainScale - 4f) < 1e-5f;
+
+                // A fresh component must default to the linear ramps, not empty curves.
+                SDFTerrain fresh = new SDFTerrain();
+                bool defaultLinear = fresh.heightCurve.Length == 2
+                    && TerrainCurves.IsIdentity(fresh.heightCurve)
+                    && new SDFTerrainMaterial().grassHeightCurve.Length == 2
+                    && TerrainCurves.IsIdentity(new SDFTerrainMaterial().grassHeightCurve);
+
+                Console.WriteLine($"        curves kept={curvesKept}, fields kept={fieldsKept}, " +
+                    $"linear defaults={defaultLinear}, terrainCurve=\"{loaded.heightCurve}\"");
+                return curvesKept && fieldsKept && defaultLinear;
+            });
+
+            Check("Raymarch hit refinement hones in on the surface", () =>
+            {
+                // The renderer accepts a hit when the field drops under its adaptive epsilon
+                // (one pixel at that depth). This reimplements that march plus the hone-in the
+                // shader now does, on an analytic sphere, so the accuracy claim is measured:
+                // the unrefined hit can sit well outside the surface, the refined one may not.
+                const float radius = 20f;
+                float3 center = new(-14f, 8f, 120f);
+                float3 origin = new(0f, 0f, 0f);
+                float3 dir = math.normalize(center - origin);
+                const int width = 1280, height = 720;
+                const float camScreenDist = 1.2f;
+
+                // The field is deliberately conservative (0.6x the true distance), like a
+                // height field's slope-reduced distance: the march then undershoots and stops
+                // while still outside the surface.
+                float Sdf(float3 p) => 0.6f * (math.length(p - center) - radius);
+                float TrueDistance(float3 p) => math.length(p - center) - radius;
+                float Adaptive(float depth) => depth < 10f
+                    ? 1e-4f
+                    : ShaderMath.AdaptiveEpsilon(depth, width, height, camScreenDist, 1e-4f);
+
+                float depth = 0.001f;
+                float lastSafe = depth;
+                float unrefined = -1f, refined = -1f;
+                for (int i = 0; i < 256; i++)
+                {
+                    float d = Sdf(origin + dir * depth);
+                    if (d < 0f)
+                    {
+                        // Bisection refine, then the outside end is the hit.
+                        float lo = lastSafe, hi = depth;
+                        for (int r = 0; r < 8 && hi - lo > 2e-3f; r++)
+                        {
+                            float mid = (lo + hi) * 0.5f;
+                            if (Sdf(origin + dir * mid) > 0f) lo = mid; else hi = mid;
+                        }
+                        refined = lo;
+                        break;
+                    }
+                    float eps = Adaptive(depth);
+                    if (d < eps)
+                    {
+                        unrefined = depth;
+                        // Same refinement as the shader: keep stepping by the field's own
+                        // distance until the surface is within the refine tolerance.
+                        float t = depth, dist = d;
+                        float tolerance = 2e-3f;
+                        for (int r = 0; r < 6 && dist > tolerance; r++)
+                        {
+                            t += dist;
+                            dist = Sdf(origin + dir * t);
+                            if (dist <= 0f)
+                            {
+                                // Overshot: bisect back to the last outside sample.
+                                float lo = t - dist, hi = t;
+                                for (int b = 0; b < 8 && hi - lo > tolerance; b++)
+                                {
+                                    float mid = (lo + hi) * 0.5f;
+                                    if (Sdf(origin + dir * mid) > 0f) lo = mid; else hi = mid;
+                                }
+                                t = lo;
+                                break;
+                            }
+                        }
+                        refined = t;
+                        break;
+                    }
+                    lastSafe = depth;
+                    depth += d;
+                }
+
+                float unrefinedError = unrefined < 0f ? 0f : TrueDistance(origin + dir * unrefined);
+                float refinedError = refined < 0f ? 0f : TrueDistance(origin + dir * refined);
+                Console.WriteLine($"        {math.length(center) - radius:F1} m hit: adaptive epsilon=" +
+                    $"{Adaptive(math.length(center) - radius):F4} m, unrefined offset={unrefinedError:F4} m, " +
+                    $"refined offset={refinedError:E2} m");
+                return refined > 0f
+                    && unrefined > 0f
+                    && refinedError >= 0f
+                    && refinedError <= 0.005f
+                    && refinedError < unrefinedError * 0.05f;
             });
 
             Check("Catmull-Rom interpolates its control points", () =>
@@ -1085,41 +1534,397 @@ namespace DivisionEngine.Editor
         private static bool RunGpuTest(string[] args)
         {
             int chunk = GetInt(args, "--chunk", 64);
-            SDFTerrain terrain = MakeTerrain(args);
-            TerrainDTO meta = TerrainSystem.CreateMetadata(terrain, default);
             int stride = chunk + 2;
             float levelSize = 64f;
             float2 origin = new float2(24f, -16f);
 
-            System.Diagnostics.Stopwatch cpuWatch = System.Diagnostics.Stopwatch.StartNew();
-            float4[] cpu = TerrainChunkBaker.BakeChunk(meta, origin, levelSize, chunk, stride);
-            cpuWatch.Stop();
-
             using DivisionComputeContext context = new();
-            System.Diagnostics.Stopwatch gpuWatch = System.Diagnostics.Stopwatch.StartNew();
-            float4[] gpu = TerrainSystem.BakeChunkOnGpu(context, meta, origin, levelSize, chunk, stride);
-            gpuWatch.Stop();
 
-            float maxHeightDiff = 0f, maxSlopeDiff = 0f, maxRidgeDiff = 0f;
-            int mismatches = 0;
-            for (int i = 0; i < cpu.Length; i++)
+            // One CPU/GPU bake comparison. The GPU reads the height function's inputs (frequency,
+            // FBM octaves, seed offsets, erosion offsets) from the terrain metadata struct, so a
+            // bake mismatch also means the CPU and GPU disagree about the struct layout.
+            (float Height, float Slope, float Ridge, int Mismatches, double CpuMs, double GpuMs) Compare(
+                SDFTerrain terrain)
             {
-                float hd = math.abs(cpu[i].x - gpu[i].x);
-                float sd = math.max(math.abs(cpu[i].y - gpu[i].y), math.abs(cpu[i].z - gpu[i].z));
-                float rd = math.abs(cpu[i].w - gpu[i].w);
-                maxHeightDiff = math.max(maxHeightDiff, hd);
-                maxSlopeDiff = math.max(maxSlopeDiff, sd);
-                maxRidgeDiff = math.max(maxRidgeDiff, rd);
-                if (hd > 5e-3f || sd > 5e-3f || rd > 5e-3f) mismatches++;
+                TerrainDTO meta = TerrainSystem.CreateMetadata(terrain, default);
+
+                System.Diagnostics.Stopwatch cpuWatch = System.Diagnostics.Stopwatch.StartNew();
+                float4[] cpu = TerrainChunkBaker.BakeChunk(meta, origin, levelSize, chunk, stride);
+                cpuWatch.Stop();
+
+                System.Diagnostics.Stopwatch gpuWatch = System.Diagnostics.Stopwatch.StartNew();
+                float4[] gpu = TerrainSystem.BakeChunkOnGpu(context, meta, origin, levelSize, chunk, stride);
+                gpuWatch.Stop();
+
+                float maxHeightDiff = 0f, maxSlopeDiff = 0f, maxRidgeDiff = 0f;
+                int mismatches = 0;
+                for (int i = 0; i < cpu.Length; i++)
+                {
+                    float hd = math.abs(cpu[i].x - gpu[i].x);
+                    float sd = math.max(math.abs(cpu[i].y - gpu[i].y), math.abs(cpu[i].z - gpu[i].z));
+                    float rd = math.abs(cpu[i].w - gpu[i].w);
+                    maxHeightDiff = math.max(maxHeightDiff, hd);
+                    maxSlopeDiff = math.max(maxSlopeDiff, sd);
+                    maxRidgeDiff = math.max(maxRidgeDiff, rd);
+                    if (hd > 5e-3f || sd > 5e-3f || rd > 5e-3f) mismatches++;
+                }
+
+                Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                    "  seed={0} scale={1} octaves={2} gain={3}: height diff max={4:E2}, " +
+                    "slope diff max={5:E2}, ridge diff max={6:E2}, mismatches={7} " +
+                    "(cpu {8:F1} ms, gpu {9:F1} ms)",
+                    terrain.seed, terrain.terrainScale, terrain.heightOctaves, terrain.heightGain,
+                    maxHeightDiff, maxSlopeDiff, maxRidgeDiff, mismatches,
+                    cpuWatch.Elapsed.TotalMilliseconds, gpuWatch.Elapsed.TotalMilliseconds));
+                return (maxHeightDiff, maxSlopeDiff, maxRidgeDiff, mismatches,
+                    cpuWatch.Elapsed.TotalMilliseconds, gpuWatch.Elapsed.TotalMilliseconds);
             }
 
-            bool ok = mismatches == 0;
+            // The command-line terrain, plus a seeded and rescaled one: the seed offsets and the
+            // Terrain Scale conversion only exist in the metadata, so they are exactly the fields
+            // a wrong GPU layout would silently drop. The seeded case deliberately stays at the
+            // default octave/persistence settings: the noise hash is a float32 function of the
+            // cell coordinate, so very high octaves at high persistence evaluate it at large
+            // coordinates where the two bakers round differently (see the note on
+            // TerrainRendering.Hash); that is a precision envelope, not a layout problem.
+            (float Height, float Slope, float Ridge, int Mismatches, double CpuMs, double GpuMs) plain =
+                Compare(MakeTerrain(args));
+
+            SDFTerrain generated = MakeTerrain(args);
+            generated.seed = 4242;
+            generated.terrainScale = 2.7f;
+            (float Height, float Slope, float Ridge, int Mismatches, double CpuMs, double GpuMs) seeded =
+                Compare(generated);
+
+            // The height curve runs inside the bake shader, so the GPU translation of the curve
+            // lookup has to agree with the CPU one.
+            SDFTerrain curved = MakeTerrain(args);
+            curved.heightCurve = TerrainCurves.Power(2f);
+            (float Height, float Slope, float Ridge, int Mismatches, double CpuMs, double GpuMs) curve =
+                Compare(curved);
+
+            // The batch path the infinite streamer uses: several chunks in one dispatch, each
+            // with its own world size and output offset. A wrong request layout or output
+            // offset shows up as a chunk that is shifted or built from another chunk's request.
+            (int Mismatches, float MaxHeight) CompareBatch()
+            {
+                const int batchResolution = 48;
+                int batchStride = batchResolution + 2;
+                int batchTexels = batchStride * batchStride;
+
+                SDFTerrain batchTerrain = MakeTerrain(args);
+                batchTerrain.seed = 99;
+                batchTerrain.terrainScale = 1.7f;
+                TerrainDTO batchMeta = TerrainSystem.CreateMetadata(batchTerrain, default);
+
+                TerrainChunkRequest[] requests =
+                [
+                    new() { chunkOrigin = new float2(0f, 0f), levelSize = 24f, outputOffset = 0 * batchTexels, terrainIndex = 0 },
+                    new() { chunkOrigin = new float2(24f, -48f), levelSize = 24f, outputOffset = 1 * batchTexels, terrainIndex = 0 },
+                    new() { chunkOrigin = new float2(-96f, 48f), levelSize = 48f, outputOffset = 2 * batchTexels, terrainIndex = 0 },
+                    new() { chunkOrigin = new float2(192f, -192f), levelSize = 96f, outputOffset = 3 * batchTexels, terrainIndex = 0 },
+                ];
+
+                float4[] gpuBatch = TerrainSystem.BakeChunksOnGpu(context, batchMeta, requests,
+                    batchResolution, batchStride);
+                int batchMismatches = 0;
+                float batchMaxHeight = 0f;
+                for (int c = 0; c < requests.Length; c++)
+                {
+                    float4[] cpuChunk = TerrainChunkBaker.BakeChunk(batchMeta, requests[c].chunkOrigin,
+                        requests[c].levelSize, batchResolution, batchStride);
+                    for (int i = 0; i < batchTexels; i++)
+                    {
+                        float diff = math.abs(
+                            gpuBatch[requests[c].outputOffset + i].x - cpuChunk[i].x);
+                        batchMaxHeight = math.max(batchMaxHeight, diff);
+                        if (diff > 5e-3f) batchMismatches++;
+                    }
+                }
+                return (batchMismatches, batchMaxHeight);
+            }
+
+            (int batchMismatches, float batchMaxHeight) = CompareBatch();
+
+            bool ok = plain.Mismatches == 0 && seeded.Mismatches == 0 && curve.Mismatches == 0
+                && batchMismatches == 0;
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "{{\"texels\":{0},\"cpuMs\":{1:F2},\"gpuMs\":{2:F2},\"maxHeightDiff\":{3:E4},\"maxSlopeDiff\":{4:E4},\"maxRidgeDiff\":{5:E4},\"mismatches\":{6},\"pass\":{7}}}",
-                cpu.Length, cpuWatch.Elapsed.TotalMilliseconds, gpuWatch.Elapsed.TotalMilliseconds,
-                maxHeightDiff, maxSlopeDiff, maxRidgeDiff, mismatches, ok ? "true" : "false"));
+                "{{\"texels\":{0},\"cpuMs\":{1:F2},\"gpuMs\":{2:F2},\"maxHeightDiff\":{3:E4},\"maxSlopeDiff\":{4:E4},\"maxRidgeDiff\":{5:E4},\"mismatches\":{6},\"seededMaxHeightDiff\":{7:E4},\"seededMismatches\":{8},\"curveMaxHeightDiff\":{9:E4},\"curveMismatches\":{10},\"batchMaxHeightDiff\":{11:E4},\"batchMismatches\":{12},\"pass\":{13}}}",
+                stride * stride, plain.CpuMs, plain.GpuMs, plain.Height, plain.Slope, plain.Ridge,
+                plain.Mismatches, seeded.Height, seeded.Mismatches, curve.Height, curve.Mismatches,
+                batchMaxHeight, batchMismatches, ok ? "true" : "false"));
             Console.WriteLine(ok ? "terrain gputest: PASS" : "terrain gputest: FAIL");
             DivisionCLI.SetExitCode(ok ? 0 : 1);
+            return true;
+        }
+
+        #endregion
+
+        #region stream
+
+        /// <summary>
+        /// <c>terrain stream</c>: streams an infinite terrain on the GPU and verifies the
+        /// streamed chunks, their identity records and the smoothing setting. Also reports
+        /// how fast the quadtree fills in, which is the number that matters when
+        /// prototyping an infinite terrain.
+        /// </summary>
+        private static bool RunStream(string[] args)
+        {
+            int levels = GetInt(args, "--levels", 9);
+            int chunksPerLevel = GetInt(args, "--chunks-per-level", 3);
+            int resolution = GetInt(args, "--chunk-resolution", 128);
+            float chunkSize = GetFloat(args, "--chunk-size", 40f);
+            float smoothStart = GetFloat(args, "--terrain-smooth", 0f);
+            int chunksPerFrame = GetInt(args, "--chunks-per-frame", 6);
+            bool erosion = !HasFlag(args, "--no-erosion");
+
+            int gridSize = System.Math.Max(3, chunksPerLevel | 1);
+            int stride = resolution + 2;
+            int expectedChunks = levels * gridSize * gridSize;
+
+            int passed = 0, failed = 0;
+            void Check(string name, Func<(bool Pass, string Detail)> check)
+            {
+                string detail = "";
+                try
+                {
+                    (bool pass, string text) = check();
+                    detail = text;
+                    if (pass) { passed++; Console.WriteLine($"  PASS  {name}"); }
+                    else { failed++; Console.WriteLine($"  FAIL  {name}"); }
+                }
+                catch (Exception ex)
+                {
+                    failed++;
+                    Console.WriteLine($"  FAIL  {name} ({ex.GetType().Name}: {ex.Message})");
+                }
+                if (detail.Length > 0) Console.WriteLine($"        {detail}");
+            }
+
+            Console.WriteLine("Terrain stream checks");
+            World world = new("terrain-stream-test");
+            WorldManager.SetWorld(world);
+            WorldManager.SwitchWorld(world.Name);
+
+            uint terrainEntity = world.CreateTransformEntity("Terrain");
+            world.GetComponent<Transform>(terrainEntity)!.position = new float3(0f, 0f, 0f);
+            world.AddComponent(terrainEntity, new SDFTerrain
+            {
+                infinite = true,
+                levels = levels,
+                chunksPerLevel = chunksPerLevel,
+                chunkResolution = resolution,
+                chunkSize = chunkSize,
+                chunksPerFrame = chunksPerFrame,
+                bakeThreads = 1,
+                erosion = erosion,
+                smoothStartDistance = smoothStart,
+                height = 90f,
+                frequency = 0.0015f,
+            });
+
+            float3 cameraPosition = new float3(317f, 140f, -208f);
+            uint cameraEntity = world.CreateTransformEntity("Camera");
+            world.GetComponent<Transform>(cameraEntity)!.position = cameraPosition;
+            world.AddComponent(cameraEntity, new Camera { isActive = true, farClip = 20000f });
+
+            RenderPipeline pipeline = new();
+            bool bound = pipeline.BindCurrentWorld();
+            bool gpu = bound && pipeline.EnsureDevice();
+
+            TerrainSystem system = new();
+            try
+            {
+                if (!gpu)
+                {
+                    Console.WriteLine("  FAIL  A compute device is available for chunk streaming");
+                    Console.WriteLine("        no compute device or no bound world");
+                    DivisionCLI.SetExitCode(1);
+                    return true;
+                }
+
+                long gpuBefore = TerrainSystem.GpuStreamedChunkCount;
+                long cpuBefore = TerrainSystem.CpuStreamedChunkCount;
+                System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+                int frames = 0;
+                while (frames < 2000 && watch.Elapsed.TotalSeconds < 120.0)
+                {
+                    system.Render();
+                    frames++;
+                    // One extra frame once the quadtree is full proves the streamer
+                    // converges instead of rewriting chunks forever.
+                    if (TerrainSystem.LoadedChunkCount >= expectedChunks
+                        && TerrainSystem.PendingChunkCount == 0) break;
+                }
+                watch.Stop();
+
+                int loadedChunks = TerrainSystem.LoadedChunkCount;
+                long gpuBaked = TerrainSystem.GpuStreamedChunkCount - gpuBefore;
+                long cpuBaked = TerrainSystem.CpuStreamedChunkCount - cpuBefore;
+                double seconds = System.Math.Max(watch.Elapsed.TotalSeconds, 1e-6);
+                double texelsPerSecond = loadedChunks * (double)stride * stride / seconds;
+                Console.WriteLine($"        streamed {loadedChunks}/{expectedChunks} chunks " +
+                    $"({resolution}x{resolution} texels) in {frames} frames over {seconds:F3} s " +
+                    $"({loadedChunks / seconds:F0} chunks/s, {texelsPerSecond / 1e6:F2} Mtexel/s); " +
+                    $"gpuBaked={gpuBaked}, cpuBaked={cpuBaked}");
+
+                bool metaOk = TerrainSystem.TryGetTerrainMetadata(terrainEntity, out TerrainDTO meta);
+
+                Check("Infinite terrain streams its whole quadtree on the GPU", () =>
+                {
+                    bool pass = metaOk
+                        && loadedChunks == expectedChunks
+                        && gpuBaked == expectedChunks
+                        && cpuBaked == 0
+                        && TerrainSystem.PendingChunkCount == 0;
+                    return (pass, $"loaded={loadedChunks}/{expectedChunks}, " +
+                        $"gpuBaked={gpuBaked}, cpuBaked={cpuBaked}, pending={TerrainSystem.PendingChunkCount}");
+                });
+
+                Check("Streamed chunk data matches the single-chunk GPU bake", () =>
+                {
+                    if (!metaOk || TerrainSystem.AllTerrainData is not { Length: > 0 } data
+                        || TerrainSystem.AllTerrainChunkInfo is not { Length: > 0 } chunkInfo
+                        || pipeline.Context is null)
+                        return (false, "no streamed terrain buffers");
+
+                    // The camera's own level-0 chunk and its +X neighbour: enough to catch a
+                    // wrong batch offset or a chunk written into the wrong toroidal slot. The
+                    // reference is the engine's single-chunk GPU bake (what a fixed terrain
+                    // uses), smoothed the same way; the batch path must reproduce it exactly.
+                    // The CPU bake is reported for reference: the erosion filter is a chaotic
+                    // feedback loop, so away from the origin the CPU and GPU rounding can
+                    // diverge on a few texels (see the note on TerrainRendering.Hash).
+                    float levelSize = TerrainClipmap.LevelSize(chunkSize, 0);
+                    int centerX = TerrainClipmap.ChunkCoord(cameraPosition.x, 0f, levelSize);
+                    int centerZ = TerrainClipmap.ChunkCoord(cameraPosition.z, 0f, levelSize);
+                    float maxHeightError = 0f, maxRidgeError = 0f, maxCpuError = 0f;
+                    int checkedChunks = 0;
+                    foreach ((int dx, int dz) in new[] { (0, 0), (1, 0) })
+                    {
+                        int chunkX = centerX + dx, chunkZ = centerZ + dz;
+                        int slot = TerrainClipmap.SlotIndex(0, chunkX, chunkZ, meta.gridSize);
+                        int4 info = chunkInfo[meta.chunkInfoOffset + slot];
+                        if (info.z == 0 || info.x != chunkX || info.y != chunkZ)
+                            return (false, $"chunk ({chunkX},{chunkZ}) is missing from slot {slot}");
+
+                        float2 origin = new float2(chunkX * levelSize, chunkZ * levelSize);
+                        float4[] reference = TerrainSystem.BakeChunkOnGpu(pipeline.Context, meta,
+                            origin, levelSize, meta.resolution.x, stride);
+                        TerrainChunkBaker.SmoothSlopes(reference, stride);
+                        float4[] cpu = TerrainChunkBaker.BakeChunk(meta, origin, levelSize,
+                            meta.resolution.x, stride);
+                        int texelBase = meta.bufferOffset + slot * stride * stride;
+                        for (int i = 0; i < stride * stride; i++)
+                        {
+                            maxHeightError = math.max(maxHeightError,
+                                math.abs(data[texelBase + i].x - reference[i].x));
+                            maxRidgeError = math.max(maxRidgeError,
+                                math.abs(data[texelBase + i].w - reference[i].w));
+                            maxCpuError = math.max(maxCpuError,
+                                math.abs(data[texelBase + i].x - cpu[i].x));
+                        }
+                        checkedChunks++;
+                    }
+                    Console.WriteLine($"        {checkedChunks} chunks: max |dh| vs GPU bake={maxHeightError:E2} m, " +
+                        $"max |dridge|={maxRidgeError:E2}; vs CPU bake={maxCpuError:F2} m");
+                    return (checkedChunks == 2 && maxHeightError < 1e-4f && maxRidgeError < 1e-4f,
+                        "streamed texels equal the single-chunk GPU bake");
+                });
+
+                Check("Smooth Start reaches the terrain metadata", () =>
+                {
+                    if (!metaOk) return (false, "terrain metadata is missing");
+                    bool pass = math.abs(meta.smoothStartDistance - smoothStart) < 1e-4f
+                        && meta.worldSpace == 1
+                        && meta.levels == levels
+                        && meta.gridSize == gridSize
+                        && meta.chunkStride == stride
+                        && meta.resolution.x == resolution;
+                    return (pass, $"levels={meta.levels}, grid={meta.gridSize}, res={meta.resolution.x}, " +
+                        $"stride={meta.chunkStride}, smoothStart={meta.smoothStartDistance}");
+                });
+
+                Check("Smooth Start controls the outer-ring fade (0 = never)", () =>
+                {
+                    TerrainDTO fadeMeta = new TerrainDTO
+                    {
+                        worldSpace = 1,
+                        levels = 6,
+                        lodBaseRadius = 60f,
+                        smoothStartDistance = 0f,
+                    };
+                    float maxRadius = fadeMeta.lodBaseRadius * (1 << (fadeMeta.levels - 1));
+                    float nearEdge = maxRadius * 0.95f;
+                    float never = TerrainSampling.OuterRingFade(fadeMeta, nearEdge);
+                    fadeMeta.smoothStartDistance = maxRadius * 0.5f;
+                    float half = TerrainSampling.OuterRingFade(fadeMeta, (maxRadius + maxRadius * 0.5f) * 0.5f);
+                    float atEdge = TerrainSampling.OuterRingFade(fadeMeta, maxRadius);
+                    fadeMeta.smoothStartDistance = maxRadius * 2f;
+                    float beyondRing = TerrainSampling.OuterRingFade(fadeMeta, nearEdge);
+                    bool pass = math.abs(never - 1f) < 1e-5f
+                        && math.abs(half - 0.5f) < 1e-3f
+                        && atEdge < 1e-3f
+                        && math.abs(beyondRing - 1f) < 1e-5f;
+                    return (pass, $"never={never:F3} (0 = off), half-way={half:F3}, edge={atEdge:F3}, " +
+                        $"start beyond ring={beyondRing:F3}");
+                });
+
+                Check("Editing the height curve restreams the infinite terrain", () =>
+                {
+                    // The exact editor flow on the exact user-facing case: an infinite terrain
+                    // that has already streamed its quadtree, then a live curve edit, then the
+                    // streamer has to rebuild every chunk with the new heightmap.
+                    SDFTerrain? live = world.GetComponent<SDFTerrain>(terrainEntity);
+                    if (live == null) return (false, "terrain component is missing");
+
+                    float CameraHeight()
+                    {
+                        if (!TerrainSystem.TryGetTerrainMetadata(terrainEntity, out TerrainDTO m)
+                            || TerrainSystem.AllTerrainData is not { Length: > 0 } data
+                            || TerrainSystem.AllTerrainChunkInfo is not { Length: > 0 } info)
+                            return float.NaN;
+                        return TerrainSampling.Sample(m, data, info,
+                            new float2(cameraPosition.x, cameraPosition.z), out _, out _).x;
+                    }
+
+                    float before = CameraHeight();
+                    live.heightCurve = TerrainCurves.Power(2f);
+
+                    long gpuBefore = TerrainSystem.GpuStreamedChunkCount;
+                    int frames = 0;
+                    System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+                    while (frames < 2000 && watch.Elapsed.TotalSeconds < 120.0)
+                    {
+                        system.Render();
+                        frames++;
+                        if (TerrainSystem.LoadedChunkCount >= expectedChunks
+                            && TerrainSystem.PendingChunkCount == 0) break;
+                    }
+                    watch.Stop();
+
+                    float after = CameraHeight();
+                    long restreamed = TerrainSystem.GpuStreamedChunkCount - gpuBefore;
+                    Console.WriteLine($"        curve edit: h={before:F1} -> {after:F1} m, " +
+                        $"restreamed {restreamed} chunks in {frames} frames over " +
+                        $"{watch.Elapsed.TotalSeconds:F2}s");
+                    return (math.abs(after - before) > 1f && restreamed >= expectedChunks,
+                        $"the live edit reached all {loadedChunks} chunks");
+                });
+            }
+            finally
+            {
+                world.DestroyEntity(terrainEntity);
+                world.DestroyEntity(cameraEntity);
+                system.Render();
+                pipeline.UnbindWorld();
+                WorldManager.ClearAllWorlds();
+            }
+
+            Console.WriteLine();
+            Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed}}}");
+            Console.WriteLine(failed == 0 ? "terrain stream: PASS" : "terrain stream: FAIL");
+            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
             return true;
         }
 
@@ -1466,6 +2271,10 @@ namespace DivisionEngine.Editor
 
             RenderPipeline pipeline = new();
             pipeline.BindCurrentWorld();
+            // Create the device before the prewarm loop: the streamer bakes chunks on the GPU
+            // whenever the pipeline has a context, and the prewarm runs before the first frame
+            // would otherwise create it.
+            pipeline.EnsureDevice();
             pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)GetInt(args, "--debug-mode", 0);
             if (HasFlag(args, "--no-post"))
             {
@@ -1504,6 +2313,7 @@ namespace DivisionEngine.Editor
                         System.Threading.Thread.Sleep(5);
                     }
                     Console.WriteLine($"prewarm: loaded={TerrainSystem.LoadedChunkCount} pending={TerrainSystem.PendingChunkCount} " +
+                        $"gpuBaked={TerrainSystem.GpuStreamedChunkCount} cpuBaked={TerrainSystem.CpuStreamedChunkCount} " +
                         $"in {prewarm.Elapsed.TotalSeconds:F2}s");
                 }
             }
@@ -1523,7 +2333,8 @@ namespace DivisionEngine.Editor
                     $"up={worldInfo.camUp} far={worldInfo.farPlane} steps={worldInfo.maxRaySteps}");
                 Console.WriteLine($"diagnostics: sdfObjects={SDFRenderSystem.PreparedSDFObjectsDTO.Length}, " +
                     $"terrains={TerrainSystem.AllTerrainMetadata?.Length}, texels={TerrainSystem.AllTerrainData?.Length}, " +
-                    $"chunkInfo={TerrainSystem.AllTerrainChunkInfo?.Length}");
+                    $"chunkInfo={TerrainSystem.AllTerrainChunkInfo?.Length}, " +
+                    $"gpuStreamed={TerrainSystem.GpuStreamedChunkCount}, cpuStreamed={TerrainSystem.CpuStreamedChunkCount}");
                 foreach (SDFObjectDTO obj in SDFRenderSystem.PreparedSDFObjectsDTO)
                     Console.WriteLine($"  obj type={obj.type} terrainIndex={obj.terrainDataIndex} pos={obj.position} scale={obj.parameters.x}");
                 if (TerrainSystem.AllTerrainMetadata is { Length: > 0 } metas)
@@ -1550,6 +2361,8 @@ namespace DivisionEngine.Editor
                         out int found0, out int level0);
                     Console.WriteLine($"  data: h=[{hmin:F1},{hmax:F1}] sample(0,0)=({s0.x:F2},{s0.y:F2},{s0.z:F2}) found={found0} level={level0}");
                     Console.WriteLine($"  object scaling={SDFRenderSystem.PreparedSDFObjectsDTO[0].scaling} rotation={SDFRenderSystem.PreparedSDFObjectsDTO[0].rotation}");
+                    Console.WriteLine($"  curve: keys={terrain.heightCurve.Length}, " +
+                        $"enabled={(TerrainSystem.TryGetTerrainMetadata(terrainEntity, out TerrainDTO liveMeta) ? liveMeta.terrainCurveEnabled : -1)}");
                 }
             }
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
@@ -1723,7 +2536,13 @@ namespace DivisionEngine.Editor
                 grassBladeWidth = GetFloat(args, "--grass-width", 0.05f),
                 grassBladeThickness = GetFloat(args, "--grass-thickness", 0.005f),
                 grassRadius = GetFloat(args, "--grass-radius", 45f),
+                grassHeightVariation = GetFloat(args, "--grass-height-variation", 0.9f),
+                grassHeightScale = GetFloat(args, "--grass-height-scale", 12f),
             };
+
+            float materialCurvePower = GetFloat(args, "--grass-curve-power", 1f);
+            if (math.abs(materialCurvePower - 1f) > 1e-4f)
+                material.grassHeightCurve = TerrainCurves.Power(materialCurvePower);
 
             string mode = GetString(args, "--textures", "procedural").ToLowerInvariant();
             switch (mode)
@@ -2975,12 +3794,22 @@ namespace DivisionEngine.Editor
             public float Height;
             public float Width;
             public float Radius;
+            public float HeightVariation;
+            public float HeightScale = 24f;
 
             /// <summary>Terrain sample (height, slopes, ridge) at a terrain-local XZ.</summary>
             public float4 Ground(float2 localXZ) =>
                 TerrainSampling.Sample(Meta, Data, ChunkInfo, localXZ, out _, out _);
 
-            /// <summary>Blade height at a sample, after the density and distance fades.</summary>
+            /// <summary>Noise height multiplier of the field at a terrain-local position.</summary>
+            public float HeightFactor(float3 localPos)
+            {
+                return TerrainGrass.HeightFactorCurved(new float2(localPos.x, localPos.z),
+                    HeightScale, HeightVariation, Meta.grassCurve0, Meta.grassCurve1,
+                    Meta.grassCurve2, Meta.grassCurve3, Meta.grassCurveEnabled);
+            }
+
+            /// <summary>Blade height at a sample, after the density, distance and variation fades.</summary>
             public float BladeHeight(float4 terrainSample, float3 localPos)
             {
                 float2 slope = new float2(terrainSample.y, terrainSample.z);
@@ -2997,7 +3826,7 @@ namespace DivisionEngine.Editor
                     float distance = math.length(localPos + Position - Camera);
                     fade = TerrainGrass.RadiusFade(distance, Radius);
                 }
-                return Height * density * fade;
+                return Height * density * fade * HeightFactor(localPos);
             }
 
             public float Thickness = 0.010f;
@@ -3027,12 +3856,14 @@ namespace DivisionEngine.Editor
                 float4 sample = Ground(localPos.xz);
                 float terrainDistance = TerrainRendering.HeightfieldDistance(localPos.y, sample);
                 float heightAbove = localPos.y - sample.x;
-                float bladeTop = Height * TerrainGrass.BandTopScale;
+                // The guard band follows the same height variation the blades do.
+                float materialHeight = Height * HeightFactor(localPos);
+                float bladeTop = materialHeight * TerrainGrass.BandTopScale;
 
                 // Above the band the blades are skipped (the reference's guard band).
-                if (heightAbove > bladeTop + Height * TerrainGrass.BandMarginScale)
+                if (heightAbove > bladeTop + materialHeight * TerrainGrass.BandMarginScale)
                     return math.min(terrainDistance, heightAbove - bladeTop);
-                if (heightAbove < -Height) return terrainDistance;
+                if (heightAbove < -materialHeight) return terrainDistance;
 
                 float bladeHeight = BladeHeight(sample, localPos);
                 return math.min(terrainDistance, Field(localPos, sample, bladeHeight));
@@ -3456,6 +4287,91 @@ namespace DivisionEngine.Editor
                     $"snow={densitySnow:F2} (allowed {densitySnowAllowed:F2})");
             });
 
+            Gate("Grass height variation is bounded, smooth and centred", () =>
+            {
+                const float variation = 0.5f;
+                const float scale = 24f;
+                const float step = 0.5f;
+
+                float smallest = 1e9f;
+                float largest = -1e9f;
+                double mean = 0;
+                int count = 0;
+                float worstStep = 0f;
+                for (int iz = -120; iz <= 120; iz++)
+                {
+                    for (int ix = -120; ix <= 120; ix++)
+                    {
+                        float x = ix * step, z = iz * step;
+                        float factor = TerrainGrass.HeightFactor(new float2(x, z), scale, variation);
+                        smallest = math.min(smallest, factor);
+                        largest = math.max(largest, factor);
+                        mean += factor;
+                        count++;
+
+                        // The variation is terrain-scale: it must not change between two
+                        // neighbouring blade cells, or the guard band could miss a blade.
+                        float next = TerrainGrass.HeightFactor(new float2(x + 0.25f, z), scale, variation);
+                        worstStep = math.max(worstStep, math.abs(next - factor));
+                    }
+                }
+                mean /= count;
+
+                // No variation is the identity, and the factor is exactly 1 everywhere.
+                float identityMin = 1e9f, identityMax = -1e9f;
+                for (int i = 0; i < 200; i++)
+                {
+                    float factor = TerrainGrass.HeightFactor(new float2(i * 7.3f, i * -5.1f), scale, 0f);
+                    identityMin = math.min(identityMin, factor);
+                    identityMax = math.max(identityMax, factor);
+                }
+
+                Console.WriteLine($"        height factor: [{smallest:F3}, {largest:F3}], mean {mean:F3}, " +
+                    $"range {largest - smallest:F3}, worst 0.25 m step {worstStep:E2}");
+                return (largest > 1.15f && smallest < 0.85f && mean > 0.9f && mean < 1.1f
+                    && worstStep < 0.05f && identityMin == 1f && identityMax == 1f,
+                    $"variation {variation:F2} at {scale:F0} m blobs; " +
+                    $"off = [{identityMin:F3}, {identityMax:F3}]");
+            });
+
+            Gate("Grass height curve reshapes the variation without changing its range", () =>
+            {
+                const float variation = 1.2f;
+                const float scale = 24f;
+
+                TerrainCurves.Bake(null, out float4 i0, out float4 i1, out float4 i2, out float4 i3, out _);
+                TerrainCurves.Bake(TerrainCurves.Constant(0.2f),
+                    out float4 s0, out float4 s1, out float4 s2, out float4 s3, out int shortEnabled);
+                TerrainCurves.Bake(TerrainCurves.Constant(0.8f),
+                    out float4 t0, out float4 t1, out float4 t2, out float4 t3, out int tallEnabled);
+
+                double identityError = 0;
+                float shortest = -1f, tallest = -1f;
+                for (int i = 0; i < 400; i++)
+                {
+                    float x = (i * 7.3f) % 600f - 300f;
+                    float z = (i * -5.1f) % 600f - 300f;
+                    float2 p = new float2(x, z);
+                    float plain = TerrainGrass.HeightFactor(p, scale, variation);
+                    float identity = TerrainGrass.HeightFactorCurved(p, scale, variation, i0, i1, i2, i3, 0);
+                    identityError = System.Math.Max(identityError, math.abs(plain - identity));
+                    shortest = TerrainGrass.HeightFactorCurved(p, scale, variation, s0, s1, s2, s3, 1);
+                    tallest = TerrainGrass.HeightFactorCurved(p, scale, variation, t0, t1, t2, t3, 1);
+                }
+
+                // A constant curve pins the normalized patch value, so every blade lands on the
+                // same multiplier: 1 + variation * (2 * value - 1).
+                float expectedShort = 1f + variation * (0.2f * 2f - 1f);
+                float expectedTall = 1f + variation * (0.8f * 2f - 1f);
+                Console.WriteLine($"        constant curve 0.2 -> {shortest:F3} (expected {expectedShort:F3}), " +
+                    $"0.8 -> {tallest:F3} (expected {expectedTall:F3}), identity error={identityError:E2}");
+                bool pass = shortEnabled == 1 && tallEnabled == 1
+                    && identityError < 1e-5
+                    && math.abs(shortest - expectedShort) < 1e-4f
+                    && math.abs(tallest - expectedTall) < 1e-4f;
+                return (pass, pass ? "" : "curve table did not pin the expected factors");
+            });
+
             // ------------------------------------------------------------------
             // Phase 2: the GPU integration. A ground-level camera over a textured
             // terrain, grass on and off, plus the grass debug views.
@@ -3501,10 +4417,20 @@ namespace DivisionEngine.Editor
                 material.grassWindScale = GetFloat(args, "--grass-wind-scale", 22f);
                 material.grassOnCliff = 0f;
                 material.grassOnSnow = 0.15f;
+                material.grassHeightVariation = GetFloat(args, "--grass-height-variation", 0.9f);
+                material.grassHeightScale = GetFloat(args, "--grass-height-scale", 12f);
+                material.grassDistanceColorBlend = GetFloat(args, "--grass-color-blend", 0f);
+                float grassCurvePower = GetFloat(args, "--grass-curve-power", 1f);
+                if (math.abs(grassCurvePower - 1f) > 1e-4f)
+                    material.grassHeightCurve = TerrainCurves.Power(grassCurvePower);
+                material.grassColorA = ParseColor(args, "--grass-color-a", material.grassColorA);
+                material.grassColorB = ParseColor(args, "--grass-color-b", material.grassColorB);
                 Console.WriteLine($"        grass: spacing={material.grassSpacing:F3}, " +
                     $"height={material.grassHeight:F2}, width={material.grassBladeWidth:F3}, " +
                     $"thickness={material.grassBladeThickness:F3}, " +
-                    $"shape={material.grassBladeShape}, radius={material.grassRadius:F0}");
+                    $"shape={material.grassBladeShape}, radius={material.grassRadius:F0}, " +
+                    $"heightVariation={material.grassHeightVariation:F2} " +
+                    $"(scale {material.grassHeightScale:F0}), colorBlend={material.grassDistanceColorBlend:F2}");
 
                 TerrainDTO shotMeta = TerrainSystem.CreateMetadata(scene.Terrain, new float3(0f), material);
                 scene.SetGrassCamera(shotMeta,
@@ -3669,6 +4595,165 @@ namespace DivisionEngine.Editor
                         $"pixels changed by grass: radius 8 -> {nearChanged}, radius 150 -> {farChanged}");
                 });
 
+                Gate("Grass height varies over the field", () =>
+                {
+                    // The placement view's blue channel is the blade height of the sample the
+                    // pixel hit, and its red channel is the grass density there. Dividing the
+                    // height by the density and the material height gives the noise height
+                    // factor, so the check does not depend on the layer masks.
+                    (double Min, double Max, double Mean, int Count) Measure(bool varied)
+                    {
+                        material.grassHeightVariation = varied ? 0.5f : 0f;
+                        // No distance cutoff: the blade height then only depends on the density
+                        // (which the placement view reports) and on the noise height variation.
+                        material.grassRadius = 0f;
+                        float4[] placement = scene.Render(18);
+                        float4[] mask = scene.Render(17);
+                        SavePng(Path.Combine(outputDirectory, varied
+                            ? "grass_height_varied.png" : "grass_height_flat.png"), width, height,
+                            scene.Render(0));
+
+                        double min = 1e9, max = -1e9, sum = 0;
+                        int count = 0;
+                        for (int i = 0; i < placement.Length; i++)
+                        {
+                            if (mask[i].x < 0.9f) continue;              // blade pixels only
+                            float density = placement[i].x;
+                            float bladeHeight = placement[i].z * 2f;
+                            if (density < 0.9f) continue;                 // full-density ground
+                            if (bladeHeight < 0.05f || bladeHeight > 1.9f) continue;
+
+                            double factor = bladeHeight / (grassHeight * density);
+                            min = System.Math.Min(min, factor);
+                            max = System.Math.Max(max, factor);
+                            sum += factor;
+                            count++;
+                        }
+                        return (min, max, count > 0 ? sum / count : 0, count);
+                    }
+
+                    (double flatMin, double flatMax, _, int flatCount) = Measure(varied: false);
+                    (double variedMin, double variedMax, double variedMean, int variedCount) = Measure(varied: true);
+                    material.grassHeightVariation = GetFloat(args, "--grass-height-variation", 0.9f);
+                    material.grassRadius = GetFloat(args, "--grass-radius", 45f);
+
+                    double flatRange = flatMax - flatMin;
+                    double variedRange = variedMax - variedMin;
+                    Console.WriteLine($"        height factor from the render: flat [{flatMin:F2}, {flatMax:F2}] " +
+                        $"({flatCount}px), varied [{variedMin:F2}, {variedMax:F2}] mean {variedMean:F2} " +
+                        $"({variedCount}px)");
+                    return (variedCount > 500 && flatRange < 0.15 && variedRange > 1.4 * flatRange
+                        && variedRange > 0.4 && variedMax > 1.15 && variedMin < 0.85,
+                        $"height factor range {flatRange:F2} -> {variedRange:F2} " +
+                        $"(variation 0 -> 0.5)");
+                });
+
+                Gate("Grass height curve reshapes the rendered field", () =>
+                {
+                    // Same placement-view measurement as above, at a stronger variation so the
+                    // curve has room to move the distribution. A power curve biases the
+                    // normalized patch value down, so the mean blade height has to drop while
+                    // the factor stays inside [1 - variation, 1 + variation].
+                    (double Mean, double Max, int Count) Measure(Curve? curve)
+                    {
+                        material.grassHeightVariation = 1f;
+                        material.grassHeightCurve = curve ?? new Curve();
+                        material.grassRadius = 0f;
+                        float4[] placement = scene.Render(18);
+                        float4[] mask = scene.Render(17);
+
+                        double sum = 0, max = 0;
+                        int count = 0;
+                        for (int i = 0; i < placement.Length; i++)
+                        {
+                            if (mask[i].x < 0.9f) continue;
+                            float density = placement[i].x;
+                            float bladeHeight = placement[i].z * 2f;
+                            if (density < 0.9f) continue;
+                            // Skip the saturated top of the debug channel.
+                            if (bladeHeight <= 0.05f || bladeHeight >= 1.95f) continue;
+
+                            double factor = bladeHeight / (grassHeight * density);
+                            sum += factor;
+                            max = System.Math.Max(max, factor);
+                            count++;
+                        }
+                        return (count > 0 ? sum / count : 0, max, count);
+                    }
+
+                    (double plainMean, double plainMax, int plainCount) = Measure(null);
+                    (double curvedMean, double curvedMax, int curvedCount) = Measure(TerrainCurves.Power(3f));
+                    material.grassHeightCurve = new Curve();
+                    material.grassHeightVariation = GetFloat(args, "--grass-height-variation", 0.9f);
+                    material.grassRadius = GetFloat(args, "--grass-radius", 45f);
+
+                    Console.WriteLine($"        mean factor plain={plainMean:F2} (max {plainMax:F2}, " +
+                        $"{plainCount}px), curved={curvedMean:F2} (max {curvedMax:F2}, {curvedCount}px)");
+                    bool pass = plainCount > 500 && curvedCount > 500
+                        && curvedMean < plainMean - 0.04
+                        && curvedMax < plainMax
+                        && curvedMax <= 2.02;
+                    return (pass, $"curve lowers the field's mean height {plainMean:F2} -> {curvedMean:F2}");
+                });
+
+                Gate("Grass keeps its color across the whole radius", () =>
+                {
+                    // Regression gate for the far-grass recolour: the distance LOD used to blend
+                    // the blades' albedo into the ground layer's albedo, so the outer quarter of
+                    // the field turned into the ground texture's flat green. The grass colors are
+                    // forced to red here, which makes "kept its own color" a direct measurement:
+                    // redness is (r - g) / (r + g + b), about 0.85 for red grass and negative for
+                    // the green ground texture.
+                    (double Redness, int Count) FarBladeRedness(float colorBlend)
+                    {
+                        material.grassDistanceColorBlend = colorBlend;
+                        float4[] color = scene.Render(0);
+                        float4[] placement = scene.Render(18);
+                        float4[] mask = scene.Render(17);
+                        SavePng(Path.Combine(outputDirectory, "grass_far_color_" +
+                            (colorBlend > 0.5f ? "blended" : "kept") + ".png"), width, height, color);
+
+                        double sum = 0;
+                        int count = 0;
+                        for (int i = 0; i < color.Length; i++)
+                        {
+                            if (mask[i].x < 0.9f) continue;               // blade pixels only
+                            if (placement[i].x < 0.9f) continue;          // full-density ground
+                            float bladeHeight = placement[i].z * 2f;
+                            // Inside the distance fade the LOD blend is at its strongest.
+                            if (bladeHeight < 0.03f || bladeHeight > 0.6f) continue;
+
+                            float total = color[i].x + color[i].y + color[i].z;
+                            if (total < 1e-4f) continue;
+                            sum += (color[i].x - color[i].y) / total;
+                            count++;
+                        }
+                        return (count > 0 ? sum / count : 0, count);
+                    }
+
+                    float4 colorA = material.grassColorA;
+                    float4 colorB = material.grassColorB;
+                    float radius = material.grassRadius;
+                    material.grassColorA = new float4(1f, 0.06f, 0.05f, 1f);
+                    material.grassColorB = new float4(0.85f, 0.12f, 0.08f, 1f);
+                    material.grassRadius = 20f;
+
+                    (double keptRed, int keptCount) = FarBladeRedness(0f);
+                    (double blendedRed, int blendedCount) = FarBladeRedness(1f);
+
+                    material.grassDistanceColorBlend = GetFloat(args, "--grass-color-blend", 0f);
+                    material.grassRadius = radius;
+                    material.grassColorA = colorA;
+                    material.grassColorB = colorB;
+
+                    Console.WriteLine($"        far blade redness: kept={keptRed:F3} ({keptCount}px), " +
+                        $"ground blend={blendedRed:F3} ({blendedCount}px)");
+                    return (keptCount > 150 && blendedCount > 150 && keptRed > 0.25
+                        && keptRed > blendedRed + 0.08,
+                        $"far blades keep their color (redness {keptRed:F2}) and the blend setting " +
+                        $"still dissolves them into the ground (redness {blendedRed:F2})");
+                });
+
                 Gate("Wind animates the grass", () =>
                 {
                     // Same camera, ten frames apart. With no wind the two frames must be
@@ -3809,6 +4894,8 @@ namespace DivisionEngine.Editor
                         BladeKind = material.grassBladeShape == SDFTerrainMaterial.BladeShape.Crescent ? 0 : 1,
                         ClumpTurn = material.grassClumpTurn,
                         Radius = material.grassRadius,
+                        HeightVariation = material.grassHeightVariation,
+                        HeightScale = material.grassHeightScale,
                     };
 
                     System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
@@ -4000,6 +5087,9 @@ namespace DivisionEngine.Editor
                     terrainMaterial.grassOcclusion = 0.35f;
                     terrainMaterial.grassTranslucency = 0.45f;
                     terrainMaterial.grassClumpTurn = 0.6f;
+                    terrainMaterial.grassHeightVariation = 0.9f;
+                    terrainMaterial.grassHeightScale = 12f;
+                    terrainMaterial.grassDistanceColorBlend = 0f;
                     if (HasFlag(args, "--grass-translucency"))
                         terrainMaterial.grassTranslucency = GetFloat(args, "--grass-translucency", 0.45f);
                     if (HasFlag(args, "--grass-occlusion"))
@@ -4252,10 +5342,10 @@ namespace DivisionEngine.Editor
             public void Execute(uint3 id)
             {
                 TerrainDTO meta = terrainMetadata[0];
-                output[0] = new float4((float)meta.resolution.x, (float)meta.chunkStride, (float)meta.levels, (float)meta.worldSpace);
-                output[1] = new float4((float)meta.bufferOffset, (float)meta.chunkInfoOffset, meta.size, meta.heightScale);
-                output[2] = new float4(meta.position.x, meta.position.y, meta.position.z, (float)meta.gridSize);
-                output[3] = new float4(meta.chunkSize, meta.lodBaseRadius, (float)meta.interpolation, (float)meta.hasErosion);
+                output[0] = new float4(meta.resolution.x, meta.chunkStride, meta.levels, meta.worldSpace);
+                output[1] = new float4(meta.bufferOffset, meta.chunkInfoOffset, meta.size, meta.heightScale);
+                output[2] = new float4(meta.position.x, meta.position.y, meta.position.z, meta.gridSize);
+                output[3] = new float4(meta.chunkSize, meta.lodBaseRadius, meta.interpolation, meta.hasErosion);
                 output[4] = new float4(meta.lodCenter.x, meta.lodCenter.y, meta.frequency, meta.heightAmp);
             }
         }
@@ -4315,7 +5405,7 @@ namespace DivisionEngine.Editor
                 output[9] = meta.cliffMask;
                 output[10] = meta.snowMask;
                 output[11] = meta.detailParams;
-                output[12] = new float4((float)meta.grassEnabled, meta.grassParams.x,
+                output[12] = new float4(meta.grassEnabled, meta.grassParams.x,
                     meta.grassParams.y, meta.grassParams.z);
                 output[13] = meta.grassWind;
                 output[14] = meta.grassColorA;
@@ -4323,8 +5413,16 @@ namespace DivisionEngine.Editor
                 output[16] = meta.grassMask;
                 output[17] = new float4(meta.grassParams.w, meta.grassParams2.w,
                     meta.grassShape.x, meta.grassShape.y);
-                output[18] = new float4((float)meta.grassCastShadows, meta.grassParams2.x,
+                output[18] = new float4(meta.grassCastShadows, meta.grassParams2.x,
                     meta.grassParams2.y, meta.grassParams2.z);
+                output[19] = meta.grassParams3;
+                output[20] = new float4(meta.seedOffset.x, meta.seedOffset.y,
+                    meta.erosionOffset.x, meta.erosionOffset.y);
+                output[21] = new float4(meta.terrainCurveEnabled,
+                    meta.terrainCurve0.x, meta.terrainCurve0.w, meta.terrainCurve1.y);
+                output[22] = new float4(meta.grassCurveEnabled,
+                    meta.grassCurve0.x, meta.grassCurve3.w, meta.grassCurve2.z);
+                output[23] = new float4(meta.heightFloor, 0f, 0f, 0f);
             }
         }
 
@@ -4338,7 +5436,7 @@ namespace DivisionEngine.Editor
             {
                 using DivisionComputeContext context = new();
                 using StructuredBuffer<TerrainDTO> metaBuffer = context.CreateStructuredBuffer([meta]);
-                using RWBuffer<float4> output = context.CreateRWBuffer<float4>(19);
+                using RWBuffer<float4> output = context.CreateRWBuffer<float4>(24);
                 using DivisionShader shader = context.CompileShader(typeof(TerrainMaterialProbe));
                 shader.SetStructuredBuffer("terrainMetadata", metaBuffer);
                 shader.SetRWBuffer("output", output);
@@ -4405,6 +5503,22 @@ namespace DivisionEngine.Editor
                 Add("grassShape.x", meta.grassShape.x, gpu[17].z);
                 Add("grassShape.y", meta.grassShape.y, gpu[17].w);
                 Add("grassCastShadows", meta.grassCastShadows, gpu[18].x);
+                Add("grassParams3.x", meta.grassParams3.x, gpu[19].x);
+                Add("grassParams3.y", meta.grassParams3.y, gpu[19].y);
+                Add("grassParams3.z", meta.grassParams3.z, gpu[19].z);
+                Add("seedOffset.x", meta.seedOffset.x, gpu[20].x);
+                Add("seedOffset.y", meta.seedOffset.y, gpu[20].y);
+                Add("erosionOffset.x", meta.erosionOffset.x, gpu[20].z);
+                Add("erosionOffset.y", meta.erosionOffset.y, gpu[20].w);
+                Add("terrainCurveEnabled", meta.terrainCurveEnabled, gpu[21].x);
+                Add("terrainCurve0.x", meta.terrainCurve0.x, gpu[21].y);
+                Add("terrainCurve0.w", meta.terrainCurve0.w, gpu[21].z);
+                Add("terrainCurve1.y", meta.terrainCurve1.y, gpu[21].w);
+                Add("grassCurveEnabled", meta.grassCurveEnabled, gpu[22].x);
+                Add("grassCurve0.x", meta.grassCurve0.x, gpu[22].y);
+                Add("grassCurve3.w", meta.grassCurve3.w, gpu[22].z);
+                Add("grassCurve2.z", meta.grassCurve2.z, gpu[22].w);
+                Add("heightFloor", meta.heightFloor, gpu[23].x);
 
                 foreach ((string name, float expected, float actual) in fields)
                 {

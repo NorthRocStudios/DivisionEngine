@@ -6,12 +6,21 @@
 // for full license terms.
 //
 using DivisionEngine.Components.FieldAttributes;
+using DivisionEngine.MathUtilities;
 
 namespace DivisionEngine.Components.SDFs
 {
     /// <summary>
     /// Used for building SDF terrains.
     /// </summary>
+    /// <remarks>
+    /// The landscape is a fractal gradient-noise height field with an optional erosion filter.
+    /// Its shape is controlled by <see cref="height"/> (vertical scale),
+    /// <see cref="terrainScale"/> (horizontal scale), <see cref="heightOctaves"/>,
+    /// <see cref="heightLacunarity"/> and <see cref="heightGain"/>, and
+    /// <see cref="seed"/> shifts all of the noise maps so every seed generates a different
+    /// landscape.
+    /// </remarks>
     public class SDFTerrain : IComponent
     {
         /// <summary>How the baked heightmap is reconstructed between texels.</summary>
@@ -34,12 +43,49 @@ namespace DivisionEngine.Components.SDFs
         [Tooltip("Half extent of a fixed terrain in world units (ignored when infinite)")]
         [Range(16f, 8192f)] public float size = 500f;
 
-        [Tooltip("Height of the base terrain noise in world units")]
-        [Range(1f, 1000f)] public float height = 70f;
+        [Tooltip("Height scale: world height of the base terrain noise. Raise it together with " +
+            "Terrain Scale to make the mountains bigger without changing their proportions")]
+        [DisplayName("Height Scale")]
+        [Range(1f, 4000f)] public float height = 70f;
 
-        [Tooltip("Terrain feature frequency in world units (1 / metres per height-function unit)")]
-        [Range(0.0001f, 0.05f)]
-        [EndFoldout] public float frequency = 0.0015f;
+        [Tooltip("Horizontal world scale of the terrain: larger values stretch every feature " +
+            "across more ground. This is the size of the mountains, not their height")]
+        [DisplayName("Terrain Scale")]
+        [Range(0.1f, 50f)] public float terrainScale = 1f;
+
+        [Tooltip("Random seed of the terrain. Every value shifts all of the terrain's noise maps " +
+            "(base height, erosion gullies and ridges), so each seed generates a different landscape. " +
+            "0 is the unshifted, original terrain")]
+        [Min(0f)]
+        [Max(100000f)]
+        [EndFoldout] public int seed = 0;
+
+        // Base frequency of the pre-generated terrain shape. Kept for scenes authored before
+        // Terrain Scale existed: it is the world -> height-function domain scale that
+        // terrainScale multiplies, so old projects keep their exact terrain.
+        [HideInEditor] public float frequency = 0.0015f;
+
+        [Foldout("Base Noise")]
+        [Tooltip("Octaves of the base gradient noise: more octaves add finer, smaller detail")]
+        [DisplayName("Octaves")]
+        [Range(1, 10)] public int heightOctaves = 3;
+
+        [Tooltip("Lacunarity: how much smaller (and denser) each following octave is. 2 doubles " +
+            "the frequency per octave")]
+        [DisplayName("Lacunarity")]
+        [Range(1.1f, 4f)] public float heightLacunarity = 2f;
+
+        [Tooltip("Persistence: how much weaker each following octave is. Higher values make a " +
+            "rougher, more jagged landscape, lower values keep it smooth")]
+        [DisplayName("Persistence")]
+        [Range(0.02f, 0.9f)] public float heightGain = 0.1f;
+
+        [Tooltip("Remaps the generated terrain height. The horizontal axis is the normalized " +
+            "height (0 = lowest point, 1 = highest) and the vertical axis the new normalized " +
+            "height: a curve above the diagonal lifts valleys and plateaus, one below it " +
+            "deepens them. Empty or a straight ramp leaves the terrain unchanged")]
+        [DisplayName("Height Curve")]
+        [EndFoldout] public Curve heightCurve = Curve.Linear(0f, 0f, 1f, 1f);
 
         [Foldout("Heightmap")]
         [Tooltip("Filtering used between heightmap texels")]
@@ -51,23 +97,31 @@ namespace DivisionEngine.Components.SDFs
 
         [Foldout("Infinite Terrain Quadtree")]
         [Tooltip("Number of LOD levels in the quadtree")]
-        [Range(2, 10)] public int levels = 8;
+        [Range(2, 10)] public int levels = 9;
 
-        [Tooltip("Chunks per side of each LOD level")]
-        [Range(3, 9)] public int chunksPerLevel = 5;
+        [Tooltip("Chunks per side of each LOD level. Fewer, higher resolution chunks stream " +
+            "faster than many small ones")]
+        [Range(3, 9)] public int chunksPerLevel = 3;
 
         [Tooltip("Texels per side of a streamed chunk (excluding the 1-texel apron)")]
-        [Range(16, 256)] public int chunkResolution = 80;
+        [Range(16, 256)] public int chunkResolution = 128;
 
         [Tooltip("World size of a level-0 chunk in metres")]
-        [Range(4f, 256f)] public float chunkSize = 24f;
+        [Range(4f, 256f)] public float chunkSize = 40f;
 
-        [Tooltip("Maximum number of background chunk bake jobs that can run at once")]
+        [Tooltip("Maximum number of background chunk bake jobs that can run at once. Only used " +
+            "when there is no GPU to stream the chunks on")]
         [Range(1, 16)] public int bakeThreads = 4;
 
-        [Tooltip("Maximum number of finished chunks uploaded to the GPU per frame")]
-        [Range(1, 32)]
-        [EndFoldout] public int chunksPerFrame = 6;
+        [Tooltip("Maximum number of streamed chunks baked and uploaded per frame")]
+        [Range(1, 32)] public int chunksPerFrame = 6;
+
+        [Tooltip("Distance from the camera where an infinite terrain starts smoothing into sea " +
+            "level at the outer edge of its streamed rings. 0 never smooths, so mountains stay " +
+            "at full height all the way out")]
+        [DisplayName("Smooth Start")]
+        [Range(0f, 40000f)]
+        [EndFoldout] public float smoothStartDistance = 0f;
 
         [Foldout("Erosion Filter")]
         [Tooltip("Apply the procedural erosion filter while baking the heightmap")]
@@ -115,7 +169,13 @@ namespace DivisionEngine.Components.SDFs
             infinite = infinite,
             size = size,
             height = height,
+            terrainScale = terrainScale,
+            seed = seed,
             frequency = frequency,
+            heightOctaves = heightOctaves,
+            heightLacunarity = heightLacunarity,
+            heightGain = heightGain,
+            heightCurve = new Curve(heightCurve),
             interpolation = interpolation,
             heightmapSize = heightmapSize,
             levels = levels,
@@ -124,6 +184,7 @@ namespace DivisionEngine.Components.SDFs
             chunkSize = chunkSize,
             bakeThreads = bakeThreads,
             chunksPerFrame = chunksPerFrame,
+            smoothStartDistance = smoothStartDistance,
             erosion = erosion,
             erosionStrength = erosionStrength,
             erosionGullyWeight = erosionGullyWeight,

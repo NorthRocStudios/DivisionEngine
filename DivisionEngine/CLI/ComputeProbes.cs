@@ -77,7 +77,7 @@ namespace DivisionEngine.Editor.Compute
         public void Execute(U3 id)
         {
             I2 pixel = new I2((int)id.x, (int)id.y);
-            F2 uv = new F2((float)pixel.x / 256.0f, (float)pixel.y / 192.0f);
+            F2 uv = new F2(pixel.x / 256.0f, pixel.y / 192.0f);
             F2 centered = uv - new F2(0.5f, 0.5f);
             float radial = math.length(centered);
             float wave = math.sin(uv.x * 12.0f) * math.cos(uv.y * 9.0f);
@@ -133,7 +133,7 @@ namespace DivisionEngine.Editor.Compute
                 if (samplePixel.x < 0 || samplePixel.x >= 256) continue;
                 if (samplePixel.y < 0 || samplePixel.y >= 192) continue;
 
-                float weight = GaussianWeight((float)i, 2.0f);
+                float weight = GaussianWeight(i, 2.0f);
                 result = result + input[samplePixel] * weight;
                 totalWeight = totalWeight + weight;
             }
@@ -223,7 +223,7 @@ namespace DivisionEngine.Editor.Compute
         public void Execute(U3 id)
         {
             I2 pixel = new I2((int)id.x, (int)id.y);
-            F2 uv = new F2((float)pixel.x / width, (float)pixel.y / height);
+            F2 uv = new F2(pixel.x / width, pixel.y / height);
 
             F4 scaled = new F4(uv.x, uv.y, gain, height) * scale;
             F3 tinted = tint * scaled.x + tint * scaled.y;
@@ -297,7 +297,7 @@ namespace DivisionEngine.Editor.Compute
         public void Execute(U3 id)
         {
             I2 pixel = new I2((int)id.x, (int)id.y);
-            F2 uv = new F2((float)pixel.x / 256.0f, (float)pixel.y / 192.0f);
+            F2 uv = new F2(pixel.x / 256.0f, pixel.y / 192.0f);
 
             F3 color = new F3(uv.x, uv.y, math.frac(uv.x + uv.y));
             F3 tinted = ProbeShaderMath.Tint(color, 0.5f);
@@ -334,11 +334,11 @@ namespace DivisionEngine.Editor.Compute
 
             DivisionEngine.Rendering.SDFLightDTO light = lights[index];
             uint row = index * 8u;
-            output[row + 0u] = new F4((float)light.type, light.position.x, light.position.y, light.position.z);
+            output[row + 0u] = new F4(light.type, light.position.x, light.position.y, light.position.z);
             output[row + 1u] = light.rotation;
             output[row + 2u] = light.color;
             output[row + 3u] = new F4(light.intensity, light.radius, light.size.x, light.size.y);
-            output[row + 4u] = new F4(light.range, light.epsilon, (float)light.samples, 0f);
+            output[row + 4u] = new F4(light.range, light.epsilon, light.samples, 0f);
             output[row + 5u] = new F4(light.position.x * 2f, light.position.y * 2f, light.position.z * 2f,
                 light.rotation.x);
             output[row + 6u] = new F4(light.size.x * 1000f, light.size.y * 1000f, light.epsilon * 1000f,

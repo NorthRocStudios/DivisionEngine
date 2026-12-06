@@ -152,7 +152,7 @@ namespace DivisionEngine.Rendering.Denoising
             // sharp mirror image (only the tight first scales apply); as the lobe widens,
             // more wavelet scales blend in to average the stochastic samples. Rough glass
             // reaches the widest scales, which is what produces the frosted look.
-            float passScale = (float)passIndex;
+            float passScale = passIndex;
             float reflectionLow = 0.035f + 0.025f * passScale
                 + 0.025f * passScale * math.max(passScale - 1f, 0f);
             float reflectionStrength = math.smoothstep(

@@ -53,6 +53,12 @@ namespace DivisionEngine
         [ShaderResource] public Texture3D<uint> voxelObjectId;
 
         const float EPSILON = 0.0001f;
+        // Hit refinement, matching the exact shader: bisect an accepted hit until the surface
+        // crossing is pinned to an absolute tolerance so shading stops drifting with the pixel
+        // footprint (see RefineHit).
+        const float REFINE_EPSILON = 0.002f;
+        const int REFINE_CROSS_STEPS = 8;
+        const int REFINE_HIT_STEPS = 6;
         const float PI = 3.141592654f;
         const float RECIPROCAL_PI = 1f / PI;
         const float MIN_TRAVERSE_DIST = 100000000.0f;
@@ -178,7 +184,7 @@ namespace DivisionEngine
                 float2 chunkOrigin = anchor + new float2(chunkX, chunkZ) * levelSize;
                 float2 texel = (localXZ - chunkOrigin) / levelSize * (resolution - 1) + 1.0f;
                 int texelBase = meta.bufferOffset + slot * stride * stride;
-                float texelWorldSize = levelSize / math.max((float)(resolution - 1), 1.0f);
+                float texelWorldSize = levelSize / math.max(resolution - 1, 1.0f);
 
                 float fade = 1.0f;
                 if (meta.worldSpace == 1)
@@ -198,8 +204,8 @@ namespace DivisionEngine
                     if (z0 > stride - 2) z0 = stride - 2;
                     int x1 = x0 + 1;
                     int z1 = z0 + 1;
-                    float fx = texel.x - (float)x0;
-                    float fz = texel.y - (float)z0;
+                    float fx = texel.x - x0;
+                    float fz = texel.y - z0;
 
                     float4 c00 = terrainHeightData[texelBase + z0 * stride + x0];
                     float4 c10 = terrainHeightData[texelBase + z0 * stride + x1];
@@ -223,8 +229,8 @@ namespace DivisionEngine
                 if (hz0 < 0) hz0 = 0;
                 if (hx0 > stride - 2) hx0 = stride - 2;
                 if (hz0 > stride - 2) hz0 = stride - 2;
-                float tx = texel.x - (float)hx0;
-                float tz = texel.y - (float)hz0;
+                float tx = texel.x - hx0;
+                float tz = texel.y - hz0;
 
                 float4 p00 = terrainHeightData[texelBase + hz0 * stride + hx0];
                 float4 p10 = terrainHeightData[texelBase + hz0 * stride + hx0 + 1];
@@ -280,12 +286,12 @@ namespace DivisionEngine
                 // Grass: a voxel cannot represent a one-centimetre blade, so the preview
                 // inflates the ground by a shell whose height follows the exact path's density
                 // and distance fades. The shading then tints that shell (SampleSurfaceMaterial).
-                distance -= TerrainGrassShell(meta, pt, terrainSample);
+                distance -= TerrainGrassShell(meta, pt, curPoint.xz, terrainSample);
 
                 if (meta.worldSpace == 0)
                 {
                     distance = math.max(distance, math.max(outside.x, outside.y));
-                    distance = math.max(distance, -meta.heightScale * 3.0f - curPoint.y);
+                    distance = math.max(distance, meta.heightFloor - curPoint.y);
                 }
 
                 return distance;
@@ -303,8 +309,10 @@ namespace DivisionEngine
         /// </summary>
         /// <param name="meta">Terrain metadata</param>
         /// <param name="worldPos">Sample position in world space (for the distance fade)</param>
+        /// <param name="localXZ">Sample position in terrain-local space (for the height variation)</param>
         /// <param name="terrainSample">Height-field sample</param>
-        private float TerrainGrassShell(TerrainDTO meta, float3 worldPos, float4 terrainSample)
+        private float TerrainGrassShell(TerrainDTO meta, float3 worldPos, float2 localXZ,
+            float4 terrainSample)
         {
             if (meta.grassEnabled != 1) return 0f;
 
@@ -322,9 +330,13 @@ namespace DivisionEngine
             if (radius > 0f)
                 fade = TerrainGrass.RadiusFade(math.length(worldPos - worldData[0].cameraOrigin), radius);
 
+            float heightFactor = TerrainGrass.HeightFactorCurved(localXZ,
+                meta.grassParams3.y, meta.grassParams3.x, meta.grassCurve0, meta.grassCurve1,
+                meta.grassCurve2, meta.grassCurve3, meta.grassCurveEnabled);
+
             // A shell about half the blade height reads as a soft, taller ground surface
             // without hiding the geometry behind it.
-            return meta.grassParams.y * density * fade * 0.55f;
+            return meta.grassParams.y * density * fade * heightFactor * 0.55f;
         }
 
         private static float EvaluatePrimitiveDistanceFast(int type, float4 parameters, float3 localPt)
@@ -945,7 +957,7 @@ namespace DivisionEngine
                     float4 terrainSample = SampleTerrainData(meta, localPos.xz, out int found);
                     if (found == 1)
                     {
-                        float shell = TerrainGrassShell(meta, hitPoint, terrainSample);
+                        float shell = TerrainGrassShell(meta, hitPoint, localPos.xz, terrainSample);
                         if (shell > 0.001f)
                         {
                             float heightAbove = math.saturate(
@@ -1001,76 +1013,33 @@ namespace DivisionEngine
             closestObj = -1;
             float3 hitPoint = rayOrigin;
             float lastSafeDepth = depth;
+            int lastSafeObj = -1;
             float camScreenDist = worldData[0].camScreenDist;
 
             for (steps = 0; steps < maxSteps && depth < farClipPlane; steps++)
             {
                 hitPoint = rayOrigin + rayDir * depth;
-                float worldDist;
-                if (lodHint == -2)
-                    worldDist = WorldSDFAtDistance(hitPoint, depth, out closestObj);
-                else if (lodHint == -3)
-                {
-                    // Secondary rays (refraction): exact world SDF with refractive bodies left
-                    // out, so the ray passes through glass and lands on the surface behind it.
-                    // The clipmap path also re-hit the glass straight away, which is why the
-                    // transmitted image showed the glass's own grey surface.
-                    worldDist = ExactWorldSDFTransmission(hitPoint, out closestObj);
-                }
-                else if (lodHint >= 0)
-                    worldDist = WorldSDFAtLevel(hitPoint, lodHint, out closestObj);
-                else
-                    worldDist = WorldSDF(hitPoint, out closestObj);
+                float worldDist = VoxelSdfAtLod(hitPoint, depth, lodHint, out closestObj);
 
-                if (worldDist > 0f)
+                if (worldDist < 0f)
                 {
-                    lastSafeDepth = depth;
-                }
-                else if (worldDist < 0f)
-                {
-                    float tMin = lastSafeDepth;
-                    float tMax = depth;
-                    const float BISECT_EPS = EPSILON * 10f;
-                    int maxRefine = depth < 100f ? 8 : 4;
-                    for (int refine = 0; refine < maxRefine; refine++)
-                    {
-                        float tMid = (tMin + tMax) * 0.5f;
-                        float3 refinePoint = rayOrigin + rayDir * tMid;
-                        float refineDist;
-                        if (lodHint == -2)
-                        {
-                            refineDist = WorldSDFAtDistance(refinePoint, tMid, out _);
-                        }
-                        else if (lodHint >= 0)
-                        {
-                            refineDist = WorldSDFAtLevel(refinePoint, lodHint, out _);
-                        }
-                        else
-                        {
-                            refineDist = WorldSDF(refinePoint, out _);
-                        }
-                        if (math.abs(refineDist) < BISECT_EPS)
-                        {
-                            depth = tMid;
-                            hitPoint = rayOrigin + rayDir * (tMid - BISECT_EPS);
-                            closestObj = ResolveClosestObject(hitPoint);
-                            return hitPoint;
-                        }
-                        if (refineDist > 0f) tMin = tMid;
-                        else tMax = tMid;
-                    }
-                    depth = tMin;
-                    hitPoint = rayOrigin + rayDir * tMin;
-                    closestObj = ResolveClosestObject(hitPoint);
-                    return hitPoint;
+                    depth = RefineCross(rayOrigin, rayDir, lastSafeDepth, depth, lastSafeObj,
+                        REFINE_CROSS_STEPS, lodHint, out closestObj);
+                    return rayOrigin + rayDir * depth;
                 }
 
                 float hitEps = depth < 10f ? EPSILON : ShaderMath.AdaptiveEpsilon(depth, width, height, camScreenDist, EPSILON);
                 if (worldDist < hitEps)
                 {
-                    closestObj = ResolveClosestObject(hitPoint);
-                    break;
+                    // Accepted as a hit, but the point can still sit up to a pixel outside the
+                    // surface; hone in so shading and normals stop drifting with the footprint.
+                    depth = RefineHit(rayOrigin, rayDir, depth, worldDist, closestObj,
+                        REFINE_HIT_STEPS, lodHint, out closestObj);
+                    return rayOrigin + rayDir * depth;
                 }
+
+                lastSafeDepth = depth;
+                lastSafeObj = closestObj;
 
                 // Trilinear reconstruction can slightly overestimate the true
                 // distance, so clipmap steps are shortened to stay conservative.
@@ -1078,6 +1047,92 @@ namespace DivisionEngine
                 depth += step;
             }
             return hitPoint;
+        }
+
+        /// <summary>Distance field sample at the LOD the march is using.</summary>
+        private float VoxelSdfAtLod(float3 samplePoint, float t, int lodHint, out int closest)
+        {
+            if (lodHint == -2)
+                return WorldSDFAtDistance(samplePoint, t, out closest);
+            if (lodHint == -3)
+                return ExactWorldSDFTransmission(samplePoint, out closest);
+            if (lodHint >= 0)
+                return WorldSDFAtLevel(samplePoint, lodHint, out closest);
+            return WorldSDF(samplePoint, out closest);
+        }
+
+        /// <summary>
+        /// Hones in on a surface that is already close: keeps stepping by the field's own
+        /// distance until the surface is within <see cref="REFINE_EPSILON"/>.
+        /// </summary>
+        /// <param name="rayOrigin">Ray start</param>
+        /// <param name="rayDir">Unit ray direction</param>
+        /// <param name="t">Distance of a sample verified outside</param>
+        /// <param name="distance">Field value at <paramref name="t"/></param>
+        /// <param name="sampleObj">Object reported at <paramref name="t"/></param>
+        /// <param name="maxSteps">Step budget for the refinement</param>
+        /// <param name="lodHint">Clipmap level to sample</param>
+        /// <param name="closestObj">Object the refined hit belongs to</param>
+        private float RefineHit(float3 rayOrigin, float3 rayDir, float t, float distance,
+            int sampleObj, int maxSteps, int lodHint, out int closestObj)
+        {
+            closestObj = sampleObj;
+            for (int i = 0; i < maxSteps && distance > REFINE_EPSILON; i++)
+            {
+                float next = t + distance;
+                float nextDist = VoxelSdfAtLod(rayOrigin + rayDir * next, next, lodHint, out int nextObj);
+                if (nextDist <= 0f)
+                {
+                    return RefineCross(rayOrigin, rayDir, t, next, closestObj,
+                        REFINE_CROSS_STEPS, lodHint, out closestObj);
+                }
+                t = next;
+                distance = nextDist;
+                closestObj = nextObj;
+            }
+
+            // The clipmap field's sign is quantised by the cell grid; resolve the owner from
+            // the exact field at the final point.
+            closestObj = ResolveClosestObject(rayOrigin + rayDir * t);
+            return t;
+        }
+
+        /// <summary>
+        /// Hones in on a surface crossing: bisects between an outside and an inside sample until
+        /// the interval is under <see cref="REFINE_EPSILON"/>, returning the outside end.
+        /// </summary>
+        /// <param name="rayOrigin">Ray start</param>
+        /// <param name="rayDir">Unit ray direction</param>
+        /// <param name="tOutside">Distance of a sample verified outside</param>
+        /// <param name="tInside">Distance of a sample verified inside</param>
+        /// <param name="outsideObj">Object reported at <paramref name="tOutside"/></param>
+        /// <param name="maxRefine">Bisection budget</param>
+        /// <param name="lodHint">Clipmap level to sample</param>
+        /// <param name="closestObj">Object the refined hit belongs to</param>
+        private float RefineCross(float3 rayOrigin, float3 rayDir, float tOutside, float tInside,
+            int outsideObj, int maxRefine, int lodHint, out int closestObj)
+        {
+            float tMin = tOutside;
+            float tMax = tInside;
+            closestObj = outsideObj;
+
+            for (int i = 0; i < maxRefine && (tMax - tMin) > REFINE_EPSILON; i++)
+            {
+                float tMid = (tMin + tMax) * 0.5f;
+                float3 midPoint = rayOrigin + rayDir * tMid;
+                float midDist = VoxelSdfAtLod(midPoint, tMid, lodHint, out int midObj);
+                if (midDist > 0f)
+                {
+                    tMin = tMid;
+                    closestObj = midObj;
+                }
+                else tMax = tMid;
+            }
+
+            // The clipmap field's sign is quantised by the cell grid; resolve the owner from
+            // the exact field at the final point, like the old bisection did.
+            closestObj = ResolveClosestObject(rayOrigin + rayDir * tMin);
+            return tMin;
         }
 
         private float3 ShadeRefractedHit(float3 hitPoint, float3 rayDir, SDFObjectDTO sdf)
@@ -1353,7 +1408,7 @@ namespace DivisionEngine
             outputTexture[pixel] = new float4(0f, 0f, 0f, 1f);
             reflectionTexture[pixel] = new float4(color, 1f);
             refractionTexture[pixel] = new float4(0f, 0f, 0f, 1f);
-            materialBuffer[pixel] = new float4(primaryRoughness, primaryMetallic, (float)primaryFlags, 0f);
+            materialBuffer[pixel] = new float4(primaryRoughness, primaryMetallic, primaryFlags, 0f);
             float maxPossibleDistance = worldData[0].farPlane - worldData[0].nearPlane;
             depthNormals[pixel] = new float4(distance / maxPossibleDistance, outputNormal);
 

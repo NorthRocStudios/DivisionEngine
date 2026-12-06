@@ -134,7 +134,7 @@ namespace DivisionEngine
                 float2 chunkOrigin = anchor + new float2(chunkX, chunkZ) * levelSize;
                 float2 texel = (localXZ - chunkOrigin) / levelSize * (resolution - 1) + 1.0f;
                 int texelBase = meta.bufferOffset + slot * stride * stride;
-                float texelWorldSize = levelSize / math.max((float)(resolution - 1), 1.0f);
+                float texelWorldSize = levelSize / math.max(resolution - 1, 1.0f);
 
                 float fade = 1.0f;
                 if (meta.worldSpace == 1)
@@ -154,8 +154,8 @@ namespace DivisionEngine
                     if (z0 > stride - 2) z0 = stride - 2;
                     int x1 = x0 + 1;
                     int z1 = z0 + 1;
-                    float fx = texel.x - (float)x0;
-                    float fz = texel.y - (float)z0;
+                    float fx = texel.x - x0;
+                    float fz = texel.y - z0;
 
                     float4 c00 = terrainHeightData[texelBase + z0 * stride + x0];
                     float4 c10 = terrainHeightData[texelBase + z0 * stride + x1];
@@ -179,8 +179,8 @@ namespace DivisionEngine
                 if (hz0 < 0) hz0 = 0;
                 if (hx0 > stride - 2) hx0 = stride - 2;
                 if (hz0 > stride - 2) hz0 = stride - 2;
-                float tx = texel.x - (float)hx0;
-                float tz = texel.y - (float)hz0;
+                float tx = texel.x - hx0;
+                float tz = texel.y - hz0;
 
                 float4 p00 = terrainHeightData[texelBase + hz0 * stride + hx0];
                 float4 p10 = terrainHeightData[texelBase + hz0 * stride + hx0 + 1];
@@ -236,7 +236,7 @@ namespace DivisionEngine
                 if (meta.worldSpace == 0)
                 {
                     distance = math.max(distance, math.max(outside.x, outside.y));
-                    distance = math.max(distance, -meta.heightScale * 3.0f - curPoint.y);
+                    distance = math.max(distance, meta.heightFloor - curPoint.y);
                 }
 
                 return distance;

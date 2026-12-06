@@ -201,7 +201,7 @@ namespace DivisionEngine.Rendering.Denoising
             float3 currentRefr = Sanitize(currentRefraction[pixel].rgb);
             float currentRoughness = materialBuffer[pixel].x;
             if (!IsFinite(currentRoughness)) currentRoughness = 0.5f;
-            float storedId = (float)(objectIndex + 1);
+            float storedId = objectIndex + 1;
 
             // Sky and first-frame pixels have no usable history.
             if (historyValid == 0 || objectIndex < 0)
@@ -223,7 +223,7 @@ namespace DivisionEngine.Rendering.Denoising
 
             // Reconstruct the world-space position of this pixel and project it into the
             // previous camera. For a static scene this is an exact reprojection.
-            float2 uv = (new float2((float)pixel.x + 0.5f, (float)pixel.y + 0.5f)
+            float2 uv = (new float2(pixel.x + 0.5f, pixel.y + 0.5f)
                 / new float2(width, height)) * 2f - 1f;
             float3 rayDir = math.normalize(cameraForward
                 + cameraRight * (uv.x * aspect * camScreenDist)
@@ -236,7 +236,7 @@ namespace DivisionEngine.Rendering.Denoising
             float3 historyRefl = currentRefl;
             float3 historyRefr = currentRefr;
             float alpha = temporalAlpha;
-            float2 prevPixelF = new float2((float)pixel.x, (float)pixel.y);
+            float2 prevPixelF = new float2(pixel.x, pixel.y);
 
             if (prevZ > prevNearPlane && prevZ < prevFarPlane)
             {
@@ -314,7 +314,7 @@ namespace DivisionEngine.Rendering.Denoising
 
                         // Faster camera motion needs a larger current-frame weight so lag
                         // does not smear edges; a static camera keeps most of the history.
-                        float motion = math.length(prevPixelF - new float2((float)pixel.x, (float)pixel.y));
+                        float motion = math.length(prevPixelF - new float2(pixel.x, pixel.y));
                         alpha = math.lerp(temporalAlpha, maxTemporalAlpha, math.saturate(motion / 6f));
                         accepted = true;
                     }
