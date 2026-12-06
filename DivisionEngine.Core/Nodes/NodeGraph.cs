@@ -279,7 +279,7 @@ namespace DivisionEngine.Nodes
         /// <returns>Number of connections removed.</returns>
         public int DisconnectInput(NodePort input)
         {
-            NodeConnection[] matches = connections.Where(c => c.Input == input).ToArray();
+            NodeConnection[] matches = [.. connections.Where(c => c.Input == input)];
             foreach (NodeConnection connection in matches) RemoveConnectionCore(connection);
             return matches.Length;
         }
@@ -296,14 +296,14 @@ namespace DivisionEngine.Nodes
         /// </summary>
         /// <param name="input">Input port to inspect.</param>
         public IReadOnlyList<NodeConnection> GetInputConnections(NodePort input)
-            => connections.Where(c => c.Input == input).ToArray();
+            => [.. connections.Where(c => c.Input == input)];
 
         /// <summary>
         /// Returns every connection leaving an output port.
         /// </summary>
         /// <param name="output">Output port to inspect.</param>
         public IReadOnlyList<NodeConnection> GetOutputConnections(NodePort output)
-            => connections.Where(c => c.Output == output).ToArray();
+            => [.. connections.Where(c => c.Output == output)];
 
         /// <summary>
         /// Returns every connection touching a port.

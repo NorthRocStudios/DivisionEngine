@@ -544,7 +544,7 @@ public partial class AssetsWindow : EditorWindow
         UpdateTileColumns();
     }
 
-    private async void CreateFileOrFolderAsync(string name, bool isFolder, string extension, string defaultContent, string targetPath)
+    private static async void CreateFileOrFolderAsync(string name, bool isFolder, string extension, string defaultContent, string targetPath)
     {
         try
         {

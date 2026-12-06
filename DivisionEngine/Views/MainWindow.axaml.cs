@@ -43,6 +43,9 @@ namespace DivisionEngine.Editor
         private bool skipNextProjectLayoutLoad;
         private bool mainWindowClosed;
 
+        // Named layouts saved by the user (stored outside any project)
+        private readonly CustomLayoutStore customLayouts = CustomLayoutStore.Editor;
+
         /// <summary>
         /// Initializes a new instance of the <see cref="MainWindow"/> class.
         /// </summary>
@@ -51,6 +54,7 @@ namespace DivisionEngine.Editor
             InitializeComponent(); // Initialize the main window components
             if (DataContext is MainWindowViewModel vm) vm.RequestClose = Close;
             SetupViewMenu();
+            SetupLayoutsMenu();
             SetupUniversalProgressBar(); // Build editor task system UI
             SetupPlayControls();
             SubscribeToEngineEvents();
@@ -104,9 +108,7 @@ namespace DivisionEngine.Editor
                 ViewMenu.Items.Add(CreateWindowMenuItem(entry));
             }
 
-            List<EditorWindowCatalogEntry> examples = EditorWindowCatalog.Entries
-                .Where(entry => entry.IsExample)
-                .ToList();
+            List<EditorWindowCatalogEntry> examples = [.. EditorWindowCatalog.Entries.Where(entry => entry.IsExample)];
             if (examples.Count == 0) return;
 
             ViewMenu.Items.Add(new Separator());
@@ -153,6 +155,157 @@ namespace DivisionEngine.Editor
         }
 
         /// <summary>
+        /// Fills Main Menu -> Layouts. Built-in presets come from the shared preset
+        /// catalog; user-saved layouts live in their own "Custom Layouts" section and are
+        /// rebuilt whenever one is saved or deleted.
+        /// </summary>
+        private void SetupLayoutsMenu()
+        {
+            LayoutsMenu.Items.Clear();
+
+            foreach (EditorLayoutPreset preset in EditorLayoutPresets.All)
+            {
+                if (preset.StartsSection && LayoutsMenu.Items.Count > 0)
+                    LayoutsMenu.Items.Add(new Separator());
+
+                EditorLayoutPreset captured = preset;
+                LayoutsMenu.Items.Add(CreateLayoutMenuItem(preset.Name, preset.Description,
+                    () => ApplyPresetAsync(captured)));
+            }
+
+            LayoutsMenu.Items.Add(new Separator());
+            IReadOnlyList<string> names = customLayouts.Names;
+
+            if (names.Count > 0)
+            {
+                MenuItem customMenu = CreateLayoutSubmenu("Custom Layouts",
+                    "Layouts you saved from the current editor arrangement.");
+                foreach (string name in names)
+                {
+                    string capturedName = name;
+                    customMenu.Items.Add(CreateLayoutMenuItem(name, "Apply this saved layout.",
+                        () => ApplyCustomLayoutAsync(capturedName)));
+                }
+                LayoutsMenu.Items.Add(customMenu);
+            }
+
+            LayoutsMenu.Items.Add(CreateLayoutMenuItem("Save Current Layout...",
+                "Save the current tab groups and floating windows as a named layout.",
+                SaveCurrentLayoutAsync));
+
+            if (names.Count > 0)
+            {
+                MenuItem deleteMenu = CreateLayoutSubmenu("Delete Custom Layout",
+                    "Remove a saved layout from every project.");
+                foreach (string name in names)
+                {
+                    string capturedName = name;
+                    deleteMenu.Items.Add(CreateLayoutMenuItem(name, "Delete this saved layout.",
+                        () => DeleteCustomLayoutAsync(capturedName)));
+                }
+                LayoutsMenu.Items.Add(deleteMenu);
+            }
+        }
+
+        private static MenuItem CreateLayoutMenuItem(string header, string tooltip, Func<Task> action)
+        {
+            MenuItem item = new()
+            {
+                Header = header,
+                Foreground = EditorColor.FromRGB(200, 200, 200),
+            };
+            if (!string.IsNullOrWhiteSpace(tooltip)) ToolTip.SetTip(item, tooltip);
+
+            item.Click += async (_, _) =>
+            {
+                try
+                {
+                    await action();
+                }
+                catch (Exception ex)
+                {
+                    Debug.Error($"Layout action '{header}' failed", ex);
+                }
+            };
+            return item;
+        }
+
+        private static MenuItem CreateLayoutSubmenu(string header, string tooltip)
+        {
+            MenuItem item = new()
+            {
+                Header = header,
+                Foreground = EditorColor.FromRGB(200, 200, 200),
+            };
+            if (!string.IsNullOrWhiteSpace(tooltip)) ToolTip.SetTip(item, tooltip);
+            return item;
+        }
+
+        private async Task ApplyPresetAsync(EditorLayoutPreset preset)
+        {
+            if (DataContext is not MainWindowViewModel vm) return;
+            await vm.ApplyEditorLayoutAsync(preset.Create());
+        }
+
+        private async Task ApplyCustomLayoutAsync(string name)
+        {
+            if (DataContext is not MainWindowViewModel vm) return;
+
+            if (!customLayouts.TryGetLayout(name, out EditorLayoutData layout))
+            {
+                Debug.Warning($"Custom layout '{name}' is no longer available.");
+                SetupLayoutsMenu();
+                return;
+            }
+
+            await vm.ApplyEditorLayoutAsync(layout);
+        }
+
+        /// <summary>
+        /// Captures the live layout (including floating-window bounds) and saves it under
+        /// a user-chosen name. Saving over an existing name replaces it.
+        /// </summary>
+        private async Task SaveCurrentLayoutAsync()
+        {
+            if (DataContext is not MainWindowViewModel vm || ProjectManager.CurrentProjectData == null)
+                return;
+
+            // The model stores the last known bounds; take them from the live windows first
+            // so a custom layout reopens floating groups where the user left them.
+            floatingManager?.CaptureBoundsToLayout();
+            EditorLayoutData captured = new();
+            DockLayoutSerialization.Capture(captured, vm.Layout);
+
+            LayoutNameDialog dialog = new(customLayouts.Names);
+            string? name = await dialog.ShowDialog<string?>(this);
+            if (string.IsNullOrWhiteSpace(name)) return;
+
+            bool overwrite = customLayouts.Contains(name);
+            if (!customLayouts.TrySave(name, captured, overwrite, out string? error))
+            {
+                ConfirmationDialog failure = new("Save Layout", error ?? "The layout could not be saved.");
+                await failure.ShowDialog<bool>(this);
+                return;
+            }
+
+            SetupLayoutsMenu();
+            Debug.Info($"Saved custom editor layout '{CustomLayoutStore.NormalizeName(name)}'.");
+        }
+
+        private async Task DeleteCustomLayoutAsync(string name)
+        {
+            if (!customLayouts.Contains(name)) return;
+
+            ConfirmationDialog confirm = new("Delete Layout",
+                $"Delete the custom layout \"{name}\"? This cannot be undone.");
+            if (!await confirm.ShowDialog<bool>(this)) return;
+
+            if (!customLayouts.TryDelete(name)) return;
+            SetupLayoutsMenu();
+            Debug.Info($"Deleted custom editor layout '{name}'.");
+        }
+
+        /// <summary>
         /// Opens a window from the View menu. If that window type is already open,
         /// focuses the existing tab instead of creating a duplicate.
         /// </summary>
@@ -179,6 +332,11 @@ namespace DivisionEngine.Editor
         private void ActivateGroup(DockGroupNode? group)
         {
             if (group == null) return;
+
+            // A maximized group hides the rest of the main dock tree. Restore the normal
+            // tree before activating a tab that lives in one of the hidden groups.
+            mainSurface?.Host.RevealGroup(group);
+
             if (mainSurface?.Host.ContainsGroup(group) == true) mainSurface.Activate();
             else floatingManager?.WindowForGroup(group)?.Activate();
         }
@@ -242,12 +400,23 @@ namespace DivisionEngine.Editor
         /// </summary>
         public Task LoadEditorLayoutFromProjectAsync()
         {
-            if (DataContext is not MainWindowViewModel vm || ProjectManager.CurrentProjectData == null)
+            if (ProjectManager.CurrentProjectData is not DivisionProject project)
                 return Task.CompletedTask;
+
+            return LoadEditorLayoutAsync(project.EditorLayout);
+        }
+
+        /// <summary>
+        /// Replaces the live dock layout with a specific layout tree. Used for project
+        /// layouts, built-in presets and saved custom layouts alike.
+        /// </summary>
+        public Task LoadEditorLayoutAsync(EditorLayoutData data)
+        {
+            if (DataContext is not MainWindowViewModel vm) return Task.CompletedTask;
 
             try
             {
-                DockLayoutSerialization.Apply(ProjectManager.CurrentProjectData.EditorLayout, vm.Layout);
+                DockLayoutSerialization.Apply(data, vm.Layout);
             }
             catch (Exception ex)
             {

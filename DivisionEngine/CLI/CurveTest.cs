@@ -388,9 +388,11 @@ namespace DivisionEngine.Editor
 
         private static (bool, string?) TextRoundTrip()
         {
-            Curve original = new();
-            original.PreWrapMode = CurveWrapMode.Loop;
-            original.PostWrapMode = CurveWrapMode.PingPong;
+            Curve original = new()
+            {
+                PreWrapMode = CurveWrapMode.Loop,
+                PostWrapMode = CurveWrapMode.PingPong
+            };
             original.AddKey(new CurveKey(0f, 0.25f, 0.5f, -0.5f, 0.2f, 0.8f, CurveWeightedMode.Both));
             original.AddKey(new CurveKey(0.5f, 1.5f, 2f, -2f, 0.75f, 0.125f, CurveWeightedMode.In));
             original.AddKey(new CurveKey(2f, -1f));

@@ -80,9 +80,7 @@ namespace DivisionEngine.Nodes
             {
                 lock (Gate)
                 {
-                    return ById.Values
-                        .OrderBy(r => r.MenuPath, StringComparer.OrdinalIgnoreCase)
-                        .ToArray();
+                    return [.. ById.Values.OrderBy(r => r.MenuPath, StringComparer.OrdinalIgnoreCase)];
                 }
             }
         }

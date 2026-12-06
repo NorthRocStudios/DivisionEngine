@@ -29,6 +29,7 @@ namespace DivisionEngine.Editor.Windowing
         private DockSurface? surface;
         private DockLayout? layout;
         private DockNode? node;
+        private DockGroupNode? maximizedGroup;
         private bool disposed;
 
         /// <summary>Creates an empty dock host; call <see cref="Attach"/> to show a layout.</summary>
@@ -56,6 +57,9 @@ namespace DivisionEngine.Editor.Windowing
         /// <summary>The node rendered by this host.</summary>
         public DockNode? Node => node;
 
+        /// <summary>The tab group currently filling this surface, or null in the normal tree.</summary>
+        public DockGroupNode? MaximizedGroup => maximizedGroup;
+
         /// <summary>The surface this host belongs to.</summary>
         public DockSurface? Surface => surface;
 
@@ -68,6 +72,7 @@ namespace DivisionEngine.Editor.Windowing
             surface = dockSurface;
             layout = dockSurface.Layout;
             layout.StructureChanged += OnStructureChanged;
+            maximizedGroup = null;
             node = dockSurface.Floating?.Group ?? layout.Root;
             Rebuild(null);
         }
@@ -76,10 +81,15 @@ namespace DivisionEngine.Editor.Windowing
         {
             if (disposed || surface == null || layout == null) return;
 
-            DockNode? next = surface.Floating?.Group ?? layout.Root;
-            node = next;
+            // Any structural change to the groups this host displays returns it to the
+            // normal split tree. Changes in another window's surface leave a maximized
+            // group alone.
+            bool rebuild = ShouldRebuild(change);
+            if (rebuild) maximizedGroup = null;
 
-            if (!ShouldRebuild(change)) return;
+            node = surface.Floating?.Group ?? layout.Root;
+
+            if (!rebuild) return;
             Rebuild(change);
         }
 
@@ -112,20 +122,32 @@ namespace DivisionEngine.Editor.Windowing
 
             if (node == null)
             {
+                maximizedGroup = null;
                 Adorner.Hide();
                 return;
             }
 
-            Control visual = BuildView(node);
+            // A maximized group that is no longer part of this tree (closed, moved to a
+            // floating window, or replaced by a layout reset) falls back to the normal tree.
+            if (maximizedGroup != null && !node.Groups.Contains(maximizedGroup))
+                maximizedGroup = null;
+
+            Control visual = maximizedGroup != null
+                ? GetOrCreateGroupView(maximizedGroup)
+                : BuildView(node);
             treeRoot.Children.Add(visual);
 
-            HashSet<DockGroupNode> usedGroups = node.Groups.ToHashSet();
+            HashSet<DockGroupNode> usedGroups = [.. node.Groups];
             foreach (KeyValuePair<DockGroupNode, DockGroupView> pair in groupViews.ToList())
             {
                 if (usedGroups.Contains(pair.Key)) continue;
                 pair.Value.Dispose();
                 groupViews.Remove(pair.Key);
             }
+
+            // Maximize state and "can maximize" depend on the tree just built, so refresh
+            // every cached view (hidden groups included) after a rebuild.
+            foreach (DockGroupView view in groupViews.Values) view.RefreshChrome();
 
             if (change == null || change.Kind != DockStructureChangeKind.SplitInserted) return;
 
@@ -242,6 +264,48 @@ namespace DivisionEngine.Editor.Windowing
         public bool ContainsGroup(DockGroupNode group) =>
             groupViews.TryGetValue(group, out DockGroupView? view) && view.Parent != null;
 
+        /// <summary>True when the group is the one currently filling this surface.</summary>
+        public bool IsMaximized(DockGroupNode group) => ReferenceEquals(maximizedGroup, group);
+
+        /// <summary>
+        /// True when maximizing this group would show anything new: the surface must have
+        /// more than one tab group. Floating windows host one group, so they do not offer it.
+        /// </summary>
+        public bool CanMaximize(DockGroupNode group) =>
+            node != null && node.Groups.Count() > 1 && node.Groups.Contains(group);
+
+        /// <summary>
+        /// Maximizes the group to fill this surface, or restores the normal split tree when
+        /// it is already maximized.
+        /// </summary>
+        public void ToggleMaximize(DockGroupNode group)
+        {
+            if (disposed || surface == null || node == null) return;
+            if (!node.Groups.Contains(group)) return;
+
+            bool restore = IsMaximized(group);
+            if (!restore && !CanMaximize(group)) return;
+
+            maximizedGroup = restore ? null : group;
+            Adorner.Hide();
+            Rebuild(null);
+            surface.Activate();
+        }
+
+        /// <summary>
+        /// Restores the normal tree when <paramref name="group"/> is hidden behind a
+        /// maximized group. Used when a window is opened or focused programmatically.
+        /// </summary>
+        public void RevealGroup(DockGroupNode group)
+        {
+            if (disposed || node == null) return;
+            if (!node.Groups.Contains(group)) return;
+            if (maximizedGroup == null || ReferenceEquals(maximizedGroup, group)) return;
+
+            maximizedGroup = null;
+            Rebuild(null);
+        }
+
         /// <summary>Finds the tab group under a screen point.</summary>
         public DockGroupNode? GroupAtScreenPoint(PixelPoint screenPoint)
         {
@@ -281,9 +345,7 @@ namespace DivisionEngine.Editor.Windowing
         public double GetTabStripHeight(DockGroupNode group)
         {
             if (!groupViews.TryGetValue(group, out DockGroupView? view)) return 28;
-            if (view.Tabs.ContainerFromIndex(0) is Control header && header.Bounds.Height > 0)
-                return header.Bounds.Height;
-            return 28;
+            return view.TabStripHeight;
         }
 
         /// <summary>Gets the realized tab header bounds of a group in host coordinates.</summary>
@@ -292,9 +354,8 @@ namespace DivisionEngine.Editor.Windowing
             List<Rect> bounds = [];
             if (!groupViews.TryGetValue(group, out DockGroupView? view)) return bounds;
 
-            for (int i = 0; i < group.Tabs.Count; i++)
+            foreach (Control header in view.TabHeaders)
             {
-                if (view.Tabs.ContainerFromIndex(i) is not Control header) continue;
                 Point? origin = header.TranslatePoint(new Point(0, 0), this);
                 if (origin == null) continue;
                 bounds.Add(new Rect(origin.Value, header.Bounds.Size));
@@ -331,6 +392,7 @@ namespace DivisionEngine.Editor.Windowing
         {
             if (disposed) return;
             disposed = true;
+            maximizedGroup = null;
             if (layout != null) layout.StructureChanged -= OnStructureChanged;
             foreach (DockGroupView view in groupViews.Values) view.Dispose();
             groupViews.Clear();

@@ -122,6 +122,12 @@ namespace DivisionEngine.Editor.Windowing
         /// <summary>Closes every tab of a group.</summary>
         public void CloseGroup(DockGroupNode group) => Layout.CloseGroup(group);
 
+        /// <summary>True when an empty group can be removed from this surface's layout.</summary>
+        public bool CanCloseEmptyGroup(DockGroupNode group) => Layout.CanCloseEmptyGroup(group);
+
+        /// <summary>Removes an empty tab group from the layout.</summary>
+        public bool CloseEmptyGroup(DockGroupNode group) => Layout.CloseEmptyGroup(group);
+
         /// <summary>Duplicates a tab directly after the original, in the same group.</summary>
         public void DuplicateTab(EditorWindowViewModel tab)
         {
@@ -154,7 +160,10 @@ namespace DivisionEngine.Editor.Windowing
             }
             else
             {
-                origin = new PixelPoint(Window.Position.X + 64, Window.Position.Y + 64);
+                // Cascade floating windows opened from the UI so a second one does not
+                // appear exactly on top of the first.
+                int cascade = Layout.FloatingGroups.Count * 28;
+                origin = new PixelPoint(Window.Position.X + 64 + cascade, Window.Position.Y + 64 + cascade);
             }
 
             ClampToWorkingArea(ref origin, 440, 320);

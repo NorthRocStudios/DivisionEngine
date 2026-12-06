@@ -7,6 +7,7 @@
 //
 using Avalonia;
 using Avalonia.Layout;
+using DivisionEngine.Editor.Settings;
 using DivisionEngine.Editor.ViewModels;
 using DivisionEngine.Editor.Windowing;
 using DivisionEngine.Projects;
@@ -58,6 +59,16 @@ namespace DivisionEngine.Editor
             Check("window catalog duplicates concrete types", CatalogDuplication);
             Check("Systems window is available in every zone and persists", SystemsWindowCatalog);
             Check("layout invariants hold after mixed operations", MixedOperationInvariants);
+            Check("built-in layout presets are unique and complete", PresetDefinitions);
+            Check("built-in layout presets build valid dock trees", PresetLayoutsBuild);
+            Check("Default preset matches the classic editor layout", DefaultPresetMatchesClassicLayout);
+            Check("applying a preset clears custom groups and floating windows", PresetReplacesCustomState);
+            Check("layout data clones are independent", LayoutCloneIndependence);
+            Check("custom layout names are validated and replace case-insensitively", CustomLayoutNameRules);
+            Check("custom layouts restore custom groups and multiple floating windows", CustomLayoutRoundTrip);
+            Check("custom layout store persists through settings JSON", CustomLayoutSettingsRoundTrip);
+            Check("custom layout store persists on save and delete", CustomLayoutPersistenceCallback);
+            Check("empty tab groups can be closed explicitly", EmptyGroupClose);
 
             Console.WriteLine($"windowtest: {passed} passed, {failed} failed");
             DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
@@ -677,6 +688,427 @@ namespace DivisionEngine.Editor
 
             if (layout.AllTabs.Count() < 3) return "mixed operations lost too many tabs";
             return Invariants(layout);
+        }
+
+        // ---------------------------------------------------------------------
+        // Built-in layout presets and custom layouts
+        // ---------------------------------------------------------------------
+
+        private static void CollectTabNames(EditorDockNodeData? node, List<string> names)
+        {
+            if (node == null) return;
+            if (string.Equals(node.Type, "split", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (EditorDockNodeData child in node.Children ?? [])
+                    CollectTabNames(child, names);
+                return;
+            }
+            if (node.Tabs != null) names.AddRange(node.Tabs);
+        }
+
+        private static string FloatingShape(DockLayout layout) => string.Join(";",
+            layout.FloatingGroups.Select(floating =>
+                $"{DockLayoutSerialization.Describe(floating.Group)}@{floating.X},{floating.Y}," +
+                $"{floating.Width:0}x{floating.Height:0}"));
+
+        private static DockLayout LayoutFromPreset(string id)
+        {
+            EditorLayoutPreset preset = EditorLayoutPresets.Find(id)
+                ?? throw new InvalidOperationException($"Missing preset '{id}'.");
+            DockLayout layout = new();
+            DockLayoutSerialization.Apply(preset.Create(), layout);
+            return layout;
+        }
+
+        private static string? PresetDefinitions()
+        {
+            if (EditorLayoutPresets.All.Count == 0) return "no built-in layouts are defined";
+
+            HashSet<string> ids = new(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> names = new(StringComparer.OrdinalIgnoreCase);
+            foreach (EditorLayoutPreset preset in EditorLayoutPresets.All)
+            {
+                if (string.IsNullOrWhiteSpace(preset.Id)) return "a preset has an empty id";
+                if (!ids.Add(preset.Id)) return $"duplicate preset id '{preset.Id}'";
+                if (string.IsNullOrWhiteSpace(preset.Name)) return $"preset '{preset.Id}' has an empty name";
+                if (!names.Add(preset.Name)) return $"duplicate preset name '{preset.Name}'";
+                if (string.IsNullOrWhiteSpace(preset.Description))
+                    return $"preset '{preset.Name}' has no description";
+                if (preset.Create().DockTree == null)
+                    return $"preset '{preset.Name}' does not build a dock tree";
+            }
+
+            if (!ReferenceEquals(EditorLayoutPresets.DefaultPreset, EditorLayoutPresets.All[0]))
+                return "the default preset must be first in the menu order";
+            if (EditorLayoutPresets.Find("DEFAULT") == null)
+                return "preset lookup should be case-insensitive";
+
+            // Every call must produce fresh data; a shared tree would let one apply
+            // mutate the preset for every later apply.
+            EditorLayoutData first = EditorLayoutPresets.DefaultPreset.Create();
+            EditorLayoutData second = EditorLayoutPresets.DefaultPreset.Create();
+            if (ReferenceEquals(first.DockTree, second.DockTree))
+                return "preset builds share one dock tree";
+            first.DockTree!.Children.Clear();
+            if (second.DockTree!.Children.Count == 0)
+                return "mutating one preset build changed another";
+            return null;
+        }
+
+        private static string? PresetLayoutsBuild()
+        {
+            foreach (EditorLayoutPreset preset in EditorLayoutPresets.All)
+            {
+                EditorLayoutData data = preset.Create();
+                List<string> typeNames = [];
+                CollectTabNames(data.DockTree, typeNames);
+
+                if (typeNames.Count == 0) return $"{preset.Name} opens no windows";
+                if (typeNames.Distinct(StringComparer.Ordinal).Count() != typeNames.Count)
+                    return $"{preset.Name} lists the same window twice";
+                foreach (string typeName in typeNames)
+                {
+                    if (DockLayoutSerialization.CreateViewModel(typeName) == null)
+                        return $"{preset.Name} references unknown window '{typeName}'";
+                }
+
+                DockLayout layout = new();
+                DockLayoutSerialization.Apply(data, layout);
+
+                string? invariant = Invariants(layout);
+                if (invariant != null) return $"{preset.Name}: {invariant}";
+                if (layout.AllTabs.Count() != typeNames.Count)
+                    return $"{preset.Name} opened {layout.AllTabs.Count()} of {typeNames.Count} windows";
+                if (!layout.AllTabs.Any(tab => tab is EnvironmentWindowViewModel))
+                    return $"{preset.Name} does not contain the viewport";
+                if (layout.AllGroups.Any(group => group.Tabs.Count == 0))
+                    return $"{preset.Name} builds an empty tab group";
+            }
+            return null;
+        }
+
+        private static string? DefaultPresetMatchesClassicLayout()
+        {
+            DockLayout layout = LayoutFromPreset("default");
+
+            if (layout.Root is not DockSplitNode root || root.Orientation != Orientation.Horizontal ||
+                root.Children.Count != 2)
+                return "the Default root should be the main region beside the right panel";
+            if (root.Children[0] is not DockSplitNode main || main.Orientation != Orientation.Vertical ||
+                main.Children.Count != 2)
+                return "the Default main region should be a vertical split";
+            if (main.Children[0] is not DockSplitNode topRow ||
+                topRow.Orientation != Orientation.Horizontal || topRow.Children.Count != 2)
+                return "the Default top row should contain World and Environment";
+
+            DockGroupNode left = Zone(layout, "left");
+            DockGroupNode center = Zone(layout, "center");
+            DockGroupNode right = Zone(layout, "right");
+            DockGroupNode bottom = Zone(layout, "bottom");
+
+            if (!ReferenceEquals(topRow.Children[0], left) || !ReferenceEquals(topRow.Children[1], center))
+                return "World should sit left of Environment";
+            if (!ReferenceEquals(main.Children[1], bottom))
+                return "the bottom tabs should span beneath World and Environment";
+            if (!ReferenceEquals(root.Children[1], right))
+                return "Properties and Settings should run the full height on the right";
+
+            if (left.Tabs.Count != 1 || left.Tabs[0] is not WorldWindowViewModel)
+                return "the Default left panel should contain only World";
+            if (!left.Size.Equals(DockSize.Pixels(200)))
+                return $"the Default left panel should be 200px, got {left.Size}";
+            if (center.Tabs.Count != 1 || center.Tabs[0] is not EnvironmentWindowViewModel)
+                return "the Default centre panel should contain only Environment";
+            if (!center.Size.Equals(DockSize.Star(1)))
+                return $"the Default centre panel should be flexible, got {center.Size}";
+            if (right.Tabs.Count != 2 ||
+                right.Tabs[0] is not PropertiesWindowViewModel ||
+                right.Tabs[1] is not SettingsWindowViewModel)
+                return "the Default right panel should be Properties then Settings";
+            if (!right.Size.Equals(DockSize.Pixels(300)))
+                return $"the Default right panel should be 300px, got {right.Size}";
+            if (bottom.Tabs.Count != 3 ||
+                bottom.Tabs[0] is not AssetsWindowViewModel ||
+                bottom.Tabs[1] is not ConsoleWindowViewModel ||
+                bottom.Tabs[2] is not DeveloperWindowViewModel)
+                return "the Default bottom panel should be Assets, Console, Developer";
+            if (!bottom.Size.Equals(DockSize.Pixels(250)))
+                return $"the Default bottom panel should be 250px, got {bottom.Size}";
+            if (layout.AllTabs.Count() != 7)
+                return $"the Default layout should open 7 windows, got {layout.AllTabs.Count()}";
+            if (layout.AllGroups.Count() != 4)
+                return $"the Default layout should have 4 tab groups, got {layout.AllGroups.Count()}";
+            if (layout.AllTabs.Any(tab => tab is SystemsWindowViewModel))
+                return "the Default layout should not include Systems";
+            return Invariants(layout);
+        }
+
+        private static string? PresetReplacesCustomState()
+        {
+            DockLayout layout = NewLayout();
+
+            // Build a layout the user customized: an extra bottom group, a viewport
+            // split, and two floating windows.
+            layout.SplitGroupWithTab(Zone(layout, "bottom"), DockZone.Right, Tab(layout, "ConsoleWindow"));
+            layout.SplitGroupWithTab(Zone(layout, "center"), DockZone.Top, Tab(layout, "EnvironmentWindow"));
+            if (layout.FloatTab(Tab(layout, "AssetsWindow"), 40, 50, 440, 300) == null)
+                return "failed to float the first tab";
+            if (layout.FloatTab(Tab(layout, "SettingsWindow"), 520, 80, 460, 340) == null)
+                return "failed to float the second tab";
+            if (layout.FloatingGroups.Count != 2)
+                return $"expected two floating groups, got {layout.FloatingGroups.Count}";
+
+            DockLayoutSerialization.Apply(EditorLayoutPresets.DefaultPreset.Create(), layout);
+
+            if (layout.FloatingGroups.Count != 0)
+                return "applying a preset must close every floating group";
+            if (layout.AllTabs.Count() != 7)
+                return $"the Default preset should open 7 windows, got {layout.AllTabs.Count()}";
+            if (layout.Groups.Count() != 4)
+                return $"the Default preset should have 4 tab groups, got {layout.Groups.Count()}";
+            if (layout.Root is not DockSplitNode root || root.Orientation != Orientation.Horizontal ||
+                root.Children.Count != 2)
+                return "the Default preset root should be the main region beside the right panel";
+            if (Zone(layout, "left").Tabs.Any(tab => tab is SystemsWindowViewModel))
+                return "the Default preset should not tab Systems under World";
+            if (Zone(layout, "bottom").Tabs.Count != 3)
+                return "the Default preset should keep the three bottom tabs together";
+            if (!Zone(layout, "bottom").Tabs.All(tab =>
+                    tab is AssetsWindowViewModel or ConsoleWindowViewModel or DeveloperWindowViewModel))
+                return "the Default preset should keep Assets, Console and Developer in the bottom row";
+            return Invariants(layout);
+        }
+
+        private static string? LayoutCloneIndependence()
+        {
+            EditorLayoutData original = EditorLayoutPresets.DefaultPreset.Create();
+            EditorLayoutData clone = original.Clone();
+
+            if (ReferenceEquals(original.DockTree, clone.DockTree))
+                return "the dock tree was not cloned";
+            if (ReferenceEquals(original.FloatingGroups, clone.FloatingGroups))
+                return "the floating group list was not cloned";
+
+            EditorDockNodeData originalLeft = original.DockTree!.Children[0];
+            EditorDockNodeData clonedLeft = clone.DockTree!.Children[0];
+            if (ReferenceEquals(originalLeft.Tabs, clonedLeft.Tabs))
+                return "tab lists are shared between clones";
+
+            clonedLeft.Tabs.Add("ExtraWindow");
+            clonedLeft.SelectedTab = "ExtraWindow";
+            clonedLeft.Size = 999;
+            if (originalLeft.Tabs.Contains("ExtraWindow") || originalLeft.SelectedTab == "ExtraWindow" ||
+                originalLeft.Size == 999)
+                return "mutating a cloned node changed the original";
+
+            clone.FloatingGroups.Add(new EditorFloatingGroupData
+            {
+                Node = new EditorDockNodeData { Tabs = ["ConsoleWindow"], SelectedTab = "ConsoleWindow" },
+                X = 10,
+                Y = 20,
+            });
+            if (original.FloatingGroups.Count != 0)
+                return "mutating cloned floating groups changed the original";
+            return null;
+        }
+
+        private static string? CustomLayoutNameRules()
+        {
+            CustomLayoutStore store = new();
+            EditorLayoutData layout = EditorLayoutPresets.DefaultPreset.Create();
+
+            if (store.TrySave("", layout, false, out string? emptyError) || emptyError == null)
+                return "an empty name should be rejected";
+            if (store.TrySave("   ", layout, false, out string? blankError) || blankError == null)
+                return "a whitespace name should be rejected";
+            if (store.TrySave(new string('x', CustomLayoutStore.MaxNameLength + 1), layout, false,
+                    out string? longError) || longError == null)
+                return "an over-long name should be rejected";
+            if (store.TrySave("Bad\nName", layout, false, out string? controlError) || controlError == null)
+                return "a name containing a control character should be rejected";
+            if (store.TrySave("Default", layout, false, out string? reservedError) || reservedError == null)
+                return "a built-in layout name should be reserved";
+
+            if (!store.TrySave("  My   Layout  ", layout, false, out string? saveError))
+                return $"a valid name was rejected: {saveError}";
+            if (store.Names.Count != 1 || store.Names[0] != "My Layout")
+                return $"the name was not normalized, got '{string.Join(",", store.Names)}'";
+
+            if (store.TrySave("my layout", layout, false, out string? duplicateError) || duplicateError == null)
+                return "duplicate names should be rejected when overwrite is false";
+            if (!store.TrySave("MY LAYOUT", layout, true, out string? overwriteError))
+                return $"overwriting an existing name failed: {overwriteError}";
+            if (store.Count != 1) return "overwriting created a second entry";
+
+            if (!store.TryGetLayout("my layout", out EditorLayoutData loaded))
+                return "saved layouts should be found case-insensitively";
+            if (loaded.DockTree == null) return "the retrieved layout has no dock tree";
+
+            string maxName = new('a', CustomLayoutStore.MaxNameLength);
+            if (!store.TrySave(maxName, layout, false, out string? maxError))
+                return $"a name of exactly {CustomLayoutStore.MaxNameLength} characters was rejected: {maxError}";
+            if (store.Count != 2) return "the max-length layout was not added";
+
+            if (!store.TryDelete("my layout")) return "delete failed";
+            if (store.Contains("My Layout")) return "the deleted layout is still present";
+            if (store.TryDelete("my layout")) return "deleting a missing layout should fail";
+            return null;
+        }
+
+        private static string? CustomLayoutRoundTrip()
+        {
+            DockLayout original = NewLayout();
+
+            // Custom tab groups: Settings moves into the left group, and the bottom
+            // group is split so the console gets its own group.
+            DockGroupNode left = Zone(original, "left");
+            if (!original.MoveTab(Tab(original, "SettingsWindow"), left, 1))
+                return "failed to build the custom left group";
+            DockGroupNode bottom = Zone(original, "bottom");
+            original.SplitGroupWithTab(bottom, DockZone.Right, Tab(original, "ConsoleWindow"));
+
+            // Multiple floating windows, each with its own selection and bounds.
+            if (original.FloatTab(Tab(original, "AssetsWindow"), 120, 140, 500, 360) == null)
+                return "failed to float Assets";
+            if (original.FloatTab(Tab(original, "SettingsWindow"), 700, 300, 420, 300) == null)
+                return "failed to float Settings";
+            if (original.FloatingGroups.Count != 2)
+                return $"expected two floating groups, got {original.FloatingGroups.Count}";
+
+            string expectedTree = DockLayoutSerialization.Describe(original.Root);
+            string expectedFloating = FloatingShape(original);
+            int expectedTabs = original.AllTabs.Count();
+
+            EditorLayoutData captured = new();
+            DockLayoutSerialization.Capture(captured, original);
+
+            CustomLayoutStore store = new();
+            if (!store.TrySave("Workbench", captured, false, out string? saveError))
+                return $"saving the captured layout failed: {saveError}";
+
+            // Mutating the captured data after saving must not affect the stored copy.
+            captured.DockTree!.Children.Clear();
+            captured.FloatingGroups.Clear();
+
+            if (!store.TryGetLayout("workbench", out EditorLayoutData stored))
+                return "the saved layout could not be retrieved";
+
+            DockLayout restored = new();
+            DockLayoutSerialization.Apply(stored, restored);
+            if (DockLayoutSerialization.Describe(restored.Root) != expectedTree)
+                return "the restored dock tree does not match the saved one";
+            if (FloatingShape(restored) != expectedFloating)
+                return "the restored floating groups do not match the saved ones";
+            if (restored.AllTabs.Count() != expectedTabs)
+                return "the restored layout lost tabs";
+            string? invariant = Invariants(restored);
+            if (invariant != null) return invariant;
+
+            // Applying a stored layout must also work on a copy: closing a tab in the
+            // applied layout must not edit the definition.
+            EditorWindowViewModel floatingTab = restored.FloatingGroups[0].Group.Tabs[0];
+            restored.CloseTab(floatingTab);
+            if (!store.TryGetLayout("Workbench", out EditorLayoutData again))
+                return "the saved layout disappeared after applying it";
+            if (again.FloatingGroups.Count != 2)
+                return "the applied layout shares data with the stored definition";
+            return null;
+        }
+
+        private static string? CustomLayoutSettingsRoundTrip()
+        {
+            DockLayout original = NewLayout();
+            if (original.FloatTab(Tab(original, "ConsoleWindow"), 64, 96, 480, 320) == null)
+                return "failed to float the console";
+            string expectedTree = DockLayoutSerialization.Describe(original.Root);
+            string expectedFloating = FloatingShape(original);
+
+            EditorLayoutData captured = new();
+            DockLayoutSerialization.Capture(captured, original);
+
+            CustomLayoutStore store = new();
+            if (!store.TrySave("JSON Layout", captured, false, out string? saveError))
+                return $"saving failed: {saveError}";
+
+            LayoutSettings settings = new();
+            settings.CustomLayouts = store.Snapshot();
+            string json = Serialize.Default(settings);
+
+            LayoutSettings? reloaded = Deserialize.Default<LayoutSettings>(json);
+            if (reloaded == null) return "settings JSON did not deserialize";
+            if (reloaded.CustomLayouts.Count != 1)
+                return $"expected one reloaded layout, got {reloaded.CustomLayouts.Count}";
+
+            CustomLayoutStore restoredStore = new(reloaded.CustomLayouts);
+            if (!restoredStore.TryGetLayout("json layout", out EditorLayoutData restoredData))
+                return "the reloaded layout could not be found";
+
+            DockLayout restored = new();
+            DockLayoutSerialization.Apply(restoredData, restored);
+            if (DockLayoutSerialization.Describe(restored.Root) != expectedTree)
+                return "the reloaded dock tree differs from the saved one";
+            if (FloatingShape(restored) != expectedFloating)
+                return "the reloaded floating groups differ from the saved ones";
+            return Invariants(restored);
+        }
+
+        private static string? CustomLayoutPersistenceCallback()
+        {
+            List<CustomLayoutData> persisted = [];
+            CustomLayoutStore store = new(null, entries =>
+                persisted = [.. entries.Select(entry => entry.ToData())]);
+            EditorLayoutData layout = EditorLayoutPresets.DefaultPreset.Create();
+
+            if (persisted.Count != 0) return "the store persisted before anything was saved";
+            if (!store.TrySave("A", layout, false, out string? saveError))
+                return $"save failed: {saveError}";
+            if (persisted.Count != 1 || persisted[0].Name != "A")
+                return "saving did not write the store";
+
+            if (!store.TrySave("A", layout, true, out string? overwriteError))
+                return $"overwrite failed: {overwriteError}";
+            if (persisted.Count != 1) return "overwriting persisted a duplicate";
+
+            if (!store.TryDelete("A")) return "delete failed";
+            if (persisted.Count != 0) return "deleting did not write the store";
+            return null;
+        }
+
+        private static string? EmptyGroupClose()
+        {
+            DockLayout layout = NewLayout();
+            DockGroupNode center = Zone(layout, "center");
+            EditorWindowViewModel environment = Tab(layout, "EnvironmentWindow");
+
+            // Splitting a group's only tab leaves the original group empty.
+            DockGroupNode populated = layout.SplitGroupWithTab(center, DockZone.Top, environment);
+            if (center.Tabs.Count != 0) return "expected the original centre group to be empty";
+            if (!layout.CanCloseEmptyGroup(center)) return "an empty docked group should be closable";
+            if (!layout.CloseEmptyGroup(center)) return "closing the empty group failed";
+            if (layout.Groups.Contains(center)) return "the empty group is still present";
+            if (!layout.Groups.Contains(populated)) return "the populated group was removed";
+            string? invariant = Invariants(layout);
+            if (invariant != null) return invariant;
+
+            if (layout.CanCloseEmptyGroup(populated) || layout.CloseEmptyGroup(populated))
+                return "a populated group must not be closed as an empty group";
+
+            // The editor keeps one group so windows always have somewhere to open.
+            DockLayout last = new();
+            if (last.Root is not DockGroupNode rootGroup) return "expected a single group root";
+            if (last.CanCloseEmptyGroup(rootGroup) || last.CloseEmptyGroup(rootGroup))
+                return "the last remaining group must stay open";
+
+            // A floating group can be empty too (for example after a tab is dragged out).
+            DockGroupNode emptyFloating = new("center");
+            last.FloatingGroups.Add(new DockFloatingGroup(emptyFloating, 20, 20));
+            if (!last.CanCloseEmptyGroup(emptyFloating))
+                return "an empty floating group should be closable";
+            if (!last.CloseEmptyGroup(emptyFloating))
+                return "closing the empty floating group failed";
+            if (last.FloatingGroups.Count != 0)
+                return "the empty floating group is still present";
+            return Invariants(last);
         }
     }
 }

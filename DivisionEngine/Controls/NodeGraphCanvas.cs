@@ -810,7 +810,7 @@ public sealed class NodeGraphCanvas : Control
             Math.Abs(marqueeCurrentWorld.Y - marqueeStartWorld.Y));
 
         if (world.Width < 2 && world.Height < 2) return;
-        List<NodeViewModel> hits = editor.Nodes.Where(n => n.Bounds.Intersects(world)).ToList();
+        List<NodeViewModel> hits = [.. editor.Nodes.Where(n => n.Bounds.Intersects(world))];
         editor.SelectNodes(hits, marqueeAdditive);
         editor.StatusText = hits.Count == 0
             ? "Selection cleared."

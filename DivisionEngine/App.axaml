@@ -87,6 +87,29 @@
         <Style Selector="TabItem /template/ avalonia_controls_presenters|ContentPresenter#PART_ContentPresenter">
             <Setter Property="Padding" Value="4,2,4,2"/>
         </Style>
+
+        <!--Tab group chrome: the add and maximize/minimize buttons sit in the tab strip-->
+        <Style Selector="Button.dock-chrome-button">
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="CornerRadius" Value="3"/>
+        </Style>
+        <Style Selector="Button.dock-chrome-button:pointerover">
+            <Setter Property="Background" Value="#3d3d3d"/>
+        </Style>
+        <Style Selector="Button.dock-chrome-button:pressed">
+            <Setter Property="Background" Value="#505050"/>
+        </Style>
+
+        <!--AssetRef chooser: the flyout presenter is only a host; the picker draws its own surface.-->
+        <Style Selector="FlyoutPresenter.asset-picker">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Margin" Value="0"/>
+            <Setter Property="CornerRadius" Value="0"/>
+        </Style>
       
         <!--Menu Item Styles-->
         <Style Selector="MenuItem">

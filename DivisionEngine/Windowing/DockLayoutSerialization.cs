@@ -73,7 +73,7 @@ namespace DivisionEngine.Editor.Windowing
         public static void Capture(EditorLayoutData data, DockLayout layout)
         {
             data.DockTree = layout.Root == null ? null : ToData(layout.Root);
-            data.FloatingGroups = layout.FloatingGroups
+            data.FloatingGroups = [.. layout.FloatingGroups
                 .Select(floating => new EditorFloatingGroupData
                 {
                     Node = ToData(floating.Group),
@@ -81,8 +81,7 @@ namespace DivisionEngine.Editor.Windowing
                     Y = floating.Y,
                     Width = floating.Width,
                     Height = floating.Height,
-                })
-                .ToList();
+                })];
 
             CaptureLegacyFields(data, layout);
         }
@@ -225,7 +224,7 @@ namespace DivisionEngine.Editor.Windowing
                     Orientation = split.Orientation == Orientation.Vertical ? "vertical" : "horizontal",
                     Size = split.Size.Value,
                     SizeType = split.Size.IsPixel ? "pixel" : "star",
-                    Children = split.Children.Select(ToData).ToList(),
+                    Children = [.. split.Children.Select(ToData)],
                 };
             }
 
@@ -236,7 +235,7 @@ namespace DivisionEngine.Editor.Windowing
                 Zone = group.Zone,
                 Size = group.Size.Value,
                 SizeType = group.Size.IsPixel ? "pixel" : "star",
-                Tabs = group.Tabs.Select(GetTypeName).ToList(),
+                Tabs = [.. group.Tabs.Select(GetTypeName)],
                 SelectedTab = group.SelectedTab == null ? null : GetTypeName(group.SelectedTab),
             };
         }
@@ -272,7 +271,7 @@ namespace DivisionEngine.Editor.Windowing
         /// </summary>
         private static void CaptureLegacyFields(EditorLayoutData data, DockLayout layout)
         {
-            List<DockGroupNode> docked = layout.Groups.ToList();
+            List<DockGroupNode> docked = [.. layout.Groups];
 
             DockGroupNode? Zone(string zone) => docked.FirstOrDefault(
                 group => string.Equals(group.Zone, zone, StringComparison.OrdinalIgnoreCase));

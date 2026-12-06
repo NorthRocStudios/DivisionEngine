@@ -430,7 +430,7 @@ namespace DivisionEngine.Editor
         {
             Curve current = canvas.Curve;
             float startTime = current.Length > 0 ? current[0].time : 0f;
-            float endTime = current.Length > 0 ? current[current.Length - 1].time : 1f;
+            float endTime = current.Length > 0 ? current[^1].time : 1f;
             if (endTime <= startTime) endTime = startTime + 1f;
 
             // Presets are standard authored shapes: they always span 0 to 1 over the

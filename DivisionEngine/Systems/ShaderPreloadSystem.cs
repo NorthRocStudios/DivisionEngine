@@ -183,10 +183,9 @@ namespace DivisionEngine.Editor.Systems
                 ShaderCompileMonitor.EnsureSubscribed();
                 // The renderer compiles the shaders it needs on the first frame; those are
                 // skipped so the preload does not translate them a second time.
-                List<Type> shaders = ShaderDiscovery.Discover()
+                List<Type> shaders = [.. ShaderDiscovery.Discover()
                     .Where(type => !DivisionShaderCompiler.IsShaderCompiled(type.Name))
-                    .Where(ShouldPreload)
-                    .ToList();
+                    .Where(ShouldPreload)];
                 lock (sync) total = shaders.Count;
 
                 // Shaders are independent; a few workers keep the editor responsive while

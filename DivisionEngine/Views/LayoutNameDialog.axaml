@@ -1,0 +1,24 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DesignWidth="440" d:DesignHeight="220"
+        x:Class="DivisionEngine.Editor.LayoutNameDialog"
+        Title="Save Layout"
+        Width="440" Height="220"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="#111">
+  <StackPanel Margin="20" Spacing="12">
+    <TextBlock Text="Save the current editor layout as:" Foreground="#ddd" FontSize="13"/>
+    <TextBox x:Name="NameBox" FontSize="14" PlaceholderText="My Layout"/>
+    <TextBlock x:Name="HintText" Foreground="#d9a441" FontSize="11"
+               TextWrapping="Wrap" IsVisible="False"/>
+    <TextBlock x:Name="ErrorText" Foreground="#e06c6c" FontSize="11"
+               TextWrapping="Wrap" IsVisible="False"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
+      <Button Content="Cancel" Click="Cancel_Click" Width="90"/>
+      <Button x:Name="SaveButton" Content="Save" Click="Ok_Click" Width="90" IsDefault="True"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

@@ -2130,46 +2130,22 @@ public partial class PropertiesWindow : EditorWindow
             PropertiesRefreshSystem.OnFieldChanged(entityId, component.GetType().FullName);
         });
 
-        Flyout flyout = new();
-        assetRefButton.Click += (_, _) =>
-        {
-            StackPanel panel = new() { MinWidth = 200 };
-            panel.Children.Add(BuildAssetOptionButton("None", () => 
+        AssetRefPicker picker = new(
+            assetRefButton,
+            expectedType,
+            () =>
             {
-                SetAssetValue(field, component, null, entityId); UpdateAssetDisplay(null); flyout.Hide();
-            }));
-            foreach (AssetMetadata? asset in AssetDatabase.GetAssetsByType(expectedType))
+                object? liveValue = field.GetValue(component);
+                return liveValue == null ? null : GetAssetId(liveValue);
+            },
+            asset =>
             {
-                if (asset == null) continue;
-                string label = Path.GetFileNameWithoutExtension(asset.FileName);
-                panel.Children.Add(BuildAssetOptionButton(label, () => 
-                {
-                    SetAssetValue(field, component, asset.ID, entityId); UpdateAssetDisplay(asset); flyout.Hide();
-                }));
-            }
-            flyout.Content = panel;
-            flyout.ShowAt(assetRefButton);
-        };
+                SetAssetValue(field, component, asset?.ID, entityId);
+                UpdateAssetDisplay(asset);
+            });
+        assetRefButton.Click += (_, _) => picker.Toggle();
+        assetRefButton.DetachedFromVisualTree += (_, _) => picker.Close();
         return assetRefButton;
-    }
-
-    private static Button BuildAssetOptionButton(string label, Action onClick)
-    {
-        Button button = new()
-        {
-            Content = label,
-            FontSize = 10,
-            Background = EditorColor.FromRGB(10, 10, 10),
-            Foreground = EditorColor.FromRGB(200, 200, 200),
-            BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(0),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Left,
-            Padding = new Thickness(8, 2),
-            Margin = new Thickness(1),
-        };
-        button.Click += (_, _) => onClick();
-        return button;
     }
 
     private static AssetType GetExpectedTypeFromField(FieldInfo field, object fieldValue)
@@ -2325,9 +2301,10 @@ public partial class PropertiesWindow : EditorWindow
     }
 
     /// <summary>
-    /// Adds a texture preview to the asset panel.
+    /// Adds a texture preview to the asset panel. Right-clicking the thumbnail opens the
+    /// full borderless preview window.
     /// </summary>
-    private static void AddTexturePreview(StackPanel panel, Bitmap bitmap, AssetMetadata metadata)
+    private void AddTexturePreview(StackPanel panel, Bitmap bitmap, AssetMetadata metadata)
     {
         Border previewBorder = new Border // Create border with preview
         {
@@ -2340,6 +2317,7 @@ public partial class PropertiesWindow : EditorWindow
             HorizontalAlignment = HorizontalAlignment.Center,
             MaxWidth = 300,
             MaxHeight = 200,
+            Cursor = new Cursor(StandardCursorType.Hand),
         };
         Image image = new Image // Create image control
         {
@@ -2352,21 +2330,47 @@ public partial class PropertiesWindow : EditorWindow
         };
 
         // Add tooltip showing file info
-        ToolTip.SetTip(image, $"{Path.GetFileName(metadata.FileName)}\n{bitmap.Size.Width} x {bitmap.Size.Height}");
+        ToolTip.SetTip(image,
+            $"{Path.GetFileName(metadata.FileName)}\n{bitmap.Size.Width} x {bitmap.Size.Height}\n" +
+            "Right-click to open the full preview");
 
-        // Hover effect
+        // Keep the hover state to a colour change only: changing BorderThickness made
+        // the thumbnail jump and flash under the cursor.
         previewBorder.PointerEntered += (s, e) =>
         {
             previewBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(100, 180, 255));
-            previewBorder.BorderThickness = new Thickness(2);
         };
         previewBorder.PointerExited += (s, e) =>
         {
             previewBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(64, 64, 64));
-            previewBorder.BorderThickness = new Thickness(1);
+        };
+        previewBorder.PointerPressed += (s, e) =>
+        {
+            if (!e.GetCurrentPoint(previewBorder).Properties.IsRightButtonPressed) return;
+            e.Handled = true;
+            OpenTexturePreview(bitmap, metadata);
         };
         previewBorder.Child = image;
         panel.Children.Add(previewBorder);
+    }
+
+    /// <summary>
+    /// Opens a large, chrome-free copy of the texture thumbnail. The preview is modal
+    /// while open and closes on click or Escape.
+    /// </summary>
+    private async void OpenTexturePreview(Bitmap bitmap, AssetMetadata metadata)
+    {
+        try
+        {
+            Window? owner = TopLevel.GetTopLevel(this) as Window;
+            TexturePreviewWindow preview = new(bitmap, metadata.FileName, owner);
+            if (owner != null) await preview.ShowDialog(owner);
+            else preview.Show();
+        }
+        catch (Exception ex)
+        {
+            Debug.Error($"Failed to open texture preview: {ex.Message}", ex);
+        }
     }
 
     private static void AddTextureSettingsPanel(StackPanel panel, AssetMetadata metadata)

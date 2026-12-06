@@ -11,7 +11,7 @@ namespace DivisionEngine.Components.Audio
 {
     /// <summary>
     /// Marks the entity whose <see cref="Transform"/> is used as the 3D audio
-    /// listener (the "ears" of the world). If no listener exists the active
+    /// listener. If no listener exists the active
     /// camera is used instead.
     /// </summary>
     public class AudioListener : IComponent

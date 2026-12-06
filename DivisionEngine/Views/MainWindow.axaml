@@ -75,17 +75,8 @@
             <Separator/>
             <MenuItem Header="Terrain" Command="{Binding CreateEntityCommand}" CommandParameter="terrain" Foreground="#ccc"/>
         </MenuItem>
-            <!--Layouts Menu-->
-        <MenuItem Header="Layouts" IsEnabled="{Binding LayoutsEnabled}" Foreground="#ccc">
-            <MenuItem Header="Default" Command="{Binding ApplyDefaultLayoutCommand}" Foreground="#ccc"/>
-            <Separator/>
-            <MenuItem Header="Focus Editor" Command="{Binding ApplyFocusEditorLayoutCommand}" Foreground="#ccc"/>
-            <MenuItem Header="Focus Assets" Command="{Binding ApplyFocusAssetsLayoutCommand}" Foreground="#ccc"/>
-            <MenuItem Header="Wide Viewport" Command="{Binding ApplyWideViewportLayoutCommand}" Foreground="#ccc"/>
-            <Separator/>
-            <MenuItem Header="Minimal" Command="{Binding ApplyMinimalLayoutCommand}" Foreground="#ccc"/>
-            <MenuItem Header="Debug" Command="{Binding ApplyDebugLayoutCommand}" Foreground="#ccc"/>
-        </MenuItem>
+            <!--Layouts Menu (built in MainWindow.axaml.cs so custom layouts can appear)-->
+        <MenuItem x:Name="LayoutsMenu" Header="Layouts" IsEnabled="{Binding LayoutsEnabled}" Foreground="#ccc"/>
             <!--Other Menus-->
         <MenuItem x:Name="ViewMenu" Header="View" Foreground="#ccc"/>
         <MenuItem Header="Logs" Foreground="#ccc">

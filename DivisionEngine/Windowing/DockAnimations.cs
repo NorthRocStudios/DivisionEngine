@@ -95,6 +95,71 @@ namespace DivisionEngine.Editor.Windowing
         }
 
         /// <summary>
+        /// Collapses a tab header that has just been removed from its strip. The caller
+        /// reparents the old header into an overlay, so it can fade and shrink while the
+        /// remaining tabs slide into place.
+        /// </summary>
+        /// <param name="control">Detached tab header with explicit width/height.</param>
+        /// <param name="completed">Runs after the animation, including on failure.</param>
+        /// <param name="milliseconds">Animation duration.</param>
+        public static void CollapseTab(Control control, Action completed, int milliseconds = 180)
+        {
+            if (milliseconds <= 0)
+            {
+                control.Opacity = 0;
+                completed();
+                return;
+            }
+
+            double width = control.Width;
+            Animation animation = new()
+            {
+                Duration = TimeSpan.FromMilliseconds(milliseconds),
+                Easing = new CubicEaseOut(),
+                FillMode = FillMode.Forward,
+                Children =
+                {
+                    new KeyFrame
+                    {
+                        Cue = new Cue(0),
+                        Setters =
+                        {
+                            new Setter(Visual.OpacityProperty, 1d),
+                            new Setter(Control.WidthProperty, width),
+                        },
+                    },
+                    new KeyFrame
+                    {
+                        Cue = new Cue(1),
+                        Setters =
+                        {
+                            new Setter(Visual.OpacityProperty, 0d),
+                            new Setter(Control.WidthProperty, 0d),
+                        },
+                    },
+                },
+            };
+
+            _ = CollapseAsync();
+
+            async System.Threading.Tasks.Task CollapseAsync()
+            {
+                try
+                {
+                    await animation.RunAsync(control);
+                }
+                catch
+                {
+                    // The tab strip can be rebuilt or the window closed mid-animation.
+                }
+                finally
+                {
+                    completed();
+                }
+            }
+        }
+
+        /// <summary>
         /// Animates a freshly inserted split child from almost nothing to its target
         /// size, which makes a new tab group visibly grow out of the drop point instead
         /// of appearing instantly.

@@ -108,7 +108,10 @@ namespace DivisionEngine.Editor.Windowing
 
         private void PlaceDefault(DockFloatingGroup floating)
         {
-            PixelPoint origin = new(owner.Position.X + 60, owner.Position.Y + 60);
+            // Cascade new floating windows instead of stacking every one on the same
+            // spot, which made a second float appear to replace the first.
+            int cascade = windows.Count * 28;
+            PixelPoint origin = new(owner.Position.X + 60 + cascade, owner.Position.Y + 60 + cascade);
             try
             {
                 Screen? screen = owner.Screens.ScreenFromPoint(origin) ?? owner.Screens.Primary;

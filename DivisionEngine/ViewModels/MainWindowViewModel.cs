@@ -85,9 +85,9 @@ namespace DivisionEngine.Editor.ViewModels
             this.mainWindow = mainWindow;
             vm = this;
 
-            // The startup layout mirrors the classic four-panel editor. Project load
+            // A built-in preset defines the startup arrangement; loading a project
             // replaces it with the project's saved dock tree.
-            Layout.Load(DockLayoutSerialization.BuildLegacy(CreateStartupLayoutData()));
+            DockLayoutSerialization.Apply(CreateStartupLayoutData(), Layout);
 
             LoadRecentProjects(); // Load recent projects
 
@@ -598,165 +598,31 @@ namespace DivisionEngine.Editor.ViewModels
         }
 
         /// <summary>
-        /// The layout the editor starts with before a project is loaded: the classic
-        /// left/centre/right/bottom arrangement.
+        /// The layout the editor starts with before a project is loaded. It comes from the
+        /// Default preset, so the startup arrangement and the Layouts menu cannot drift apart.
         /// </summary>
-        private static EditorLayoutData CreateStartupLayoutData() => new()
-        {
-            LeftPanelWidth = 200,
-            RightPanelWidth = 300,
-            BottomPanelHeight = 250,
-            LeftTabs = "WorldWindow",
-            CenterTabs = "EnvironmentWindow",
-            RightTabs = "PropertiesWindow,SettingsWindow",
-            BottomTabs = "AssetsWindow,ConsoleWindow",
-            SelectedLeftTab = "WorldWindow",
-            SelectedCenterTab = "EnvironmentWindow",
-            SelectedRightTab = "PropertiesWindow",
-            SelectedBottomTab = "AssetsWindow",
-        };
-
-        [RelayCommand]
-        private async Task ApplyDefaultLayout()
-        {
-            EditorLayoutData layout = new EditorLayoutData
-            {
-                LeftPanelWidth = 200,
-                RightPanelWidth = 300,
-                BottomPanelHeight = 250,
-                LeftTabs = "WorldWindow",
-                RightTabs = "PropertiesWindow,SettingsWindow",
-                CenterTabs = "EnvironmentWindow",
-                BottomTabs = "AssetsWindow,ConsoleWindow,DeveloperWindow",
-                SelectedLeftTab = "WorldWindow",
-                SelectedRightTab = "PropertiesWindow",
-                SelectedCenterTab = "EnvironmentWindow",
-                SelectedBottomTab = "AssetsWindow"
-            };
-            await ApplyLayout(layout);
-        }
-
-        [RelayCommand]
-        private async Task ApplyFocusEditorLayout()
-        {
-            // Focus on code/script editing
-            EditorLayoutData layout = new EditorLayoutData
-            {
-                LeftPanelWidth = 250,
-                RightPanelWidth = 350,
-                BottomPanelHeight = 200,
-                LeftTabs = "WorldWindow,AssetsWindow",
-                RightTabs = "PropertiesWindow",
-                CenterTabs = "EnvironmentWindow",
-                BottomTabs = "ConsoleWindow,DeveloperWindow",
-                SelectedLeftTab = "AssetsWindow",
-                SelectedRightTab = "PropertiesWindow",
-                SelectedCenterTab = "EnvironmentWindow",
-                SelectedBottomTab = "ConsoleWindow"
-            };
-            await ApplyLayout(layout);
-        }
-
-        [RelayCommand]
-        private async Task ApplyFocusAssetsLayout()
-        {
-            // Focus on asset browsing and management
-            EditorLayoutData layout = new EditorLayoutData
-            {
-                LeftPanelWidth = 150,
-                RightPanelWidth = 400,
-                BottomPanelHeight = 200,
-                LeftTabs = "WorldWindow",
-                RightTabs = "PropertiesWindow",
-                CenterTabs = "AssetsWindow",
-                BottomTabs = "ConsoleWindow,DeveloperWindow",
-                SelectedLeftTab = "WorldWindow",
-                SelectedRightTab = "PropertiesWindow",
-                SelectedCenterTab = "AssetsWindow",
-                SelectedBottomTab = "ConsoleWindow"
-            };
-            await ApplyLayout(layout);
-        }
-
-        [RelayCommand]
-        private async Task ApplyWideViewportLayout()
-        {
-            // Maximize the viewport for scene editing
-            EditorLayoutData layout = new EditorLayoutData
-            {
-                LeftPanelWidth = 180,
-                RightPanelWidth = 250,
-                BottomPanelHeight = 180,
-                LeftTabs = "WorldWindow",
-                RightTabs = "PropertiesWindow,SettingsWindow",
-                CenterTabs = "EnvironmentWindow",
-                BottomTabs = "AssetsWindow,ConsoleWindow",
-                SelectedLeftTab = "WorldWindow",
-                SelectedRightTab = "PropertiesWindow",
-                SelectedCenterTab = "EnvironmentWindow",
-                SelectedBottomTab = "AssetsWindow"
-            };
-            await ApplyLayout(layout);
-        }
-
-        [RelayCommand]
-        private async Task ApplyMinimalLayout()
-        {
-            // Minimal UI for pure viewing
-            EditorLayoutData layout = new EditorLayoutData
-            {
-                LeftPanelWidth = 0,
-                RightPanelWidth = 0,
-                BottomPanelHeight = 0,
-                LeftTabs = "",
-                RightTabs = "",
-                CenterTabs = "EnvironmentWindow",
-                BottomTabs = "",
-                SelectedLeftTab = "",
-                SelectedRightTab = "",
-                SelectedCenterTab = "EnvironmentWindow",
-                SelectedBottomTab = ""
-            };
-            await ApplyLayout(layout);
-        }
-
-        [RelayCommand]
-        private async Task ApplyDebugLayout()
-        {
-            // Layout optimized for debugging (console and developer tools visible)
-            EditorLayoutData layout = new EditorLayoutData
-            {
-                LeftPanelWidth = 200,
-                RightPanelWidth = 350,
-                BottomPanelHeight = 300,
-                LeftTabs = "WorldWindow",
-                RightTabs = "PropertiesWindow",
-                CenterTabs = "EnvironmentWindow",
-                BottomTabs = "ConsoleWindow,DeveloperWindow,AssetsWindow",
-                SelectedLeftTab = "WorldWindow",
-                SelectedRightTab = "PropertiesWindow",
-                SelectedCenterTab = "EnvironmentWindow",
-                SelectedBottomTab = "ConsoleWindow"
-            };
-            await ApplyLayout(layout);
-        }
+        private static EditorLayoutData CreateStartupLayoutData() =>
+            EditorLayoutPresets.DefaultPreset.Create();
 
         /// <summary>
-        /// Update the project's layout data.
+        /// Replaces the live editor layout and records it as the project's layout, so the
+        /// choice is saved with the project. The input is cloned: preset and custom layout
+        /// definitions are shared, and must never become project state themselves.
         /// </summary>
-        /// <param name="layout">New layout to switch to</param>
-        /// <returns>Async layout change operation task</returns>
-        private async Task ApplyLayout(EditorLayoutData layout)
+        /// <param name="layout">Layout to apply.</param>
+        public async Task ApplyEditorLayoutAsync(EditorLayoutData layout)
         {
+            EditorLayoutData copy = layout.Clone();
             if (ProjectManager.CurrentProjectData != null)
+                ProjectManager.CurrentProjectData.EditorLayout = copy;
+
+            if (mainWindow is MainWindow window)
             {
-                // A preset is described by the legacy fields, so make sure a previously
-                // saved dock tree cannot take precedence over it.
-                layout.DockTree = null;
-                layout.FloatingGroups.Clear();
-                ProjectManager.CurrentProjectData.EditorLayout = layout;
-                if (mainWindow is MainWindow window) await window.LoadEditorLayoutFromProjectAsync();
+                await window.LoadEditorLayoutAsync(copy);
+                return;
             }
+
+            DockLayoutSerialization.Apply(copy, Layout);
         }
     }
 }

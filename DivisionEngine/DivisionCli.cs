@@ -566,7 +566,8 @@ namespace DivisionEngine.Editor
                   voxeltest Run the world-stable clipmap regression test; exits 1 on failure
                             Options: --width N --height N --resolution N (32-128)
                   windowtest Run dockable window layout checks (dock tree, splits, floating
-                            groups, drop geometry, project persistence); exits 1 on failure
+                            groups, drop geometry, built-in layout presets, custom layouts,
+                            project persistence); exits 1 on failure
                   shot      Render one frame to a PNG
                             Options: --sky <solid|gradient|hdri|procedural> --pos x,y,z --look x,y,z --out file --width N --height N
                                      --fixed-frame N --seed N  (deterministic capture)

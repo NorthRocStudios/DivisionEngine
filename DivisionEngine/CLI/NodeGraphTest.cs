@@ -81,9 +81,7 @@ namespace DivisionEngine.Editor
         {
             IReadOnlyList<NodeTypeRegistration> all = NodeTypeRegistry.All;
             string[] expected = ["FloatNode", "AddNode", "SdfSphereNode", "SdfBoxNode", "SdfUnionNode", "SdfPreviewNode"];
-            string[] missing = expected
-                .Where(typeName => !all.Any(r => r.NodeType.Name == typeName))
-                .ToArray();
+            string[] missing = [.. expected.Where(typeName => !all.Any(r => r.NodeType.Name == typeName))];
             if (missing.Length > 0) return (false, $"missing registrations: {string.Join(", ", missing)}");
 
             NodeTypeRegistration? add = all.First(r => r.NodeType == typeof(AddNode));

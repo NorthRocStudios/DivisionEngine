@@ -549,6 +549,40 @@ namespace DivisionEngine.Editor.Windowing
         }
 
         /// <summary>
+        /// True when an empty group can be removed. The last remaining group of the main
+        /// window is kept so the editor always has a place to open windows.
+        /// </summary>
+        public bool CanCloseEmptyGroup(DockGroupNode group)
+        {
+            if (group.Tabs.Count > 0) return false;
+            if (FloatingGroups.Any(floating => ReferenceEquals(floating.Group, group))) return true;
+            return group.Parent != null;
+        }
+
+        /// <summary>
+        /// Removes an empty tab group. This is the explicit close action for the blank
+        /// group left behind when its last tab is dragged to another group.
+        /// </summary>
+        /// <returns>True when the group was removed.</returns>
+        public bool CloseEmptyGroup(DockGroupNode group)
+        {
+            if (!CanCloseEmptyGroup(group)) return false;
+
+            DockFloatingGroup? floating = FloatingGroups.FirstOrDefault(
+                candidate => ReferenceEquals(candidate.Group, group));
+            if (floating != null)
+            {
+                RemoveFloatingGroupInternal(floating, notify: true);
+                Notify(new DockStructureChange(DockStructureChangeKind.GroupRemoved, group: group));
+                return true;
+            }
+
+            DockStructureChange change = RemoveGroupInternal(group);
+            Notify(change);
+            return true;
+        }
+
+        /// <summary>
         /// Moves a tab into a new floating window.
         /// </summary>
         /// <returns>The created floating group, or null when the tab was not found or was

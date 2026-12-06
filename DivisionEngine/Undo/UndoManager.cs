@@ -69,7 +69,7 @@ namespace DivisionEngine.Editor.Undo
                     // Keep the newest MaxUndoCount commands with the most recent on top.
                     // A Stack enumerates newest->oldest, so it has to be reversed before it
                     // is pushed back in (pushing in reverse leaves the oldest on top).
-                    List<IUndoCommand> kept = undoStack.Take(MaxUndoCount).ToList();
+                    List<IUndoCommand> kept = [.. undoStack.Take(MaxUndoCount)];
                     kept.Reverse();
                     undoStack = new Stack<IUndoCommand>(kept);
                 }

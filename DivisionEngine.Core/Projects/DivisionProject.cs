@@ -78,6 +78,28 @@ namespace DivisionEngine.Projects
 
         /// <summary>Tab groups that were floating in their own windows when the project was saved.</summary>
         public List<EditorFloatingGroupData> FloatingGroups { get; set; } = [];
+
+        /// <summary>
+        /// Creates a deep copy of this layout. Custom layouts are stored independently of
+        /// the live project layout, so applying one must never alias the stored data.
+        /// </summary>
+        public EditorLayoutData Clone() => new()
+        {
+            LeftPanelWidth = LeftPanelWidth,
+            RightPanelWidth = RightPanelWidth,
+            BottomPanelHeight = BottomPanelHeight,
+            CenterTopHeight = CenterTopHeight,
+            SelectedLeftTab = SelectedLeftTab,
+            SelectedRightTab = SelectedRightTab,
+            SelectedCenterTab = SelectedCenterTab,
+            SelectedBottomTab = SelectedBottomTab,
+            LeftTabs = LeftTabs,
+            RightTabs = RightTabs,
+            CenterTabs = CenterTabs,
+            BottomTabs = BottomTabs,
+            DockTree = DockTree?.Clone(),
+            FloatingGroups = FloatingGroups?.Select(group => group.Clone()).ToList() ?? [],
+        };
     }
 
     /// <summary>
@@ -111,6 +133,19 @@ namespace DivisionEngine.Projects
 
         /// <summary>Selected window type name when this is a group.</summary>
         public string? SelectedTab { get; set; }
+
+        /// <summary>Creates a deep copy of this node and everything below it.</summary>
+        public EditorDockNodeData Clone() => new()
+        {
+            Type = Type,
+            Orientation = Orientation,
+            Size = Size,
+            SizeType = SizeType,
+            Zone = Zone,
+            Children = Children?.Select(child => child.Clone()).ToList() ?? [],
+            Tabs = Tabs is null ? [] : [.. Tabs],
+            SelectedTab = SelectedTab,
+        };
     }
 
     /// <summary>
@@ -132,5 +167,15 @@ namespace DivisionEngine.Projects
 
         /// <summary>Window height.</summary>
         public double Height { get; set; } = 320;
+
+        /// <summary>Creates a deep copy of this floating group.</summary>
+        public EditorFloatingGroupData Clone() => new()
+        {
+            Node = Node?.Clone() ?? new EditorDockNodeData(),
+            X = X,
+            Y = Y,
+            Width = Width,
+            Height = Height,
+        };
     }
 }

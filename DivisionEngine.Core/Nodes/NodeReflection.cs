@@ -166,10 +166,9 @@ namespace DivisionEngine.Nodes
                 }
             }
 
-            return members
+            return [.. members
                 .OrderBy(m => m.Token)
-                .Select(m => m.Descriptor)
-                .ToArray();
+                .Select(m => m.Descriptor)];
         }
     }
 }
