@@ -9,6 +9,7 @@ using DivisionEngine.MathLib;
 using DivisionEngine.Projects;
 using DivisionEngine.Projects.Assets;
 using DivisionEngine.Rendering;
+using System.Diagnostics;
 
 namespace DivisionEngine.Systems
 {
@@ -17,6 +18,12 @@ namespace DivisionEngine.Systems
     /// </summary>
     public class TextureSystem : SystemBase
     {
+        // A project open and an asset scan raise several AssetsUpdated events in a
+        // burst. Starting the reload for every one of them rebuilt the buffer while
+        // the asset database was still being populated, and let several reloads run
+        // at once. Wait for the burst to go quiet first.
+        private const long ReloadStartDelayMs = 120;
+
         private static uint[]? _allTextureData = [];
         private static TextureMetadata[]? _allTextureMetadata = [];
 
@@ -53,37 +60,53 @@ namespace DivisionEngine.Systems
         public static event Action? StartedLoadingTextureData;
 
         /// <summary>
-        /// 0.0 - 1.0, the progress of the texture loader when active.
+        /// 0.0 - 1.0, the progress of the texture loader when active. Kept for callers
+        /// that only need a number; the editor reads <see cref="ActiveLoad"/> instead.
         /// </summary>
-        public static float TextureLoadProgress { get; private set; } = 0f;
+        public static float TextureLoadProgress => Volatile.Read(ref textureLoadProgress);
+
+        /// <summary>
+        /// The texture reload currently in progress, or <c>null</c> when no reload is
+        /// running. This is the source of truth the editor's task list polls, so a
+        /// world reload can never orphan a loading task the way a one-shot "started"
+        /// event could.
+        /// </summary>
+        public static TextureLoadStatus? ActiveLoad => Volatile.Read(ref activeLoad);
+
+        /// <summary>
+        /// The last reload that finished, whether it succeeded or failed. Used by the
+        /// editor to describe the task while it fades out.
+        /// </summary>
+        public static TextureLoadStatus? LastLoad => Volatile.Read(ref lastLoad);
 
         private static readonly Dictionary<string, int> textureIdToIndex = [];
         private static List<string> textureOrder = [];
         private static readonly Lock textureLock = new();
 
-        private static bool mustReloadTextures = false;
-        private static volatile bool loadingTextures = false;
+        // Guards the reload request/queue state. Pixel buffers are guarded by
+        // textureLock; when both are needed loadSync is always taken first.
+        private static readonly Lock loadSync = new();
+        private static bool reloadRequested;
+        private static long reloadVersion;
+        private static long dirtyTimestamp = Stopwatch.GetTimestamp();
+        private static bool loadingTextures;
+        private static long nextLoadSessionId;
+        private static TextureLoadStatus? activeLoad;
+        private static TextureLoadStatus? lastLoad;
+        private static float textureLoadProgress;
 
         // Snapshot of texture asset IDs the system last knew about. Additions or
         // removals of textures trigger a reload; unrelated asset changes do not
         private static HashSet<string> knownTextureIds = [];
         private static readonly Lock knownTextureLock = new();
+        private bool subscribed;
 
         public override void Render()
         {
             // Only the current world's TextureSystem drives reloads
             //if (!ReferenceEquals(WorldManager.CurrentWorld?.GetSystem<TextureSystem>(), this)) return;
 
-            if (mustReloadTextures && !loadingTextures)
-            {
-                HashSet<string> snapshot = [];
-                foreach (AssetMetadata meta in AssetDatabase.GetAssetsByType(AssetType.Texture))
-                    snapshot.Add(meta.ID);
-                lock (knownTextureLock) knownTextureIds = snapshot;
-
-                _ = LoadAllTexturesAsync();
-                mustReloadTextures = false;
-            }
+            TryStartPendingLoad();
 
             // Default texture so the pipeline never reads a zero-length buffer
             if (AllTextureMetadata == null || AllTextureData == null) return;
@@ -96,18 +119,30 @@ namespace DivisionEngine.Systems
 
         public override void Awake()
         {
+            if (subscribed) return;
+            subscribed = true;
+
             // World start: (re)attach the asset/project listeners. AppStart is app-lifetime only,
             // and world-start is where per-world wiring belongs - Unload removes these again.
-            loadingTextures = false;
+            //
+            // Deliberately do not reset the loader here. Loading state is static and a
+            // world reload can happen while the previous world's reload is in flight;
+            // resetting the flag used to let two loads run concurrently and then race
+            // to overwrite the texture buffer.
             AssetDatabase.AssetsUpdated += OnAssetsUpdated;
             ProjectManager.ProjectLoaded += OnProjectLoaded;
+            ProjectManager.ProjectClosing += OnProjectClosing;
             ProjectManager.ProjectClosed += OnProjectClosed;
         }
 
         public override void Unload()
         {
+            if (!subscribed) return;
+            subscribed = false;
+
             AssetDatabase.AssetsUpdated -= OnAssetsUpdated;
             ProjectManager.ProjectLoaded -= OnProjectLoaded;
+            ProjectManager.ProjectClosing -= OnProjectClosing;
             ProjectManager.ProjectClosed -= OnProjectClosed;
         }
 
@@ -129,6 +164,16 @@ namespace DivisionEngine.Systems
             MarkDirty();
         }
 
+        private static void OnProjectClosing()
+        {
+            // Invalidate an in-flight reload at the very start of project teardown.
+            // ProjectClosed fires after the asset database and asset manager are
+            // already gone; waiting for that would let a reload race through its
+            // commit in between and briefly upload the outgoing project's textures
+            // into the incoming project.
+            MarkDirty();
+        }
+
         private static void OnProjectClosed()
         {
             lock (knownTextureLock) knownTextureIds.Clear();
@@ -138,11 +183,18 @@ namespace DivisionEngine.Systems
         /// <summary>
         /// Flags the texture buffer for a full rebuild. Because this system does
         /// not cache per-texture pixel data, any change - add, remove, edit
-        /// import settings - results in a full reload on the next render tick.
-        /// Decoding and mip generation are parallelized, so this is fast even
-        /// for projects with many textures.
+        /// import settings - results in a full reload. Requests are coalesced and
+        /// started from the render thread after a short quiet period.
         /// </summary>
-        public static void MarkDirty() => mustReloadTextures = true;
+        public static void MarkDirty()
+        {
+            lock (loadSync)
+            {
+                reloadRequested = true;
+                reloadVersion++;
+                dirtyTimestamp = Stopwatch.GetTimestamp();
+            }
+        }
 
         /// <summary>
         /// Loads every texture in the asset database and rebuilds the flat GPU
@@ -150,154 +202,462 @@ namespace DivisionEngine.Systems
         /// tasks; the resulting mip chains are consumed by the flat buffer build
         /// and then discarded.
         /// </summary>
-        public static async Task LoadAllTexturesAsync()
+        /// <remarks>
+        /// At most one reload session runs at a time. Requests that arrive while a
+        /// session is running are folded into the same session: the old attempt is
+        /// discarded before it publishes anything and the session retries against
+        /// the newest asset state.
+        /// </remarks>
+        public static Task LoadAllTexturesAsync()
         {
-            if (loadingTextures) return;
-            StartedLoadingTextureData?.Invoke();
-            TextureLoadProgress = 0f;
-            loadingTextures = true;
+            long loadId, version;
+            bool clearWithoutProject = false;
 
-            try
+            lock (loadSync)
             {
+                if (loadingTextures)
+                {
+                    reloadRequested = true;
+                    reloadVersion++;
+                    dirtyTimestamp = Stopwatch.GetTimestamp();
+                    return Task.CompletedTask;
+                }
+
                 if (!ProjectManager.IsCurrentLoaded)
                 {
-                    Debug.Info("Texture System: Cannot load textures without a current project loaded!");
-                    ClearAll();
-                    UpdatedTextureData?.Invoke();
-                    return;
+                    clearWithoutProject = true;
+                    loadId = 0;
+                    version = 0;
+                }
+                else
+                {
+                    reloadRequested = false;
+                    loadingTextures = true;
+                    loadId = ++nextLoadSessionId;
+                    version = reloadVersion;
+                }
+            }
+
+            if (clearWithoutProject)
+            {
+                ClearAll();
+                NotifyTextureDataUpdated();
+                return Task.CompletedTask;
+            }
+
+            return RunLoadSessionAsync(loadId, version);
+        }
+
+        /// <summary>
+        /// Starts a queued reload once its dirty burst has settled. Called from the
+        /// render thread every frame.
+        /// </summary>
+        private static void TryStartPendingLoad()
+        {
+            long loadId = 0, version = 0;
+            bool clearWithoutProject = false;
+
+            lock (loadSync)
+            {
+                if (loadingTextures || !reloadRequested) return;
+
+                double elapsedMs = Stopwatch.GetElapsedTime(dirtyTimestamp).TotalMilliseconds;
+                if (elapsedMs < ReloadStartDelayMs) return;
+
+                if (!ProjectManager.IsCurrentLoaded)
+                {
+                    reloadRequested = false;
+                    clearWithoutProject = true;
+                }
+                else
+                {
+                    reloadRequested = false;
+                    loadingTextures = true;
+                    loadId = ++nextLoadSessionId;
+                    version = reloadVersion;
+                }
+            }
+
+            if (clearWithoutProject)
+            {
+                ClearAll();
+                NotifyTextureDataUpdated();
+                return;
+            }
+
+            _ = RunLoadSessionAsync(loadId, version);
+        }
+
+        private static bool IsReloadStale(long version) =>
+            Volatile.Read(ref reloadVersion) != version;
+
+        /// <summary>
+        /// True when this attempt belongs to a project that is no longer current. A
+        /// session can survive a project switch long enough for its already-running
+        /// decode tasks to resolve relative paths against the new project, so workers
+        /// check this before touching files and suppress the resulting "missing file"
+        /// warnings instead of logging one per texture.
+        /// </summary>
+        private static bool IsLoadContextChanged(long version, string projectPath) =>
+            IsReloadStale(version) ||
+            !string.Equals(ProjectManager.CurrentProjectPath, projectPath, StringComparison.OrdinalIgnoreCase);
+
+        private static async Task RunLoadSessionAsync(long loadId, long version)
+        {
+            try
+            {
+                PublishLoadStatus(loadId, "Preparing textures", 0, 0, 0f);
+
+                try
+                {
+                    StartedLoadingTextureData?.Invoke();
+                }
+                catch (Exception ex)
+                {
+                    // A listener must not be able to abort the load or leave the
+                    // progress state stuck.
+                    Debug.Warning("Texture System: a StartedLoadingTextureData subscriber threw", ex);
                 }
 
-                List<AssetMetadata> textureMetadatas = [.. AssetDatabase.GetAssetsByType(AssetType.Texture)];
-                if (textureMetadatas.Count == 0)
+                while (true)
                 {
-                    Debug.Info("Texture System: No textures found in project");
-                    ClearAll();
-                    UpdatedTextureData?.Invoke();
-                    return;
-                }
-
-                Debug.Info($"Texture System: Loading {textureMetadatas.Count} textures...");
-
-                // Prepare TextureAssets (metadata only - cheap, sequential is fine)
-                List<TextureAsset> textures = [];
-                foreach (AssetMetadata meta in textureMetadatas)
-                {
-                    TextureAsset? t = await ProjectManager.AssetManager!.LoadAssetAsync<TextureAsset>(meta.ID);
-                    if (t != null) textures.Add(t);
-                }
-
-                if (textures.Count == 0)
-                {
-                    Debug.Warning("Texture System: No textures could be prepared");
-                    ClearAll();
-                    UpdatedTextureData?.Invoke();
-                    return;
-                }
-
-                // Decode + build mip chains in parallel. Indexed results
-                // preserve the asset order regardless of completion order
-                var results = new (TextureAsset Asset, List<uint[]>? MipChain, int Width, int Height)[textures.Count];
-                int loadedCount = 0;
-                object progressLock = new();
-
-                Task[] tasks = new Task[textures.Count];
-                for (int i = 0; i < textures.Count; i++)
-                {
-                    int index = i;
-                    tasks[index] = Task.Run(() =>
+                    LoadAttempt attempt;
+                    try
                     {
-                        TextureAsset asset = textures[index];
-                        try
+                        attempt = await LoadTexturesOnceAsync(loadId, version);
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.Error("Texture System: unexpected failure while loading textures", ex);
+                        attempt = LoadAttempt.Failure(ex.Message, 0, 0, ex.Message);
+                    }
+
+                    if (attempt.Outcome == LoadAttemptOutcome.Stale)
+                    {
+                        if (!ProjectManager.IsCurrentLoaded)
                         {
-                            var (pixels, w, h) = asset.GetPixelData();
-                            int naturalMax = (int)math.floor(math.log2(math.max(w, h))) + 1;
-                            int maxLevels = math.clamp(
-                                asset.MaxMipmap <= 0 ? naturalMax : asset.MaxMipmap,
-                                1, naturalMax);
+                            attempt = LoadAttempt.Failure("No project is currently loaded", 0, 0);
+                        }
+                        else
+                        {
+                            // Asset updates can arrive in a burst (opening a project,
+                            // dropping in several files). Give them a moment to settle,
+                            // then rebuild against the newest state instead of
+                            // publishing results we already know are outdated.
+                            await Task.Delay((int)ReloadStartDelayMs);
 
-                            List<uint[]> mips = BuildMipChain(pixels, w, h, maxLevels);
-                            results[index] = (asset, mips, w, h);
-
-                            lock (progressLock)
+                            // This session is already servicing the request; consume
+                            // it so the render loop does not start a duplicate reload
+                            // once this attempt succeeds.
+                            lock (loadSync)
                             {
-                                loadedCount++;
-                                TextureLoadProgress = (float)loadedCount / textures.Count;
+                                reloadRequested = false;
+                                version = reloadVersion;
+                            }
+                            continue;
+                        }
+                    }
+
+                    FinishLoadSession(loadId, attempt);
+                    return;
+                }
+            }
+            finally
+            {
+                bool abandoned;
+                lock (loadSync)
+                {
+                    loadingTextures = false;
+                    abandoned = activeLoad != null && activeLoad.Id == loadId;
+                }
+
+                // A subscriber or an unexpected exception can abort the session before
+                // FinishLoadSession runs. Never leave an active load behind: the editor
+                // task list would otherwise show a task that can never progress again.
+                if (abandoned)
+                {
+                    const string message = "Texture loading stopped unexpectedly";
+                    TextureLoadStatus final = new(
+                        loadId, message, 0, 0, 1f,
+                        IsComplete: true, Succeeded: false, Error: message);
+
+                    Volatile.Write(ref lastLoad, final);
+                    Volatile.Write(ref textureLoadProgress, 1f);
+                    Volatile.Write(ref activeLoad, null);
+                    Debug.Warning($"Texture System: {message}");
+                }
+            }
+        }
+
+        private static async Task<LoadAttempt> LoadTexturesOnceAsync(long loadId, long version)
+        {
+            if (!ProjectManager.IsCurrentLoaded)
+            {
+                ClearAll();
+                return LoadAttempt.Failure("No project is currently loaded");
+            }
+
+            string projectPath = ProjectManager.CurrentProjectPath ?? string.Empty;
+
+            List<AssetMetadata> textureMetadatas = [.. AssetDatabase.GetAssetsByType(AssetType.Texture)];
+            int metadataCount = textureMetadatas.Count;
+
+            if (metadataCount == 0)
+            {
+                ClearAll();
+                NotifyTextureDataUpdated();
+                return LoadAttempt.Success("No textures in project", 0, 0);
+            }
+
+            PublishLoadStatus(loadId, $"Preparing textures ({metadataCount})", 0, metadataCount, 0.01f);
+
+            AssetManager? assetManager = ProjectManager.AssetManager;
+            if (assetManager == null)
+            {
+                ClearAll();
+                return LoadAttempt.Failure("Asset manager is not available", 0, metadataCount);
+            }
+
+            // Prepare TextureAssets (metadata only - cheap, sequential is fine)
+            List<TextureAsset> textures = [];
+            for (int i = 0; i < metadataCount; i++)
+            {
+                if (IsLoadContextChanged(version, projectPath)) return LoadAttempt.Stale();
+
+                TextureAsset? texture = await assetManager.LoadAssetAsync<TextureAsset>(textureMetadatas[i].ID);
+                if (texture != null) textures.Add(texture);
+
+                int done = i + 1;
+                if (done == 1 || done == metadataCount || (done & 7) == 0)
+                {
+                    float fraction = 0.01f + 0.09f * done / metadataCount;
+                    PublishLoadStatus(loadId, $"Preparing textures ({done}/{metadataCount})", done, metadataCount, fraction);
+                }
+            }
+
+            if (IsLoadContextChanged(version, projectPath)) return LoadAttempt.Stale();
+
+            if (textures.Count == 0)
+            {
+                Debug.Warning("Texture System: No textures could be prepared");
+                ClearAll();
+                NotifyTextureDataUpdated();
+                return LoadAttempt.Failure("No textures could be prepared", 0, metadataCount);
+            }
+
+            int textureCount = textures.Count;
+
+            // Decode + build mip chains in parallel. Indexed results preserve the
+            // asset order regardless of completion order.
+            var results = new (TextureAsset Asset, List<uint[]>? MipChain, int Width, int Height)[textureCount];
+            int processed = 0;
+            int failed = 0;
+            object progressLock = new();
+
+            Task[] tasks = new Task[textureCount];
+            for (int i = 0; i < textureCount; i++)
+            {
+                int index = i;
+                tasks[index] = Task.Run(() =>
+                {
+                    TextureAsset asset = textures[index];
+                    bool failedThisTexture = false;
+
+                    try
+                    {
+                        if (IsLoadContextChanged(version, projectPath)) return;
+
+                        var (pixels, w, h) = asset.GetPixelData();
+                        if (IsLoadContextChanged(version, projectPath)) return;
+
+                        int naturalMax = (int)math.floor(math.log2(math.max(w, h))) + 1;
+                        int maxLevels = math.clamp(
+                            asset.MaxMipmap <= 0 ? naturalMax : asset.MaxMipmap,
+                            1, naturalMax);
+
+                        List<uint[]> mips = BuildMipChain(pixels, w, h, maxLevels);
+                        results[index] = (asset, mips, w, h);
+                    }
+                    catch (Exception ex)
+                    {
+                        failedThisTexture = true;
+
+                        // A project switch makes the old relative paths invalid. That
+                        // is expected cancellation, not a texture failure, so do not
+                        // spam one warning per texture in the outgoing project.
+                        if (!IsLoadContextChanged(version, projectPath))
+                            Debug.Warning($"Texture System: Failed to load {asset.Metadata.FileName}: {ex.Message}");
+                    }
+                    finally
+                    {
+                        lock (progressLock)
+                        {
+                            processed++;
+                            if (failedThisTexture) failed++;
+
+                            if (processed == 1 || processed == textureCount || (processed & 3) == 0)
+                            {
+                                float fraction = 0.10f + 0.85f * processed / textureCount;
+                                PublishLoadStatus(loadId,
+                                    $"Loading textures ({processed}/{textureCount})",
+                                    processed, textureCount, fraction);
                             }
                         }
-                        catch (Exception ex)
-                        {
-                            Debug.Warning($"Texture System: Failed to load {asset.Metadata.FileName}: {ex.Message}");
-                        }
-                    });
-                }
-
-                await Task.WhenAll(tasks);
-
-                // Build the flat buffer. Mip chains are consumed here and then
-                // become eligible for collection - nothing keeps them alive
-                int totalPixels = 0;
-                for (int i = 0; i < results.Length; i++)
-                {
-                    List<uint[]>? mips = results[i].MipChain;
-                    if (mips == null) continue;
-                    foreach (uint[] level in mips) totalPixels += level.Length;
-                }
-
-                if (totalPixels == 0)
-                {
-                    Debug.Warning("Texture System: No textures loaded successfully");
-                    ClearAll();
-                    UpdatedTextureData?.Invoke();
-                    return;
-                }
-
-                uint[] flat = new uint[totalPixels];
-                List<TextureMetadata> metas = new(results.Length);
-                List<string> order = new(results.Length);
-                int offset = 0;
-
-                for (int i = 0; i < results.Length; i++)
-                {
-                    var (asset, mips, w, h) = results[i];
-                    if (mips == null) continue;
-
-                    metas.Add(new TextureMetadata
-                    {
-                        bufferOffset = offset,
-                        resolution = new int2(w, h),
-                        mipCount = mips.Count,
-                        cubemapLayout = (int)asset.CubemapLayout,
-                    });
-                    order.Add(asset.ID);
-
-                    foreach (uint[] level in mips)
-                    {
-                        Array.Copy(level, 0, flat, offset, level.Length);
-                        offset += level.Length;
                     }
+                });
+            }
+
+            await Task.WhenAll(tasks);
+
+            if (IsLoadContextChanged(version, projectPath)) return LoadAttempt.Stale();
+
+            // Build the flat buffer. Mip chains are consumed here and then become
+            // eligible for collection - nothing keeps them alive.
+            int totalPixels = 0;
+            for (int i = 0; i < results.Length; i++)
+            {
+                List<uint[]>? mips = results[i].MipChain;
+                if (mips == null) continue;
+                foreach (uint[] level in mips) totalPixels += level.Length;
+            }
+
+            if (totalPixels == 0)
+            {
+                Debug.Warning("Texture System: No textures loaded successfully");
+                ClearAll();
+                NotifyTextureDataUpdated();
+                return LoadAttempt.Failure("No textures loaded successfully", 0, textureCount);
+            }
+
+            PublishLoadStatus(loadId, "Building texture buffer", processed, textureCount, 0.96f);
+
+            uint[] flat = new uint[totalPixels];
+            List<TextureMetadata> metas = new(results.Length);
+            List<string> order = new(results.Length);
+            int offset = 0;
+
+            for (int i = 0; i < results.Length; i++)
+            {
+                var (asset, mips, w, h) = results[i];
+                if (mips == null) continue;
+
+                metas.Add(new TextureMetadata
+                {
+                    bufferOffset = offset,
+                    resolution = new int2(w, h),
+                    mipCount = mips.Count,
+                    cubemapLayout = (int)asset.CubemapLayout,
+                });
+                order.Add(asset.ID);
+
+                foreach (uint[] level in mips)
+                {
+                    Array.Copy(level, 0, flat, offset, level.Length);
+                    offset += level.Length;
                 }
+            }
+
+            int loaded = metas.Count;
+
+            // Commit only if no newer request arrived and the same project is still
+            // loaded. The version bump covers project teardown; the path check is a
+            // defensive second gate for the tiny window before that bump lands.
+            lock (loadSync)
+            {
+                if (version != reloadVersion ||
+                    !string.Equals(ProjectManager.CurrentProjectPath, projectPath, StringComparison.OrdinalIgnoreCase))
+                    return LoadAttempt.Stale();
 
                 lock (textureLock)
                 {
                     textureOrder = order;
+                    textureIdToIndex.Clear();
+                    for (int i = 0; i < order.Count; i++) textureIdToIndex[order[i]] = i;
                 }
 
                 AllTextureData = flat;
                 AllTextureMetadata = [.. metas];
-                LastLoadedTextureCount = metas.Count;
+                LastLoadedTextureCount = loaded;
                 LastLoadedTextureBufferSize = flat.Length;
+            }
 
-                textureIdToIndex.Clear();
-                for (int i = 0; i < order.Count; i++) textureIdToIndex[order[i]] = i;
+            NotifyTextureDataUpdated();
 
-                Debug.Info($"Texture System: Loaded {metas.Count} textures, {flat.Length} total pixels");
+            string message = failed > 0
+                ? $"Loaded {loaded} of {textureCount} textures ({failed} failed)"
+                : loaded == 1 ? "Loaded 1 texture" : $"Loaded {loaded} textures";
+
+            return LoadAttempt.Success(message, loaded, textureCount, failed);
+        }
+
+        private static void NotifyTextureDataUpdated()
+        {
+            try
+            {
                 UpdatedTextureData?.Invoke();
             }
-            finally
+            catch (Exception ex)
             {
-                loadingTextures = false;
-                TextureLoadProgress = 1f;
+                Debug.Warning("Texture System: an UpdatedTextureData subscriber threw", ex);
             }
+        }
+
+        private static void PublishLoadStatus(long loadId, string stage, int loaded, int total, float fraction)
+        {
+            float clamped = float.IsNaN(fraction) ? 0f : math.clamp(fraction, 0f, 1f);
+
+            Volatile.Write(ref activeLoad, new TextureLoadStatus(
+                loadId, stage, loaded, total, clamped, IsComplete: false, Succeeded: true));
+            Volatile.Write(ref textureLoadProgress, clamped);
+        }
+
+        private static void FinishLoadSession(long loadId, LoadAttempt attempt)
+        {
+            bool succeeded = attempt.Outcome == LoadAttemptOutcome.Success;
+
+            TextureLoadStatus final = new(
+                loadId,
+                attempt.Message,
+                attempt.Loaded,
+                attempt.Total,
+                1f,
+                IsComplete: true,
+                Succeeded: succeeded,
+                Error: attempt.Error);
+
+            // Publish the completion before clearing the active load: a UI that sees
+            // ActiveLoad go null reads LastLoad to describe what just finished.
+            Volatile.Write(ref lastLoad, final);
+            Volatile.Write(ref textureLoadProgress, 1f);
+            Volatile.Write(ref activeLoad, null);
+
+            if (succeeded) Debug.Info($"Texture System: {attempt.Message}");
+            else Debug.Warning($"Texture System: {attempt.Message}");
+        }
+
+        private enum LoadAttemptOutcome
+        {
+            Success,
+            Failed,
+            Stale,
+        }
+
+        private readonly record struct LoadAttempt(
+            LoadAttemptOutcome Outcome,
+            string Message,
+            int Loaded,
+            int Total,
+            int Failed,
+            string? Error)
+        {
+            public static LoadAttempt Success(string message, int loaded, int total, int failed = 0) =>
+                new(LoadAttemptOutcome.Success, message, loaded, total, failed, null);
+
+            public static LoadAttempt Failure(string message, int loaded = 0, int total = 0, string? error = null) =>
+                new(LoadAttemptOutcome.Failed, message, loaded, total, 0, error ?? message);
+
+            public static LoadAttempt Stale() =>
+                new(LoadAttemptOutcome.Stale, string.Empty, 0, 0, 0, null);
         }
 
         /// <summary>
@@ -450,7 +810,7 @@ namespace DivisionEngine.Systems
                 $"{metas.Count} total ({pixelData.Count} pixels)");
 
             // A pipeline that already uploaded its texture buffer has to rebuild it.
-            UpdatedTextureData?.Invoke();
+            NotifyTextureDataUpdated();
             return indices;
         }
 
@@ -459,8 +819,11 @@ namespace DivisionEngine.Systems
         /// </summary>
         public static void ClearTestTextures() => ClearAll();
 
-        public static int GetTextureMetadataIndex(string assetId) =>
-            textureIdToIndex.TryGetValue(assetId, out int index) ? index : -1;
+        public static int GetTextureMetadataIndex(string assetId)
+        {
+            lock (textureLock)
+                return textureIdToIndex.TryGetValue(assetId, out int index) ? index : -1;
+        }
 
         public static void UnloadAll()
         {

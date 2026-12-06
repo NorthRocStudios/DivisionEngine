@@ -11,6 +11,7 @@ using DivisionEngine.Projects.Scripting;
 using DivisionEngine.Systems;
 using Material.Icons;
 using System;
+using System.Diagnostics;
 using System.Linq;
 
 namespace DivisionEngine.Editor.Systems
@@ -18,14 +19,27 @@ namespace DivisionEngine.Editor.Systems
     /// <summary>
     /// Manages system notifications for the Division Engine editor.
     /// <para>
-    /// Bridges engine events (texture loading, script compilation) into the
+    /// Bridges engine state (texture loading, script compilation) into the
     /// editor task manager, and forwards script compiler diagnostics into the
     /// console log stream so errors and warnings appear alongside runtime output.
     /// </para>
     /// </summary>
     internal class NotificationsSystem : SystemBase
     {
+        // How long a finished texture task stays visible before it is cleared. The
+        // task list polls every editor frame; keeping the completed state briefly makes
+        // the result noticeable without ever leaving a task behind.
+        private const double TextureTaskSuccessVisibleMs = 900;
+        private const double TextureTaskFailureVisibleMs = 4000;
+
         private EditorTask? textureLoadingTask;
+        private long textureTaskLoadId;
+        private string lastTextureTaskDescription = string.Empty;
+        private float lastTextureTaskProgress = -1f;
+        private Guid? completedTextureTaskId;
+        private long completedTextureTaskTimestamp;
+        private bool completedTextureTaskSucceeded = true;
+
         private static EditorTask? compilationTask;
         private static DispatcherTimer? compilationCompletionTimer;
         private static long compilationPassId;
@@ -36,8 +50,10 @@ namespace DivisionEngine.Editor.Systems
             if (subscribed) return;
             subscribed = true;
 
-            TextureSystem.StartedLoadingTextureData += TextureSystem_StartedLoadingTextureData;
-            TextureSystem.UpdatedTextureData += TextureSystem_UpdatedTextureData;
+            // Texture progress is polled from TextureSystem.ActiveLoad in EditorUpdate.
+            // Do not create the task from an event: those can fire on the render thread
+            // just as a project load replaces the world, leaving the created task owned
+            // by a NotificationsSystem instance that is about to be discarded.
             ScriptCompilationPipeline.CompilationStarted += OnCompilationStarted;
             ScriptCompilationPipeline.CompilationProgress += OnCompilationProgress;
             ScriptCompilationPipeline.CompilationCompleted += OnCompilationCompleted;
@@ -45,8 +61,7 @@ namespace DivisionEngine.Editor.Systems
 
         public override void EditorUpdate()
         {
-            if (textureLoadingTask != null)
-                EditorTaskManager.Update(textureLoadingTask.Id, TextureSystem.TextureLoadProgress);
+            UpdateTextureTask();
         }
 
         public override void Unload()
@@ -54,8 +69,6 @@ namespace DivisionEngine.Editor.Systems
             if (!subscribed) return;
             subscribed = false;
 
-            TextureSystem.StartedLoadingTextureData -= TextureSystem_StartedLoadingTextureData;
-            TextureSystem.UpdatedTextureData -= TextureSystem_UpdatedTextureData;
             ScriptCompilationPipeline.CompilationStarted -= OnCompilationStarted;
             ScriptCompilationPipeline.CompilationProgress -= OnCompilationProgress;
             ScriptCompilationPipeline.CompilationCompleted -= OnCompilationCompleted;
@@ -63,22 +76,13 @@ namespace DivisionEngine.Editor.Systems
             // The compile task is editor-global and may still be running while a world
             // reload swaps this system instance. Keep it alive so the new instance can
             // finish it when CompilationCompleted arrives.
-            if (textureLoadingTask != null)
-            {
-                EditorTaskManager.Remove(textureLoadingTask.Id);
-                textureLoadingTask = null;
-            }
+            RemoveTextureTasks();
         }
 
         public override void AppExit()
         {
             StopCompletionTimer();
-
-            if (textureLoadingTask != null)
-            {
-                EditorTaskManager.Remove(textureLoadingTask.Id);
-                textureLoadingTask = null;
-            }
+            RemoveTextureTasks();
 
             if (compilationTask != null)
             {
@@ -87,18 +91,131 @@ namespace DivisionEngine.Editor.Systems
             }
         }
 
-        private void TextureSystem_UpdatedTextureData() => RunOnUi(() =>
-        {
-            if (textureLoadingTask != null) EditorTaskManager.Remove(textureLoadingTask.Id);
-            textureLoadingTask = null;
-        });
+        #region textureLoading
 
-        private void TextureSystem_StartedLoadingTextureData() => RunOnUi(() =>
+        /// <summary>
+        /// Keeps the editor task list in sync with the texture loader. The loader
+        /// exposes its live state through <see cref="TextureSystem.ActiveLoad"/>, so a
+        /// new world's NotificationsSystem can adopt a reload that started before it
+        /// existed, and a reload that finishes can never leave its task behind.
+        /// </summary>
+        private void UpdateTextureTask()
         {
-            if (textureLoadingTask != null) EditorTaskManager.Remove(textureLoadingTask.Id);
-            textureLoadingTask = EditorTaskManager.Create(
-                "Texture System", "Loading project textures", 0f, MaterialIconKind.Texture);
-        });
+            TextureLoadStatus? load = TextureSystem.ActiveLoad;
+
+            if (load != null)
+            {
+                // If a previous reload finished while its completed task was still
+                // fading out, drop it now that newer work has started.
+                RemoveCompletedTextureTask();
+
+                if (textureLoadingTask == null || textureTaskLoadId != load.Id)
+                {
+                    if (textureLoadingTask != null) EditorTaskManager.Remove(textureLoadingTask.Id);
+
+                    textureLoadingTask = EditorTaskManager.Create(
+                        "Loading Textures",
+                        load.Stage,
+                        load.ClampedFraction,
+                        MaterialIconKind.Texture);
+                    textureTaskLoadId = load.Id;
+                    lastTextureTaskDescription = load.Stage;
+                    lastTextureTaskProgress = load.ClampedFraction;
+                    return;
+                }
+
+                if (!string.Equals(load.Stage, lastTextureTaskDescription, StringComparison.Ordinal))
+                {
+                    textureLoadingTask.Description = load.Stage;
+                    lastTextureTaskDescription = load.Stage;
+                }
+
+                // Only touch the task list when the value actually moved; every update
+                // raises TasksChanged, which rebuilds the flyout.
+                if (Math.Abs(load.ClampedFraction - lastTextureTaskProgress) >= 0.002f)
+                {
+                    lastTextureTaskProgress = load.ClampedFraction;
+                    EditorTaskManager.Update(textureLoadingTask.Id, load.ClampedFraction);
+                }
+
+                return;
+            }
+
+            if (textureLoadingTask != null)
+            {
+                CompleteTextureTask();
+                return;
+            }
+
+            if (completedTextureTaskId is Guid completedId)
+            {
+                double visibleMs = Stopwatch.GetElapsedTime(completedTextureTaskTimestamp).TotalMilliseconds;
+                double requiredMs = completedTextureTaskSucceeded
+                    ? TextureTaskSuccessVisibleMs
+                    : TextureTaskFailureVisibleMs;
+
+                if (visibleMs >= requiredMs)
+                {
+                    EditorTaskManager.Remove(completedId);
+                    completedTextureTaskId = null;
+                }
+            }
+        }
+
+        private void CompleteTextureTask()
+        {
+            EditorTask task = textureLoadingTask!;
+            TextureLoadStatus? result = TextureSystem.LastLoad;
+
+            bool succeeded;
+            string description;
+            if (result != null && result.Id == textureTaskLoadId)
+            {
+                succeeded = result.Succeeded;
+                description = result.Stage;
+            }
+            else
+            {
+                succeeded = true;
+                description = "Textures loaded";
+            }
+
+            textureLoadingTask = null;
+            textureTaskLoadId = 0;
+            lastTextureTaskDescription = string.Empty;
+            lastTextureTaskProgress = -1f;
+
+            task.Description = description;
+            task.IsIndeterminate = false;
+            EditorTaskManager.Update(task.Id, 1f);
+
+            completedTextureTaskId = task.Id;
+            completedTextureTaskTimestamp = Stopwatch.GetTimestamp();
+            completedTextureTaskSucceeded = succeeded;
+        }
+
+        private void RemoveCompletedTextureTask()
+        {
+            if (completedTextureTaskId is not Guid completedId) return;
+            EditorTaskManager.Remove(completedId);
+            completedTextureTaskId = null;
+        }
+
+        private void RemoveTextureTasks()
+        {
+            if (textureLoadingTask != null)
+            {
+                EditorTaskManager.Remove(textureLoadingTask.Id);
+                textureLoadingTask = null;
+                textureTaskLoadId = 0;
+                lastTextureTaskDescription = string.Empty;
+                lastTextureTaskProgress = -1f;
+            }
+
+            RemoveCompletedTextureTask();
+        }
+
+        #endregion
 
         #region scriptCompilation
 
