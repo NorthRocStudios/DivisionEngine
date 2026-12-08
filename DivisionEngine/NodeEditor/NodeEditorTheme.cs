@@ -34,53 +34,47 @@ namespace DivisionEngine.Editor.ViewModels
         /// <summary>Padding below the last content row.</summary>
         public const double ContentBottomPadding = 6;
 
-        /// <summary>Minimum zoom factor.</summary>
-        public const double MinZoom = 0.2;
+        /// <summary>Minimum zoom factor. Single-digit zoom keeps very large graphs navigable.</summary>
+        public const double MinZoom = 0.05;
 
         /// <summary>Maximum zoom factor.</summary>
         public const double MaxZoom = 2.5;
 
-        /// <summary>Graph background.</summary>
-        public static IBrush CanvasBackground { get; } = Brush("#1E1E1E");
+        /// <summary>Graph background. Deliberately darker than the node and panel surfaces.</summary>
+        public static IBrush CanvasBackground { get; } = Brush("#141414");
 
-        /// <summary>Minor grid dot colour.</summary>
-        public static IBrush GridDot { get; } = Brush("#2A2A2A");
+        /// <summary>Minor grid line colour: barely above the background.</summary>
+        public static IBrush GridDot { get; } = Brush("#191919");
 
-        /// <summary>Major grid dot colour.</summary>
-        public static IBrush GridDotMajor { get; } = Brush("#333333");
+        /// <summary>Major grid line colour: still close to the background.</summary>
+        public static IBrush GridDotMajor { get; } = Brush("#202020");
 
-        /// <summary>Node body background.</summary>
-        public static IBrush NodeBody { get; } = Brush("#2B2B2B");
+        /// <summary>Node body surface, one step lighter than the canvas and side panel.</summary>
+        public static IBrush NodeBody { get; } = Brush("#2E2E2E");
 
-        /// <summary>Node header background.</summary>
-        public static IBrush NodeHeader { get; } = Brush("#363636");
+        /// <summary>Idle node outline. Deliberately near-invisible so cards read as one surface.</summary>
+        public static IBrush NodeBorder { get; } = Brush("#1B1B1B");
 
-        /// <summary>Node border.</summary>
-        public static IBrush NodeBorder { get; } = Brush("#111111");
-
-        /// <summary>Hovered node border.</summary>
-        public static IBrush NodeBorderHover { get; } = Brush("#555555");
-
-        /// <summary>Selected node border.</summary>
-        public static IBrush NodeBorderSelected { get; } = Brush("#6D8CA8");
+        /// <summary>Selected node outline.</summary>
+        public static IBrush NodeBorderSelected { get; } = Brush("#5B7FA6");
 
         /// <summary>Node drop shadow.</summary>
-        public static IBrush NodeShadow { get; } = new SolidColorBrush(Color.FromArgb(90, 0, 0, 0));
+        public static IBrush NodeShadow { get; } = new SolidColorBrush(Color.FromArgb(55, 0, 0, 0));
 
         /// <summary>Primary text.</summary>
-        public static IBrush TextPrimary { get; } = Brush("#DDDDDD");
+        public static IBrush TextPrimary { get; } = Brush("#E2E2E2");
 
         /// <summary>Secondary text.</summary>
-        public static IBrush TextSecondary { get; } = Brush("#AAAAAA");
+        public static IBrush TextSecondary { get; } = Brush("#A8A8A8");
 
         /// <summary>Dimmed text.</summary>
         public static IBrush TextDim { get; } = Brush("#777777");
 
-        /// <summary>Value field background.</summary>
-        public static IBrush FieldBackground { get; } = Brush("#1C1C1C");
+        /// <summary>Value field fill. No outline: cards are surfaces, not boxes.</summary>
+        public static IBrush FieldBackground { get; } = Brush("#232323");
 
-        /// <summary>Value field border.</summary>
-        public static IBrush FieldBorder { get; } = Brush("#4A4A4A");
+        /// <summary>Value field outline used only where a boundary is functionally needed.</summary>
+        public static IBrush FieldBorder { get; } = Brush("#2E2E2E");
 
         /// <summary>Accent used for marquee selection and highlights.</summary>
         public static IBrush Selection { get; } = Brush("#3F6E9E");
@@ -99,12 +93,6 @@ namespace DivisionEngine.Editor.ViewModels
 
         /// <summary>Toolbar border.</summary>
         public static IBrush ToolbarBorder { get; } = Brush("#222222");
-
-        /// <summary>Inspector background.</summary>
-        public static IBrush InspectorBackground { get; } = Brush("#252525");
-
-        /// <summary>Status bar background.</summary>
-        public static IBrush StatusBackground { get; } = Brush("#303030");
 
         /// <summary>Default typeface used by custom node previews.</summary>
         public static Typeface Typeface { get; } = new(FontFamily.Default);
@@ -150,6 +138,7 @@ namespace DivisionEngine.Editor.ViewModels
                 "input" => Brush("#6FA89A"),
                 "math" => Brush("#6F8FB0"),
                 "sdf" => Brush("#C08A55"),
+                "geometry" => Brush("#7C9CC4"),
                 "output" => Brush("#9A7FB5"),
                 "audio" => Brush("#B57A8C"),
                 "values" => Brush("#6FA89A"),

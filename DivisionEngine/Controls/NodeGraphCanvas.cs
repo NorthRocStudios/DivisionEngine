@@ -271,28 +271,23 @@ public sealed class NodeGraphCanvas : Control
     private void DrawNode(DrawingContext context, NodeEditorWindowViewModel vm, NodeViewModel node, Rect bounds)
     {
         double zoom = vm.Zoom;
-        double radius = Math.Clamp(6 * zoom, 2, 12);
+        // One quiet surface per node: no header fill, no category stripe, no idle stroke.
+        // Only the title, the port dots and a selected outline carry information.
+        double radius = Math.Clamp(6 * zoom, 2, 10);
         bool showText = zoom >= 0.42;
 
-        Rect shadow = new(bounds.X + 2 * zoom, bounds.Y + 4 * zoom, bounds.Width, bounds.Height);
+        Rect shadow = new(bounds.X + 0.5 * zoom, bounds.Y + 3 * zoom, bounds.Width, bounds.Height);
         context.DrawRectangle(NodeEditorTheme.NodeShadow, null, shadow, radius, radius);
         context.DrawRectangle(NodeEditorTheme.NodeBody, null, bounds, radius, radius);
 
-        double headerHeight = node.HeaderHeight * zoom;
-        Rect header = new(bounds.X, bounds.Y, bounds.Width, headerHeight);
-        Rect accent = new(bounds.X, bounds.Y, Math.Max(2, 4 * zoom), headerHeight);
-
         using (context.PushClip(new RoundedRect(bounds, radius, radius)))
         {
-            context.FillRectangle(NodeEditorTheme.NodeHeader, header);
-            context.FillRectangle(node.AccentBrush, accent);
-
             if (showText)
             {
-                FormattedText title = Format(node.Name, 12.2, NodeEditorTheme.TextPrimary,
-                    Math.Max(20, bounds.Width - 26 * zoom));
+                FormattedText title = Format(node.Name, 13, NodeEditorTheme.TextPrimary,
+                    Math.Max(20, bounds.Width - 24 * zoom), FontWeight.SemiBold, zoom);
                 context.DrawText(title, new Point(bounds.X + 12 * zoom,
-                    bounds.Y + (headerHeight - title.Height) / 2 - zoom));
+                    bounds.Y + (node.HeaderHeight * zoom - title.Height) / 2 - zoom));
             }
 
             Rect content = vm.WorldToScreen(new Rect(node.X, node.Y + node.ContentTop,
@@ -304,16 +299,11 @@ public sealed class NodeGraphCanvas : Control
             }
         }
 
-        IBrush borderBrush = node.IsSelected
-            ? NodeEditorTheme.NodeBorderSelected
-            : node.IsHovered
-                ? NodeEditorTheme.NodeBorderHover
-                : NodeEditorTheme.NodeBorder;
-        double borderThickness = node.IsSelected ? 2.1 : 1.2;
-        context.DrawRectangle(null, new Pen(borderBrush, borderThickness), bounds, radius, radius);
-
         if (node.IsSelected)
-            context.DrawRectangle(null, new Pen(NodeEditorTheme.Selection, 1), bounds.Inflate(3), radius + 2, radius + 2);
+        {
+            context.DrawRectangle(null, new Pen(NodeEditorTheme.NodeBorderSelected, Math.Max(1, 1.3 * zoom)),
+                bounds, radius, radius);
+        }
 
         DrawPorts(context, vm, node, bounds, showText);
     }
@@ -335,7 +325,8 @@ public sealed class NodeGraphCanvas : Control
             {
                 double labelX = bounds.X + 12 * zoom;
                 double maxWidth = field is Rect f ? Math.Max(12, f.X - labelX - 6 * zoom) : Math.Max(12, bounds.Width - 24 * zoom);
-                FormattedText label = Format(port.Name, 10, NodeEditorTheme.TextSecondary, maxWidth);
+                FormattedText label = Format(port.Name, 10, NodeEditorTheme.TextSecondary, maxWidth,
+                    FontWeight.Normal, zoom);
                 context.DrawText(label, new Point(labelX,
                     anchor.Y - label.Height / 2));
             }
@@ -352,7 +343,7 @@ public sealed class NodeGraphCanvas : Control
             if (showText)
             {
                 FormattedText label = Format(port.Name, 10, NodeEditorTheme.TextSecondary,
-                    Math.Max(12, 44 * zoom));
+                    Math.Max(12, 44 * zoom), FontWeight.Normal, zoom);
                 context.DrawText(label, new Point(anchor.X - 12 * zoom - label.Width,
                     anchor.Y - label.Height / 2));
             }
@@ -363,8 +354,8 @@ public sealed class NodeGraphCanvas : Control
     private void DrawInlineField(DrawingContext context, NodeEditorWindowViewModel vm,
         NodePortViewModel port, Rect field, double zoom, bool showText)
     {
+        // Quiet fill only - no border. A field is a value area, not a boxed control.
         context.DrawRectangle(NodeEditorTheme.FieldBackground, null, field, 3, 3);
-        context.DrawRectangle(null, new Pen(NodeEditorTheme.FieldBorder, Math.Max(0.6, zoom)), field, 3, 3);
 
         object? value = port.Model.DefaultValue;
         if (port.Kind == NodeValueKind.Bool)
@@ -388,7 +379,7 @@ public sealed class NodeGraphCanvas : Control
 
         if (!showText) return;
         FormattedText text = Format(FormatPortValue(value), 9.5, NodeEditorTheme.TextPrimary,
-            Math.Max(8, field.Width - 10 * zoom));
+            Math.Max(8, field.Width - 10 * zoom), FontWeight.Normal, zoom);
         context.DrawText(text, new Point(field.X + 5 * zoom, field.Y + (field.Height - text.Height) / 2 - zoom));
     }
 
@@ -426,14 +417,19 @@ public sealed class NodeGraphCanvas : Control
         context.DrawText(hint, new Point(centerX - hint.Width / 2, centerY + 4));
     }
 
-    private static FormattedText Format(string text, double size, IBrush brush, double maxWidth = double.PositiveInfinity)
+    private static FormattedText Format(string text, double size, IBrush brush,
+        double maxWidth = double.PositiveInfinity, FontWeight weight = FontWeight.Normal,
+        double zoom = 1.0)
     {
+        Typeface typeface = weight == FontWeight.Normal
+            ? NodeEditorTheme.Typeface
+            : new Typeface(NodeEditorTheme.Typeface.FontFamily, FontStyle.Normal, weight);
         FormattedText formatted = new(
             text ?? string.Empty,
             CultureInfo.CurrentCulture,
             FlowDirection.LeftToRight,
-            NodeEditorTheme.Typeface,
-            Math.Max(1, size),
+            typeface,
+            Math.Max(1, size * zoom),
             brush);
         if (!double.IsInfinity(maxWidth) && maxWidth > 0) formatted.MaxTextWidth = maxWidth;
         formatted.MaxLineCount = 1;
@@ -521,7 +517,7 @@ public sealed class NodeGraphCanvas : Control
                 return;
             }
 
-            editor.ShowInspector = true;
+            editor.ShowSidePanel = true;
             e.Handled = true;
             return;
         }
@@ -537,7 +533,7 @@ public sealed class NodeGraphCanvas : Control
                 return;
             }
 
-            editor.ShowInspector = true;
+            editor.ShowSidePanel = true;
             e.Handled = true;
             return;
         }
@@ -1058,7 +1054,7 @@ public sealed class NodeGraphCanvas : Control
             foreach (NodePortViewModel input in node.Inputs)
             {
                 if (input.IsConnected) continue;
-                Rect field = node.GetInlineFieldRect(input).Inflate(2 / Math.Max(editor.Zoom, 0.2));
+                Rect field = node.GetInlineFieldRect(input).Inflate(2 / Math.Max(editor.Zoom, NodeEditorTheme.MinZoom));
                 if (field.Contains(world))
                 {
                     port = input;
@@ -1078,7 +1074,7 @@ public sealed class NodeGraphCanvas : Control
         {
             for (int i = 0; i < node.Properties.Count; i++)
             {
-                Rect valueRect = node.GetPropertyValueRect(i).Inflate(2 / Math.Max(editor.Zoom, 0.2));
+                Rect valueRect = node.GetPropertyValueRect(i).Inflate(2 / Math.Max(editor.Zoom, NodeEditorTheme.MinZoom));
                 if (valueRect.Contains(world))
                 {
                     property = node.Properties[i];

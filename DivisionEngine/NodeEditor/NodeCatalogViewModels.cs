@@ -42,6 +42,21 @@ namespace DivisionEngine.Editor.ViewModels
         /// <summary>Top level category.</summary>
         public string Category => Registration.Category;
 
+        /// <summary>
+        /// Sub-category path for grouped add-node menus, for example
+        /// <c>Geometry / Primitives</c>. The leaf display name is not included.
+        /// </summary>
+        public string GroupName
+        {
+            get
+            {
+                string path = MenuPath;
+                int separator = path.LastIndexOf('/');
+                string group = separator > 0 ? path[..separator] : Category;
+                return group.Replace("/", " / ");
+            }
+        }
+
         /// <summary>Optional description.</summary>
         public string? Description => Registration.Description;
 

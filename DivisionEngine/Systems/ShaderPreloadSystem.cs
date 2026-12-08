@@ -165,7 +165,10 @@ namespace DivisionEngine.Editor.Systems
         /// enables the voxel path.
         /// </remarks>
         internal static bool ShouldCompileEagerly(Type type) =>
-            type != typeof(VoxelSDFShader3D) && type != typeof(VoxelBakeShader);
+            type != typeof(VoxelSDFShader3D) && type != typeof(VoxelBakeShader) &&
+            // The DSDF preview shader is hand-written HLSL compiled by its own renderer;
+            // translating the layout-only C# struct here would fail and log noise.
+            type != typeof(DsdfPreviewShader);
 
         /// <summary>
         /// True when the background preload should compile this shader. The exact SDF

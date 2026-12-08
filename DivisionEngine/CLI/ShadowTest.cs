@@ -146,8 +146,7 @@ namespace DivisionEngine.Editor
 
         private static float4[] RenderOnce(RenderPipeline pipeline, string outPath)
         {
-            float4[]? pixels = pipeline.RenderFixedFrames(width, height, 1, 1.0 / 60.0);
-            if (pixels is null) throw new InvalidOperationException("Render produced no pixels.");
+            float4[]? pixels = pipeline.RenderFixedFrames(width, height, 1, 1.0 / 60.0) ?? throw new InvalidOperationException("Render produced no pixels.");
             WritePng(pixels, width, height, outPath);
             return pixels;
         }

@@ -6,8 +6,6 @@
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
     <RootNamespace>DivisionEngine</RootNamespace>
-    <SignAssembly>True</SignAssembly>
-    <AssemblyOriginatorKeyFile>$(SolutionDir)DivisionKey.snk</AssemblyOriginatorKeyFile>
   </PropertyGroup>
 
   <!--
@@ -32,7 +30,7 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(DivisionComputeProject)' == ''">
-    <PackageReference Include="NorthRoc.DivisionCompute" Version="0.4.0" />
+    <PackageReference Include="NorthRoc.DivisionCompute" Version="0.5.1" />
   </ItemGroup>
 
   <ItemGroup>

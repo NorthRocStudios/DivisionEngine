@@ -53,18 +53,21 @@
       <Setter Property="Background" Value="#3D3D3D"/>
       <Setter Property="Foreground" Value="White"/>
     </Style>
-    <Style Selector="ListBoxItem.node-search-item">
-      <Setter Property="Padding" Value="6,3"/>
-      <Setter Property="Margin" Value="0"/>
+    <Style Selector="Button.node-search-entry">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
       <Setter Property="CornerRadius" Value="3"/>
+      <Setter Property="Padding" Value="4,3"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Cursor" Value="Hand"/>
     </Style>
-    <Style Selector="ListBoxItem.node-search-item:selected">
-      <Setter Property="Background" Value="#3C4B5A"/>
+    <Style Selector="Button.node-search-entry:pointerover">
+      <Setter Property="Background" Value="#2E2E2E"/>
     </Style>
   </local:EditorWindow.Styles>
 
-  <Grid RowDefinitions="Auto,*,Auto" Background="#222222">
+  <Grid RowDefinitions="Auto,*" Background="#181818">
     <!-- Toolbar -->
     <Border Grid.Row="0" Background="#3A3A3A" BorderBrush="#222222"
             BorderThickness="0,0,0,1" Padding="10,6">
@@ -75,9 +78,6 @@
           <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="#DDDDDD"
                      VerticalAlignment="Center"/>
           <TextBlock Text="{Binding DirtyMarker}" FontSize="12" Foreground="#D0A060" VerticalAlignment="Center"/>
-          <Border Background="#2C2C2C" CornerRadius="3" Padding="7,2" VerticalAlignment="Center">
-            <TextBlock Text="{Binding GraphSummary}" FontSize="10" Foreground="#AAAAAA"/>
-          </Border>
         </StackPanel>
 
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
@@ -86,6 +86,16 @@
           </Button>
           <Button Classes="node-tool" Click="OnSaveGraphClick" ToolTip.Tip="Save graph (Ctrl+S)">
             <icons:MaterialIcon Kind="ContentSave" Width="12" Height="12"/>
+          </Button>
+          <Button Classes="node-tool" Click="OnImportDocumentClick"
+                  IsVisible="{Binding HasDocumentTransfer}"
+                  ToolTip.Tip="{Binding DocumentImportLabel}">
+            <icons:MaterialIcon Kind="Download" Width="12" Height="12"/>
+          </Button>
+          <Button Classes="node-tool" Click="OnExportDocumentClick"
+                  IsVisible="{Binding HasDocumentTransfer}"
+                  ToolTip.Tip="{Binding DocumentExportLabel}">
+            <icons:MaterialIcon Kind="Upload" Width="12" Height="12"/>
           </Button>
           <Rectangle Width="1" Height="18" Fill="#555555" Margin="2,0"/>
           <Button Classes="node-tool" Command="{Binding UndoCommand}" ToolTip.Tip="Undo (Ctrl+Z)">
@@ -122,15 +132,15 @@
               <TextBlock Text="Evaluate" FontSize="11" VerticalAlignment="Center"/>
             </StackPanel>
           </Button>
-          <ToggleButton Classes="node-tool" IsChecked="{Binding ShowInspector, Mode=TwoWay}"
-                        ToolTip.Tip="Toggle inspector">
+          <ToggleButton Classes="node-tool" IsChecked="{Binding ShowSidePanel, Mode=TwoWay}"
+                        ToolTip.Tip="Toggle side panel">
             <icons:MaterialIcon Kind="DockRight" Width="13" Height="13"/>
           </ToggleButton>
         </StackPanel>
       </Grid>
     </Border>
 
-    <!-- Canvas + inspector -->
+    <!-- Canvas + side panel (preview and/or inspector) -->
     <Grid Grid.Row="1" ColumnDefinitions="*,Auto">
       <Grid Grid.Column="0">
         <local:NodeGraphCanvas x:Name="GraphCanvas"/>
@@ -148,52 +158,75 @@
             <TextBlock Grid.Row="1" Text="{Binding NodeSearchStatus}" FontSize="10" Foreground="#888888"
                        Margin="2,6,2,4"/>
             <ScrollViewer Grid.Row="2" MaxHeight="330" VerticalScrollBarVisibility="Auto">
-              <ListBox x:Name="NodeSearchList" ItemsSource="{Binding SearchResults}"
-                       SelectionChanged="OnSearchSelectionChanged"
-                       Background="Transparent" BorderThickness="0" Padding="0">
-                <ListBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:NodeCatalogEntryViewModel">
-                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="7">
-                      <icons:MaterialIcon Grid.Column="0" Kind="{Binding Icon}" Width="14" Height="14"
-                                         Foreground="#8AA0B0" VerticalAlignment="Center"/>
-                      <StackPanel Grid.Column="1" Spacing="0">
-                        <TextBlock Text="{Binding DisplayName}" FontSize="12" Foreground="#DDDDDD"/>
-                        <TextBlock Text="{Binding MenuPath}" FontSize="9" Foreground="#888888"/>
-                      </StackPanel>
-                      <TextBlock Grid.Column="2" Text="{Binding Category}" FontSize="9" Foreground="#666666"
-                                 VerticalAlignment="Center"/>
-                    </Grid>
+              <ItemsControl ItemsSource="{Binding SearchGroups}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:NodeCatalogGroupViewModel">
+                    <StackPanel Margin="0,1,0,6">
+                      <TextBlock Text="{Binding Name}" FontSize="9" FontWeight="SemiBold"
+                                 Foreground="#777777" Margin="4,3,0,2"/>
+                      <ItemsControl ItemsSource="{Binding Entries}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:NodeCatalogEntryViewModel">
+                            <Button Classes="node-search-entry" Click="OnSearchResultClick"
+                                    ToolTip.Tip="{Binding Description}">
+                              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="7">
+                                <icons:MaterialIcon Grid.Column="0" Kind="{Binding Icon}" Width="14" Height="14"
+                                                   Foreground="#8AA0B0" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="1" Text="{Binding DisplayName}" FontSize="12"
+                                           Foreground="#DDDDDD" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis"/>
+                              </Grid>
+                            </Button>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
                   </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
             </ScrollViewer>
           </Grid>
         </Border>
       </Grid>
 
-      <!-- Inspector -->
-      <Border Grid.Column="1" Width="296" Background="#252525" BorderBrush="#222222"
-              BorderThickness="1,0,0,0" IsVisible="{Binding ShowInspector}">
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-          <StackPanel x:Name="InspectorPanel" Margin="10,10,10,16" Spacing="6"/>
-        </ScrollViewer>
+      <!-- Side panel: optional preview above the inspector -->
+      <Border Grid.Column="1" Width="320" Background="#1B1B1B" BorderBrush="#101010"
+              BorderThickness="1,0,0,0" IsVisible="{Binding IsSidePanelVisible}">
+        <Grid RowDefinitions="Auto,*">
+          <Border Grid.Row="0" IsVisible="{Binding ShowPreviewPane}" Background="#1B1B1B"
+                  BorderBrush="#101010" BorderThickness="0,0,0,1" Padding="8">
+            <StackPanel Spacing="6">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding PreviewTitle}" FontSize="11" FontWeight="SemiBold"
+                           Foreground="#CCCCCC" VerticalAlignment="Center"/>
+                <Button Grid.Column="1" Classes="node-tool" Click="OnPreviewResetClick"
+                        ToolTip.Tip="Frame the shape">
+                  <icons:MaterialIcon Kind="FitToScreen" Width="12" Height="12"/>
+                </Button>
+              </Grid>
+              <Border Background="#0F0F0F" BorderBrush="#282828" BorderThickness="1" CornerRadius="4"
+                      Height="252" Cursor="SizeAll"
+                      SizeChanged="OnPreviewSurfaceSizeChanged"
+                      PointerWheelChanged="OnPreviewWheel"
+                      PointerPressed="OnPreviewPointerPressed"
+                      PointerMoved="OnPreviewPointerMoved"
+                      PointerReleased="OnPreviewPointerReleased"
+                      PointerCaptureLost="OnPreviewPointerCaptureLost">
+                <Image Source="{Binding PreviewImage}" Stretch="Uniform" Margin="1"
+                       RenderOptions.BitmapInterpolationMode="HighQuality"/>
+              </Border>
+              <TextBlock Text="{Binding PreviewStatus}" FontSize="10" Foreground="#999999"
+                         TextWrapping="Wrap" MaxHeight="52"/>
+            </StackPanel>
+          </Border>
+
+          <Border Grid.Row="1" IsVisible="{Binding ShowInspector}">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <StackPanel x:Name="InspectorPanel" Margin="10,10,10,16" Spacing="6"/>
+            </ScrollViewer>
+          </Border>
+        </Grid>
       </Border>
     </Grid>
-
-    <!-- Status bar -->
-    <Border Grid.Row="2" Background="#303030" BorderBrush="#222222" BorderThickness="0,1,0,0"
-            Padding="10,4">
-      <Grid ColumnDefinitions="Auto,*,Auto">
-        <TextBlock Text="{Binding StatusText}" FontSize="10" Foreground="#999999"
-                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-        <TextBlock Grid.Column="1" Text="{Binding EvaluationSummary}" FontSize="10"
-                   Foreground="#BBBBBB"
-                   HorizontalAlignment="Center" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-          <TextBlock Text="{Binding SelectionSummary}" FontSize="10" Foreground="#888888"/>
-          <TextBlock Text="{Binding ZoomText}" FontSize="10" Foreground="#BBBBBB"/>
-        </StackPanel>
-      </Grid>
-    </Border>
   </Grid>
 </local:EditorWindow>

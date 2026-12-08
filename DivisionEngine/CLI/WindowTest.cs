@@ -7,6 +7,7 @@
 //
 using Avalonia;
 using Avalonia.Layout;
+using DivisionEngine.Editor.Controls;
 using DivisionEngine.Editor.Settings;
 using DivisionEngine.Editor.ViewModels;
 using DivisionEngine.Editor.Windowing;
@@ -58,6 +59,7 @@ namespace DivisionEngine.Editor
             Check("geometry: same-group reorder compensation", ReorderCompensation);
             Check("window catalog duplicates concrete types", CatalogDuplication);
             Check("Systems window is available in every zone and persists", SystemsWindowCatalog);
+            Check("Geometry Editor window is available and persists", GeometryEditorCatalog);
             Check("layout invariants hold after mixed operations", MixedOperationInvariants);
             Check("built-in layout presets are unique and complete", PresetDefinitions);
             Check("built-in layout presets build valid dock trees", PresetLayoutsBuild);
@@ -69,10 +71,53 @@ namespace DivisionEngine.Editor
             Check("custom layout store persists through settings JSON", CustomLayoutSettingsRoundTrip);
             Check("custom layout store persists on save and delete", CustomLayoutPersistenceCallback);
             Check("empty tab groups can be closed explicitly", EmptyGroupClose);
+            Check("Euler rotation control round-trips quaternions", EulerRotationControlRoundTrip);
+            Check("node graph zoom reaches five percent", NodeGraphZoomRange);
 
             Console.WriteLine($"windowtest: {passed} passed, {failed} failed");
             DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
             return true;
+        }
+
+        private static string? NodeGraphZoomRange()
+        {
+            NodeEditorExampleViewModel example = new();
+            example.Zoom = 0.01;
+            if (Math.Abs(example.Zoom - 0.05) > 1e-9)
+                return ($"zoom clamped to {example.Zoom:0.###} instead of the 5% minimum");
+            if (example.ZoomText != "5%")
+                return ($"zoom label is '{example.ZoomText}' instead of 5%");
+            example.Zoom = 10;
+            if (Math.Abs(example.Zoom - 2.5) > 1e-9)
+                return ($"zoom clamped to {example.Zoom:0.###} instead of the 250% maximum");
+            return null;
+        }
+
+        private static string? EulerRotationControlRoundTrip()
+        {
+            EulerRotationControl control = new(new float4(0f, 0f, 0f, 1f));
+            if (MathF.Abs(control.EulerDegrees.x) > 1e-3f ||
+                MathF.Abs(control.EulerDegrees.y) > 1e-3f ||
+                MathF.Abs(control.EulerDegrees.z) > 1e-3f)
+                return ("identity quaternion did not map to zero Euler angles");
+
+            // 90 degrees around Y.
+            float half = MathF.Sqrt(0.5f);
+            control.SetRotation(new float4(0f, half, 0f, half));
+            if (MathF.Abs(control.EulerDegrees.y - 90f) > 0.01f)
+                return ($"Y rotation read as {control.EulerDegrees.y:0.###} instead of 90");
+
+            float4? emitted = null;
+            control.RotationChanged += rotation => emitted = rotation;
+            control.ResetRotation();
+            if (emitted is null)
+                return ("reset did not raise a rotation change");
+            if (MathF.Abs(emitted.Value.w - 1f) > 1e-3f ||
+                MathF.Abs(emitted.Value.x) > 1e-3f ||
+                MathF.Abs(emitted.Value.y) > 1e-3f ||
+                MathF.Abs(emitted.Value.z) > 1e-3f)
+                return ("reset quaternion is not identity");
+            return null;
         }
 
         private static void Check(string name, Func<string?> check)
@@ -668,6 +713,39 @@ namespace DivisionEngine.Editor
                 return "Systems window did not survive serialization";
             if (!DockLayoutSerialization.Describe(restored.Root).Contains("SystemsWindow", StringComparison.Ordinal))
                 return "serialized layouts do not name the Systems window";
+            return Invariants(restored);
+        }
+
+        private static string? GeometryEditorCatalog()
+        {
+            EditorWindowCatalogEntry? entry = EditorWindowCatalog.Entries.FirstOrDefault(
+                candidate => candidate.ViewModelType == typeof(GeometryEditorViewModel));
+            if (entry == null) return "Geometry Editor is missing from the View menu catalog";
+            if (!string.Equals(entry.Title, "Geometry Editor", StringComparison.Ordinal))
+                return $"Geometry Editor window title is '{entry.Title}'";
+            foreach (string zone in new[] { "left", "center", "right", "bottom" })
+                if (!entry.AllowedZones.Contains(zone, StringComparer.OrdinalIgnoreCase))
+                    return $"Geometry Editor cannot be added to the {zone} zone";
+
+            // Layout persistence stores the class name without the ViewModel suffix.
+            EditorWindowViewModel? created = DockLayoutSerialization.CreateViewModel("GeometryEditor");
+            if (created is not GeometryEditorViewModel editor)
+                return "layout serialization could not recreate the Geometry Editor window";
+            if (!editor.HasDocumentTransfer)
+                return "Geometry Editor does not expose the .dsdf import/export actions";
+
+            DockLayout layout = NewLayout();
+            DockGroupNode centre = Zone(layout, "center");
+            layout.AddTab(centre, created);
+
+            EditorLayoutData data = new();
+            DockLayoutSerialization.Capture(data, layout);
+            DockLayout restored = new();
+            DockLayoutSerialization.Apply(data, restored);
+            if (!restored.AllTabs.Any(tab => tab is GeometryEditorViewModel))
+                return "Geometry Editor window did not survive serialization";
+            if (!DockLayoutSerialization.Describe(restored.Root).Contains("GeometryEditor", StringComparison.Ordinal))
+                return "serialized layouts do not name the Geometry Editor window";
             return Invariants(restored);
         }
 

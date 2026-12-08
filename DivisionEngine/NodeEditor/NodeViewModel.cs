@@ -253,8 +253,14 @@ namespace DivisionEngine.Editor.ViewModels
         /// <summary>Height of the content area. Override in custom node views.</summary>
         public virtual double ContentHeight => Properties.Count == 0 ? 0 : Properties.Count * NodeEditorTheme.PropertyRowHeight + 6;
 
+        /// <summary>
+        /// Space below the content area. Custom full-bleed visualisations such as the
+        /// geometry preview override this to zero so their image reaches the node edge.
+        /// </summary>
+        public virtual double ContentBottomPadding => NodeEditorTheme.ContentBottomPadding;
+
         /// <summary>Total node height in graph units.</summary>
-        public double Height => ContentTop + ContentHeight + NodeEditorTheme.ContentBottomPadding;
+        public double Height => ContentTop + ContentHeight + ContentBottomPadding;
 
         /// <summary>Graph-space bounds.</summary>
         public Rect Bounds => new(X, Y, Width, Height);
@@ -439,8 +445,11 @@ namespace DivisionEngine.Editor.ViewModels
         /// <summary>True for enum values.</summary>
         public bool IsEnum => ValueType.IsEnum;
 
-        /// <summary>True for float4 values, drawn as colours.</summary>
-        public bool IsColor => ValueType == typeof(float4);
+        /// <summary>True for float4 values explicitly marked with [Color].</summary>
+        public bool IsColor => Descriptor.IsColor;
+
+        /// <summary>Whether the colour editor should expose the alpha channel.</summary>
+        public bool ShowColorAlpha => Descriptor.ShowColorAlpha;
 
         /// <summary>True for vector values.</summary>
         public bool IsVector => ValueType == typeof(float2) || ValueType == typeof(float3) || ValueType == typeof(float4);

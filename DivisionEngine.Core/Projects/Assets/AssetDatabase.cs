@@ -553,7 +553,7 @@ namespace DivisionEngine.Projects.Assets
                 ".cs" => AssetType.Script,
                 ".shader" or ".hlsl" => AssetType.Shader,
                 // The extension is lower-cased above, so this case must be lower-case too.
-                ".sdf" or ".sdflib" => AssetType.SDF,
+                ".sdf" or ".sdflib" or ".dsdf" => AssetType.SDF,
                 ".wav" or ".mp3" or ".ogg" => AssetType.Audio,
                 ".ttf" or ".otf" => AssetType.Font,
                 _ => AssetType.None,

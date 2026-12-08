@@ -14,13 +14,15 @@ namespace DivisionEngine.Nodes
     /// </summary>
     public sealed class NodeTypeRegistration
     {
-        internal NodeTypeRegistration(Type nodeType, string menuPath, string? description, string? icon)
+        internal NodeTypeRegistration(Type nodeType, string menuPath, string? description, string? icon,
+            bool hidden = false)
         {
             NodeType = nodeType;
             TypeId = nodeType.FullName ?? nodeType.Name;
             MenuPath = menuPath;
             Description = description;
             Icon = icon;
+            Hidden = hidden;
 
             string[] segments = menuPath.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             DisplayName = segments.Length > 0 ? segments[^1] : nodeType.Name;
@@ -47,6 +49,12 @@ namespace DivisionEngine.Nodes
 
         /// <summary>Optional icon name resolved by the editor.</summary>
         public string? Icon { get; }
+
+        /// <summary>
+        /// True when the type is registered for loading but hidden from add-node menus.
+        /// Used for node types superseded by a merged editor node.
+        /// </summary>
+        public bool Hidden { get; }
 
         /// <summary>
         /// Creates a new node instance for this registration.
@@ -111,8 +119,23 @@ namespace DivisionEngine.Nodes
             {
                 if (type is null || type.IsAbstract || type.IsInterface || !typeof(Node).IsAssignableFrom(type)) continue;
                 NodeMenuItemAttribute? attribute = type.GetCustomAttribute<NodeMenuItemAttribute>(inherit: false);
-                if (attribute is null) continue;
-                Register(type, attribute.MenuPath, attribute.Description, attribute.Icon);
+                bool hidden = type.GetCustomAttribute<NodeCatalogHiddenAttribute>(inherit: false) is not null;
+                if (attribute is not null)
+                {
+                    Register(type, attribute.MenuPath, attribute.Description, attribute.Icon, hidden);
+                    continue;
+                }
+
+                // Geometry nodes declare their opcode instead of repeating the operator
+                // table in a menu attribute; derive the editor metadata from the table.
+                Geometry.DsdfOperatorAttribute? dsdfAttribute =
+                    type.GetCustomAttribute<Geometry.DsdfOperatorAttribute>(inherit: false);
+                if (dsdfAttribute is not null &&
+                    Dsdf.DsdfOperators.TryGet(dsdfAttribute.Opcode, out Dsdf.DsdfOperatorInfo? info) &&
+                    info is not null)
+                {
+                    Register(type, info.MenuPath, info.Description, info.Icon, hidden);
+                }
             }
         }
 
@@ -123,7 +146,9 @@ namespace DivisionEngine.Nodes
         /// <param name="menuPath">Slash separated menu path.</param>
         /// <param name="description">Optional description.</param>
         /// <param name="icon">Optional icon name.</param>
-        public static void Register(Type type, string menuPath, string? description = null, string? icon = null)
+        /// <param name="hidden">Whether the type should be hidden from add-node menus.</param>
+        public static void Register(Type type, string menuPath, string? description = null, string? icon = null,
+            bool hidden = false)
         {
             ArgumentNullException.ThrowIfNull(type);
             if (!typeof(Node).IsAssignableFrom(type) || type.IsAbstract)
@@ -146,7 +171,7 @@ namespace DivisionEngine.Nodes
                     throw new InvalidOperationException($"Two node types share the id '{typeId}'.");
                 }
 
-                ById[typeId] = new NodeTypeRegistration(type, normalized, description, icon);
+                ById[typeId] = new NodeTypeRegistration(type, normalized, description, icon, hidden);
             }
         }
 

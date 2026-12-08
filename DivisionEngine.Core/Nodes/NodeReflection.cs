@@ -7,6 +7,7 @@
 //
 using System.Collections.Concurrent;
 using System.Reflection;
+using DivisionEngine.Components.FieldAttributes;
 
 namespace DivisionEngine.Nodes
 {
@@ -18,6 +19,7 @@ namespace DivisionEngine.Nodes
         private readonly FieldInfo? fieldInfo;
         private readonly PropertyInfo? property;
         private readonly NodePropertyAttribute attribute;
+        private readonly ColorAttribute? colorAttribute;
 
         internal NodePropertyDescriptor(MemberInfo member, NodePropertyAttribute attribute)
         {
@@ -25,6 +27,7 @@ namespace DivisionEngine.Nodes
             this.attribute = attribute;
             fieldInfo = member as FieldInfo;
             property = member as PropertyInfo;
+            colorAttribute = member.GetCustomAttribute<ColorAttribute>(inherit: true);
             Name = member.Name;
             ValueType = fieldInfo?.FieldType ?? property!.PropertyType;
             DisplayName = string.IsNullOrWhiteSpace(attribute.DisplayName) ? Nicify(Name) : attribute.DisplayName!;
@@ -56,6 +59,15 @@ namespace DivisionEngine.Nodes
 
         /// <summary>True when the parameter should not be shown in the inspector.</summary>
         public bool HideInInspector => attribute.HideInInspector;
+
+        /// <summary>
+        /// True when the member is a float4 explicitly marked as a colour with
+        /// <see cref="ColorAttribute"/>. Unmarked float4 members are numeric vector4s.
+        /// </summary>
+        public bool IsColor => colorAttribute is not null;
+
+        /// <summary>Whether the colour editor should expose the alpha channel.</summary>
+        public bool ShowColorAlpha => colorAttribute?.ShowAlpha ?? true;
 
         /// <summary>True when the member can be written.</summary>
         public bool CanWrite => fieldInfo is not null || (property is not null && property.CanWrite);

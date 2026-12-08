@@ -34,7 +34,10 @@
       <DataTemplate DataType="{x:Type vm:SystemsWindowViewModel}">
         <local:SystemsWindow/>
       </DataTemplate>
-      <DataTemplate DataType="{x:Type vm:SdfPlaygroundExampleViewModel}">
+      <DataTemplate DataType="{x:Type vm:GeometryEditorViewModel}">
+        <local:NodeEditorWindow/>
+      </DataTemplate>
+      <DataTemplate DataType="{x:Type vm:NodeEditorExampleViewModel}">
         <local:NodeEditorWindow/>
       </DataTemplate>
       <local:ViewLocator/>

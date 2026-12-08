@@ -65,7 +65,8 @@ namespace DivisionEngine.Editor.Windowing
                 Entry<SettingsWindowViewModel>(AnyZone, "right"),
                 Entry<DeveloperWindowViewModel>(AnyZone, "bottom"),
                 Entry<SystemsWindowViewModel>(AnyZone, "bottom"),
-                Entry<SdfPlaygroundExampleViewModel>(["center"], "center", isExample: true),
+                Entry<GeometryEditorViewModel>(AnyZone, "center"),
+                Entry<NodeEditorExampleViewModel>(["center"], "center", isExample: true),
             ];
             return entries;
         }

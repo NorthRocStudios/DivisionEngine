@@ -6,8 +6,10 @@
 // for full license terms.
 //
 using Avalonia;
+using Avalonia.Media.Imaging;
 using CommunityToolkit.Mvvm.Input;
 using DivisionEngine.Nodes;
+using DivisionEngine.Nodes.Geometry;
 using Material.Icons;
 using ReactiveUI;
 using System;
@@ -54,6 +56,11 @@ namespace DivisionEngine.Editor.ViewModels
         private bool hasEvaluationError;
         private bool isDirty;
         private bool showInspector = true;
+        private bool showPreviewPane;
+        private bool showSidePanel = true;
+        private WriteableBitmap? previewImage;
+        private string previewTitle = "Preview";
+        private string previewStatus = string.Empty;
         private bool showGrid = true;
         private bool snapToGrid;
         private double zoom = 1;
@@ -112,6 +119,12 @@ namespace DivisionEngine.Editor.ViewModels
         /// <summary>Search results for the add-node panel.</summary>
         public ObservableCollection<NodeCatalogEntryViewModel> SearchResults { get; } = [];
 
+        /// <summary>
+        /// Filtered add-node results grouped into sub-categories (for example
+        /// <c>Geometry / Primitives</c>) for the category-style add-node menu.
+        /// </summary>
+        public ObservableCollection<NodeCatalogGroupViewModel> SearchGroups { get; } = [];
+
         /// <summary>Graph display name.</summary>
         public string GraphName
         {
@@ -128,7 +141,7 @@ namespace DivisionEngine.Editor.ViewModels
         /// <summary>Secondary title text shown in the toolbar.</summary>
         public string WindowSubtitle => $"{Graph.Name} · {Nodes.Count} nodes · {Connections.Count} links";
 
-        /// <summary>Short summary used by the toolbar and status bar.</summary>
+        /// <summary>Short summary used by the toolbar and tooling.</summary>
         public string GraphSummary => $"{Nodes.Count} nodes · {Connections.Count} connections";
 
         /// <summary>Primary selected node, or null.</summary>
@@ -233,11 +246,151 @@ namespace DivisionEngine.Editor.ViewModels
             private set => this.RaiseAndSetIfChanged(ref viewportHeight, value);
         }
 
-        /// <summary>Whether the inspector sidebar is visible.</summary>
+        /// <summary>Whether the inspector is visible when the side panel is open.</summary>
         public bool ShowInspector
         {
             get => showInspector;
-            set => this.RaiseAndSetIfChanged(ref showInspector, value);
+            set
+            {
+                if (showInspector == value) return;
+                showInspector = value;
+                this.RaisePropertyChanged();
+            }
+        }
+
+        /// <summary>
+        /// Whether the derived editor provides a large preview pane above the inspector.
+        /// </summary>
+        public bool ShowPreviewPane
+        {
+            get => showPreviewPane;
+            set
+            {
+                if (showPreviewPane == value) return;
+                showPreviewPane = value;
+                this.RaisePropertyChanged();
+            }
+        }
+
+        /// <summary>
+        /// Whether the whole side panel (shape preview and inspector) is visible. One
+        /// toolbar button drives this, matching how the rest of the editor treats its
+        /// side panels.
+        /// </summary>
+        public bool ShowSidePanel
+        {
+            get => showSidePanel;
+            set
+            {
+                if (showSidePanel == value) return;
+                showSidePanel = value;
+                this.RaisePropertyChanged();
+                this.RaisePropertyChanged(nameof(IsSidePanelVisible));
+            }
+        }
+
+        /// <summary>True when the side panel column should occupy layout space.</summary>
+        public bool IsSidePanelVisible => ShowSidePanel;
+
+        /// <summary>Heading shown above the preview image.</summary>
+        public string PreviewTitle
+        {
+            get => previewTitle;
+            set => this.RaiseAndSetIfChanged(ref previewTitle, value);
+        }
+
+        /// <summary>Status line shown below the preview image.</summary>
+        public string PreviewStatus
+        {
+            get => previewStatus;
+            set => this.RaiseAndSetIfChanged(ref previewStatus, value);
+        }
+
+        /// <summary>Current preview image, or null while a render is pending.</summary>
+        public WriteableBitmap? PreviewImage
+        {
+            get => previewImage;
+            private set => this.RaiseAndSetIfChanged(ref previewImage, value);
+        }
+
+        /// <summary>
+        /// Whether this editor exposes import/export buttons for its document format.
+        /// The shared node editor window shows the buttons only for derived editors that
+        /// opt in.
+        /// </summary>
+        public virtual bool HasDocumentTransfer => false;
+
+        /// <summary>Tooltip/label for the import button.</summary>
+        public virtual string DocumentImportLabel => "Import .dsdf";
+
+        /// <summary>Tooltip/label for the export button.</summary>
+        public virtual string DocumentExportLabel => "Export .dsdf";
+
+        /// <summary>
+        /// Loads a document from a file. Derived editors override this; the base node
+        /// editor has no document format of its own.
+        /// </summary>
+        /// <param name="path">File chosen by the user.</param>
+        /// <returns>True when the document was loaded.</returns>
+        public virtual bool ImportDocument(string path) => false;
+
+        /// <summary>
+        /// Writes the editor's document to a file. Derived editors override this.
+        /// </summary>
+        /// <param name="path">File chosen by the user.</param>
+        /// <returns>True when the document was written.</returns>
+        public virtual bool ExportDocument(string path) => false;
+
+        /// <summary>
+        /// Called once the shared node editor view has attached to this view model.
+        /// Derived editors use it to start expensive work such as a preview render.
+        /// </summary>
+        public virtual void OnViewAttached()
+        {
+        }
+
+        /// <summary>
+        /// Called when the preview surface is measured or resized. Derived editors that
+        /// render a bitmap can size their render target to the actual on-screen surface
+        /// instead of stretching a fixed-resolution image.
+        /// </summary>
+        /// <param name="width">Surface width in device-independent pixels.</param>
+        /// <param name="height">Surface height in device-independent pixels.</param>
+        /// <param name="renderScaling">Window render scaling (DPI scale).</param>
+        public virtual void OnPreviewSizeChanged(double width, double height, double renderScaling)
+        {
+        }
+
+        /// <summary>Replaces the preview image, disposing the previous bitmap.</summary>
+        /// <param name="bitmap">New image, or null to clear.</param>
+        /// <param name="status">Status line shown under the image.</param>
+        public void UpdatePreview(WriteableBitmap? bitmap, string status)
+        {
+            WriteableBitmap? previous = PreviewImage;
+            PreviewImage = bitmap;
+            if (!ReferenceEquals(previous, bitmap))
+            {
+                previous?.Dispose();
+            }
+            PreviewStatus = status;
+        }
+
+        /// <summary>Pointer wheel over the preview pane.</summary>
+        /// <param name="delta">Wheel delta; positive means zoom in.</param>
+        public virtual void OnPreviewPointerWheel(double delta)
+        {
+        }
+
+        /// <summary>Pointer drag over the preview pane, in screen pixels.</summary>
+        /// <param name="deltaX">Horizontal drag distance.</param>
+        /// <param name="deltaY">Vertical drag distance.</param>
+        public virtual void OnPreviewPointerDrag(double deltaX, double deltaY)
+        {
+        }
+
+        /// <summary>Preview reset/frame button.</summary>
+        public virtual void OnPreviewReset()
+        {
         }
 
         /// <summary>Whether the background grid is drawn.</summary>
@@ -555,6 +708,13 @@ namespace DivisionEngine.Editor.ViewModels
         public void InvalidateCanvas() => CanvasInvalidated?.Invoke(this, EventArgs.Empty);
 
         /// <summary>
+        /// Frames the graph on the next viewport measurement. Derived editors call this
+        /// when they need the first fit to wait for the dock layout to give the canvas its
+        /// final size.
+        /// </summary>
+        public void RequestFrameAfterLayout() => pendingFrame = true;
+
+        /// <summary>
         /// Re-raises the display-only properties after the view has finished loading.
         /// Bindings created after the initial camera frame would otherwise keep the
         /// pre-layout zoom/summary values until the next user action.
@@ -690,7 +850,7 @@ namespace DivisionEngine.Editor.ViewModels
             catalogById.Clear();
             CatalogGroups.Clear();
 
-            foreach (NodeTypeRegistration registration in NodeTypeRegistry.All)
+            foreach (NodeTypeRegistration registration in NodeTypeRegistry.All.Where(IsNodeTypeVisible))
             {
                 NodeCatalogEntryViewModel entry = new(registration);
                 catalogEntries.Add(entry);
@@ -708,19 +868,42 @@ namespace DivisionEngine.Editor.ViewModels
             RefreshSearchResults();
         }
 
+        /// <summary>
+        /// Whether a registered node type appears in this editor's add-node catalog.
+        /// Geometry operators (including the geometry output and control nodes) are
+        /// scoped to the Geometry Editor; value, math and input nodes are available in
+        /// every node editor.
+        /// </summary>
+        /// <param name="registration">Registered node type.</param>
+        protected virtual bool IsNodeTypeVisible(NodeTypeRegistration registration) =>
+            !registration.Hidden &&
+            registration.NodeType != typeof(GeometryOutputNode) &&
+            registration.NodeType != typeof(GeometryParameterNode) &&
+            !typeof(IDsdfGeometryNode).IsAssignableFrom(registration.NodeType);
+
         /// <summary>Filters the add-node search results.</summary>
         protected void RefreshSearchResults()
         {
-            SearchResults.Clear();
+            SearchGroups.Clear();
             string[] tokens = NodeSearchText.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             IEnumerable<NodeCatalogEntryViewModel> matches = catalogEntries;
             foreach (string token in tokens)
                 matches = matches.Where(e => e.SearchText.Contains(token, StringComparison.OrdinalIgnoreCase));
 
-            foreach (NodeCatalogEntryViewModel entry in matches
-                         .OrderBy(e => e.MenuPath, StringComparer.OrdinalIgnoreCase)
-                         .Take(200))
+            List<NodeCatalogEntryViewModel> ordered = [.. matches
+                .OrderBy(e => e.MenuPath, StringComparer.OrdinalIgnoreCase)
+                .Take(200)];
+            SearchResults.Clear();
+            foreach (NodeCatalogEntryViewModel entry in ordered)
                 SearchResults.Add(entry);
+
+            foreach (IGrouping<string, NodeCatalogEntryViewModel> group in ordered
+                         .GroupBy(e => e.GroupName)
+                         .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                SearchGroups.Add(new NodeCatalogGroupViewModel(group.Key,
+                    group.OrderBy(e => e.MenuPath, StringComparer.OrdinalIgnoreCase)));
+            }
 
             this.RaisePropertyChanged(nameof(NodeSearchStatus));
         }
@@ -1005,21 +1188,6 @@ namespace DivisionEngine.Editor.ViewModels
                 : $"Duplicated {duplicateByNodeId.Count} nodes.";
             NotifySelectionChanged();
             NotifyGraphStructureChanged();
-        }
-
-        /// <summary>Renames a node and records an undo step.</summary>
-        /// <param name="node">Node to rename.</param>
-        /// <param name="name">New name.</param>
-        public void RenameNode(NodeViewModel node, string name)
-        {
-            if (node is null) return;
-            string clean = string.IsNullOrWhiteSpace(name) ? node.Model.GetType().Name : name.Trim();
-            if (string.Equals(node.Model.Name, clean, StringComparison.Ordinal)) return;
-
-            RecordChange("Rename Node", () => node.Name = clean);
-            IsDirty = true;
-            StatusText = $"Renamed node to '{node.Name}'.";
-            NodeValueChanged?.Invoke(this, node);
         }
 
         /// <summary>
@@ -1380,9 +1548,9 @@ namespace DivisionEngine.Editor.ViewModels
         [RelayCommand]
         private void Evaluate() => EvaluateGraph();
 
-        /// <summary>Toggles the inspector sidebar.</summary>
+        /// <summary>Toggles the whole side panel.</summary>
         [RelayCommand]
-        private void ToggleInspector() => ShowInspector = !ShowInspector;
+        private void ToggleSidePanel() => ShowSidePanel = !ShowSidePanel;
 
         /// <summary>Toggles grid snapping.</summary>
         [RelayCommand]

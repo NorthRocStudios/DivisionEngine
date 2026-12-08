@@ -14,10 +14,8 @@
 // the default world and verify the effects reach the frame.
 //
 using DivisionEngine.Components;
-using DivisionEngine.Components.SDFs;
 using DivisionEngine.Components.SDFs.Effects;
 using DivisionEngine.Graphics;
-using DivisionEngine.MathLib;
 using DivisionEngine.Rendering;
 using DivisionEngine.Rendering.Effects;
 using DivisionEngine.Serialization;
@@ -1019,8 +1017,7 @@ namespace DivisionEngine.Editor
 
             public float4[] Render()
             {
-                float4[]? pixels = pipeline.RenderFixedFrames(width, height, 2, 1.0 / 60.0);
-                if (pixels is null) throw new InvalidOperationException("Render produced no pixels.");
+                float4[]? pixels = pipeline.RenderFixedFrames(width, height, 2, 1.0 / 60.0) ?? throw new InvalidOperationException("Render produced no pixels.");
                 return (float4[])pixels.Clone();
             }
 

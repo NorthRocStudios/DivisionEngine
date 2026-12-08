@@ -13,8 +13,10 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using DivisionEngine.Editor.Controls;
 using DivisionEngine.Editor.ViewModels;
 using DivisionEngine.Nodes;
+using DivisionEngine.Nodes.Geometry;
 using Material.Icons;
 using Material.Icons.Avalonia;
 using System;
@@ -37,10 +39,11 @@ public partial class NodeEditorWindow : EditorWindow
     private NodeGraphCanvas? graphCanvas;
     private StackPanel? inspectorPanel;
     private TextBox? nodeSearchBox;
-    private ListBox? nodeSearchList;
     private Border? nodeSearchOverlay;
     private bool rebuildingInspector;
-    private bool searchSelectionBusy;
+    private bool inspectorInteractionActive;
+    private bool previewDragging;
+    private Point lastPreviewPoint;
 
     /// <summary>Creates the node editor view.</summary>
     public NodeEditorWindow()
@@ -50,7 +53,6 @@ public partial class NodeEditorWindow : EditorWindow
         graphCanvas = this.FindControl<NodeGraphCanvas>("GraphCanvas");
         inspectorPanel = this.FindControl<StackPanel>("InspectorPanel");
         nodeSearchBox = this.FindControl<TextBox>("NodeSearchBox");
-        nodeSearchList = this.FindControl<ListBox>("NodeSearchList");
         nodeSearchOverlay = this.FindControl<Border>("NodeSearchOverlay");
 
         if (graphCanvas is not null)
@@ -99,6 +101,7 @@ public partial class NodeEditorWindow : EditorWindow
 
         RebuildInspector();
         SyncViewAfterLayout();
+        viewModel?.OnViewAttached();
     }
 
     private void SyncViewAfterLayout()
@@ -121,6 +124,11 @@ public partial class NodeEditorWindow : EditorWindow
     /// </summary>
     private void OnNodeValueChanged(object? sender, NodeViewModel node)
     {
+        // A custom inspector editor (the rotation dials) updates the node on every
+        // pointer move. Rebuilding the inspector mid-drag would destroy the control
+        // that owns pointer capture, so leave the live editor in place until the
+        // interaction ends.
+        if (inspectorInteractionActive) return;
         if (viewModel is null || !ReferenceEquals(viewModel.SelectedNode, node)) return;
         if (graphCanvas?.IsFocused == true) RebuildInspector();
     }
@@ -167,23 +175,12 @@ public partial class NodeEditorWindow : EditorWindow
         }
     }
 
-    private void OnSearchSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    private void OnSearchResultClick(object? sender, RoutedEventArgs e)
     {
-        if (searchSelectionBusy || viewModel is null || nodeSearchList is null) return;
-        if (e.AddedItems.Count == 0) return;
-        if (nodeSearchList.SelectedItem is not NodeCatalogEntryViewModel entry) return;
-
-        searchSelectionBusy = true;
-        try
-        {
-            viewModel.AddCatalogEntry(entry);
-            nodeSearchList.SelectedItem = null;
-        }
-        finally
-        {
-            searchSelectionBusy = false;
-        }
+        if (viewModel is null || sender is not Button { DataContext: NodeCatalogEntryViewModel entry }) return;
+        viewModel.AddCatalogEntry(entry);
         graphCanvas?.Focus();
+        e.Handled = true;
     }
 
     private void OnSaveGraphClick(object? sender, RoutedEventArgs e) => SaveGraph();
@@ -254,6 +251,122 @@ public partial class NodeEditorWindow : EditorWindow
     {
         Patterns = ["*.nodegraph.json", "*.json"],
     };
+
+    private static readonly FilePickerFileType DsdfFileType = new("DSDF scene")
+    {
+        Patterns = ["*.dsdf"],
+        MimeTypes = ["model/vnd.dsdf+json"],
+    };
+
+    private async void OnImportDocumentClick(object? sender, RoutedEventArgs e) => await ImportDocumentAsync();
+
+    private async void OnExportDocumentClick(object? sender, RoutedEventArgs e) => await ExportDocumentAsync();
+
+    private async System.Threading.Tasks.Task ImportDocumentAsync()
+    {
+        if (viewModel is null || !viewModel.HasDocumentTransfer) return;
+        TopLevel? topLevel = TopLevel.GetTopLevel(this);
+        if (topLevel is null) return;
+
+        try
+        {
+            IReadOnlyList<IStorageFile> files = await topLevel.StorageProvider.OpenFilePickerAsync(
+                new FilePickerOpenOptions
+                {
+                    Title = "Import DSDF scene",
+                    AllowMultiple = false,
+                    FileTypeFilter = [DsdfFileType],
+                });
+            if (files.Count == 0) return;
+            if (viewModel.ImportDocument(files[0].Path.LocalPath)) graphCanvas?.Focus();
+        }
+        catch (Exception ex)
+        {
+            if (viewModel is not null) viewModel.StatusText = $"Could not import the DSDF scene: {ex.Message}";
+        }
+    }
+
+    private async System.Threading.Tasks.Task ExportDocumentAsync()
+    {
+        if (viewModel is null || !viewModel.HasDocumentTransfer) return;
+        TopLevel? topLevel = TopLevel.GetTopLevel(this);
+        if (topLevel is null) return;
+
+        try
+        {
+            string safeName = string.Concat(viewModel.Graph.Name.Select(c =>
+                Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+            if (string.IsNullOrWhiteSpace(safeName)) safeName = "geometry";
+            IStorageFile? file = await topLevel.StorageProvider.SaveFilePickerAsync(
+                new FilePickerSaveOptions
+                {
+                    Title = "Export DSDF scene",
+                    SuggestedFileName = $"{safeName}.dsdf",
+                    DefaultExtension = "dsdf",
+                    FileTypeChoices = [DsdfFileType],
+                });
+            if (file is null) return;
+            if (viewModel.ExportDocument(file.Path.LocalPath)) graphCanvas?.Focus();
+        }
+        catch (Exception ex)
+        {
+            if (viewModel is not null) viewModel.StatusText = $"Could not export the DSDF scene: {ex.Message}";
+        }
+    }
+
+    private void OnPreviewWheel(object? sender, PointerWheelEventArgs e)
+    {
+        viewModel?.OnPreviewPointerWheel(e.Delta.Y);
+        e.Handled = true;
+    }
+
+    private void OnPreviewSurfaceSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        if (sender is not Control control) return;
+        double scaling = TopLevel.GetTopLevel(control)?.RenderScaling ?? 1.0;
+        viewModel?.OnPreviewSizeChanged(e.NewSize.Width, e.NewSize.Height, scaling);
+    }
+
+    private void OnPreviewPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Control control) return;
+        PointerPoint point = e.GetCurrentPoint(control);
+        if (!point.Properties.IsLeftButtonPressed && !point.Properties.IsMiddleButtonPressed) return;
+        previewDragging = true;
+        lastPreviewPoint = point.Position;
+        e.Pointer.Capture(control);
+        e.Handled = true;
+    }
+
+    private void OnPreviewPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!previewDragging || sender is not Control control) return;
+        Point current = e.GetPosition(control);
+        double deltaX = current.X - lastPreviewPoint.X;
+        double deltaY = current.Y - lastPreviewPoint.Y;
+        lastPreviewPoint = current;
+        viewModel?.OnPreviewPointerDrag(deltaX, deltaY);
+        e.Handled = true;
+    }
+
+    private void OnPreviewPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!previewDragging) return;
+        previewDragging = false;
+        e.Pointer.Capture(null);
+        e.Handled = true;
+    }
+
+    private void OnPreviewPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        previewDragging = false;
+    }
+
+    private void OnPreviewResetClick(object? sender, RoutedEventArgs e)
+    {
+        viewModel?.OnPreviewReset();
+        graphCanvas?.Focus();
+    }
 
     private void OnGraphContextRequested(object? sender, NodeCanvasContextRequestedEventArgs e)
     {
@@ -339,32 +452,15 @@ public partial class NodeEditorWindow : EditorWindow
 
     private void BuildGraphInspector(NodeEditorWindowViewModel vm)
     {
-        AddSectionHeader("Graph");
         inspectorPanel!.Children.Add(TextBlock(vm.Graph.Name, 17, NodeEditorTheme.TextPrimary, FontWeight.SemiBold));
-        inspectorPanel.Children.Add(TextBlock("Node graph", 10, NodeEditorTheme.TextDim));
 
         inspectorPanel.Children.Add(Separator());
         inspectorPanel.Children.Add(KeyValueRow("Nodes", vm.Nodes.Count.ToString(CultureInfo.InvariantCulture)));
         inspectorPanel.Children.Add(KeyValueRow("Connections", vm.Connections.Count.ToString(CultureInfo.InvariantCulture)));
         inspectorPanel.Children.Add(KeyValueRow("Node types", vm.CatalogGroups.Sum(g => g.Entries.Count).ToString(CultureInfo.InvariantCulture)));
-        inspectorPanel.Children.Add(KeyValueRow("Zoom", vm.ZoomText));
 
         inspectorPanel.Children.Add(Separator());
-        AddSectionHeader("Controls");
-        inspectorPanel.Children.Add(TextBlock("Right-click or Space\tAdd node", 10.5, NodeEditorTheme.TextSecondary));
-        inspectorPanel.Children.Add(TextBlock("Drag port to port\tConnect", 10.5, NodeEditorTheme.TextSecondary));
-        inspectorPanel.Children.Add(TextBlock("Middle / Alt + drag\tPan", 10.5, NodeEditorTheme.TextSecondary));
-        inspectorPanel.Children.Add(TextBlock("Mouse wheel\tZoom", 10.5, NodeEditorTheme.TextSecondary));
-        inspectorPanel.Children.Add(TextBlock("Left drag\tBox select", 10.5, NodeEditorTheme.TextSecondary));
-        inspectorPanel.Children.Add(TextBlock("F / Home\tFrame selection / all", 10.5, NodeEditorTheme.TextSecondary));
-        inspectorPanel.Children.Add(TextBlock("Ctrl+Z / Ctrl+Y\tUndo / redo", 10.5, NodeEditorTheme.TextSecondary));
-        inspectorPanel.Children.Add(TextBlock("Delete\tDelete selection", 10.5, NodeEditorTheme.TextSecondary));
-
-        inspectorPanel.Children.Add(Separator());
-        Button evaluate = ActionButton("Evaluate Graph", MaterialIconKind.Play, () => vm.EvaluateGraph());
-        evaluate.Classes.Add("node-accent");
-        inspectorPanel.Children.Add(evaluate);
-        inspectorPanel.Children.Add(ActionButton("Frame All", MaterialIconKind.FitToScreen, vm.FrameAll));
+        inspectorPanel.Children.Add(TextBlock("Select a node to edit its parameters.", 10.5, NodeEditorTheme.TextDim));
     }
 
     private void BuildMultiSelectionInspector(NodeEditorWindowViewModel vm)
@@ -428,28 +524,14 @@ public partial class NodeEditorWindow : EditorWindow
         Grid.SetColumn(icon, 0);
         header.Children.Add(icon);
 
-        TextBox nameBox = new()
-        {
-            Text = node.Name,
-            FontSize = 15,
-            FontWeight = FontWeight.SemiBold,
-            Foreground = NodeEditorTheme.TextPrimary,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0, 0, 0, 1),
-            BorderBrush = NodeEditorTheme.FieldBorder,
-            Padding = new Thickness(0, 0, 0, 2),
-            VerticalContentAlignment = VerticalAlignment.Center,
-        };
-        nameBox.LostFocus += (_, _) => vm.RenameNode(node, nameBox.Text ?? node.Name);
-        nameBox.KeyDown += (_, e) =>
-        {
-            if (e.Key != Key.Enter) return;
-            vm.RenameNode(node, nameBox.Text ?? node.Name);
-            graphCanvas?.Focus();
-            e.Handled = true;
-        };
-        Grid.SetColumn(nameBox, 1);
-        header.Children.Add(nameBox);
+        // Node names describe the operation and are not editable. Future node groups
+        // are the intended place for user-authored labels.
+        TextBlock nameBlock = TextBlock(node.Name, 15, NodeEditorTheme.TextPrimary,
+            FontWeight.SemiBold, "Node names describe the operation and cannot be renamed.");
+        nameBlock.VerticalAlignment = VerticalAlignment.Center;
+        nameBlock.TextTrimming = TextTrimming.CharacterEllipsis;
+        Grid.SetColumn(nameBlock, 1);
+        header.Children.Add(nameBlock);
         inspectorPanel!.Children.Add(header);
 
         inspectorPanel.Children.Add(TextBlock(node.MenuPath, 9.5, NodeEditorTheme.TextDim));
@@ -492,46 +574,20 @@ public partial class NodeEditorWindow : EditorWindow
 
     private void BuildPortEditor(NodeEditorWindowViewModel vm, NodeViewModel node, NodePortViewModel port)
     {
-        inspectorPanel!.Children.Add(TextBlock(port.Name, 10.5, NodeEditorTheme.TextSecondary,
-            tooltip: port.Tooltip));
-
         NodeConnection? connection = vm.Graph.GetInputConnection(port.Model);
         if (connection is not null)
         {
-            Grid connected = new()
-            {
-                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
-                ColumnSpacing = 6,
-                Margin = new Thickness(0, 1, 0, 4),
-            };
-            Border dot = new()
-            {
-                Width = 7,
-                Height = 7,
-                CornerRadius = new CornerRadius(4),
-                Background = port.Brush,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            Grid.SetColumn(dot, 0);
-            connected.Children.Add(dot);
-            TextBlock source = TextBlock($"{connection.Output.Node.Name} · {connection.Output.Name}",
-                10, NodeEditorTheme.TextPrimary);
-            source.TextTrimming = TextTrimming.CharacterEllipsis;
-            Grid.SetColumn(source, 1);
-            connected.Children.Add(source);
-            Button disconnect = SmallButton("×", () =>
-            {
-                vm.DetachInput(port, out _);
-                RebuildInspector();
-            });
-            ToolTip.SetTip(disconnect, "Disconnect");
-            Grid.SetColumn(disconnect, 2);
-            connected.Children.Add(disconnect);
-            inspectorPanel.Children.Add(connected);
+            BuildConnectedPortRow(vm, port, connection);
             return;
         }
 
         object? value = port.Model.DefaultValue;
+        if (IsEulerRotationPort(node, port))
+        {
+            BuildEulerRotationEditor(vm, node, port);
+            return;
+        }
+
         Control editor = CreateValueEditor(
             value?.GetType() ?? port.Model.ValueType ?? typeof(object),
             value,
@@ -539,14 +595,138 @@ public partial class NodeEditorWindow : EditorWindow
             port.Model.Max,
             port.Model.Step > 0 ? port.Model.Step : null,
             newValue => vm.RecordChange($"Edit {node.Name}.{port.Name}",
-                () => vm.SetPortDefault(port, newValue)));
-        inspectorPanel.Children.Add(Row(editor));
+                () => vm.SetPortDefault(port, newValue)),
+            port.Kind == NodeValueKind.Color);
+        inspectorPanel!.Children.Add(LabeledRow(port.Name, editor, port.Tooltip));
+    }
+
+    /// <summary>
+    /// A connected input keeps its port name on the left and the source wire on the
+    /// right, in one row. The wire can be detached without opening a separate section.
+    /// </summary>
+    private void BuildConnectedPortRow(NodeEditorWindowViewModel vm, NodePortViewModel port,
+        NodeConnection connection)
+    {
+        Grid row = new()
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 8,
+            Margin = new Thickness(0, 0, 0, 4),
+            MinHeight = 24,
+        };
+
+        TextBlock label = TextBlock(port.Name, 10.5, NodeEditorTheme.TextSecondary,
+            tooltip: port.Tooltip);
+        label.VerticalAlignment = VerticalAlignment.Center;
+        label.TextTrimming = TextTrimming.CharacterEllipsis;
+        row.Children.Add(label);
+
+        StackPanel source = new()
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 5,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        Border dot = new()
+        {
+            Width = 7,
+            Height = 7,
+            CornerRadius = new CornerRadius(4),
+            Background = port.Brush,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        source.Children.Add(dot);
+        TextBlock sourceName = TextBlock($"{connection.Output.Node.Name} · {connection.Output.Name}",
+            10, NodeEditorTheme.TextPrimary);
+        sourceName.TextTrimming = TextTrimming.CharacterEllipsis;
+        sourceName.MaxWidth = 126;
+        sourceName.VerticalAlignment = VerticalAlignment.Center;
+        source.Children.Add(sourceName);
+        Button disconnect = SmallButton("×", () =>
+        {
+            vm.DetachInput(port, out _);
+            RebuildInspector();
+        });
+        ToolTip.SetTip(disconnect, "Disconnect");
+        source.Children.Add(disconnect);
+        Grid.SetColumn(source, 1);
+        row.Children.Add(source);
+        inspectorPanel!.Children.Add(row);
+    }
+
+    /// <summary>
+    /// Places a field label and its editor in the same two-column row. Labels get the
+    /// flexible column so long names ellipsize rather than pushing the editor down.
+    /// </summary>
+    private static Grid LabeledRow(string label, Control editor, string? tooltip = null)
+    {
+        Grid row = new()
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 8,
+            Margin = new Thickness(0, 0, 0, 2),
+            MinHeight = 24,
+        };
+
+        TextBlock labelBlock = TextBlock(label, 10.5, NodeEditorTheme.TextSecondary,
+            tooltip: tooltip);
+        labelBlock.VerticalAlignment = VerticalAlignment.Center;
+        labelBlock.TextWrapping = TextWrapping.NoWrap;
+        labelBlock.TextTrimming = TextTrimming.CharacterEllipsis;
+        row.Children.Add(labelBlock);
+
+        editor.HorizontalAlignment = HorizontalAlignment.Right;
+        editor.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(editor, 1);
+        row.Children.Add(editor);
+        return row;
+    }
+
+    private static bool IsEulerRotationPort(NodeViewModel node, NodePortViewModel port) =>
+        node.Model is DsdfRotateNode &&
+        port.Name.Equals("Rotation", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The Rotate node stores a quaternion, which is hard to author as four raw
+    /// components. Its side-panel editor is instead three Euler dials; the quaternion is
+    /// still the stored port value, so connections and .dsdf export are unchanged.
+    /// </summary>
+    private void BuildEulerRotationEditor(NodeEditorWindowViewModel vm, NodeViewModel node,
+        NodePortViewModel port)
+    {
+        float4 initial = port.Model.DefaultValue is float4 value ? value : new float4(0f, 0f, 0f, 1f);
+        EulerRotationControl control = new(initial);
+        bool dragging = false;
+
+        // One undo step per dial drag rather than one per pointer move.
+        control.RotationDragStarted += () =>
+        {
+            if (dragging) return;
+            dragging = true;
+            inspectorInteractionActive = true;
+            vm.BeginChange($"Rotate {node.Name}");
+        };
+        control.RotationDragEnded += () =>
+        {
+            if (!dragging) return;
+            dragging = false;
+            inspectorInteractionActive = false;
+            vm.EndChange();
+        };
+        control.RotationChanged += rotation =>
+        {
+            if (dragging)
+                vm.SetPortDefault(port, rotation);
+            else
+                vm.RecordChange($"Rotate {node.Name}", () => vm.SetPortDefault(port, rotation));
+        };
+
+        inspectorPanel!.Children.Add(control);
     }
 
     private void BuildPropertyEditor(NodeEditorWindowViewModel vm, NodeViewModel node, NodePropertyViewModel property)
     {
-        inspectorPanel!.Children.Add(TextBlock(property.DisplayName, 10.5, NodeEditorTheme.TextSecondary,
-            tooltip: property.Tooltip));
         Control editor = CreateValueEditor(
             property.ValueType,
             property.Value,
@@ -554,12 +734,13 @@ public partial class NodeEditorWindow : EditorWindow
             property.Max,
             property.Step,
             newValue => vm.RecordChange($"Edit {node.Name}.{property.DisplayName}",
-                () => vm.SetNodeProperty(property, newValue)));
-        inspectorPanel.Children.Add(Row(editor));
+                () => vm.SetNodeProperty(property, newValue)),
+            property.IsColor);
+        inspectorPanel!.Children.Add(LabeledRow(property.DisplayName, editor, property.Tooltip));
     }
 
     private Control CreateValueEditor(Type valueType, object? value, double? min, double? max,
-        double? step, Action<object?> apply)
+        double? step, Action<object?> apply, bool isColor = false)
     {
         if (valueType == typeof(bool))
         {
@@ -607,6 +788,7 @@ public partial class NodeEditorWindow : EditorWindow
 
         if (valueType == typeof(float4))
         {
+            if (!isColor) return CreateVectorEditor(valueType, value, apply);
             float4 color = value is float4 vector ? vector : new float4(1, 1, 1, 1);
             ColorPicker picker = new()
             {
@@ -699,7 +881,7 @@ public partial class NodeEditorWindow : EditorWindow
                 Increment = 0.01m,
                 FormatString = "0.###",
                 Classes = { "field-editor" },
-                Width = 45,
+                Width = 38,
                 ShowButtonSpinner = false,
                 Margin = new Thickness(0),
             };
@@ -785,20 +967,6 @@ public partial class NodeEditorWindow : EditorWindow
         TextBlock valueBlock = TextBlock(value, 10.5, NodeEditorTheme.TextPrimary);
         Grid.SetColumn(valueBlock, 1);
         row.Children.Add(valueBlock);
-        return row;
-    }
-
-    private static Grid Row(Control editor)
-    {
-        Grid row = new()
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-            Margin = new Thickness(0, 0, 0, 3),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-        };
-        editor.HorizontalAlignment = HorizontalAlignment.Right;
-        Grid.SetColumn(editor, 1);
-        row.Children.Add(editor);
         return row;
     }
 

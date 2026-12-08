@@ -69,6 +69,7 @@ namespace DivisionEngine.Editor
                     case "curvetest": return CurveTest.Run(args);
                     case "custompost": return CustomPostProcessTest.Run(args);
                     case "denoisetest": return DenoiseTest.Run(args);
+                    case "geometrytest": return GeometryTest.Run(args);
                     case "info": return RunInfo();
                     case "nodetest": return NodeGraphTest.Run(args);
                     case "posttest": return PostProcessTest.Run(args);
@@ -542,6 +543,11 @@ namespace DivisionEngine.Editor
                                      --rough-sphere --no-temporal --motion --out <dir>
                                      --no-gates --nan-test --donut-test
                   info      Print engine/runtime information
+                  geometrytest  Run DSDF format and Geometry Editor checks: operator table and node
+                            coverage, JSON/binary readers, validation limits, hash-consed evaluator,
+                            published conformance vectors, graph import/export and closure parity;
+                            writes a round-tripped frog asset under artifacts/geometry-editor;
+                            exits 1 on failure
                   nodetest  Run headless node graph model checks (registry, typed connections,
                             evaluation, cycle rejection, serialization); exits 1 on failure
                   posttest  Lens-distortion, chromatic-aberration and colour-curve checks;

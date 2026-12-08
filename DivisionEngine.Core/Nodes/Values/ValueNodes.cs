@@ -32,9 +32,35 @@ namespace DivisionEngine.Nodes.Values
     }
 
     /// <summary>
-    /// Splits a vector3 into float components.
+    /// Builds a vector4 from four float inputs. Useful for quaternion constants and any
+    /// four-component value; it is a plain vector, not a colour.
     /// </summary>
-    [NodeMenuItem("Math/Split Vector 3", Description = "Splits a vector3 into components.", Icon = "CallSplit")]
+    [NodeMenuItem("Input/Vector 4", Description = "Builds a vector4 from four floats.", Icon = "Axis")]
+    public sealed class Vector4Node : Node
+    {
+        /// <summary>Creates a vector4 node.</summary>
+        public Vector4Node()
+        {
+            Name = "Vector 4";
+            AddInput("X", 0f, step: 0.01);
+            AddInput("Y", 0f, step: 0.01);
+            AddInput("Z", 0f, step: 0.01);
+            AddInput("W", 0f, step: 0.01);
+            AddOutput("Value", NodeDataType.Vector4);
+        }
+
+        /// <inheritdoc />
+        public override object? Evaluate(NodeEvaluationContext context, NodePort? output)
+            => new float4(
+                context.GetInput<float>("X"),
+                context.GetInput<float>("Y"),
+                context.GetInput<float>("Z"),
+                context.GetInput<float>("W"));
+    }
+
+    /// <summary>
+    /// Splits a vector3 into float components.
+    /// </summary>    [NodeMenuItem("Math/Split Vector 3", Description = "Splits a vector3 into components.", Icon = "CallSplit")]
     public sealed class SplitVector3Node : Node
     {
         /// <summary>Creates a vector split node.</summary>

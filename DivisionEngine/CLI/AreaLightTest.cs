@@ -978,8 +978,7 @@ namespace DivisionEngine.Editor
         {
             RenderPipeline.DeterministicCapture = true;
             DivisionEngine.MathUtilities.Random.Seed(12345);
-            float4[]? pixels = pipeline.RenderFixedFrames(width, height, 1, 1.0 / 60.0);
-            if (pixels is null) throw new InvalidOperationException("Render produced no pixels.");
+            float4[]? pixels = pipeline.RenderFixedFrames(width, height, 1, 1.0 / 60.0) ?? throw new InvalidOperationException("Render produced no pixels.");
             return pixels;
         }
 

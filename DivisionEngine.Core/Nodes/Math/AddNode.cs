@@ -8,8 +8,57 @@
 namespace DivisionEngine.Nodes.Math
 {
     /// <summary>
-    /// Adds two float values.
+    /// Combined arithmetic node. Add, subtract and multiply all take two float inputs and
+    /// return one float, so the editor exposes them as one node with an Operation
+    /// property instead of three near-identical catalog entries.
     /// </summary>
+    [NodeMenuItem("Math/Math", Description = "Adds, subtracts or multiplies two float values.",
+        Icon = "Calculator")]
+    public sealed class MathNode : Node
+    {
+        /// <summary>Creates a combined math node.</summary>
+        public MathNode()
+        {
+            Name = "Math";
+            AddInput("A", 0f, min: -1000000, max: 1000000, step: 0.01);
+            AddInput("B", 0f, min: -1000000, max: 1000000, step: 0.01);
+            AddOutput<float>("Result");
+        }
+
+        /// <summary>Arithmetic operation performed by the node.</summary>
+        [NodeProperty(DisplayName = "Operation")]
+        public ArithmeticOperation Operation { get; set; } = ArithmeticOperation.Add;
+
+        /// <inheritdoc />
+        public override object? Evaluate(NodeEvaluationContext context, NodePort? output)
+        {
+            float a = context.GetInput<float>("A");
+            float b = context.GetInput<float>("B");
+            return Operation switch
+            {
+                ArithmeticOperation.Subtract => a - b,
+                ArithmeticOperation.Multiply => a * b,
+                _ => a + b,
+            };
+        }
+    }
+
+    /// <summary>Operations exposed by <see cref="MathNode"/>.</summary>
+    public enum ArithmeticOperation
+    {
+        /// <summary>A + B.</summary>
+        Add,
+        /// <summary>A - B.</summary>
+        Subtract,
+        /// <summary>A * B.</summary>
+        Multiply,
+    }
+
+    /// <summary>
+    /// Adds two float values. Superseded in the add menu by <see cref="MathNode"/>; kept
+    /// registered so existing node graphs continue to load.
+    /// </summary>
+    [NodeCatalogHidden]
     [NodeMenuItem("Math/Add", Description = "Adds two float values.", Icon = "Plus")]
     public sealed class AddNode : Node
     {
@@ -28,8 +77,9 @@ namespace DivisionEngine.Nodes.Math
     }
 
     /// <summary>
-    /// Multiplies two float values.
+    /// Multiplies two float values. Superseded in the add menu by <see cref="MathNode"/>.
     /// </summary>
+    [NodeCatalogHidden]
     [NodeMenuItem("Math/Multiply", Description = "Multiplies two float values.", Icon = "Asterisk")]
     public sealed class MultiplyNode : Node
     {
@@ -48,8 +98,9 @@ namespace DivisionEngine.Nodes.Math
     }
 
     /// <summary>
-    /// Subtracts one float from another.
+    /// Subtracts one float from another. Superseded in the add menu by <see cref="MathNode"/>.
     /// </summary>
+    [NodeCatalogHidden]
     [NodeMenuItem("Math/Subtract", Description = "Subtracts B from A.", Icon = "Minus")]
     public sealed class SubtractNode : Node
     {
@@ -65,35 +116,5 @@ namespace DivisionEngine.Nodes.Math
         /// <inheritdoc />
         public override object? Evaluate(NodeEvaluationContext context, NodePort? output)
             => context.GetInput<float>("A") - context.GetInput<float>("B");
-    }
-
-    /// <summary>
-    /// A sine wave generator, useful as the starting point for procedural audio.
-    /// </summary>
-    [NodeMenuItem("Audio/Sine Wave", Description = "Evaluates a sine wave at a given time.", Icon = "SineWave")]
-    public sealed class SineWaveNode : Node
-    {
-        /// <summary>Frequency in hertz.</summary>
-        [NodeProperty(DisplayName = "Frequency (Hz)", Min = 0.01, Max = 20000, Step = 1)]
-        public float Frequency { get; set; } = 440f;
-
-        /// <summary>Peak amplitude.</summary>
-        [NodeProperty(Min = 0, Max = 1, Step = 0.01)]
-        public float Amplitude { get; set; } = 1f;
-
-        /// <summary>Creates a sine wave node.</summary>
-        public SineWaveNode()
-        {
-            Name = "Sine Wave";
-            AddInput("Time", 0f, min: 0, max: 100000, step: 0.001, tooltip: "Time in seconds.");
-            AddOutput<float>("Sample");
-        }
-
-        /// <inheritdoc />
-        public override object? Evaluate(NodeEvaluationContext context, NodePort? output)
-        {
-            float time = context.GetInput<float>("Time");
-            return Amplitude * MathF.Sin(2f * MathF.PI * Frequency * time);
-        }
     }
 }

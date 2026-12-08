@@ -7,7 +7,6 @@
 //
 using DivisionEngine.Nodes;
 using DivisionEngine.Nodes.Math;
-using DivisionEngine.Nodes.Sdf;
 using DivisionEngine.Nodes.Values;
 using System;
 using System.Collections.Generic;
@@ -36,12 +35,14 @@ namespace DivisionEngine.Editor
 
             Check("registry discovers built-in nodes", RegistryDiscoversNodes);
             Check("float + add evaluates", AddEvaluates);
+            Check("merged math node evaluates every operation", MathNodeOperationsEvaluate);
             Check("unconnected inputs use defaults", InputDefaultsEvaluate);
             Check("type incompatible connections are rejected", TypeCompatibilityIsEnforced);
             Check("cycles are rejected", CyclesAreRejected);
             Check("single input connections are replaced", InputsAreReplaced);
             Check("port defaults coerce and clamp", PortDefaultsClamp);
-            Check("SDF nodes compose and evaluate", SdfGraphEvaluates);
+            Check("rotation conversion nodes round-trip", RotationNodesRoundTrip);
+            Check("vector4 input node evaluates", Vector4InputEvaluates);
             Check("graph evaluation reports no errors", EvaluateAllSucceeds);
             Check("serialization round trip preserves the graph", SerializationRoundTrips);
             Check("serialization preserves node properties", PropertiesRoundTrip);
@@ -80,15 +81,64 @@ namespace DivisionEngine.Editor
         private static (bool, string?) RegistryDiscoversNodes()
         {
             IReadOnlyList<NodeTypeRegistration> all = NodeTypeRegistry.All;
-            string[] expected = ["FloatNode", "AddNode", "SdfSphereNode", "SdfBoxNode", "SdfUnionNode", "SdfPreviewNode"];
+            string[] expected =
+            [
+                "FloatNode", "MathNode", "AddNode", "MultiplyNode", "SubtractNode",
+                "Vector3Node", "Vector4Node", "ColorNode",
+                "QuaternionToEulerNode", "EulerToQuaternionNode",
+            ];
             string[] missing = [.. expected.Where(typeName => !all.Any(r => r.NodeType.Name == typeName))];
             if (missing.Length > 0) return (false, $"missing registrations: {string.Join(", ", missing)}");
+
+            NodeTypeRegistration math = all.First(r => r.NodeType == typeof(MathNode));
+            if (math.Hidden || math.MenuPath != "Math/Math")
+                return (false, $"unexpected merged Math registration ({math.MenuPath}, hidden={math.Hidden})");
+            if (!all.First(r => r.NodeType == typeof(AddNode)).Hidden)
+                return (false, "superseded AddNode is still visible in the add menu");
+
+            string[] retired =
+            [
+                "SdfSphereNode", "SdfBoxNode", "SdfUnionNode", "SdfPreviewNode", "SineWaveNode",
+            ];
+            string[] stillPresent = [.. retired.Where(typeName => all.Any(r => r.NodeType.Name == typeName))];
+            if (stillPresent.Length > 0)
+                return (false, $"retired nodes are still registered: {string.Join(", ", stillPresent)}");
 
             NodeTypeRegistration? add = all.First(r => r.NodeType == typeof(AddNode));
             if (add.MenuPath != "Math/Add") return (false, $"unexpected menu path {add.MenuPath}");
             if (!NodeTypeRegistry.TryCreate(add.TypeId, out Node? node, out string? error))
                 return (false, error);
             return (node is AddNode, null);
+        }
+
+        private static (bool, string?) MathNodeOperationsEvaluate()
+        {
+            (ArithmeticOperation Operation, float Expected)[] cases =
+            [
+                (ArithmeticOperation.Add, 5f),
+                (ArithmeticOperation.Subtract, -1f),
+                (ArithmeticOperation.Multiply, 6f),
+            ];
+            foreach ((ArithmeticOperation operation, float expected) in cases)
+            {
+                NodeGraph graph = new("math-test");
+                FloatNode a = new() { Value = 2f };
+                FloatNode b = new() { Value = 3f };
+                MathNode math = new() { Operation = operation };
+                graph.AddNode(a);
+                graph.AddNode(b);
+                graph.AddNode(math);
+                if (!graph.TryConnect(a.Outputs[0], math.FindPort("A", NodePortDirection.Input),
+                        out _, out string? error) ||
+                    !graph.TryConnect(b.Outputs[0], math.FindPort("B", NodePortDirection.Input),
+                        out _, out error))
+                    return (false, error);
+                if (!graph.TryEvaluateOutput(math.Outputs[0], out object? value, out error))
+                    return (false, error);
+                if (value is not float result || MathF.Abs(result - expected) > 1e-5f)
+                    return (false, $"{operation}: expected {expected}, got {value}");
+            }
+            return (true, null);
         }
 
         private static (bool, string?) AddEvaluates()
@@ -171,42 +221,60 @@ namespace DivisionEngine.Editor
         private static (bool, string?) PortDefaultsClamp()
         {
             NodeGraph graph = new("clamp");
-            SdfSphereNode sphere = new();
-            graph.AddNode(sphere);
-            NodePort radius = sphere.FindPort("Radius", NodePortDirection.Input)!;
-            return (Math.Abs(radius.ClampNumeric(-5) - 0.001) < 1e-5, $"clamp gave {radius.ClampNumeric(-5)}");
+            AddNode add = new();
+            graph.AddNode(add);
+            NodePort port = add.FindPort("A", NodePortDirection.Input)!;
+            return (Math.Abs(port.ClampNumeric(-2_000_000) - (-1_000_000)) < 1e-5,
+                $"clamp gave {port.ClampNumeric(-2_000_000)}");
         }
 
-        private static (bool, string?) SdfGraphEvaluates()
+        private static (bool, string?) RotationNodesRoundTrip()
         {
-            NodeGraph graph = new("sdf");
-            SdfSphereNode sphere = new();
-            SdfBoxNode box = new();
-            SdfUnionNode union = new();
-            SdfPreviewNode preview = new();
-            graph.AddNode(sphere);
-            graph.AddNode(box);
-            graph.AddNode(union);
-            graph.AddNode(preview);
-
-            sphere.FindPort("Radius", NodePortDirection.Input)!.DefaultValue = 1.5f;
-            if (graph.TryConnect(sphere.Outputs[0], union.Inputs[0], out _, out string? error) is false)
+            // Euler degrees -> quaternion -> Euler degrees must return the input angles.
+            NodeGraph graph = new("rotation");
+            Vector3Node euler = new() { Name = "Euler" };
+            euler.FindPort("X", NodePortDirection.Input)!.DefaultValue = 45f;
+            euler.FindPort("Y", NodePortDirection.Input)!.DefaultValue = 30f;
+            euler.FindPort("Z", NodePortDirection.Input)!.DefaultValue = 15f;
+            EulerToQuaternionNode toQuaternion = new();
+            QuaternionToEulerNode toEuler = new();
+            graph.AddNode(euler);
+            graph.AddNode(toQuaternion);
+            graph.AddNode(toEuler);
+            if (!graph.TryConnect(euler.Outputs[0], toQuaternion.FindPort("Euler", NodePortDirection.Input),
+                    out _, out string? error))
                 return (false, error);
-            if (graph.TryConnect(box.Outputs[0], union.Inputs[1], out _, out error) is false)
+            if (!graph.TryConnect(toQuaternion.Outputs[0],
+                    toEuler.FindPort("Quaternion", NodePortDirection.Input), out _, out error))
                 return (false, error);
-            if (graph.TryConnect(union.Outputs[0], preview.Inputs[0], out _, out error) is false)
+
+            if (!graph.TryEvaluateOutput(toQuaternion.Outputs[0], out object? quaternion, out error))
                 return (false, error);
+            if (quaternion is not float4 q) return (false, $"expected a float4 quaternion, got {quaternion}");
+            if (MathF.Abs(q.w - 0.8925f) > 0.01f) return (false, $"unexpected quaternion {q}");
 
-            if (!graph.TryEvaluateNode(preview, out object? value, out error)) return (false, error);
-            if (value is not SdfShape shape) return (false, $"expected an SdfShape, got {value?.GetType().Name ?? "null"}");
+            if (!graph.TryEvaluateOutput(toEuler.Outputs[0], out object? roundTripped, out error))
+                return (false, error);
+            if (roundTripped is not float3 angles) return (false, "expected a float3 Euler result");
+            return (MathF.Abs(angles.x - 45f) < 0.01f &&
+                    MathF.Abs(angles.y - 30f) < 0.01f &&
+                    MathF.Abs(angles.z - 15f) < 0.01f,
+                $"round-trip gave {angles.x}, {angles.y}, {angles.z}");
+        }
 
-            float surface = shape.Evaluate(new float3(1.5f, 0f, 0f));
-            if (MathF.Abs(surface) > 0.2f) return (false, $"expected a surface near x=1.5, distance was {surface}");
-            if (!shape.Description.Contains("Union", StringComparison.Ordinal))
-                return (false, $"unexpected description {shape.Description}");
-
-            float outside = shape.Evaluate(new float3(0f, 0f, 3f));
-            return (outside > 0.1f, $"expected positive distance outside, got {outside}");
+        private static (bool, string?) Vector4InputEvaluates()
+        {
+            Vector4Node vector = new();
+            vector.FindPort("X", NodePortDirection.Input)!.DefaultValue = 1f;
+            vector.FindPort("Y", NodePortDirection.Input)!.DefaultValue = 2f;
+            vector.FindPort("Z", NodePortDirection.Input)!.DefaultValue = 3f;
+            vector.FindPort("W", NodePortDirection.Input)!.DefaultValue = 4f;
+            NodeGraph graph = new("vector4");
+            graph.AddNode(vector);
+            if (!graph.TryEvaluateOutput(vector.Outputs[0], out object? value, out string? error))
+                return (false, error);
+            return (value is float4 result && result.x == 1f && result.y == 2f && result.z == 3f && result.w == 4f,
+                $"unexpected vector4 {value}");
         }
 
         private static (bool, string?) EvaluateAllSucceeds()
@@ -246,11 +314,12 @@ namespace DivisionEngine.Editor
             if (value is not float result || MathF.Abs(result - 5.75f) > 1e-5f)
                 return (false, $"expected 5.75 after load, got {value}");
 
-            Node? restoredPreview = restored.Nodes.FirstOrDefault(n => n is SdfPreviewNode);
-            if (restoredPreview is null) return (false, "SdfPreviewNode missing after load");
-            if (!restored.TryEvaluateNode(restoredPreview, out object? shapeValue, out error))
+            Node? restoredVector = restored.Nodes.FirstOrDefault(n => n is Vector3Node);
+            if (restoredVector is null) return (false, "Vector3Node missing after load");
+            if (!restored.TryEvaluateOutput(restoredVector.Outputs[0], out object? vectorValue, out error))
                 return (false, error);
-            return (shapeValue is SdfShape, $"expected an SdfShape after load, got {shapeValue?.GetType().Name ?? "null"}");
+            return (vectorValue is float3 vector && MathF.Abs(vector.x - 1f) < 1e-5f,
+                $"expected a float3 after load, got {vectorValue?.GetType().Name ?? "null"}");
         }
 
         private static (bool, string?) PropertiesRoundTrip()
@@ -304,17 +373,14 @@ namespace DivisionEngine.Editor
             FloatNode a = new() { Value = 2.5f, X = 10, Y = 20 };
             FloatNode b = new() { Value = 3.25f, X = 10, Y = 100 };
             AddNode add = new() { X = 300, Y = 50 };
-            SdfSphereNode sphere = new() { X = 300, Y = 240 };
-            SdfPreviewNode preview = new() { X = 640, Y = 240 };
-            sphere.FindPort("Radius", NodePortDirection.Input)!.DefaultValue = 1.25f;
+            Vector3Node vector = new() { X = 300, Y = 240 };
+            vector.FindPort("X", NodePortDirection.Input)!.DefaultValue = 1f;
             graph.AddNode(a);
             graph.AddNode(b);
             graph.AddNode(add);
-            graph.AddNode(sphere);
-            graph.AddNode(preview);
+            graph.AddNode(vector);
             graph.TryConnect(a.Outputs[0], add.Inputs[0], out _, out _);
             graph.TryConnect(b.Outputs[0], add.Inputs[1], out _, out _);
-            graph.TryConnect(sphere.Outputs[0], preview.Inputs[0], out _, out _);
             return graph;
         }
     }

@@ -14,8 +14,6 @@
     <AvaloniaXamlIlDebuggerLaunch>False</AvaloniaXamlIlDebuggerLaunch>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <ApplicationIcon>Assets\DivisionEngineLogoRAS.ico</ApplicationIcon>
-    <SignAssembly>True</SignAssembly>
-    <AssemblyOriginatorKeyFile>$(SolutionDir)DivisionKey.snk</AssemblyOriginatorKeyFile>
   </PropertyGroup>
 
   <ItemGroup>
@@ -24,6 +22,11 @@
 
   <ItemGroup>
     <Content Include="Assets\DivisionEngineLogoRAS.ico" />
+  </ItemGroup>
+
+  <!-- DSDF conformance assets for `divisioncli geometrytest`. Read-only test data. -->
+  <ItemGroup>
+    <Content Include="CLI\TestAssets\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

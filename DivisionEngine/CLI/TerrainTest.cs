@@ -2319,9 +2319,7 @@ namespace DivisionEngine.Editor
             }
 
             WarnIfShaderCacheCold();
-            float4[]? pixels = pipeline.RenderFixedFrames(width, height, fixedFrame, 1.0 / 60.0);
-            if (pixels is null) throw new InvalidOperationException("Render produced no pixels.");
-
+            float4[]? pixels = pipeline.RenderFixedFrames(width, height, fixedFrame, 1.0 / 60.0) ?? throw new InvalidOperationException("Render produced no pixels.");
             SavePng(outPath, width, height, pixels);
 
             int loaded = TerrainSystem.LoadedChunkCount;
@@ -2675,8 +2673,7 @@ namespace DivisionEngine.Editor
             public float4[] Render(int debugMode = 0, int frames = 3)
             {
                 Pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)debugMode;
-                float4[]? pixels = Pipeline.RenderFixedFrames(Width, Height, frames, 1.0 / 60.0);
-                if (pixels is null) throw new InvalidOperationException("Render produced no pixels.");
+                float4[]? pixels = Pipeline.RenderFixedFrames(Width, Height, frames, 1.0 / 60.0) ?? throw new InvalidOperationException("Render produced no pixels.");
                 return [.. pixels];
             }
 

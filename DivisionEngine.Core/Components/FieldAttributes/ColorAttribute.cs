@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -8,9 +8,11 @@
 namespace DivisionEngine.Components.FieldAttributes
 {
     /// <summary>
-    /// Used for specifying float4 fields as colors.
+    /// Marks a float4 field or property as a colour. The Properties window and the node
+    /// editor side panel use this attribute to choose a colour picker instead of the
+    /// numeric vector4 editor; a float4 without it is treated as four numbers.
     /// </summary>
-    [AttributeUsage(AttributeTargets.Field, Inherited = false, AllowMultiple = false)]
+    [AttributeUsage(AttributeTargets.Field | AttributeTargets.Property, Inherited = true, AllowMultiple = false)]
     public class ColorAttribute : Attribute
     {
         /// <summary>
