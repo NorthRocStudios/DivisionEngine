@@ -76,7 +76,7 @@ namespace DivisionEngine.Editor
             }
 
             RenderPipeline.DeterministicCapture = true;
-            DivisionEngine.MathUtilities.Random.Seed(12345);
+            MathUtilities.Random.Seed(12345);
 
             RenderPipeline pipeline = new();
             if (!pipeline.BindCurrentWorld())
@@ -533,8 +533,8 @@ namespace DivisionEngine.Editor
             world.AddComponent(sun, new Transform
             {
                 rotation = new float3(
-                    pitchDegrees * DivisionEngine.MathUtilities.Math.Deg2Rad,
-                    yawDegrees * DivisionEngine.MathUtilities.Math.Deg2Rad,
+                    pitchDegrees * MathUtilities.Math.Deg2Rad,
+                    yawDegrees * MathUtilities.Math.Deg2Rad,
                     0f).EulerToQuaternion(),
             });
             world.AddComponent(sun, new DirectionalLight { intensity = intensity, color = new float4(1f, 1f, 1f, 1f) });

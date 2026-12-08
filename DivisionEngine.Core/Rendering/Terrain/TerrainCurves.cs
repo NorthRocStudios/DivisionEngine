@@ -40,7 +40,7 @@ namespace DivisionEngine.Rendering.Terrain
             for (int i = 0; i <= 32; i++)
             {
                 float t = i / 32f;
-                if (System.MathF.Abs(curve.Evaluate(t) - t) > 1e-3f) return false;
+                if (MathF.Abs(curve.Evaluate(t) - t) > 1e-3f) return false;
             }
             return true;
         }

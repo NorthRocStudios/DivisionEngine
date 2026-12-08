@@ -391,7 +391,7 @@ namespace DivisionEngine.Editor
             uint environment = world.CreateEntity("Environment");
             world.AddComponent(environment, new DivisionEngine.Components.Environment
             {
-                skyType = DivisionEngine.Components.Environment.SkyType.Gradient,
+                skyType = Components.Environment.SkyType.Gradient,
                 skyIntensity = 1f,
                 ambientStrength = 0.2f,
             });
@@ -400,8 +400,8 @@ namespace DivisionEngine.Editor
             world.AddComponent(sun, new Transform
             {
                 rotation = new float3(
-                    35f * DivisionEngine.MathUtilities.Math.Deg2Rad,
-                    -25f * DivisionEngine.MathUtilities.Math.Deg2Rad,
+                    35f * MathUtilities.Math.Deg2Rad,
+                    -25f * MathUtilities.Math.Deg2Rad,
                     0f).EulerToQuaternion(),
             });
             world.AddComponent(sun, new DirectionalLight());

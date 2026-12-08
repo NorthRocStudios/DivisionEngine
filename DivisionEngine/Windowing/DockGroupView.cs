@@ -379,7 +379,7 @@ namespace DivisionEngine.Editor.Windowing
             {
                 new BrushTransition
                 {
-                    Property = MaterialIcon.ForegroundProperty,
+                    Property = ForegroundProperty,
                     Duration = TimeSpan.FromMilliseconds(180),
                     Easing = new CubicEaseOut(),
                 },
@@ -423,7 +423,7 @@ namespace DivisionEngine.Editor.Windowing
             {
                 new DoubleTransition
                 {
-                    Property = Visual.OpacityProperty,
+                    Property = OpacityProperty,
                     Duration = TimeSpan.FromMilliseconds(240),
                     Easing = new CubicEaseOut(),
                 },
@@ -443,7 +443,7 @@ namespace DivisionEngine.Editor.Windowing
             {
                 new DoubleTransition
                 {
-                    Property = Visual.OpacityProperty,
+                    Property = OpacityProperty,
                     Duration = TimeSpan.FromMilliseconds(210),
                     Easing = new CubicEaseOut(),
                 },
@@ -475,7 +475,7 @@ namespace DivisionEngine.Editor.Windowing
                 },
                 new DoubleTransition
                 {
-                    Property = Visual.OpacityProperty,
+                    Property = OpacityProperty,
                     Duration = TimeSpan.FromMilliseconds(90),
                     Easing = new CubicEaseOut(),
                 },

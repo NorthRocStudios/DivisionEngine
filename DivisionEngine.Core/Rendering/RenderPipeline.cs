@@ -361,6 +361,10 @@ namespace DivisionEngine.Rendering
         private float editorHandleScale = 1.0f;
         private uint currentHoveredHandle = 0;
 
+        // Editor grid (drawn by the handles overlay; only the editor enables it).
+        private GridPlane? editorGridPlane = null;
+        private float editorGridCellSize = 1.0f;
+
         // Icons
         private readonly Dictionary<uint, (float3 position, IconType iconType, float3 direction)> iconsToRender = [];
         private RWBuffer<uint>? iconIdBuffer;
@@ -471,6 +475,7 @@ namespace DivisionEngine.Rendering
             lock (SyncLock)
             {
                 boundWorld = null;
+                editorGridPlane = null;
                 ResetDenoiseHistory();
             }
         }
@@ -513,6 +518,24 @@ namespace DivisionEngine.Rendering
         /// Hides the editor handles.
         /// </summary>
         public void HideHandles() => editorHandlePosition = null;
+
+        /// <summary>
+        /// Shows the editor grid on a plane. The grid belongs to the handles overlay:
+        /// it is dispatched in the same pass, under the transform gizmo, and is only
+        /// enabled by the editor (or an explicit test capture), never by player builds.
+        /// </summary>
+        /// <param name="plane">Plane the gridlines lie on.</param>
+        /// <param name="cellSize">World-space size of one minor grid cell.</param>
+        public void ShowGrid(GridPlane plane, float cellSize = 1.0f)
+        {
+            editorGridPlane = plane;
+            editorGridCellSize = math.max(cellSize, 1e-4f);
+        }
+
+        /// <summary>
+        /// Hides the editor grid.
+        /// </summary>
+        public void HideGrid() => editorGridPlane = null;
 
         /// <summary>
         /// Gets a handle index at a screen coordinate.
@@ -813,12 +836,12 @@ namespace DivisionEngine.Rendering
                     return;
                 }
 
-                string cacheDirectory = System.IO.Path.Combine(
+                string cacheDirectory = Path.Combine(
                     System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData),
                     "DivisionEngine", "ShaderCache");
 
-                if (!System.IO.Directory.Exists(cacheDirectory) ||
-                    System.IO.Directory.GetFiles(cacheDirectory).Length == 0)
+                if (!Directory.Exists(cacheDirectory) ||
+                    Directory.GetFiles(cacheDirectory).Length == 0)
                 {
                     Debug.Warning("Renderer: shader cache is empty - the raymarch shader compiles in the " +
                                   "background on first use; the editor stays responsive. The optimized " +
@@ -993,7 +1016,7 @@ namespace DivisionEngine.Rendering
                 string path = entry[(separator + 1)..].Trim();
                 try
                 {
-                    string hlsl = System.IO.File.ReadAllText(path);
+                    string hlsl = File.ReadAllText(path);
 
                     // Kernel names are the entry points the dumped file declares.
                     List<string> kernels = [];
@@ -1130,7 +1153,7 @@ namespace DivisionEngine.Rendering
             }
 
             Debug.Info($"Renderer: compiling '{shaderType.Name}'");
-            System.Diagnostics.Stopwatch compileTimer = System.Diagnostics.Stopwatch.StartNew();
+            System.Diagnostics.Stopwatch compileTimer = Stopwatch.StartNew();
 
             try
             {
@@ -1609,9 +1632,9 @@ namespace DivisionEngine.Rendering
 
             // Empty scenes bind one dummy element; compare against the dummy-adjusted
             // sizes so they do not trigger a rebuild every frame.
-            int heightCount = System.Math.Max(1, TerrainSystem.AllTerrainData.Length);
-            int chunkInfoCount = System.Math.Max(1, TerrainSystem.AllTerrainChunkInfo.Length);
-            int metadataCount = System.Math.Max(1, TerrainSystem.AllTerrainMetadata.Length);
+            int heightCount = Math.Max(1, TerrainSystem.AllTerrainData.Length);
+            int chunkInfoCount = Math.Max(1, TerrainSystem.AllTerrainChunkInfo.Length);
+            int metadataCount = Math.Max(1, TerrainSystem.AllTerrainMetadata.Length);
 
             if (terrainHeightBuffer.Length != heightCount
                 || terrainChunkInfoBuffer.Length != chunkInfoCount
@@ -2327,6 +2350,33 @@ namespace DivisionEngine.Rendering
 
                 #endregion postProcessing
                 #region handlesAndIcons
+
+                // Editor grid. It shares the handles overlay: one analytic full-screen
+                // pass draws the whole plane (minor/major lines, axis colours, distance
+                // fade) and depth-tests it against the SDF pass so geometry occludes it.
+                if (editorGridPlane.HasValue && depthNormalsTex != null && currentTexture != null)
+                {
+                    lock (SyncLock)
+                    {
+                        DivisionShader gridShader = GetShader(typeof(EditorGridShader));
+                        gridShader.SetFloat("width", texWidth);
+                        gridShader.SetFloat("height", texHeight);
+                        gridShader.SetFloat("aspect", texWidth / (float)texHeight);
+                        gridShader.SetFloat("camScreenDist", worldDTO.camScreenDist);
+                        gridShader.SetVector("cameraOrigin", worldDTO.cameraOrigin);
+                        gridShader.SetVector("camForward", worldDTO.camForward);
+                        gridShader.SetVector("camRight", worldDTO.camRight);
+                        gridShader.SetVector("camUp", worldDTO.camUp);
+                        gridShader.SetFloat("nearPlane", worldDTO.nearPlane);
+                        gridShader.SetFloat("farPlane", worldDTO.farPlane);
+                        gridShader.SetInt("gridPlane", (int)editorGridPlane.Value);
+                        gridShader.SetFloat("cellSize", editorGridCellSize);
+                        gridShader.SetFloat("opacity", 1.0f);
+                        gridShader.SetTexture2D("depthNormals", depthNormalsTex!);
+                        gridShader.SetRWTexture2D("renderTexture", currentTexture!);
+                        gridShader.Dispatch2D(gridShader.FindKernel("Execute"), texWidth, texHeight);
+                    }
+                }
 
                 // Editor handles and the optional SDF bounding-box overlay. Both live in one
                 // shader so a frame pays for one full-screen dispatch, not one per box.

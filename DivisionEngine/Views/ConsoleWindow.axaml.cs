@@ -893,7 +893,7 @@ public partial class ConsoleWindow : EditorWindow
             var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
             if (clipboard == null) return;
             var data = new Avalonia.Input.DataTransfer();
-            data.Add(Avalonia.Input.DataTransferItem.CreateText(log.ToFileString()));
+            data.Add(DataTransferItem.CreateText(log.ToFileString()));
             await clipboard.SetDataAsync(data);
         };
         lineMenu.Items.Add(copyItem);

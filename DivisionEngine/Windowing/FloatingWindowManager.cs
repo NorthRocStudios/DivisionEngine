@@ -208,7 +208,7 @@ namespace DivisionEngine.Editor.Windowing
                 // Minimized windows are parked at (-32000,-32000) and maximized windows
                 // report the maximized client size; neither should replace the normal
                 // bounds stored in the layout.
-                if (!pair.Value.IsVisible || pair.Value.WindowState != Avalonia.Controls.WindowState.Normal)
+                if (!pair.Value.IsVisible || pair.Value.WindowState != WindowState.Normal)
                     continue;
 
                 pair.Key.X = pair.Value.Position.X;

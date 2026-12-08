@@ -49,7 +49,7 @@ namespace DivisionEngine.Editor
             RenderPipeline.DeterministicCapture = true;
             // Sub-pixel edge reconstruction can be compared in the same run without a rebuild.
             if (Array.IndexOf(args, "--no-ser") >= 0) RenderPipeline.CtssSerEnabled = false;
-            DivisionEngine.MathUtilities.Random.Seed(12345);
+            MathUtilities.Random.Seed(12345);
 
             WorldManager.CreateDefaultWorld(makeCurrent: true);
             World world = WorldManager.CurrentWorld!;

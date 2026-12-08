@@ -125,7 +125,7 @@ namespace DivisionEngine.Editor.Windowing
                         Setters =
                         {
                             new Setter(Visual.OpacityProperty, 1d),
-                            new Setter(Control.WidthProperty, width),
+                            new Setter(Avalonia.Layout.Layoutable.WidthProperty, width),
                         },
                     },
                     new KeyFrame
@@ -134,7 +134,7 @@ namespace DivisionEngine.Editor.Windowing
                         Setters =
                         {
                             new Setter(Visual.OpacityProperty, 0d),
-                            new Setter(Control.WidthProperty, 0d),
+                            new Setter(Avalonia.Layout.Layoutable.WidthProperty, 0d),
                         },
                     },
                 },

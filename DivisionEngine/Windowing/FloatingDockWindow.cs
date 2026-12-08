@@ -106,7 +106,7 @@ namespace DivisionEngine.Editor.Windowing
             // once the notification pass settles and never persist a non-normal position.
             Dispatcher.UIThread.Post(() =>
             {
-                if (WindowState != Avalonia.Controls.WindowState.Normal) return;
+                if (WindowState != WindowState.Normal) return;
                 floating.X = Position.X;
                 floating.Y = Position.Y;
             }, DispatcherPriority.Background);
@@ -118,7 +118,7 @@ namespace DivisionEngine.Editor.Windowing
             // re-check after the current layout/notification pass has settled.
             Dispatcher.UIThread.Post(() =>
             {
-                if (WindowState != Avalonia.Controls.WindowState.Normal) return;
+                if (WindowState != WindowState.Normal) return;
                 floating.Width = Width;
                 floating.Height = Height;
             }, DispatcherPriority.Background);

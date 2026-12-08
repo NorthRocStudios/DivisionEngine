@@ -146,7 +146,7 @@ namespace DivisionEngine.Rendering.VoxelSDF
             if (objects.Length < 1) return false;
 
             Stopwatch updateTimer = Stopwatch.StartNew();
-            requestedResolution = System.Math.Clamp(requestedResolution, 32, 128);
+            requestedResolution = Math.Clamp(requestedResolution, 32, 128);
             bool resolutionChanged = requestedResolution != resolution;
             if (resolutionChanged || !texturesReady)
             {
@@ -201,7 +201,7 @@ namespace DivisionEngine.Rendering.VoxelSDF
                 DetectObjectChanges(objects);
             }
 
-            int budget = firstUpdate ? int.MaxValue : System.Math.Max(1, cellBudget);
+            int budget = firstUpdate ? int.MaxValue : Math.Max(1, cellBudget);
             ProcessJobs(context, objectBuffer, terrainHeights, terrainChunkInfo, terrainMetadata, budget);
 
             previousObjects = (SDFObjectDTO[])objects.Clone();
@@ -445,7 +445,7 @@ namespace DivisionEngine.Rendering.VoxelSDF
 
         private void CompleteJob(VoxelClipmapLevel level)
         {
-            level.PendingJobs = System.Math.Max(0, level.PendingJobs - 1);
+            level.PendingJobs = Math.Max(0, level.PendingJobs - 1);
             if (level.PendingJobs == 0 && level.ActiveMinCell.x <= level.ActiveMaxCell.x)
             {
                 // All shells queued for this active window are now written. GPU
@@ -492,7 +492,7 @@ namespace DivisionEngine.Rendering.VoxelSDF
             float3 min = new float3(float.PositiveInfinity);
             float3 max = new float3(float.NegativeInfinity);
 
-            int count = System.Math.Max(objects.Length, previousObjects.Length);
+            int count = Math.Max(objects.Length, previousObjects.Length);
             for (int i = 0; i < count; i++)
             {
                 bool existsNow = i < objects.Length;
@@ -563,26 +563,26 @@ namespace DivisionEngine.Rendering.VoxelSDF
             out int3 min, out int3 max)
         {
             min = new int3(
-                System.Math.Max(minA.x, minB.x),
-                System.Math.Max(minA.y, minB.y),
-                System.Math.Max(minA.z, minB.z));
+                Math.Max(minA.x, minB.x),
+                Math.Max(minA.y, minB.y),
+                Math.Max(minA.z, minB.z));
             max = new int3(
-                System.Math.Min(maxA.x, maxB.x),
-                System.Math.Min(maxA.y, maxB.y),
-                System.Math.Min(maxA.z, maxB.z));
+                Math.Min(maxA.x, maxB.x),
+                Math.Min(maxA.y, maxB.y),
+                Math.Min(maxA.z, maxB.z));
         }
 
         private static void Clip(int3 min, int3 max, int3 clipMin, int3 clipMax,
             out int3 clippedMin, out int3 clippedMax)
         {
             clippedMin = new int3(
-                System.Math.Max(min.x, clipMin.x),
-                System.Math.Max(min.y, clipMin.y),
-                System.Math.Max(min.z, clipMin.z));
+                Math.Max(min.x, clipMin.x),
+                Math.Max(min.y, clipMin.y),
+                Math.Max(min.z, clipMin.z));
             clippedMax = new int3(
-                System.Math.Min(max.x, clipMax.x),
-                System.Math.Min(max.y, clipMax.y),
-                System.Math.Min(max.z, clipMax.z));
+                Math.Min(max.x, clipMax.x),
+                Math.Min(max.y, clipMax.y),
+                Math.Min(max.z, clipMax.z));
         }
 
         private static void Clear(int3 emptyMin, out int3 min, out int3 max)

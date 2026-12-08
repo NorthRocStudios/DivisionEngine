@@ -8,10 +8,12 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using DivisionEngine.Editor.Controls;
+using DivisionEngine.Editor.Settings;
 using DivisionEngine.Editor.Systems;
 using DivisionEngine.MathLib;
 using DivisionEngine.Rendering;
@@ -33,7 +35,7 @@ public partial class EnvironmentWindow : EditorWindow
     private readonly DockPanel mainPanel;
     private readonly StackPanel headerPanel;
     private readonly ComboBox debugMode;
-    private readonly CheckBox? iconsToggle;
+    private readonly ToggleButton? iconsToggle;
     private readonly DispatcherTimer fpsUpdateTimer;
 
     public readonly DivisionRenderView renderVisualizerFrame;
@@ -42,6 +44,11 @@ public partial class EnvironmentWindow : EditorWindow
     public EnvironmentWindow()
     {
         InitializeComponent();
+
+        // The grid belongs to the handles system; restore the editor's saved choice
+        // before building the toolbar so the controls show the live state.
+        Handles.ShowGrid = EditorSettings.Instance.ShowGridLines;
+        Handles.GridPlane = (GridPlane)Math.Clamp(EditorSettings.Instance.GridPlane, 0, 2);
 
         // Create main dock panel
         mainPanel = new DockPanel
@@ -88,7 +95,7 @@ public partial class EnvironmentWindow : EditorWindow
         };
         TextBlock iconsText = new TextBlock
         {
-            Text = "Show Icons",
+            Text = "Icons",
             FontSize = 12,
             FontWeight = FontWeight.Regular,
             Foreground = EditorColor.FromRGB(128, 128, 128),
@@ -96,12 +103,24 @@ public partial class EnvironmentWindow : EditorWindow
             Margin = new Thickness(4, 2, 2, 2),
         };
 
-        iconsToggle = new CheckBox
+        iconsToggle = new ToggleButton
         {
+            Content = new MaterialIcon
+            {
+                Kind = MaterialIconKind.Eye,
+                Width = 16,
+                Height = 16,
+                Foreground = EditorColor.FromRGB(196, 196, 196),
+            },
             IsChecked = IconRendererSystem.Enabled,
+            Background = EditorColor.FromRGB(12, 12, 12),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(3, 1, 3, 1),
             Margin = new Thickness(2, 2, 8, 2),
             VerticalAlignment = VerticalAlignment.Center,
         };
+        ToolTip.SetTip(iconsToggle, "Show or hide editor icons");
+        AutomationProperties.SetName(iconsToggle, "Toggle icons");
         iconsToggle.IsCheckedChanged += (e, s) =>
         {
             IconRendererSystem.Enabled = iconsToggle.IsChecked ?? true;
@@ -117,22 +136,96 @@ public partial class EnvironmentWindow : EditorWindow
         };
         TextBlock boundsText = new TextBlock
         {
-            Text = "Bounding Boxes",
+            Text = "Bounds",
             FontSize = 12,
             FontWeight = FontWeight.Regular,
             Foreground = EditorColor.FromRGB(128, 128, 128),
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(4, 2, 2, 2),
         };
-        CheckBox boundsToggle = new CheckBox
+        ToggleButton boundsToggle = new ToggleButton
         {
+            Content = new MaterialIcon
+            {
+                Kind = MaterialIconKind.CubeOutline,
+                Width = 16,
+                Height = 16,
+                Foreground = EditorColor.FromRGB(196, 196, 196),
+            },
             IsChecked = RenderPipeline.ShowBoundingBoxes,
+            Background = EditorColor.FromRGB(12, 12, 12),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(3, 1, 3, 1),
             Margin = new Thickness(2, 2, 8, 2),
             VerticalAlignment = VerticalAlignment.Center,
         };
+        ToolTip.SetTip(boundsToggle, "Show or hide object bounds");
+        AutomationProperties.SetName(boundsToggle, "Toggle bounds");
         boundsToggle.IsCheckedChanged += (e, s) =>
         {
             RenderPipeline.ShowBoundingBoxes = boundsToggle.IsChecked ?? false;
+        };
+
+        Border gridSeparator = new Border
+        {
+            Background = EditorColor.FromRGB(68, 68, 68),
+            Width = 1,
+            Height = 16,
+            Margin = new Thickness(4, 0),
+        };
+        TextBlock gridText = new TextBlock
+        {
+            Text = "Grid",
+            FontSize = 12,
+            FontWeight = FontWeight.Regular,
+            Foreground = EditorColor.FromRGB(128, 128, 128),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(4, 2, 2, 2),
+        };
+        ToggleButton gridToggle = new ToggleButton
+        {
+            Content = new MaterialIcon
+            {
+                Kind = MaterialIconKind.ViewGrid,
+                Width = 16,
+                Height = 16,
+                Foreground = EditorColor.FromRGB(196, 196, 196),
+            },
+            IsChecked = Handles.ShowGrid,
+            Background = EditorColor.FromRGB(12, 12, 12),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(3, 1, 3, 1),
+            Margin = new Thickness(2, 2, 2, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ToolTip.SetTip(gridToggle, "Show or hide the editor gridlines");
+        AutomationProperties.SetName(gridToggle, "Toggle gridlines");
+        gridToggle.IsCheckedChanged += (e, s) =>
+        {
+            if (gridToggle.IsChecked ?? false) Handles.DrawGrid(Handles.GridPlane);
+            else Handles.HideGrid();
+            EditorSettings.Instance.ShowGridLines = Handles.ShowGrid;
+        };
+
+        ComboBox gridPlane = new ComboBox
+        {
+            ItemsSource = new[] { "XZ plane", "XY plane", "YZ plane" },
+            SelectedIndex = (int)Handles.GridPlane,
+            FontSize = 12,
+            FontWeight = FontWeight.Regular,
+            BorderThickness = new Thickness(0),
+            Background = EditorColor.FromRGB(17, 17, 17),
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(4, 2, 8, 2),
+        };
+        ToolTip.SetTip(gridPlane, "Plane the gridlines are drawn on");
+        AutomationProperties.SetName(gridPlane, "Grid plane");
+        gridPlane.SelectionChanged += (e, s) =>
+        {
+            if (gridPlane.SelectedIndex < 0) return;
+            Handles.GridPlane = (GridPlane)gridPlane.SelectedIndex;
+            EditorSettings.Instance.GridPlane = gridPlane.SelectedIndex;
         };
 
         int width = 0, height = 0;
@@ -187,6 +280,10 @@ public partial class EnvironmentWindow : EditorWindow
         headerPanel.Children.Add(boundsSeparator);
         headerPanel.Children.Add(boundsText);
         headerPanel.Children.Add(boundsToggle);
+        headerPanel.Children.Add(gridSeparator);
+        headerPanel.Children.Add(gridText);
+        headerPanel.Children.Add(gridToggle);
+        headerPanel.Children.Add(gridPlane);
         headerPanel.Children.Add(cameraSeparator);
         headerPanel.Children.Add(resetCameraButton);
         headerPanel.Children.Add(widthHeightText);

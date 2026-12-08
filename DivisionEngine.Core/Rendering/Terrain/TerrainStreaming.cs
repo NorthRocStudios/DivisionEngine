@@ -168,8 +168,8 @@ namespace DivisionEngine.Rendering.Terrain
                 {
                     int x0 = (int)math.floor(texel.x);
                     int z0 = (int)math.floor(texel.y);
-                    x0 = System.Math.Clamp(x0, 0, stride - 2);
-                    z0 = System.Math.Clamp(z0, 0, stride - 2);
+                    x0 = Math.Clamp(x0, 0, stride - 2);
+                    z0 = Math.Clamp(z0, 0, stride - 2);
                     float fx = texel.x - x0;
                     float fz = texel.y - z0;
                     float4 c00 = data[texelBase + z0 * stride + x0];
@@ -189,8 +189,8 @@ namespace DivisionEngine.Rendering.Terrain
 
                 int hx0 = (int)math.floor(texel.x);
                 int hz0 = (int)math.floor(texel.y);
-                hx0 = System.Math.Clamp(hx0, 0, stride - 2);
-                hz0 = System.Math.Clamp(hz0, 0, stride - 2);
+                hx0 = Math.Clamp(hx0, 0, stride - 2);
+                hz0 = Math.Clamp(hz0, 0, stride - 2);
                 float tx = texel.x - hx0;
                 float tz = texel.y - hz0;
 
@@ -290,10 +290,10 @@ namespace DivisionEngine.Rendering.Terrain
                     int count = 0;
                     for (int dy = -1; dy <= 1; dy++)
                     {
-                        int sy = System.Math.Clamp(y + dy, 0, stride - 1);
+                        int sy = Math.Clamp(y + dy, 0, stride - 1);
                         for (int dx = -1; dx <= 1; dx++)
                         {
-                            int sx = System.Math.Clamp(x + dx, 0, stride - 1);
+                            int sx = Math.Clamp(x + dx, 0, stride - 1);
                             float4 value = data[sy * stride + sx];
                             sum += new float2(value.y, value.z);
                             count++;

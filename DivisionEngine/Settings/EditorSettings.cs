@@ -139,14 +139,25 @@ namespace DivisionEngine.Editor.Settings
         //    set => Set(nameof(MainWindowMaximized), value);
         //}
 
-        // Potential settings:
+        /// <summary>
+        /// Show the semi-transparent editor gridlines in the environment window.
+        /// </summary>
+        [JsonIgnore]
+        public bool ShowGridLines
+        {
+            get => Get(nameof(ShowGridLines), false);
+            set => Set(nameof(ShowGridLines), value);
+        }
 
-        //[JsonIgnore]
-        //public bool ShowGridLines
-        //{
-        //    get => Get(nameof(ShowGridLines), true);
-        //    set => Set(nameof(ShowGridLines), value);
-        //}
+        /// <summary>
+        /// Plane the editor gridlines are drawn on: 0 = XZ, 1 = XY, 2 = YZ.
+        /// </summary>
+        [JsonIgnore]
+        public int GridPlane
+        {
+            get => Get(nameof(GridPlane), 0);
+            set => Set(nameof(GridPlane), value);
+        }
 
         [JsonIgnore]
         public float EditorHandleScale
@@ -204,6 +215,7 @@ namespace DivisionEngine.Editor.Settings
         {
             if (MaxRecentProjects < 5) MaxRecentProjects = 5;
             if (AutoSaveInterval < 30) AutoSaveInterval = 30;
+            if (GridPlane < 0 || GridPlane > 2) GridPlane = 0;
         }
     }
 }

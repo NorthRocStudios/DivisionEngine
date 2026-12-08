@@ -162,8 +162,8 @@ namespace DivisionEngine.Editor.Windowing
 
             insertionLine.IsVisible = true;
             insertionLine.Height = Math.Max(20, headerHeight);
-            Canvas.SetLeft(insertionLine, insertionX.Value - 1);
-            Canvas.SetTop(insertionLine, currentBounds.Y);
+            SetLeft(insertionLine, insertionX.Value - 1);
+            SetTop(insertionLine, currentBounds.Y);
         }
 
         private static Border CreateZone() => new()
@@ -179,8 +179,8 @@ namespace DivisionEngine.Editor.Windowing
         {
             border.Width = Math.Max(0, width);
             border.Height = Math.Max(0, height);
-            Canvas.SetLeft(border, x);
-            Canvas.SetTop(border, y);
+            SetLeft(border, x);
+            SetTop(border, y);
         }
     }
 }

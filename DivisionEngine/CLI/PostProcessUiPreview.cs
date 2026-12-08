@@ -155,7 +155,7 @@ namespace DivisionEngine.Editor
                     Background = new SolidColorBrush(Color.FromRgb(34, 34, 34)),
                     ShowInTaskbar = false,
                     ShowActivated = false,
-                    WindowDecorations = Avalonia.Controls.WindowDecorations.None,
+                    WindowDecorations = WindowDecorations.None,
                     WindowStartupLocation = WindowStartupLocation.Manual,
                     Position = new PixelPoint(-20000, -20000),
                 };

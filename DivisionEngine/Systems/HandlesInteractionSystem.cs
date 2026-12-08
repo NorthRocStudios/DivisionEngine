@@ -62,6 +62,7 @@ namespace DivisionEngine.Editor.Systems
         {
             Selection.OnSelectionChanged -= OnSelectionChanged;
             EngineCore.PlayModeChanged -= EngineCore_PlayModeChanged;
+            RenderPipeline.Instance?.HideGrid();
         }
 
         private static void OnSelectionChanged(object? selection)
@@ -81,12 +82,34 @@ namespace DivisionEngine.Editor.Systems
 
         private static void EngineCore_PlayModeChanged(bool inPlayMode)
         {
-            if (inPlayMode) RenderPipeline.Instance?.HideHandles();
+            if (!inPlayMode) return;
+
+            RenderPipeline.Instance?.HideHandles();
+            // The grid is an editor-view overlay, so it leaves the viewport with the
+            // transform handles when play mode shows the game camera.
+            RenderPipeline.Instance?.HideGrid();
+        }
+
+        /// <summary>
+        /// Mirrors the handles system's grid settings onto the renderer. The grid is an
+        /// editor-only overlay: it is hidden while play mode is showing the game view.
+        /// </summary>
+        private static void SyncEditorGrid()
+        {
+            RenderPipeline? pipeline = RenderPipeline.Instance;
+            if (pipeline == null) return;
+
+            if (Handles.ShowGrid && !EngineCore.IsInPlayMode)
+                pipeline.ShowGrid(Handles.GridPlane, Handles.GridCellSize);
+            else
+                pipeline.HideGrid();
         }
 
         public override void EditorUpdate()
         {
             if (RenderPipeline.Instance == null) return;
+
+            SyncEditorGrid();
 
             // Handles stay interactive in play mode too, matching the rest of the
             // editor (selection already works while playing). Transform edits made

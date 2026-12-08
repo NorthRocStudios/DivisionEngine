@@ -32,7 +32,7 @@ namespace DivisionEngine.Nodes.Math
         {
             float4 quaternion = context.GetInput("Quaternion") as float4? ?? new float4(0f, 0f, 0f, 1f);
             float3 radians = quaternion.Normalize().QuaternionToEuler();
-            float toDegrees = DivisionEngine.MathUtilities.Math.Rad2Deg;
+            float toDegrees = MathUtilities.Math.Rad2Deg;
             return new float3(radians.x * toDegrees, radians.y * toDegrees, radians.z * toDegrees);
         }
     }
@@ -59,7 +59,7 @@ namespace DivisionEngine.Nodes.Math
         public override object? Evaluate(NodeEvaluationContext context, NodePort? output)
         {
             float3 degrees = context.GetInput("Euler") as float3? ?? new float3(0f, 0f, 0f);
-            float toRadians = DivisionEngine.MathUtilities.Math.Deg2Rad;
+            float toRadians = MathUtilities.Math.Deg2Rad;
             float3 radians = new(degrees.x * toRadians, degrees.y * toRadians, degrees.z * toRadians);
             return radians.EulerToQuaternion();
         }

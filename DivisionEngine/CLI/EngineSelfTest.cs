@@ -160,7 +160,7 @@ namespace DivisionEngine.Editor
                 camera.EditorUpdate();
                 float4 afterSecond = transform.rotation;
 
-                bool looked = !Near(afterFirst, DivisionEngine.MathUtilities.Quaternion.Identity);
+                bool looked = !Near(afterFirst, MathUtilities.Quaternion.Identity);
                 bool held = Near(afterFirst, afterSecond);
                 bool consumed = Near(InputSystem.MouseUVDelta, float2.zero);
 
@@ -232,14 +232,14 @@ namespace DivisionEngine.Editor
         private static bool CheckMatrixAccessors()
         {
             float4x4 m = float4x4.identity;
-            bool wrote = DivisionEngine.MathUtilities.Matrix.SetVal(ref m, 0, 3, 42f);
-            bool rejectedRow4 = !DivisionEngine.MathUtilities.Matrix.SetVal(ref m, 4, 0, 1f);
+            bool wrote = MathUtilities.Matrix.SetVal(ref m, 0, 3, 42f);
+            bool rejectedRow4 = !MathUtilities.Matrix.SetVal(ref m, 4, 0, 1f);
 
-            float4x4 product = DivisionEngine.MathUtilities.Matrix.Multiply(float4x4.identity, m);
+            float4x4 product = MathUtilities.Matrix.Multiply(float4x4.identity, m);
 
             return wrote
                 && Math.Abs(m[0, 3] - 42f) < 1e-5f
-                && Math.Abs(DivisionEngine.MathUtilities.Matrix.GetVal(m, 0, 3) - 42f) < 1e-5f
+                && Math.Abs(MathUtilities.Matrix.GetVal(m, 0, 3) - 42f) < 1e-5f
                 && rejectedRow4
                 && Math.Abs(product[0, 3] - 42f) < 1e-5f;
         }
@@ -398,7 +398,7 @@ namespace DivisionEngine.Editor
             {
                 for (int x = 0; x < 48; x++)
                 {
-                    float n = DivisionEngine.Rendering.ShaderUtilities.SimplexNoise.Noise2D(new float2(x * 0.15f, y * 0.15f));
+                    float n = Rendering.ShaderUtilities.SimplexNoise.Noise2D(new float2(x * 0.15f, y * 0.15f));
                     min = Math.Min(min, n);
                     max = Math.Max(max, n);
                 }

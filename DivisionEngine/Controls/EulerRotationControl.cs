@@ -84,9 +84,9 @@ namespace DivisionEngine.Editor.Controls
 
             float3 radians = normalized.QuaternionToEuler();
             eulerDegrees = new float3(
-                WrapDegrees(radians.x * DivisionEngine.MathUtilities.Math.Rad2Deg),
-                WrapDegrees(radians.y * DivisionEngine.MathUtilities.Math.Rad2Deg),
-                WrapDegrees(radians.z * DivisionEngine.MathUtilities.Math.Rad2Deg));
+                WrapDegrees(radians.x * MathUtilities.Math.Rad2Deg),
+                WrapDegrees(radians.y * MathUtilities.Math.Rad2Deg),
+                WrapDegrees(radians.z * MathUtilities.Math.Rad2Deg));
             InvalidateVisual();
         }
 
@@ -283,9 +283,9 @@ namespace DivisionEngine.Editor.Controls
         private void RaiseRotationChanged()
         {
             float3 radians = new(
-                eulerDegrees.x * DivisionEngine.MathUtilities.Math.Deg2Rad,
-                eulerDegrees.y * DivisionEngine.MathUtilities.Math.Deg2Rad,
-                eulerDegrees.z * DivisionEngine.MathUtilities.Math.Deg2Rad);
+                eulerDegrees.x * MathUtilities.Math.Deg2Rad,
+                eulerDegrees.y * MathUtilities.Math.Deg2Rad,
+                eulerDegrees.z * MathUtilities.Math.Deg2Rad);
             RotationChanged?.Invoke(radians.EulerToQuaternion());
         }
 

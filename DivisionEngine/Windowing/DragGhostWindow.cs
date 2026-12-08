@@ -24,7 +24,7 @@ namespace DivisionEngine.Editor.Windowing
         /// <summary>Creates the ghost for one window view model.</summary>
         public DragGhostWindow(EditorWindowViewModel tab)
         {
-            SystemDecorations = Avalonia.Controls.WindowDecorations.None;
+            SystemDecorations = WindowDecorations.None;
             ShowInTaskbar = false;
             ShowActivated = false;
             CanResize = false;

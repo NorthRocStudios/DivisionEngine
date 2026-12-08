@@ -391,7 +391,7 @@ namespace DivisionEngine.Editor
             // legitimately dimmer than a point light of the same power, so the equivalence
             // check only makes sense for the perpendicular case.
             world.GetComponent<Transform>(rectLight)!.rotation =
-                new float3(90f * DivisionEngine.MathUtilities.Math.Deg2Rad, 0f, 0f).EulerToQuaternion();
+                new float3(90f * MathUtilities.Math.Deg2Rad, 0f, 0f).EulerToQuaternion();
             uint pointLight = AddPointLight(world, lightPos, intensity);
             // A huge reach keeps the point light's own distance cutoff out of the comparison,
             // and the same colour keeps the luminance comparison honest.
@@ -407,7 +407,7 @@ namespace DivisionEngine.Editor
             float4[] tinyRender = [.. Render(pipeline)];
             light.size = size;
             world.GetComponent<Transform>(rectLight)!.rotation =
-                new float3(55f * DivisionEngine.MathUtilities.Math.Deg2Rad, 0f, 0f).EulerToQuaternion();
+                new float3(55f * MathUtilities.Math.Deg2Rad, 0f, 0f).EulerToQuaternion();
 
             // A rectangle emitter is Lambertian: away from its axis it is legitimately dimmer
             // than a point light of the same power, so the equivalence is checked where both
@@ -687,9 +687,9 @@ namespace DivisionEngine.Editor
             {
                 position = position,
                 rotation = new float3(
-                    rotationDegrees.x * DivisionEngine.MathUtilities.Math.Deg2Rad,
-                    rotationDegrees.y * DivisionEngine.MathUtilities.Math.Deg2Rad,
-                    rotationDegrees.z * DivisionEngine.MathUtilities.Math.Deg2Rad).EulerToQuaternion(),
+                    rotationDegrees.x * MathUtilities.Math.Deg2Rad,
+                    rotationDegrees.y * MathUtilities.Math.Deg2Rad,
+                    rotationDegrees.z * MathUtilities.Math.Deg2Rad).EulerToQuaternion(),
             });
             world.AddComponent(light, new AreaLight
             {
@@ -725,8 +725,8 @@ namespace DivisionEngine.Editor
             world.AddComponent(light, new Transform
             {
                 rotation = new float3(
-                    pitchDegrees * DivisionEngine.MathUtilities.Math.Deg2Rad,
-                    yawDegrees * DivisionEngine.MathUtilities.Math.Deg2Rad,
+                    pitchDegrees * MathUtilities.Math.Deg2Rad,
+                    yawDegrees * MathUtilities.Math.Deg2Rad,
                     0f).EulerToQuaternion(),
             });
             world.AddComponent(light, new DirectionalLight
@@ -977,7 +977,7 @@ namespace DivisionEngine.Editor
         private static float4[] Render(RenderPipeline pipeline)
         {
             RenderPipeline.DeterministicCapture = true;
-            DivisionEngine.MathUtilities.Random.Seed(12345);
+            MathUtilities.Random.Seed(12345);
             float4[]? pixels = pipeline.RenderFixedFrames(width, height, 1, 1.0 / 60.0) ?? throw new InvalidOperationException("Render produced no pixels.");
             return pixels;
         }

@@ -718,14 +718,14 @@ namespace DivisionEngine.Editor
                 };
 
                 System.Collections.Generic.Dictionary<string, string> terrainProperties =
-                    DivisionEngine.Serialization.Serialize.Component(authored);
+                    Serialization.Serialize.Component(authored);
                 System.Collections.Generic.Dictionary<string, string> materialProperties =
-                    DivisionEngine.Serialization.Serialize.Component(authoredMaterial);
+                    Serialization.Serialize.Component(authoredMaterial);
 
                 SDFTerrain loaded = new SDFTerrain();
-                DivisionEngine.Serialization.Deserialize.SetComponentProperties(loaded, terrainProperties);
+                Serialization.Deserialize.SetComponentProperties(loaded, terrainProperties);
                 SDFTerrainMaterial loadedMaterial = new SDFTerrainMaterial();
-                DivisionEngine.Serialization.Deserialize.SetComponentProperties(loadedMaterial, materialProperties);
+                Serialization.Deserialize.SetComponentProperties(loadedMaterial, materialProperties);
 
                 bool curvesKept = TerrainCurves.Signature(loaded.heightCurve)
                         == TerrainCurves.Signature(authored.heightCurve)

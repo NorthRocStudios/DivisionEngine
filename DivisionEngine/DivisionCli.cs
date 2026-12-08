@@ -113,12 +113,12 @@ namespace DivisionEngine.Editor
                 return;
             }
 
-            string cacheDirectory = System.IO.Path.Combine(
+            string cacheDirectory = Path.Combine(
                 System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData),
                 "DivisionEngine", "ShaderCache");
 
-            bool cold = !System.IO.Directory.Exists(cacheDirectory) ||
-                        System.IO.Directory.GetFiles(cacheDirectory).Length == 0;
+            bool cold = !Directory.Exists(cacheDirectory) ||
+                        Directory.GetFiles(cacheDirectory).Length == 0;
 
             if (cold)
                 Console.WriteLine("note: cold shader cache - compiling shaders, the first frame can take " +
@@ -171,7 +171,7 @@ namespace DivisionEngine.Editor
         {
             int width = GetInt(args, "--width", 1280);
             int height = GetInt(args, "--height", 720);
-            string outPath = GetString(args, "--out", System.IO.Path.Combine(System.Environment.CurrentDirectory, "artifacts", "shot.png"));
+            string outPath = GetString(args, "--out", Path.Combine(System.Environment.CurrentDirectory, "artifacts", "shot.png"));
 
             // Deterministic capture: --fixed-frame N renders exactly N frames at a
             // fixed time step with the checkerboard (temporal) path disabled, and
@@ -186,7 +186,7 @@ namespace DivisionEngine.Editor
             if (fixedFrame.HasValue || noCheckerboard)
             {
                 RenderPipeline.DeterministicCapture = true;
-                if (fixedFrame.HasValue) DivisionEngine.MathUtilities.Random.Seed(seed);
+                if (fixedFrame.HasValue) MathUtilities.Random.Seed(seed);
             }
 
             WorldManager.CreateDefaultWorld(makeCurrent: true);
@@ -263,6 +263,15 @@ namespace DivisionEngine.Editor
             RenderPipeline pipeline = new();
             pipeline.BindCurrentWorld();
             pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)debugMode;
+
+            // Editor overlay check: the grid is normally enabled by the Environment
+            // window; the CLI switch lets a headless capture verify the same pass.
+            if (HasFlag(args, "--grid"))
+            {
+                int gridPlane = GetInt(args, "--grid-plane", 0);
+                pipeline.ShowGrid((GridPlane)System.Math.Clamp(gridPlane, 0, 2));
+            }
+
             ApplyTestRenderOptions(args);
             WarnIfShaderCacheCold();
             float4[]? pixels;
@@ -307,8 +316,8 @@ namespace DivisionEngine.Editor
 
             // Test output belongs under artifacts/, which may not exist yet in a fresh
             // checkout; never write renders into the project root.
-            System.IO.Directory.CreateDirectory(
-                System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(outPath))!);
+            Directory.CreateDirectory(
+                Path.GetDirectoryName(Path.GetFullPath(outPath))!);
 
             using SKImage image = SKImage.FromBitmap(bitmap);
             using SKData data = image.Encode(SKEncodedImageFormat.Png, 90);
@@ -427,7 +436,7 @@ namespace DivisionEngine.Editor
         private static string HashBytes<T>(ReadOnlySpan<T> values) where T : unmanaged
         {
             ulong hash = 14695981039346656037UL;
-            foreach (byte b in System.Runtime.InteropServices.MemoryMarshal.AsBytes(values))
+            foreach (byte b in MemoryMarshal.AsBytes(values))
             {
                 hash ^= b;
                 hash *= 1099511628211UL;
@@ -595,6 +604,8 @@ namespace DivisionEngine.Editor
                                      --no-temporal                (disable temporal accumulation)
                                      --no-terrain  (remove terrain from the default scene)
                                      --grass / --no-grass  (terrain grass blades on every terrain material)
+                                     --grid [--grid-plane 0|1|2]  (draw the editor gridlines; 0 = XZ,
+                                                                  1 = XY, 2 = YZ; editor overlay only)
                                      --reload-shaders  (drop compiled shaders mid-capture)
                   help      Show this message
 
