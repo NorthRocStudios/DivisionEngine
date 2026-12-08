@@ -4,37 +4,29 @@
 
 # Division Engine
 
+**Yeah Division Engine cuts a few corners - literally**
+
 [![Version](https://img.shields.io/github/v/release/NorthRocStudios/DivisionEngine?label=Version&include_prereleases)](https://github.com/NorthRocStudios/DivisionEngine/releases)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-10.0-purple)](https://dotnet.microsoft.com/)
-[![AvaloniaUI](https://img.shields.io/badge/Avalonia-UI-blue)](https://avaloniaui.net/)
+
+<img width="1200" alt="A scene rendered in Division Engine" src="https://github.com/user-attachments/assets/86eef4fe-ce94-424f-ae7b-82191af02d26" />
+
+Picture this:
+- **No Polygons.** Worlds are signed distance fields, built with geometry nodes allowing for infinite detail and special geometrical effects.
+- **Shaders In C#.** DivisionCompute translates C# structs to HLSL at runtime; the CPU and GPU both use [DivisionMath](https://github.com/NorthRocStudios/DivisionMath).
+- **Data-Oriented Designed.** The engine is completely ECS-based, meaning entity data is efficient to access and write to.
+- **Editor Tooling.** Using Avalonia UI, the Division Editor is designed from the ground up for this engine, with UX a key design principle.
 
 </div>
 
-**[Download the Windows alpha](https://github.com/NorthRocStudios/DivisionEngine/releases)** - [Documentation wiki](https://github.com/NorthRocStudios/DivisionEngine/wiki) - [DivisionCompute](https://github.com/NorthRocStudios/DivisionCompute) - [DivisionMath](https://github.com/NorthRocStudios/DivisionMath)
+[Documentation](https://github.com/NorthRocStudios/DivisionEngine/wiki) · [DivisionCompute](https://github.com/NorthRocStudios/DivisionCompute) · [DivisionMath](https://github.com/NorthRocStudios/DivisionMath) · [Releases](https://github.com/NorthRocStudios/DivisionEngine/releases)
 
-> **Status:** alpha, Windows-only, and expected to break. Division Engine is built for experimentation and education; the API is still being built.
-
-Picture this:
-- SDF-based rendering
-- GPU compute acceleration in C#
-- Open source
-- ECS data-oriented setup
-- Convenient editor tooling
-
-## Documentation
-
-Feature documentation and API guides are in the [Division Engine wiki](https://github.com/NorthRocStudios/DivisionEngine/wiki):
-
-- **Getting started:** [Editor Overview](https://github.com/NorthRocStudios/DivisionEngine/wiki/Editor-Overview), [Projects and Assets](https://github.com/NorthRocStudios/DivisionEngine/wiki/Projects-and-Assets), [ECS and Components](https://github.com/NorthRocStudios/DivisionEngine/wiki/ECS-and-Components), [Scripting](https://github.com/NorthRocStudios/DivisionEngine/wiki/Scripting), [Division CLI](https://github.com/NorthRocStudios/DivisionEngine/wiki/Division-CLI)
-- **Scene:** [SDF Modeling](https://github.com/NorthRocStudios/DivisionEngine/wiki/SDF-Modeling), [Materials and Textures](https://github.com/NorthRocStudios/DivisionEngine/wiki/Materials-and-Textures), [Lighting and Environment](https://github.com/NorthRocStudios/DivisionEngine/wiki/Lighting-and-Environment), [Cameras and Post Processing](https://github.com/NorthRocStudios/DivisionEngine/wiki/Cameras-and-Post-Processing), [Area Lights](https://github.com/NorthRocStudios/DivisionEngine/wiki/Area-Lights), [Terrain System](https://github.com/NorthRocStudios/DivisionEngine/wiki/Terrain-System)
-- **Rendering:** [Rendering Pipeline](https://github.com/NorthRocStudios/DivisionEngine/wiki/Rendering-Pipeline), [Voxel SDF Rendering](https://github.com/NorthRocStudios/DivisionEngine/wiki/Voxel-SDF-Rendering), [Cone-Traced Supersampling](https://github.com/NorthRocStudios/DivisionEngine/wiki/Cone-Traced-Supersampling), [Reflection and Refraction Denoising](https://github.com/NorthRocStudios/DivisionEngine/wiki/Reflection-and-Refraction-Denoising), [Custom Post-Process Effects](docs/Custom-Post-Process-Effects.md)
-- **Editor tools:** [Node Editor](https://github.com/NorthRocStudios/DivisionEngine/wiki/Node-Editor), [Geometry Editor](docs/Geometry-Editor.md), [Dockable Editor Windows](https://github.com/NorthRocStudios/DivisionEngine/wiki/Dockable-Editor-Windows), [Layouts and Custom Layouts](docs/Editor-Layouts.md)
-- **API:** [DivisionMath and DivisionCompute](https://github.com/NorthRocStudios/DivisionEngine/wiki/DivisionMath-and-DivisionCompute), [API Overview](https://github.com/NorthRocStudios/DivisionEngine/wiki/API-Overview), [ECS API](https://github.com/NorthRocStudios/DivisionEngine/wiki/ECS-API), [Components API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Components-API), [Rendering API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Rendering-API), [Node Graph API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Node-Graph-API), [Projects and Scripting API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Projects-and-Scripting-API), [Runtime Services API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Runtime-Services-API)
+> Windows-only alpha for now while the API is still being built.
 
 ## What Are SDFs?
 
-*Signed Distance Fields* are spatial fields that store information represented as a grid sampling of the closest distance to the surface of an object defined as a polygonal model. Usually, the convention of using negative values inside the object and positive values outside the object is applied. Signed distance fields are important in computer graphics and related fields. Often, they are used for collision detection in cloth animation, soft-body physics effects, malleable geometry, volumetric effects, and fluid simulation.
+*Signed Distance Fields* are spatial fields represented by a mathematical function, in 2D or 3D. Usually, the convention of using negative values inside the object and positive values outside the object is applied. SDFs are important in computer graphics and related fields. Often, they are used for collision detection in cloth animation, soft-body physics effects, malleable geometry, volumetric effects, and fluid simulation. In this engine however, SDFs are used for all rendering, allowing for special operations like blending objects and deformations that were previously challenging or impossible in traditional triangle-based engines.
 (https://developer.nvidia.com/gpugems/gpugems3/part-v-physics-simulation/chapter-34-signed-distance-fields-using-single-pass-gpu)
 
 ## How to Work with ECS
@@ -50,8 +42,6 @@ Check them out here:
 - [DivisionMath](https://github.com/NorthRocStudios/DivisionMath) - vectorized math library built for near 1:1 parity with HLSL
 - [AvaloniaUI](https://github.com/AvaloniaUI/Avalonia)
 
-> **A note on ComputeSharp:** earlier previews of Division Engine built shaders with [ComputeSharp](https://github.com/Sergio0694/ComputeSharp). The engine has since migrated to DivisionCompute and DivisionMath: shader translation, bytecode compilation, resource binding, and dispatch all live in DivisionCompute, and no engine project references ComputeSharp anymore. The new stack targets Direct3D 11 (HLSL compiled to DXBC at runtime, cached on disk between runs) and shares one math API between CPU and GPU code.
-
 ## Resources
 
 Follow the development: https://trello.com/b/mWtyHBMf/division-engine
@@ -63,8 +53,8 @@ Tutorials by Inigo Quilez (Not sponsored, just useful for learning constructive 
 
 ## Editor Preview Screenshots
 
-An Environment Made With Division Engine:
-<img width="1919" height="1031" alt="Screenshot 2026-12-04 012049" src="https://github.com/user-attachments/assets/86eef4fe-ce94-424f-ae7b-82191af02d26" />
+Geometry Node Editor:
+<img width="1919" height="1028" alt="Screenshot 2026-12-08 110801" src="https://github.com/user-attachments/assets/236c8149-de7b-4dc3-89c6-ed6546f7be91" />
 
 Low Light:
 <img width="1919" height="1031" alt="Screenshot 2026-12-02 181432" src="https://github.com/user-attachments/assets/a5ea4df5-541f-4807-89d7-3289b0e57a55" />
@@ -74,6 +64,18 @@ Terrain System:
 
 Completely Customizable Editor Layouts:
 <img width="1919" height="1031" alt="Screenshot 2026-12-03 002028" src="https://github.com/user-attachments/assets/3bff23e1-0c65-4ed8-b122-2557db1d0372" />
+
+## Documentation
+
+Feature documentation and API guides are in the [Division Engine wiki](https://github.com/NorthRocStudios/DivisionEngine/wiki):
+
+- **Getting started:** [Editor Overview](https://github.com/NorthRocStudios/DivisionEngine/wiki/Editor-Overview), [Projects and Assets](https://github.com/NorthRocStudios/DivisionEngine/wiki/Projects-and-Assets), [ECS and Components](https://github.com/NorthRocStudios/DivisionEngine/wiki/ECS-and-Components), [Scripting](https://github.com/NorthRocStudios/DivisionEngine/wiki/Scripting), [Division CLI](https://github.com/NorthRocStudios/DivisionEngine/wiki/Division-CLI)
+- **Scene:** [SDF Modeling](https://github.com/NorthRocStudios/DivisionEngine/wiki/SDF-Modeling), [Materials and Textures](https://github.com/NorthRocStudios/DivisionEngine/wiki/Materials-and-Textures), [Lighting and Environment](https://github.com/NorthRocStudios/DivisionEngine/wiki/Lighting-and-Environment), [Cameras and Post Processing](https://github.com/NorthRocStudios/DivisionEngine/wiki/Cameras-and-Post-Processing), [Area Lights](https://github.com/NorthRocStudios/DivisionEngine/wiki/Area-Lights), [Terrain System](https://github.com/NorthRocStudios/DivisionEngine/wiki/Terrain-System)
+- **Rendering:** [Rendering Pipeline](https://github.com/NorthRocStudios/DivisionEngine/wiki/Rendering-Pipeline), [Voxel SDF Rendering](https://github.com/NorthRocStudios/DivisionEngine/wiki/Voxel-SDF-Rendering), [Cone-Traced Supersampling](https://github.com/NorthRocStudios/DivisionEngine/wiki/Cone-Traced-Supersampling), [Reflection and Refraction Denoising](https://github.com/NorthRocStudios/DivisionEngine/wiki/Reflection-and-Refraction-Denoising), [Custom Post-Process Effects](docs/Custom-Post-Process-Effects.md)
+- **Editor tools:** [Node Editor](https://github.com/NorthRocStudios/DivisionEngine/wiki/Node-Editor), [Geometry Editor](docs/Geometry-Editor.md), [Dockable Editor Windows](https://github.com/NorthRocStudios/DivisionEngine/wiki/Dockable-Editor-Windows), [Layouts and Custom Layouts](docs/Editor-Layouts.md)
+- **API:** [DivisionMath and DivisionCompute](https://github.com/NorthRocStudios/DivisionEngine/wiki/DivisionMath-and-DivisionCompute), [API Overview](https://github.com/NorthRocStudios/DivisionEngine/wiki/API-Overview), [ECS API](https://github.com/NorthRocStudios/DivisionEngine/wiki/ECS-API), [Components API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Components-API), [Rendering API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Rendering-API), [Node Graph API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Node-Graph-API), [Projects and Scripting API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Projects-and-Scripting-API), [Runtime Services API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Runtime-Services-API)
+
+> **A note on ComputeSharp:** earlier previews of Division Engine built shaders with [ComputeSharp](https://github.com/Sergio0694/ComputeSharp). The engine has since migrated to DivisionCompute and DivisionMath: shader translation, bytecode compilation, resource binding, and dispatch all live in DivisionCompute, and no engine project references ComputeSharp anymore. The new stack targets Direct3D 11 (HLSL compiled to DXBC at runtime, cached on disk between runs) and shares one math API between CPU and GPU code.
 
 ## License
 
