@@ -88,6 +88,21 @@ namespace DivisionEngine.Editor.Systems
 
             if (pixelX < 0 || pixelX >= width || pixelY < 0 || pixelY >= height) return;
 
+            // Icons are drawn above the scene and the gizmo, so an icon click selects
+            // the entity it represents instead of whatever surface is behind it.
+            if (pipeline.TryGetIconAtPosition(pixelX, pixelY, out uint iconEntity))
+            {
+                Debug.Info($"EntitySelectionSystem: Click on icon for entity {iconEntity}");
+                if (W.HasComponent<Transform>(iconEntity))
+                {
+                    Transform? iconTransform = W.GetComponent<Transform>(iconEntity);
+                    pipeline.ShowHandles(iconTransform!.position, EditorSettings.Instance!.EditorHandleScale);
+                }
+                OnEntitySelected?.Invoke(iconEntity);
+                selectEnabled = false;
+                return;
+            }
+
             uint handleAtClick = pipeline.GetHandleAtPosition(pixelX, pixelY);
             if (handleAtClick > 0)
             {

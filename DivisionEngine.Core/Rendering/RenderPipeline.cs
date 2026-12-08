@@ -115,7 +115,8 @@ namespace DivisionEngine.Rendering
         public uint[]? HandleIds { get; private set; }
 
         /// <summary>
-        /// Buffer of all the icon IDs overlayed per pixel on screen.
+        /// Buffer of packed icon IDs overlayed per pixel on screen. Each entry is
+        /// <c>entityId + 1</c>; 0 means no icon.
         /// </summary>
         public uint[]? IconIds { get; private set; }
 
@@ -368,6 +369,7 @@ namespace DivisionEngine.Rendering
         // Icons
         private readonly Dictionary<uint, (float3 position, IconType iconType, float3 direction)> iconsToRender = [];
         private RWBuffer<uint>? iconIdBuffer;
+        private bool iconIdsDirty;
 
         // Custom Shapes
         private readonly Dictionary<uint, HandleShape> customShapes = [];
@@ -573,36 +575,61 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
-        /// Returns an icon index if there is one at a specified screen point.
+        /// Returns the entity ID of an editor icon at a specified screen point.
+        /// </summary>
+        /// <remarks>
+        /// Entity 0 is valid, so callers that need to distinguish it from an empty pixel
+        /// should use <see cref="TryGetIconAtPosition"/>.
+        /// </remarks>
+        /// <param name="screenX">Rendered pixel X coord</param>
+        /// <param name="screenY">Rendered pixel Y coord</param>
+        /// <returns>Entity ID, or 0 when there is no icon</returns>
+        public uint GetIconAtPosition(int screenX, int screenY)
+            => TryGetIconAtPosition(screenX, screenY, out uint entityId) ? entityId : 0;
+
+        /// <summary>
+        /// Tries to get the entity ID of an editor icon at a specified screen point.
         /// </summary>
         /// <param name="screenX">Rendered pixel X coord</param>
         /// <param name="screenY">Rendered pixel Y coord</param>
-        /// <returns>Icon index</returns>
-        public uint GetIconAtPosition(int screenX, int screenY)
+        /// <param name="entityId">Entity the icon belongs to.</param>
+        /// <returns>True when an icon covers the point.</returns>
+        public bool TryGetIconAtPosition(int screenX, int screenY, out uint entityId)
         {
+            entityId = 0;
             int flippedY, index;
+
             if (Mode == RunMode.Embedded)
             {
                 if (iconIdBuffer == null || IconIds == null || screenX < 0 || screenY < 0 ||
-                    screenX >= EmbeddedWidth || screenY >= EmbeddedHeight) return 0;
+                    screenX >= EmbeddedWidth || screenY >= EmbeddedHeight) return false;
 
                 flippedY = EmbeddedHeight - 1 - screenY;
                 index = screenX + flippedY * EmbeddedWidth;
 
-                if (index < 0 || index >= IconIds.Length) return 0;
-                return IconIds[index];
+                if (index < 0 || index >= IconIds.Length) return false;
+            }
+            else
+            {
+                if (RendererWindow == null || iconIdBuffer == null || IconIds == null ||
+                    screenX < 0 || screenY < 0 ||
+                    screenX >= RendererWindow.Size.X || screenY >= RendererWindow.Size.Y) return false;
+
+                int width = RendererWindow.Size.X;
+                int height = RendererWindow.Size.Y;
+                flippedY = height - 1 - screenY;
+                index = screenX + flippedY * width;
+
+                if (index < 0 || index >= IconIds.Length) return false;
             }
 
-            if (RendererWindow == null || iconIdBuffer == null || IconIds == null || screenX < 0 || screenY < 0 ||
-                screenX >= RendererWindow.Size.X || screenY >= RendererWindow.Size.Y) return 0;
+            // Icons are stored as entityId + 1 so 0 (the zero-initialised buffer) means
+            // "no icon" while entity 0 remains selectable.
+            uint packed = IconIds[index];
+            if (packed == 0) return false;
 
-            int width = RendererWindow.Size.X;
-            int height = RendererWindow.Size.Y;
-            flippedY = height - 1 - screenY;
-            index = screenX + flippedY * width;
-
-            if (index < 0 || index >= IconIds.Length) return 0;
-            return IconIds[index];
+            entityId = packed - 1;
+            return true;
         }
 
         /// <summary>
@@ -1872,6 +1899,7 @@ namespace DivisionEngine.Rendering
                         iconIdBuffer?.Dispose();
                         iconIdBuffer = Context!.CreateRWBuffer<uint>(texWidth * texHeight);
                         IconIds = new uint[texWidth * texHeight];
+                        iconIdsDirty = false;
                         HasIdReadback = false;
                     }
 
@@ -2437,29 +2465,46 @@ namespace DivisionEngine.Rendering
                     }
                 }
 
-                // Editor Icons
-                if (iconsToRender.Count > 0)
+                // Editor Icons. The ID buffer is cleared before drawing because each
+                // icon pass only writes the pixels it covers: without the clear, an
+                // icon that moved or was hidden would leave pickable IDs behind.
+                if (iconIdBuffer != null)
                 {
                     lock (SyncLock)
                     {
-                        foreach (var (entityId, (position, icon, direction)) in iconsToRender)
+                        bool hasIcons = iconsToRender.Count > 0;
+                        if (hasIcons || iconIdsDirty)
                         {
-                            DivisionShader iconShader = GetShader(typeof(IconShader));
-                            iconShader.SetFloat("width", texWidth);
-                            iconShader.SetFloat("height", texHeight);
-                            iconShader.SetFloat("aspect", texWidth / (float)texHeight);
-                            iconShader.SetFloat("camScreenDist", worldDTO.camScreenDist);
-                            iconShader.SetVector("cameraOrigin", worldDTO.cameraOrigin);
-                            iconShader.SetVector("camForward", worldDTO.camForward);
-                            iconShader.SetVector("camRight", worldDTO.camRight);
-                            iconShader.SetVector("camUp", worldDTO.camUp);
-                            iconShader.SetVector("iconPosition", position);
-                            iconShader.SetUInt("iconType", (uint)icon);
-                            iconShader.SetVector("lightDirection", direction);
-                            iconShader.SetUInt("entityId", entityId);
-                            iconShader.SetRWTexture2D("renderTexture", currentTexture!);
-                            iconShader.SetRWBuffer("iconIdBuffer", iconIdBuffer!);
-                            iconShader.Dispatch2D(iconShader.FindKernel("Execute"), texWidth, texHeight);
+                            DivisionShader iconClearShader = GetShader(typeof(IconIdClearShader));
+                            iconClearShader.SetFloat("width", texWidth);
+                            iconClearShader.SetFloat("height", texHeight);
+                            iconClearShader.SetRWBuffer("iconIdBuffer", iconIdBuffer);
+                            iconClearShader.Dispatch2D(iconClearShader.FindKernel("Execute"), texWidth, texHeight);
+                            iconIdsDirty = false;
+                        }
+
+                        if (hasIcons)
+                        {
+                            foreach (var (entityId, (position, icon, direction)) in iconsToRender)
+                            {
+                                DivisionShader iconShader = GetShader(typeof(IconShader));
+                                iconShader.SetFloat("width", texWidth);
+                                iconShader.SetFloat("height", texHeight);
+                                iconShader.SetFloat("aspect", texWidth / (float)texHeight);
+                                iconShader.SetFloat("camScreenDist", worldDTO.camScreenDist);
+                                iconShader.SetVector("cameraOrigin", worldDTO.cameraOrigin);
+                                iconShader.SetVector("camForward", worldDTO.camForward);
+                                iconShader.SetVector("camRight", worldDTO.camRight);
+                                iconShader.SetVector("camUp", worldDTO.camUp);
+                                iconShader.SetVector("iconPosition", position);
+                                iconShader.SetUInt("iconType", (uint)icon);
+                                iconShader.SetVector("lightDirection", direction);
+                                iconShader.SetUInt("entityId", entityId);
+                                iconShader.SetRWTexture2D("renderTexture", currentTexture!);
+                                iconShader.SetRWBuffer("iconIdBuffer", iconIdBuffer!);
+                                iconShader.Dispatch2D(iconShader.FindKernel("Execute"), texWidth, texHeight);
+                            }
+                            iconIdsDirty = true;
                         }
                     }
                 }
@@ -2977,6 +3022,7 @@ namespace DivisionEngine.Rendering
             objectIdBuffer = null;
             handleIdBuffer = null;
             iconIdBuffer = null;
+            iconIdsDirty = false;
             customShapeIdBuffer = null;
             HasIdReadback = false;
             idReadbackRequested = false;

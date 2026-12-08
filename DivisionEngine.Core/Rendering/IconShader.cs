@@ -459,7 +459,9 @@ namespace DivisionEngine.Rendering
 
             if (isHit)
             {
-                iconIdBuffer[pixel.x + pixel.y * (int)width] = entityId;
+                // Store entityId + 1: the buffer is zero-initialised and entity 0 is a
+                // real entity, so a raw 0 cannot double as "no icon".
+                iconIdBuffer[pixel.x + pixel.y * (int)width] = entityId + 1;
                 renderTexture[pixel] = new float4(finalColor, 1.0f);
             }
         }

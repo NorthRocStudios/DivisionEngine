@@ -166,6 +166,14 @@ namespace DivisionEngine.Editor.Systems
                 // current frame (one frame of latency at most, not a stale buffer).
                 RenderPipeline.Instance!.RequestIdReadback();
 
+                // Icons are drawn above the gizmo and are selectable; don't start a
+                // transform drag through one. EntitySelectionSystem turns the click
+                // into the selection once the readback is current.
+                if (RenderPipeline.Instance.HasIdReadback &&
+                    pixelX >= 0 && pixelX < width && pixelY >= 0 && pixelY < height &&
+                    RenderPipeline.Instance.TryGetIconAtPosition(pixelX, pixelY, out _))
+                    return;
+
                 uint handleId = 0;
                 if (pixelX >= 0 && pixelX < width && pixelY >= 0 && pixelY < height)
                     handleId = RenderPipeline.Instance.GetHandleAtPosition(pixelX, pixelY);
@@ -197,14 +205,6 @@ namespace DivisionEngine.Editor.Systems
                     dragStartScaling = entityTransform.scaling;
                     dragSnapshotValid = true;
                 }
-
-                // Check for icon clicks first
-                //uint clickedIconId = RenderPipeline.Instance.GetIconAtPosition(pixelX, pixelY);
-                //if (clickedIconId != 0)
-                //{
-                //    Selection.SelectEntity(clickedIconId);
-                //    return;
-                //}
 
                 // Check for custom shape clicks
                 //uint clickedShapeId = RenderPipeline.Instance.GetCustomShapeAtPosition(pixelX, pixelY);
