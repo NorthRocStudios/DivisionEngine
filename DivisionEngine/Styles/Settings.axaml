@@ -1,0 +1,112 @@
+<!--
+  Division Engine editor: settings window styles.
+
+  SettingsWindow builds its section headers and setting rows imperatively, so the
+  looks live here and the code keeps only structure, content, ordering and the hover
+  state (a row's border and background swap on pointer over/out).
+
+  Reused shared looks: Border.props-separator (the rule under the header),
+  StackPanel.props-header (the header strip), materialIcons|MaterialIcon.props-card-icon
+  (the section glyph), Border.editor-card-header (the section strip) and
+  TextBlock.editor-label (the row label). The note and field editors keep their own
+  `settings-` classes because their values differ from the field-editor classes they
+  resemble, so sharing them would change the rendered look.
+
+  Class naming: kebab-case with the control type as the selector prefix and a
+  `settings-` panel prefix, so a class can never collide with another sheet's vocabulary.
+-->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:materialIcons="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia">
+
+  <!-- ============================== Window chrome ============================ -->
+
+  <!-- Scrollable stack that holds every settings section. -->
+  <Style Selector="StackPanel.settings-panel">
+    <Setter Property="Margin" Value="5"/>
+  </Style>
+
+  <!-- "Settings" title in the header strip. The strip itself is the shared
+       StackPanel.props-header look. -->
+  <Style Selector="TextBlock.settings-header-title">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Title}"/>
+    <Setter Property="FontWeight" Value="Bold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="Margin" Value="8,5"/>
+    <Setter Property="HorizontalAlignment" Value="Left"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- ============================= Section headers =========================== -->
+
+  <!-- One "Editor Settings" / "Engine Settings" / "Input Settings" strip. The look is
+       the shared Border.editor-card-header in Components.axaml; its rounded top corners
+       are set in the builder, like the properties cards. -->
+
+  <!-- Section glyph gap. Its size and tint come from the shared props-card-icon. -->
+  <Style Selector="materialIcons|MaterialIcon.settings-section-icon">
+    <Setter Property="Margin" Value="0,0,6,0"/>
+  </Style>
+
+  <!-- Section name. -->
+  <Style Selector="TextBlock.settings-section-title">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Subtitle}"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Secondary}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- ================================ Setting rows =========================== -->
+
+  <!-- One setting row card. The pointer-over state raises the bottom/right edge and
+       lightens the surface, so those values are swapped from the builder; the values
+       here are the resting look it restores. -->
+  <Style Selector="Border.settings-row">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Canvas}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Surface.Deepest}"/>
+    <Setter Property="BorderThickness" Value="0,0,1,1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="Margin" Value="4,2,12,2"/>
+    <Setter Property="Padding" Value="8,6"/>
+  </Style>
+
+  <!-- Name of a setting. The look is the shared TextBlock.editor-label in
+       Components.axaml. -->
+
+  <!-- Free-text note in place of a control (the key-bindings placeholder). -->
+  <Style Selector="TextBlock.settings-note">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Foreground" Value="#949494"/>
+    <Setter Property="Padding" Value="8,6"/>
+  </Style>
+
+  <!-- ================================ Field editors ========================== -->
+
+  <!-- Numeric field. NumericUpDown.field-editor is not reused here: it resizes the
+       spinner buttons, which these fields keep at the theme's size. -->
+  <Style Selector="NumericUpDown.settings-field">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Input}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Padding" Value="4"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+    <Setter Property="Width" Value="70"/>
+  </Style>
+
+  <!-- Enum dropdown. Its 24px height and 3px radius differ from
+       ComboBox.field-editor's compact metrics, so it keeps its own class. -->
+  <Style Selector="ComboBox.settings-combo">
+    <Setter Property="Width" Value="120"/>
+    <Setter Property="Height" Value="24"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Input}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="HorizontalAlignment" Value="Right"/>
+  </Style>
+
+</Styles>

@@ -115,7 +115,7 @@ namespace DivisionEngine.Editor
             MenuItem examplesMenu = new()
             {
                 Header = CreateWindowMenuHeader("Examples", MaterialIconKind.FlaskOutline),
-                Foreground = EditorColor.FromRGB(200, 200, 200),
+                Classes = { "main-menu-item" },
             };
             foreach (EditorWindowCatalogEntry example in examples)
                 examplesMenu.Items.Add(CreateWindowMenuItem(example));
@@ -127,7 +127,7 @@ namespace DivisionEngine.Editor
             MenuItem item = new()
             {
                 Header = CreateWindowMenuHeader(entry.Title, entry.Icon),
-                Foreground = EditorColor.FromRGB(200, 200, 200),
+                Classes = { "main-menu-item" },
             };
             item.Click += (_, _) => OpenOrFocusWindow(entry);
             return item;
@@ -135,21 +135,16 @@ namespace DivisionEngine.Editor
 
         private static StackPanel CreateWindowMenuHeader(string title, MaterialIconKind icon)
         {
-            StackPanel header = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
+            StackPanel header = new() { Classes = { "main-menu-header" } };
             header.Children.Add(new MaterialIcon
             {
                 Kind = icon,
-                Width = 14,
-                Height = 14,
-                Foreground = EditorColor.FromRGB(180, 180, 180),
-                VerticalAlignment = VerticalAlignment.Center,
+                Classes = { "main-menu-icon" },
             });
             header.Children.Add(new TextBlock
             {
                 Text = title,
-                FontSize = 12,
-                Foreground = EditorColor.FromRGB(200, 200, 200),
-                VerticalAlignment = VerticalAlignment.Center,
+                Classes = { "main-menu-header-text" },
             });
             return header;
         }
@@ -212,7 +207,7 @@ namespace DivisionEngine.Editor
             MenuItem item = new()
             {
                 Header = header,
-                Foreground = EditorColor.FromRGB(200, 200, 200),
+                Classes = { "main-menu-item" },
             };
             if (!string.IsNullOrWhiteSpace(tooltip)) ToolTip.SetTip(item, tooltip);
 
@@ -235,7 +230,7 @@ namespace DivisionEngine.Editor
             MenuItem item = new()
             {
                 Header = header,
-                Foreground = EditorColor.FromRGB(200, 200, 200),
+                Classes = { "main-menu-item" },
             };
             if (!string.IsNullOrWhiteSpace(tooltip)) ToolTip.SetTip(item, tooltip);
             return item;
@@ -469,7 +464,9 @@ namespace DivisionEngine.Editor
             if (VoxelIcon != null)
                 VoxelIcon.Foreground = on ? EditorColor.FromRGB(180, 255, 60) : EditorColor.FromRGB(136, 136, 136);
             if (VoxelToggle != null)
-                VoxelToggle.BorderBrush = on ? EditorColor.FromRGB(120, 180, 30) : EditorColor.FromRGB(17, 17, 17);
+                VoxelToggle.BorderBrush = on
+                    ? EditorColor.FromRGB(120, 180, 30)
+                    : EditorPalette.Brush("Div.Surface.Window", "#111111");
         }
 
         /// <summary>
@@ -657,9 +654,7 @@ namespace DivisionEngine.Editor
                 flyout.Content = new TextBlock
                 {
                     Text = "No background tasks",
-                    Foreground = Brushes.Gray,
-                    Padding = new Thickness(20, 10),
-                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Classes = { "main-task-empty" },
                 };
                 return;
             }
@@ -670,9 +665,7 @@ namespace DivisionEngine.Editor
             // stretching the panel past the window edge.
             StackPanel container = new StackPanel
             {
-                MinWidth = 280,
-                MaxWidth = 380,
-                Spacing = 4,
+                Classes = { "main-task-list" },
             };
 
             // Add each task as a full-width item
@@ -681,12 +674,7 @@ namespace DivisionEngine.Editor
                 Border taskBorder = new Border
                 {
                     Child = CreateTaskFoldoutItem(task), // Reuse your existing CreateTaskMenuItem but modify for full width
-                    BorderBrush = EditorColor.FromRGB(10, 10, 10),
-                    BorderThickness = new Thickness(0, 0, 1, 1),
-                    CornerRadius = new CornerRadius(4),
-                    Background = EditorColor.FromRGB(24, 24, 24),
-                    Padding = new Thickness(8, 6),
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    Classes = { "main-task-card" },
                 };
                 container.Children.Add(taskBorder);
             }
@@ -698,13 +686,7 @@ namespace DivisionEngine.Editor
                 Button clearButton = new Button
                 {
                     Content = $"Clear completed ({completedTasks.Count})",
-                    Background = EditorColor.FromRGB(51, 51, 51),
-                    Foreground = Brushes.White,
-                    BorderThickness = new Thickness(0),
-                    Padding = new Thickness(10, 8),
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    HorizontalContentAlignment = HorizontalAlignment.Center,
-                    Cursor = new Cursor(StandardCursorType.Hand),
+                    Classes = { "main-task-clear" },
                 };
                 clearButton.Click += (s, e) =>
                 {
@@ -744,11 +726,8 @@ namespace DivisionEngine.Editor
             MaterialIcon icon = new MaterialIcon
             {
                 Kind = task.Icon,
-                Width = 16,
-                Height = 16,
+                Classes = { "main-task-icon" },
                 Foreground = task.Progress >= 1 ? Brushes.SeaGreen : Brushes.Teal,
-                Margin = new Thickness(0, 2, 8, 0),
-                VerticalAlignment = VerticalAlignment.Top,
             };
             Grid.SetColumn(icon, 0);
             Grid.SetRow(icon, 0);
@@ -767,36 +746,20 @@ namespace DivisionEngine.Editor
             TextBlock nameText = new TextBlock
             {
                 Text = task.Name,
-                FontSize = 12,
-                FontWeight = FontWeight.SemiBold,
-                Foreground = Brushes.White,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis,
+                Classes = { "main-task-name" },
             };
             Grid.SetColumn(nameText, 0);
             MaterialIcon removeIcon = new MaterialIcon
             {
                 Kind = MaterialIconKind.Delete,
-                Width = 13,
-                Height = 13,
+                Classes = { "main-task-remove-icon" },
                 Foreground = Brushes.Gray,
             };
             Button removeButton = new Button
             {
                 Content = removeIcon,
-                Width = 20,
-                Height = 20,
-                Background = Brushes.Transparent,
-                BorderThickness = new Thickness(0),
-                Foreground = Brushes.Gray,
-                Padding = new Thickness(0),
-                Cursor = new Cursor(StandardCursorType.Hand),
+                Classes = { "main-task-remove" },
                 Tag = task.Id,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Center,
-                VerticalContentAlignment = VerticalAlignment.Center,
-                HorizontalContentAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(4, 0, 0, 0),
             };
             removeButton.PointerEntered += (s, e) => removeIcon.Foreground = Brushes.White;
             removeButton.PointerExited += (s, e) => removeIcon.Foreground = Brushes.Gray;
@@ -816,10 +779,7 @@ namespace DivisionEngine.Editor
             TextBlock descText = new TextBlock
             {
                 Text = task.Description,
-                FontSize = 10,
-                Foreground = EditorColor.FromRGB(180, 180, 180),
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 2, 0, 4),
+                Classes = { "main-task-description" },
             };
             Grid.SetColumn(descText, 1);
             Grid.SetColumnSpan(descText, 2);
@@ -829,11 +789,7 @@ namespace DivisionEngine.Editor
             TextBlock progressText = new TextBlock
             {
                 Text = task.IsIndeterminate ? "..." : $"{task.Progress:P0}",
-                FontSize = 10,
-                Foreground = Brushes.Gray,
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 0, 4, 0),
+                Classes = { "main-task-progress" },
             };
             Grid.SetColumn(progressText, 1);
             Grid.SetRow(progressText, 1);
@@ -844,10 +800,8 @@ namespace DivisionEngine.Editor
                 Value = task.Progress * 100,
                 Maximum = 100,
                 IsIndeterminate = task.IsIndeterminate && !task.IsComplete,
-                Height = 4,
-                Background = EditorColor.FromRGB(40, 40, 40),
+                Classes = { "main-task-progress-bar" },
                 Foreground = task.Progress >= 1 ? Brushes.SeaGreen : Brushes.Teal,
-                Margin = new Thickness(0, 4, 0, 0),
             };
             Grid.SetColumn(progressBar, 0);
             Grid.SetColumnSpan(progressBar, 3);

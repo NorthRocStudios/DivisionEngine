@@ -1,0 +1,58 @@
+﻿<!--
+  Division Engine editor: stylesheet entry point.
+
+  App.axaml includes only this file, so this list is the editor's styling table of
+  contents. Add new style sheets here rather than in App.axaml.
+
+  Order is load order: Avalonia applies the last matching setter, so a later sheet
+  refines an earlier one. Base styles come first, then opt-in components, then the
+  editor-tool sheets.
+-->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <Styles.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <!-- Editor design tokens: colours, type scale and radii. Merged here rather
+             than in Application.Resources so the theme dictionaries sit in the same
+             resource layer as the FluentTheme palettes they live alongside; putting
+             them at application scope shadows Fluent's accent resources. -->
+        <ResourceInclude Source="/Styles/Theme.axaml"/>
+      </ResourceDictionary.MergedDictionaries>
+    </ResourceDictionary>
+  </Styles.Resources>
+
+  <!-- Element-level defaults for built-in controls (splitters, tabs, menus). -->
+  <StyleInclude Source="/Styles/Base.axaml"/>
+
+  <!-- Opt-in components selected by style class (buttons, field editors, popups). -->
+  <StyleInclude Source="/Styles/Components.axaml"/>
+
+  <!-- Node editor graph tools. -->
+  <StyleInclude Source="/Styles/NodeEditor.axaml"/>
+
+  <!-- Panel-specific looks (assets table rows, console chrome and rows). -->
+  <StyleInclude Source="/Styles/Assets.axaml"/>
+  <StyleInclude Source="/Styles/Console.axaml"/>
+
+  <!-- Properties inspector chrome (window header/footer, cards, field and asset rows,
+       previews). -->
+  <StyleInclude Source="/Styles/Properties.axaml"/>
+
+  <!-- World panel chrome (entity rows and their inline rename box, header search,
+       entity/create menus). -->
+  <StyleInclude Source="/Styles/World.axaml"/>
+
+  <!-- Environment panel chrome (25px render toolbar, its captions and overlay toggles). -->
+  <StyleInclude Source="/Styles/Environment.axaml"/>
+
+  <!-- Window chrome. -->
+  <StyleInclude Source="/Styles/MainWindow.axaml"/>
+
+  <!-- Tool windows. -->
+  <StyleInclude Source="/Styles/Settings.axaml"/>
+  <StyleInclude Source="/Styles/Systems.axaml"/>
+  <StyleInclude Source="/Styles/Developer.axaml"/>
+
+</Styles>

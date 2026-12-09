@@ -1,0 +1,211 @@
+<!--
+  Division Engine editor: systems window styles.
+
+  SystemsWindow builds its header, compile banner, issue banner and one card per
+  system imperatively, so the looks live here and the code keeps only structure,
+  content and the values that follow state: the compile status text and progress bar
+  take their colour from the compile result, each system's icon and badges take its
+  assembly category's colour, a callback chip is tinted when the callback is
+  overridden (and dimmed while uncalled), and a row's border turns red while that
+  system has thrown.
+
+  The system row itself takes the shared Border.editor-row look from Components.axaml
+  (its error border stays in the builder); the chip and badge looks differ from every
+  shared class, so they are declared once here instead of per construction site.
+
+  Class naming: kebab-case with the control type as the selector prefix and a
+  `systems-` panel prefix, so a class can never collide with another sheet's vocabulary.
+-->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:materialIcons="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia">
+
+  <!-- ============================== Window chrome ============================ -->
+
+  <!-- Header strip above the list: world summary on the left, filter box on the right. -->
+  <Style Selector="Border.systems-header">
+    <Setter Property="Background" Value="#1E1E1E"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Surface.Deep}"/>
+    <Setter Property="BorderThickness" Value="0,0,0,1"/>
+  </Style>
+
+  <!-- Header contents inset. -->
+  <Style Selector="DockPanel.systems-header-content">
+    <Setter Property="Margin" Value="10,7,10,7"/>
+  </Style>
+
+  <!-- "N systems - world - mode - ..." summary. The text is rebuilt by the refresh
+       timer and stays in the builder. -->
+  <Style Selector="TextBlock.systems-summary">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Secondary}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+  </Style>
+
+  <!-- Filter box: a flat field on the header surface. -->
+  <Style Selector="TextBox.systems-search">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Width" Value="220"/>
+    <Setter Property="Height" Value="26"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Secondary}"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Window}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+  </Style>
+
+  <!-- ============================ Compile banner ============================= -->
+
+  <!-- Script-compile strip under the header. Its visibility follows the compile. -->
+  <Style Selector="Border.systems-compile-banner">
+    <Setter Property="Background" Value="#161616"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Surface.Deep}"/>
+    <Setter Property="BorderThickness" Value="0,0,0,1"/>
+  </Style>
+
+  <!-- Compile row inset. -->
+  <Style Selector="DockPanel.systems-compile-row">
+    <Setter Property="Margin" Value="10,4"/>
+  </Style>
+
+  <!-- Progress bar track. Its foreground carries the compile state and stays in the
+       builder. -->
+  <Style Selector="ProgressBar.systems-compile-progress">
+    <Setter Property="Width" Value="120"/>
+    <Setter Property="Height" Value="8"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Sunken}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="8,0,0,0"/>
+  </Style>
+
+  <!-- Compile status line. Its colour follows the compile result. -->
+  <Style Selector="TextBlock.systems-compile-status">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- ============================= Issue banner ============================== -->
+
+  <!-- System-load warnings strip. Its visibility follows the load errors. -->
+  <Style Selector="Border.systems-issues-banner">
+    <Setter Property="Background" Value="#342A12"/>
+    <Setter Property="BorderBrush" Value="#785C20"/>
+    <Setter Property="BorderThickness" Value="0,0,0,1"/>
+    <Setter Property="Padding" Value="10,5"/>
+  </Style>
+
+  <!-- Warning text. Its amber foreground stays in the builder as the status colour. -->
+  <Style Selector="TextBlock.systems-issues-text">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+
+  <!-- ================================= List ================================== -->
+
+  <!-- Empty / no-match note. Its text and visibility are set by the filter. -->
+  <Style Selector="TextBlock.systems-empty">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Foreground" Value="#8C8C8C"/>
+    <Setter Property="Margin" Value="12,14"/>
+  </Style>
+
+  <!-- Vertical stack of system rows. -->
+  <Style Selector="StackPanel.systems-rows">
+    <Setter Property="Spacing" Value="4"/>
+    <Setter Property="Margin" Value="6"/>
+  </Style>
+
+  <!-- =============================== System row ============================== -->
+
+  <!-- One system card. The look is the shared Border.editor-row in Components.axaml;
+       its border turns red while the system has thrown, so the border colour is swapped
+       from the builder. -->
+
+  <!-- Row caption line: category glyph, type name, assembly/priority/error badges. -->
+  <Style Selector="StackPanel.systems-row-header">
+    <Setter Property="Orientation" Value="Horizontal"/>
+    <Setter Property="Spacing" Value="0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Category glyph. Its size is fixed; its tint is the category accent. -->
+  <Style Selector="materialIcons|MaterialIcon.systems-row-icon">
+    <Setter Property="Width" Value="15"/>
+    <Setter Property="Height" Value="15"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="0,0,6,0"/>
+  </Style>
+
+  <!-- System type name. The look is the shared TextBlock.editor-label in
+       Components.axaml. -->
+
+  <!-- Assembly category / priority badge. Its fill and outline take the badge colour,
+       so only the frame is declared here. -->
+  <Style Selector="Border.systems-badge">
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="Padding" Value="5,1"/>
+    <Setter Property="Margin" Value="6,0,0,0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Badge label. Its colour takes the badge colour. -->
+  <Style Selector="TextBlock.systems-badge-text">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Micro}"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+  </Style>
+
+  <!-- Failure counter. Shown only while the system has thrown. -->
+  <Style Selector="Border.systems-error-badge">
+    <Setter Property="Background" Value="#963737"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="Padding" Value="5,1"/>
+    <Setter Property="Margin" Value="6,0,0,0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <Style Selector="TextBlock.systems-error-badge-text">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+  </Style>
+
+  <!-- Fully qualified type name under the caption. -->
+  <Style Selector="TextBlock.systems-row-details">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="#919191"/>
+    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    <Setter Property="Margin" Value="21,1,0,0"/>
+  </Style>
+
+  <!-- Callback chips under the type name. -->
+  <Style Selector="WrapPanel.systems-row-chips">
+    <Setter Property="Orientation" Value="Horizontal"/>
+    <Setter Property="Margin" Value="21,4,0,0"/>
+  </Style>
+
+  <!-- One callback chip. Its fill, outline and opacity follow the callback's
+       overridden/called state, so those stay in the builder. -->
+  <Style Selector="Border.systems-chip">
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Padding" Value="5,1"/>
+    <Setter Property="Margin" Value="0,0,4,3"/>
+  </Style>
+
+  <!-- Chip label. Its colour follows the overridden state. -->
+  <Style Selector="TextBlock.systems-chip-text">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+  </Style>
+
+  <!-- Last-error line under the chips. Shown only while the system has thrown. -->
+  <Style Selector="TextBlock.systems-row-error">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="#F08282"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+    <Setter Property="Margin" Value="21,2,0,0"/>
+  </Style>
+
+</Styles>

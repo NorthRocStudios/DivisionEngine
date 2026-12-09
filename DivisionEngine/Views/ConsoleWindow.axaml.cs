@@ -101,15 +101,8 @@ public partial class ConsoleWindow : EditorWindow
         clearButton = new Button
         {
             Content = "Clear",
-            FontSize = 12,
-            Height = 25,
-            FontStretch = FontStretch.SemiExpanded,
-            Background = EditorColor.FromRGB(17, 17, 17),
-            Foreground = EditorColor.FromColor(ColorPalette.White),
-            BorderBrush = EditorColor.FromRGB(28, 28, 28),
-            BorderThickness = new Thickness(1, 1, 0, 0),
-            Margin = new Thickness(4, 0),
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "editor-tool-button" },
+            Margin = new Thickness(4, 0, 4, 0),
         };
         ToolTip.SetTip(clearButton, "Clear logs (script diagnostics are preserved)");
         clearButton.Click += ClearButton_Click;
@@ -117,20 +110,16 @@ public partial class ConsoleWindow : EditorWindow
         autoscrollCheckbox = new CheckBox
         {
             Content = "Auto Scroll",
-            Foreground = Brushes.White,
+            Classes = { "console-toggle" },
             IsChecked = autoScroll,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(8, 0, 0, 0),
         };
         autoscrollCheckbox.IsCheckedChanged += (_, _) => autoScroll = autoscrollCheckbox.IsChecked == true;
 
         collapseCheckbox = new CheckBox
         {
             Content = "Collapse",
-            Foreground = Brushes.White,
+            Classes = { "console-toggle" },
             IsChecked = collapseEnabled,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(8, 0, 0, 0),
         };
         collapseCheckbox.IsCheckedChanged += (_, _) =>
         {
@@ -150,15 +139,7 @@ public partial class ConsoleWindow : EditorWindow
         {
             InnerLeftContent = searchIcon,
             PlaceholderText = "Search Logs...",
-            FontSize = 12,
-            Foreground = EditorColor.FromRGB(220, 220, 220),
-            Background = EditorColor.FromRGB(17, 17, 17),
-            BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(4),
-            VerticalAlignment = VerticalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            MinWidth = 150,
-            Margin = new Thickness(8, 0, 0, 0),
+            Classes = { "console-search" },
         };
         searchBox.TextChanged += SearchBox_TextChanged;
 
@@ -179,11 +160,8 @@ public partial class ConsoleWindow : EditorWindow
         viewToggleButton = new Button
         {
             Content = viewToggleIcon,
-            Background = EditorColor.FromRGB(17, 17, 17),
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(6, 2),
+            Classes = { "editor-tool-button", "icon" },
             Margin = new Thickness(8, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center,
         };
         ToolTip.SetTip(viewToggleButton, currentView == ConsoleView.Verbose
             ? "Switch to terminal view"
@@ -193,11 +171,9 @@ public partial class ConsoleWindow : EditorWindow
         logList = new StackPanel { Orientation = Orientation.Vertical };
         controlsPanel = new StackPanel
         {
-            Background = EditorColor.FromRGB(28, 28, 28),
+            Classes = { "editor-toolbar" },
             Orientation = Orientation.Horizontal,
             Spacing = 0,
-            Height = 30,
-            VerticalAlignment = VerticalAlignment.Top,
         };
         scrollViewer = new ScrollViewer
         {
@@ -275,12 +251,7 @@ public partial class ConsoleWindow : EditorWindow
         TextBlock prompt = new()
         {
             Text = ">",
-            FontFamily = new FontFamily("Consolas, Menlo, monospace"),
-            FontSize = 13,
-            FontWeight = FontWeight.Bold,
-            Foreground = EditorColor.FromRGB(120, 200, 120),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(8, 0, 6, 0),
+            Classes = { "console-prompt" },
         };
 
         // Help icon with command list tooltip
@@ -297,25 +268,10 @@ public partial class ConsoleWindow : EditorWindow
         ToolTip.SetPlacement(helpIcon, PlacementMode.Top);
         ToolTip.SetShowDelay(helpIcon, 200);
 
-        input = new TextBox
-        {
-            FontFamily = new FontFamily("Consolas, Menlo, monospace"),
-            FontSize = 12,
-            Foreground = EditorColor.FromRGB(220, 220, 220),
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            VerticalAlignment = VerticalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-        };
+        input = new TextBox { Classes = { "console-command-input" } };
         input.KeyDown += CommandInput_KeyDown;
 
-        Border bar = new()
-        {
-            Background = EditorColor.FromRGB(14, 14, 14),
-            BorderBrush = EditorColor.FromRGB(30, 30, 30),
-            BorderThickness = new Thickness(0, 1, 0, 0),
-            Height = 30,
-        };
+        Border bar = new() { Classes = { "console-command-bar" } };
 
         DockPanel layout = new();
         DockPanel.SetDock(prompt, Dock.Left);
@@ -344,18 +300,8 @@ public partial class ConsoleWindow : EditorWindow
 
         return new Border
         {
-            Background = EditorColor.FromRGB(24, 24, 24),
-            BorderBrush = EditorColor.FromRGB(80, 80, 80),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(8, 6),
-            Child = new TextBlock
-            {
-                Text = commands,
-                FontFamily = new FontFamily("Consolas, Menlo, monospace"),
-                FontSize = 11,
-                Foreground = EditorColor.FromRGB(220, 220, 220),
-            },
+            Classes = { "console-help-popup" },
+            Child = new TextBlock { Text = commands },
         };
     }
 
@@ -610,32 +556,30 @@ public partial class ConsoleWindow : EditorWindow
 
     private void AttachBackgroundContextMenu()
     {
-        ContextMenu menu = new()
-        {
-            Background = EditorColor.FromRGB(68, 68, 68),
-            BorderBrush = EditorColor.FromRGB(128, 128, 128),
-        };
-        menu.Items.Add(MakeMenuItem("Clear All", MaterialIconKind.Delete,
+        ContextMenu menu = EditorMenus.Create();
+        menu.Items.Add(EditorMenus.Item("Clear All", MaterialIconKind.Delete,
             () => ClearButton_Click(null, null!), Brushes.OrangeRed));
         menu.Items.Add(new Separator());
-        menu.Items.Add(MakeMenuItem("Copy All", MaterialIconKind.ContentCopy, CopyAllLogs, Brushes.White));
-        menu.Items.Add(MakeMenuItem("Open Log File", MaterialIconKind.FileDocument, Debug.OpenLogFile, Brushes.White));
-        menu.Items.Add(MakeMenuItem("Open Log Directory", MaterialIconKind.FolderOpen, Debug.OpenLogDirectory, Brushes.White));
+        menu.Items.Add(EditorMenus.Item("Copy All", MaterialIconKind.ContentCopy, CopyAllLogs));
+        menu.Items.Add(EditorMenus.Item("Open Log File", MaterialIconKind.FileDocument, Debug.OpenLogFile));
+        menu.Items.Add(EditorMenus.Item("Open Log Directory", MaterialIconKind.FolderOpen, Debug.OpenLogDirectory));
         menu.Items.Add(new Separator());
-        menu.Items.Add(MakeMenuItem("Toggle Terminal View", MaterialIconKind.Terminal, ToggleView, Brushes.White));
+        menu.Items.Add(EditorMenus.Item("Toggle Terminal View", MaterialIconKind.Terminal, ToggleView));
         scrollViewer.ContextMenu = menu;
     }
 
-    private static MenuItem MakeMenuItem(string header, MaterialIconKind icon, Action onClick, IBrush foreground)
+    /// <summary>
+    /// Copies text to the system clipboard. Ignores the request when the window has no
+    /// clipboard (for example while closing).
+    /// </summary>
+    /// <param name="text">Text to copy.</param>
+    private async void CopyText(string text)
     {
-        MenuItem item = new()
-        {
-            Header = header,
-            Icon = new MaterialIcon { Kind = icon, Width = 16, Height = 16 },
-            Foreground = foreground,
-        };
-        item.Click += (_, _) => onClick();
-        return item;
+        IClipboard? clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+        if (clipboard is null) return;
+        DataTransfer data = new();
+        data.Add(DataTransferItem.CreateText(text));
+        await clipboard.SetDataAsync(data);
     }
 
     private async void CopyAllLogs()
@@ -859,54 +803,26 @@ public partial class ConsoleWindow : EditorWindow
             _ => "LOG",
         };
 
-        string countSuffix = count > 1 ? $" (×{count})" : "";
+        string countSuffix = count > 1 ? $" (Ã—{count})" : "";
 
         Border wrapper = new()
         {
-            Padding = new Thickness(6, 0, 6, 0),
-            Background = Brushes.Transparent,
+            Classes = { "console-terminal-line" },
             Tag = log,
             Child = new SelectableTextBlock
             {
                 Text = $"[{log.Timestamp:HH:mm:ss}] [{levelTag}] {log.Message}{countSuffix}",
-                FontFamily = new FontFamily("Consolas, Menlo, monospace"),
-                FontSize = 11.5,
+                Classes = { "console-terminal-text" },
                 Foreground = lineColor,
-                TextWrapping = TextWrapping.NoWrap,
-                TextTrimming = TextTrimming.CharacterEllipsis,
             },
         };
 
-        ContextMenu lineMenu = new()
-        {
-            Background = EditorColor.FromRGB(68, 68, 68),
-            BorderBrush = EditorColor.FromRGB(128, 128, 128),
-        };
-        MenuItem copyItem = new()
-        {
-            Header = "Copy Line",
-            Icon = new MaterialIcon { Kind = MaterialIconKind.ContentCopy, Width = 14, Height = 14 },
-            Foreground = Brushes.White,
-        };
-        copyItem.Click += async (_, _) =>
-        {
-            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-            if (clipboard == null) return;
-            var data = new Avalonia.Input.DataTransfer();
-            data.Add(DataTransferItem.CreateText(log.ToFileString()));
-            await clipboard.SetDataAsync(data);
-        };
-        lineMenu.Items.Add(copyItem);
-
+        ContextMenu lineMenu = EditorMenus.Create();
+        lineMenu.Items.Add(EditorMenus.Item("Copy Line", MaterialIconKind.ContentCopy,
+            () => CopyText(log.ToFileString()), iconSize: 14));
         lineMenu.Items.Add(new Separator());
-        MenuItem deleteItem = new()
-        {
-            Header = "Delete",
-            Icon = new MaterialIcon { Kind = MaterialIconKind.Delete, Width = 14, Height = 14 },
-            Foreground = Brushes.OrangeRed,
-        };
-        deleteItem.Click += (_, _) => ClickDeleteButton(log);
-        lineMenu.Items.Add(deleteItem);
+        lineMenu.Items.Add(EditorMenus.Item("Delete", MaterialIconKind.Delete,
+            () => ClickDeleteButton(log), Brushes.OrangeRed, 14));
 
         wrapper.ContextMenu = lineMenu;
         return wrapper;
@@ -920,12 +836,7 @@ public partial class ConsoleWindow : EditorWindow
 
         Border logBorder = new()
         {
-            BorderBrush = new SolidColorBrush(Color.FromRgb(10, 10, 10)),
-            BorderThickness = new Thickness(0, 0, 2, 2),
-            Padding = new Thickness(4),
-            CornerRadius = new CornerRadius(4),
-            Margin = new Thickness(6, 2, 6, 2),
-            Background = EditorColor.FromRGB(17, 17, 17),
+            Classes = { "editor-row" },
             Tag = log,
         };
 
@@ -949,14 +860,8 @@ public partial class ConsoleWindow : EditorWindow
         {
             expandButton = new Button
             {
+                Classes = { "console-row-button" },
                 Content = new MaterialIcon { Kind = MaterialIconKind.ChevronRight, Width = 12, Height = 12, Foreground = Brushes.Gray },
-                Background = Brushes.Transparent,
-                Padding = new Thickness(2),
-                Margin = new Thickness(0, 0, 4, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-                BorderThickness = new Thickness(0),
-                Width = 20,
-                Height = 20,
             };
             headerGrid.Children.Add(expandButton);
             Grid.SetColumn(expandButton, 0);
@@ -967,20 +872,16 @@ public partial class ConsoleWindow : EditorWindow
         headerGrid.Children.Add(new TextBlock
         {
             Text = $"[{log.Timestamp.TimeOfDay:hh':'mm':'ss'.'fff}]",
-            FontSize = 11,
+            Classes = { "console-header-text" },
             Foreground = Brushes.Gray,
-            Margin = new Thickness(0, 0, 4, 0),
-            VerticalAlignment = VerticalAlignment.Center,
         });
         Grid.SetColumn(headerGrid.Children[^1], columnOffset);
 
         headerGrid.Children.Add(new TextBlock
         {
             Text = $"[{log.Level}]",
-            FontSize = 11,
+            Classes = { "console-header-text" },
             Foreground = GetLogColor(log.Level),
-            Margin = new Thickness(0, 0, 4, 0),
-            VerticalAlignment = VerticalAlignment.Center,
         });
         Grid.SetColumn(headerGrid.Children[^1], columnOffset + 1);
 
@@ -989,12 +890,7 @@ public partial class ConsoleWindow : EditorWindow
             Border countBadge = new()
             {
                 Classes = { "count-badge" },
-                Background = EditorColor.FromRGB(68, 68, 68),
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(6, 1),
-                Margin = new Thickness(0, 0, 4, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock { Text = count.ToString(), FontSize = 10, Foreground = Brushes.White, FontWeight = FontWeight.Medium },
+                Child = new TextBlock { Text = count.ToString() },
             };
             headerGrid.Children.Add(countBadge);
             Grid.SetColumn(headerGrid.Children[^1], columnOffset + 2);
@@ -1013,26 +909,14 @@ public partial class ConsoleWindow : EditorWindow
         headerGrid.Children.Add(new SelectableTextBlock
         {
             Text = displayMessage,
-            FontSize = 11,
-            Foreground = Brushes.White,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center,
-            TextWrapping = TextWrapping.NoWrap,
+            Classes = { "console-log-message" },
         });
         Grid.SetColumn(headerGrid.Children[^1], columnOffset + 3);
 
         Button deleteButton = new()
         {
+            Classes = { "console-delete-button" },
             Content = new MaterialIcon { Kind = MaterialIconKind.Delete, Width = 12, Height = 12, Foreground = EditorColor.FromRGB(200, 200, 200) },
-            Background = EditorColor.FromRGB(10, 10, 10),
-            Padding = new Thickness(2),
-            Margin = new Thickness(4, 0, 0, 0),
-            BorderBrush = EditorColor.FromRGB(28, 28, 28),
-            BorderThickness = new Thickness(1, 1, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Width = 24,
-            Height = 24,
         };
         deleteButton.Click += (_, _) => ClickDeleteButton(log);
         headerGrid.Children.Add(deleteButton);
@@ -1044,11 +928,9 @@ public partial class ConsoleWindow : EditorWindow
         {
             mainPanel.Children.Add(new TextBlock
             {
-                Text = $"└─ {log.CallerInfo}",
-                FontSize = 10,
-                Foreground = EditorColor.FromRGB(80, 80, 80),
+                Text = $"â””â”€ {log.CallerInfo}",
+                Classes = { "console-log-caller" },
                 Margin = new Thickness(isMultiLine ? 24 : 0, 0, 0, 2),
-                FontFamily = FontFamily.Parse("Consolas, Courier New, monospace"),
             });
         }
 
@@ -1056,20 +938,12 @@ public partial class ConsoleWindow : EditorWindow
         {
             Border expandedContent = new()
             {
-                Background = EditorColor.FromRGB(6, 6, 6),
-                BorderBrush = EditorColor.FromRGB(28, 28, 28),
-                BorderThickness = new Thickness(1, 1, 0, 0),
-                CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(8, 6),
-                Margin = new Thickness(24, 4, 0, 0),
+                Classes = { "console-log-expanded" },
                 IsVisible = false,
                 Child = new SelectableTextBlock
                 {
                     Text = log.Message,
-                    FontSize = 11,
-                    Foreground = Brushes.White,
-                    TextWrapping = TextWrapping.Wrap,
-                    FontFamily = FontFamily.Parse("Consolas, Courier New, monospace"),
+                    Classes = { "console-log-expanded-text" },
                 }
             };
             mainPanel.Children.Add(expandedContent);
@@ -1114,18 +988,14 @@ public partial class ConsoleWindow : EditorWindow
 
         Border wrapper = new()
         {
-            Padding = new Thickness(8, 1, 6, 1),
+            Classes = { "console-diagnostic-line" },
             Background = new SolidColorBrush(Color.FromArgb(24, accent.R, accent.G, accent.B)),
             BorderBrush = new SolidColorBrush(accent),
-            BorderThickness = new Thickness(3, 0, 0, 0),
             Child = new SelectableTextBlock
             {
                 Text = $"[{levelTag}] {location}{diag.Message}",
-                FontFamily = new FontFamily("Consolas, Menlo, monospace"),
-                FontSize = 11.5,
+                Classes = { "console-terminal-text" },
                 Foreground = new SolidColorBrush(accent),
-                TextWrapping = TextWrapping.NoWrap,
-                TextTrimming = TextTrimming.CharacterEllipsis,
             },
         };
 
@@ -1153,12 +1023,8 @@ public partial class ConsoleWindow : EditorWindow
         };
         Border card = new()
         {
-            Background = EditorColor.FromRGB(20, 20, 20),
+            Classes = { "console-diagnostic-card" },
             BorderBrush = new SolidColorBrush(accent),
-            BorderThickness = new Thickness(3, 0, 1, 1),
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(8, 6),
-            Margin = new Thickness(6, 2, 6, 2),
         };
 
         StackPanel content = new() { Orientation = Orientation.Vertical, Spacing = 3 };
@@ -1166,8 +1032,7 @@ public partial class ConsoleWindow : EditorWindow
         header.Children.Add(new TextBlock
         {
             Text = levelLabel,
-            FontFamily = new FontFamily("Consolas, Menlo, monospace"),
-            FontSize = 11,
+            Classes = { "console-mono" },
             FontWeight = FontWeight.Bold,
             Foreground = new SolidColorBrush(accent),
             VerticalAlignment = VerticalAlignment.Center,
@@ -1178,8 +1043,7 @@ public partial class ConsoleWindow : EditorWindow
             header.Children.Add(new TextBlock
             {
                 Text = $"{Path.GetFileName(diag.FilePath)}({diag.Line},{diag.Column})",
-                FontFamily = new FontFamily("Consolas, Menlo, monospace"),
-                FontSize = 11,
+                Classes = { "console-mono" },
                 Foreground = EditorColor.FromRGB(160, 160, 160),
                 VerticalAlignment = VerticalAlignment.Center,
             });
@@ -1201,31 +1065,13 @@ public partial class ConsoleWindow : EditorWindow
 
     private void AttachDiagnosticContextMenu(Control target, ScriptDiagnostic diag)
     {
-        ContextMenu menu = new()
-        {
-            Background = EditorColor.FromRGB(68, 68, 68),
-            BorderBrush = EditorColor.FromRGB(128, 128, 128),
-        };
+        string location = string.IsNullOrEmpty(diag.FilePath)
+            ? string.Empty
+            : $"{diag.FilePath}({diag.Line},{diag.Column}): ";
+        string text = $"{location}{diag.Severity.ToString().ToLowerInvariant()}: {diag.Message}";
 
-        MenuItem copyItem = new()
-        {
-            Header = "Copy",
-            Icon = new MaterialIcon { Kind = MaterialIconKind.ContentCopy, Width = 14, Height = 14 },
-            Foreground = Brushes.White,
-        };
-        copyItem.Click += async (_, _) =>
-        {
-            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-            if (clipboard == null) return;
-            string location = string.IsNullOrEmpty(diag.FilePath)
-                ? string.Empty
-                : $"{diag.FilePath}({diag.Line},{diag.Column}): ";
-            string text = $"{location}{diag.Severity.ToString().ToLowerInvariant()}: {diag.Message}";
-            var data = new DataTransfer();
-            data.Add(DataTransferItem.CreateText(text));
-            await clipboard.SetDataAsync(data);
-        };
-        menu.Items.Add(copyItem);
+        ContextMenu menu = EditorMenus.Create();
+        menu.Items.Add(EditorMenus.Item("Copy", MaterialIconKind.ContentCopy, () => CopyText(text), iconSize: 14));
 
         // No delete item - diagnostics can't be removed manually. They
         // disappear only when the next compile resolves them.
@@ -1291,6 +1137,7 @@ public partial class ConsoleWindow : EditorWindow
 
         return new ComboBox
         {
+            Classes = { "editor-toolbar-combo" },
             Items =
             {
                 new ComboBoxItem { Content = MakeItem(MaterialIconKind.AllInclusive, "All") },
@@ -1300,11 +1147,6 @@ public partial class ConsoleWindow : EditorWindow
                 new ComboBoxItem { Content = MakeItem(MaterialIconKind.Error, "Error", EditorColor.FromRGB(200, 0, 0)) },
             },
             SelectedIndex = 0,
-            Foreground = Brushes.White,
-            Background = EditorColor.FromRGB(17, 17, 17),
-            BorderThickness = new Thickness(0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(8, 0, 0, 0),
         };
     }
 

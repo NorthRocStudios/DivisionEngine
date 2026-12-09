@@ -1,0 +1,49 @@
+<!--
+  Division Engine editor: node editor (graph) styles.
+
+  Scoped by style class so the graph tools can be used inside any host window -
+  a docked tab or a floating window - without redefining their look.
+
+  The Button/ToggleButton pairs that used to be duplicated per control type are
+  listed in a single selector: the toolbar toggle only ever shows an icon, so the
+  shared text metrics are harmless and the two button kinds stay in lockstep.
+-->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <!-- ============================== Toolbar button ============================= -->
+  <!-- Graph toolbar button/toggle: quiet surface, lightens under the pointer. -->
+  <Style Selector="Button.node-tool, ToggleButton.node-tool">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Raised}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Primary}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="Padding" Value="8,4"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="Button.node-tool:pointerover, ToggleButton.node-tool:pointerover">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlHoverStrong}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+  </Style>
+  <Style Selector="Button.node-tool:disabled">
+    <Setter Property="Opacity" Value="0.4"/>
+  </Style>
+
+  <!-- ============================ Node search result =========================== -->
+  <!-- Full-width row in the "add node" search list. -->
+  <Style Selector="Button.node-search-entry">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="Padding" Value="4,3"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="Button.node-search-entry:pointerover">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Raised}"/>
+  </Style>
+
+</Styles>

@@ -42,7 +42,7 @@ public partial class SettingsWindow : EditorWindow
         settingsPanel = new StackPanel
         {
             Orientation = Orientation.Vertical,
-            Margin = new Thickness(5),
+            Classes = { "settings-panel" },
         };
         scrollViewer = new ScrollViewer
         {
@@ -55,24 +55,16 @@ public partial class SettingsWindow : EditorWindow
         // Header
         Border separator = new Border
         {
-            Background = EditorColor.FromRGB(68, 68, 68),
-            Height = 1,
+            Classes = { "props-separator" },
         };
         header = new StackPanel
         {
-            Orientation = Orientation.Horizontal,
-            Background = EditorColor.FromRGB(28, 28, 28),
-            VerticalAlignment = VerticalAlignment.Top,
+            Classes = { "props-header" },
         };
         headerText = new TextBlock
         {
             Text = "Settings",
-            FontSize = 14,
-            FontWeight = FontWeight.Bold,
-            Foreground = Brushes.White,
-            Margin = new Thickness(8, 5),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "settings-header-title" },
         };
         header.Children.Add(headerText);
 
@@ -168,9 +160,7 @@ public partial class SettingsWindow : EditorWindow
         TextBlock keyBindingsText = new TextBlock
         {
             Text = "Key bindings can be configured in the Input Settings panel",
-            FontSize = 11,
-            Foreground = EditorColor.FromRGB(148, 148, 148),
-            Padding = new Thickness(8, 6),
+            Classes = { "settings-note" },
         };
         keyBindingsBorder.Child = keyBindingsText;
         settingsPanel.Children.Add(keyBindingsBorder);
@@ -185,30 +175,19 @@ public partial class SettingsWindow : EditorWindow
     {
         Border headerBorder = new Border
         {
-            BorderThickness = new Thickness(0, 0, 1, 1),
-            BorderBrush = EditorColor.FromRGB(17, 17, 17),
-            Background = EditorColor.FromRGB(44, 44, 44),
+            Classes = { "editor-card-header" },
             CornerRadius = new CornerRadius(4, 4, 0, 0),
-            Margin = new Thickness(4, 8, 12, 0),
-            Padding = new Thickness(8, 4),
         };
         DockPanel headerPanel = new DockPanel();
         MaterialIcon icon = new MaterialIcon
         {
             Kind = iconKind,
-            Width = 16,
-            Height = 16,
-            Margin = new Thickness(0, 0, 6, 0),
-            Foreground = EditorColor.FromRGB(148, 148, 148),
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "props-card-icon", "settings-section-icon" },
         };
         TextBlock titleText = new TextBlock
         {
             Text = title,
-            FontSize = 13,
-            FontWeight = FontWeight.SemiBold,
-            Foreground = EditorColor.FromRGB(220, 220, 220),
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "settings-section-title" },
         };
 
         DockPanel.SetDock(icon, Dock.Left);
@@ -226,9 +205,7 @@ public partial class SettingsWindow : EditorWindow
         TextBlock labelText = new TextBlock
         {
             Text = label,
-            FontSize = 12,
-            Foreground = EditorColor.FromRGB(200, 200, 200),
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "editor-label" },
         };
         DockPanel.SetDock(labelText, Dock.Left);
         CheckBox checkBox = new CheckBox
@@ -253,9 +230,7 @@ public partial class SettingsWindow : EditorWindow
         TextBlock labelText = new TextBlock
         {
             Text = label,
-            FontSize = 12,
-            Foreground = EditorColor.FromRGB(200, 200, 200),
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "editor-label" },
         };
         DockPanel.SetDock(labelText, Dock.Left);
         NumericUpDown numBox = CreateFloatNumericBox(initialValue, onChanged);
@@ -278,9 +253,7 @@ public partial class SettingsWindow : EditorWindow
         TextBlock labelText = new TextBlock
         {
             Text = label,
-            FontSize = 12,
-            Foreground = EditorColor.FromRGB(200, 200, 200),
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "editor-label" },
         };
         DockPanel.SetDock(labelText, Dock.Left);
         NumericUpDown numBox = CreateIntegerNumericBox(initialValue, onChanged);
@@ -303,23 +276,14 @@ public partial class SettingsWindow : EditorWindow
         TextBlock labelText = new TextBlock
         {
             Text = label,
-            FontSize = 12,
-            Foreground = EditorColor.FromRGB(200, 200, 200),
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "editor-label" },
         };
         DockPanel.SetDock(labelText, Dock.Left);
         ComboBox comboBox = new ComboBox
         {
             ItemsSource = displayNames,
             SelectedItem = GetCurrentDisplayName(currentValue, displayNames),
-            Width = 120,
-            Height = 24,
-            FontSize = 11,
-            Background = EditorColor.FromRGB(32, 32, 32),
-            Foreground = Brushes.White,
-            BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(3),
-            HorizontalAlignment = HorizontalAlignment.Right,
+            Classes = { "settings-combo" },
         };
         comboBox.SelectionChanged += (_, _) =>
         {
@@ -344,12 +308,7 @@ public partial class SettingsWindow : EditorWindow
     {
         Border border = new Border
         {
-            BorderThickness = new Thickness(0, 0, 1, 1),
-            BorderBrush = EditorColor.FromRGB(10, 10, 10),
-            Background = EditorColor.FromRGB(20, 20, 20),
-            CornerRadius = new CornerRadius(4),
-            Margin = new Thickness(4, 2, 12, 2),
-            Padding = new Thickness(8, 6),
+            Classes = { "settings-row" },
         };
         border.PointerEntered += (_, _) =>
         {
@@ -372,18 +331,10 @@ public partial class SettingsWindow : EditorWindow
         {
             Value = (decimal)initialVal,
             Increment = (decimal)Math.Max(initialVal / 10f, 0.1f),
-            FontSize = 11,
+            Classes = { "settings-field" },
             AllowSpin = true,
             ParsingNumberStyle = NumberStyles.Float,
-            Background = EditorColor.FromRGB(32, 32, 32),
-            Foreground = Brushes.White,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(4),
-            VerticalAlignment = VerticalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            HorizontalContentAlignment = HorizontalAlignment.Center,
             FormatString = "0.##",
-            Width = 70,
         };
         numericBox.ValueChanged += (s, e) =>
         {
@@ -402,17 +353,9 @@ public partial class SettingsWindow : EditorWindow
         {
             Value = initialVal,
             Increment = 1,
-            FontSize = 11,
+            Classes = { "settings-field" },
             AllowSpin = true,
             ParsingNumberStyle = NumberStyles.Integer,
-            Background = EditorColor.FromRGB(32, 32, 32),
-            Foreground = Brushes.White,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(4),
-            VerticalAlignment = VerticalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            HorizontalContentAlignment = HorizontalAlignment.Center,
-            Width = 70,
         };
         numericBox.ValueChanged += (s, e) =>
         {

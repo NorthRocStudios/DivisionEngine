@@ -1,0 +1,194 @@
+<!--
+  Division Engine editor: developer window styles.
+
+  The Developer window builds both of its tabs imperatively - a ColorPalette table and a
+  searchable Material Icons grid - so the looks live here and DeveloperWindow.axaml.cs
+  keeps structure, content, the icon batching, the search predicates, the values that
+  change while the window is open (counters, icon size) and the copy-feedback tints.
+
+  Reused shared looks: the app-wide TabControl/TabItem styles (Styles/Base.axaml) supply
+  the tab strip, so this sheet only overrides the tab host's transparent background and
+  its 4px inset, and the palette rows take the shared Border.editor-row. None of the
+  remaining props-* or editor-* classes is a match for the rest of the window: the
+  closest shapes (props-row-value, props-card-body, editor-toolbar-combo,
+  TextBox.field-editor) differ in font size, surface or padding, so reusing one would
+  move pixels rather than save a declaration.
+
+  The two search boxes keep their Foreground in the builder: like the World panel's
+  search and rename boxes, the Fluent TextBox theme swaps the text colour on :focus,
+  and these fields are focused while they are being typed into.
+
+  Class naming: kebab-case with the control type as the selector prefix and a
+  `developer-` panel prefix, so a class can never collide with another sheet's
+  vocabulary.
+
+  Load order: like every panel sheet this one is included after Base.axaml, so the
+  transparent tab host here overrides the app-wide TabControl surface.
+-->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:materialIcons="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia">
+
+  <!-- ============================== Window body ============================== -->
+
+  <!-- Tab host. Transparent so the window's own #222 surface shows through the gaps in
+       the tab strip (the previous value was #181818 with alpha 0, i.e. also invisible);
+       the 4px inset is the only margin around the tabs. -->
+  <Style Selector="TabControl.developer-tabs">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Margin" Value="4"/>
+  </Style>
+
+  <!-- Content of one tab: the fixed header row above the scrolling list. -->
+  <Style Selector="Grid.developer-tab">
+    <Setter Property="Margin" Value="8"/>
+  </Style>
+
+  <!-- ============================== Tab headers ============================== -->
+
+  <!-- Colors tab header: search field plus the palette counter. -->
+  <Style Selector="StackPanel.developer-colors-header">
+    <Setter Property="Orientation" Value="Horizontal"/>
+    <Setter Property="Spacing" Value="8"/>
+    <Setter Property="Margin" Value="0,0,0,8"/>
+  </Style>
+
+  <!-- Icons tab header: search field, size picker and the icon counter. -->
+  <Style Selector="StackPanel.developer-icons-header">
+    <Setter Property="Orientation" Value="Horizontal"/>
+    <Setter Property="Spacing" Value="12"/>
+    <Setter Property="Margin" Value="0,0,0,8"/>
+  </Style>
+
+  <!-- "Size:" caption and its dropdown. -->
+  <Style Selector="StackPanel.developer-size-panel">
+    <Setter Property="Orientation" Value="Horizontal"/>
+    <Setter Property="Spacing" Value="8"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="TextBlock.developer-label">
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Magnifier drawn inside a search field (the field's InnerLeftContent). -->
+  <Style Selector="materialIcons|MaterialIcon.developer-search-icon">
+    <Setter Property="Foreground" Value="#8C8C8C"/>
+    <Setter Property="Width" Value="16"/>
+    <Setter Property="Height" Value="16"/>
+    <Setter Property="Margin" Value="8,0,0,0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Search field. Its width differs between the two tabs, so it stays with the
+       builder; the surface, outline removal and centring are shared. -->
+  <Style Selector="TextBox.developer-search">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Sunken}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Counter next to the search field ("Total colors: n", "n icons"). The text is
+       refreshed in code; only the type colour is fixed. -->
+  <Style Selector="TextBlock.developer-stats">
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <!-- The icons tab leaves a wider gap before its counter. -->
+  <Style Selector="TextBlock.developer-icon-stats">
+    <Setter Property="Margin" Value="12,0,0,0"/>
+  </Style>
+
+  <!-- Icon-size dropdown: a flat field on the window surface. -->
+  <Style Selector="ComboBox.developer-combo">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Sunken}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+  </Style>
+
+  <!-- ============================== Tab content ============================== -->
+
+  <Style Selector="ScrollViewer.developer-scroll">
+    <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+  </Style>
+
+  <!-- Colors tab list: one row per palette entry. -->
+  <Style Selector="StackPanel.developer-color-list">
+    <Setter Property="Orientation" Value="Vertical"/>
+    <Setter Property="Spacing" Value="2"/>
+  </Style>
+
+  <!-- Icons tab grid: one card per glyph. -->
+  <Style Selector="WrapPanel.developer-icon-list">
+    <Setter Property="Orientation" Value="Horizontal"/>
+    <Setter Property="ItemSpacing" Value="8"/>
+  </Style>
+
+  <!-- ============================== Color rows =============================== -->
+
+  <!-- One palette row. The look is the shared Border.editor-row in Components.axaml and
+       the hand cursor the builder sets. Its Background is swapped for a press tint while
+       the row's name is copied, so that feedback colour stays in the builder. -->
+
+  <!-- Color chip. Its Background is the palette colour itself, so it stays in the
+       builder; the frame is shared. #646464 has no token of its own. -->
+  <Style Selector="Border.developer-swatch">
+    <Setter Property="Width" Value="60"/>
+    <Setter Property="Height" Value="30"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="BorderBrush" Value="#646464"/>
+    <Setter Property="Margin" Value="0,0,12,0"/>
+  </Style>
+
+  <!-- Palette entry name and its RGBA text. Both texts are per row. -->
+  <Style Selector="TextBlock.developer-color-name">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Title}"/>
+    <Setter Property="FontWeight" Value="Medium"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Primary}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="TextBlock.developer-color-value">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Title}"/>
+    <Setter Property="Foreground" Value="#B4B4B4"/>
+    <Setter Property="FontFamily" Value="Consolas, monospace"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="12,0,8,0"/>
+  </Style>
+
+  <!-- =============================== Icon cards ============================== -->
+
+  <!-- One glyph card. Its Background is swapped for a press tint while the glyph's name
+       is copied, so that feedback colour stays in the builder. -->
+  <Style Selector="Border.developer-card">
+    <Setter Property="MinWidth" Value="150"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Sunken}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Surface.Deepest}"/>
+    <Setter Property="BorderThickness" Value="0,0,2,2"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="Margin" Value="2"/>
+    <Setter Property="Padding" Value="8,6"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+
+  <!-- Glyph and its name, stacked inside the card. The glyph edges follow the size
+       dropdown and stay in the builder. -->
+  <Style Selector="StackPanel.developer-icon-card">
+    <Setter Property="Orientation" Value="Vertical"/>
+    <Setter Property="Spacing" Value="6"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.developer-icon-preview">
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="TextBlock.developer-icon-name">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+    <Setter Property="TextAlignment" Value="Center"/>
+    <Setter Property="MaxWidth" Value="130"/>
+  </Style>
+
+</Styles>

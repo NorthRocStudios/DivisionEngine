@@ -62,8 +62,7 @@ public partial class DeveloperWindow : EditorWindow
         DockPanel mainPanel = new DockPanel();
         tabControl = new TabControl
         {
-            Margin = new Thickness(4),
-            Background = EditorColor.FromRGBA(24, 24, 24, 0),
+            Classes = { "developer-tabs" },
         };
 
         // Colors Tab
@@ -98,7 +97,7 @@ public partial class DeveloperWindow : EditorWindow
     {
         Grid mainGrid = new Grid
         {
-            Margin = new Thickness(8),
+            Classes = { "developer-tab" },
             RowDefinitions =
             {
                 new RowDefinition(GridLength.Auto),
@@ -107,18 +106,12 @@ public partial class DeveloperWindow : EditorWindow
         };
         StackPanel searchPanel = new StackPanel // Search bar
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            Margin = new Thickness(0, 0, 0, 8),
+            Classes = { "developer-colors-header" },
         };
         MaterialIcon searchIcon = new MaterialIcon
         {
             Kind = MaterialIconKind.Magnify,
-            Foreground = EditorColor.FromRGB(140, 140, 140),
-            Width = 16,
-            Height = 16,
-            Margin = new Thickness(8, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "developer-search-icon" },
         };
 
         colorSearchBox = new TextBox
@@ -126,18 +119,17 @@ public partial class DeveloperWindow : EditorWindow
             InnerLeftContent = searchIcon,
             PlaceholderText = "Search colors...",
             Width = 250,
-            Background = EditorColor.FromRGB(20, 20, 20),
+            Classes = { "developer-search" },
+            // The Fluent TextBox theme swaps Foreground on :focus, and this field is
+            // focused while a search is typed, so the colour stays local.
             Foreground = Brushes.White,
-            BorderThickness = new Thickness(0),
-            VerticalAlignment = VerticalAlignment.Center,
         };
         colorSearchBox.TextChanged += ColorSearchBox_TextChanged;
 
         TextBlock statsText = new TextBlock
         {
             Text = "Loading...",
-            Foreground = Brushes.Gray,
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "developer-stats" },
         };
 
         searchPanel.Children.Add(colorSearchBox);
@@ -145,12 +137,11 @@ public partial class DeveloperWindow : EditorWindow
 
         colorScrollViewer = new ScrollViewer // Color grid
         {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Classes = { "developer-scroll" },
         };
         colorPanel = new StackPanel
         {
-            Orientation = Orientation.Vertical,
-            Spacing = 2,
+            Classes = { "developer-color-list" },
         };
         colorScrollViewer.Content = colorPanel;
 
@@ -168,7 +159,7 @@ public partial class DeveloperWindow : EditorWindow
     {
         Grid mainGrid = new Grid
         {
-            Margin = new Thickness(8),
+            Classes = { "developer-tab" },
             RowDefinitions =
             {
                 new RowDefinition(GridLength.Auto),
@@ -178,18 +169,12 @@ public partial class DeveloperWindow : EditorWindow
 
         StackPanel controlsPanel = new StackPanel // Controls panel
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 12,
-            Margin = new Thickness(0, 0, 0, 8),
+            Classes = { "developer-icons-header" },
         };
         MaterialIcon searchIcon = new MaterialIcon
         {
             Kind = MaterialIconKind.Magnify,
-            Foreground = EditorColor.FromRGB(140, 140, 140),
-            Width = 16,
-            Height = 16,
-            Margin = new Thickness(8, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "developer-search-icon" },
         };
 
         iconSearchBox = new TextBox
@@ -197,33 +182,27 @@ public partial class DeveloperWindow : EditorWindow
             InnerLeftContent = searchIcon,
             PlaceholderText = "Search icons...",
             Width = 300,
-            Background = EditorColor.FromRGB(20, 20, 20),
+            Classes = { "developer-search" },
+            // Local for the same :focus reason as the colors search box.
             Foreground = Brushes.White,
-            BorderThickness = new Thickness(0),
-            VerticalAlignment = VerticalAlignment.Center,
         };
         iconSearchBox.TextChanged += IconSearchBox_TextChanged;
 
         StackPanel sizePanel = new StackPanel // Size selector
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "developer-size-panel" },
         };
         sizePanel.Children.Add(new TextBlock
         {
             Text = "Size:",
-            Foreground = Brushes.White,
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "developer-label" },
         });
 
         iconSizeComboBox = new ComboBox
         {
             Width = 80,
             SelectedItem = "24",
-            Background = EditorColor.FromRGB(20, 20, 20),
-            Foreground = Brushes.White,
-            BorderThickness = new Thickness(0),
+            Classes = { "developer-combo" },
         };
         iconSizeComboBox.Items.Add("16");
         iconSizeComboBox.Items.Add("24");
@@ -237,9 +216,7 @@ public partial class DeveloperWindow : EditorWindow
         iconStatsText = new TextBlock
         {
             Text = "Loading...",
-            Foreground = Brushes.Gray,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(12, 0, 0, 0),
+            Classes = { "developer-stats", "developer-icon-stats" },
         };
 
         controlsPanel.Children.Add(iconSearchBox);
@@ -248,12 +225,11 @@ public partial class DeveloperWindow : EditorWindow
 
         iconScrollViewer = new ScrollViewer // Icon grid
         {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+            Classes = { "developer-scroll" },
         };
         iconPanel = new WrapPanel
         {
-            Orientation = Orientation.Horizontal,
-            ItemSpacing = 8,
+            Classes = { "developer-icon-list" },
         };
         iconScrollViewer.Content = iconPanel;
 
@@ -293,12 +269,7 @@ public partial class DeveloperWindow : EditorWindow
     {
         Border border = new Border
         {
-            Margin = new Thickness(0, 2),
-            Padding = new Thickness(8, 6),
-            CornerRadius = new CornerRadius(4),
-            BorderThickness = new Thickness(0, 0, 2, 2),
-            BorderBrush = EditorColor.FromRGB(10, 10, 10),
-            Background = EditorColor.FromRGB(20, 20, 20),
+            Classes = { "editor-row" },
             Cursor = new Cursor(StandardCursorType.Hand),
         };
         Grid panel = new Grid
@@ -316,33 +287,21 @@ public partial class DeveloperWindow : EditorWindow
         };
         Border swatch = new Border // Color swatch
         {
-            Width = 60,
-            Height = 30,
-            CornerRadius = new CornerRadius(4),
+            Classes = { "developer-swatch" },
             Background = new SolidColorBrush(Color.FromRgb(
                 (byte)(color.x * 255),
                 (byte)(color.y * 255),
                 (byte)(color.z * 255))),
-            BorderThickness = new Thickness(1),
-            BorderBrush = EditorColor.FromRGB(100, 100, 100),
-            Margin = new Thickness(0, 0, 12, 0),
         };
         TextBlock nameText = new TextBlock // Color name
         {
             Text = name,
-            Foreground = EditorColor.FromRGB(200, 200, 200),
-            FontSize = 14,
-            VerticalAlignment = VerticalAlignment.Center,
-            FontWeight = FontWeight.Medium,
+            Classes = { "developer-color-name" },
         };
         TextBlock rgbText = new TextBlock // RGB values
         {
             Text = $"RGBA({(byte)(color.x * 255)}, {(byte)(color.y * 255)}, {(byte)(color.z * 255)}, {(byte)(color.w * 255)})",
-            Foreground = EditorColor.FromRGB(180, 180, 180),
-            FontSize = 14,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(12, 0, 8, 0),
-            FontFamily = "Consolas, monospace",
+            Classes = { "developer-color-value" },
         };
 
         Grid.SetColumn(swatch, 0);
@@ -476,38 +435,23 @@ public partial class DeveloperWindow : EditorWindow
     {
         Border border = new Border
         {
-            Margin = new Thickness(2),
-            Padding = new Thickness(8, 6),
-            CornerRadius = new CornerRadius(4),
-            BorderThickness = new Thickness(0, 0, 2, 2),
-            BorderBrush = EditorColor.FromRGB(10, 10, 10),
-            Background = EditorColor.FromRGB(20, 20, 20),
-            Cursor = new Cursor(StandardCursorType.Hand),
-            MinWidth = 150,
+            Classes = { "developer-card" },
         };
         StackPanel panel = new StackPanel
         {
-            Orientation = Orientation.Vertical,
-            Spacing = 6,
-            HorizontalAlignment = HorizontalAlignment.Center,
+            Classes = { "developer-icon-card" },
         };
         MaterialIcon icon = new MaterialIcon // Icon preview
         {
             Kind = kind,
             Width = currentIconSize,
             Height = currentIconSize,
-            Foreground = Brushes.White,
-            HorizontalAlignment = HorizontalAlignment.Center,
+            Classes = { "developer-icon-preview" },
         };
         TextBlock nameText = new TextBlock // Icon name (formatted for readability)
         {
             Text = kind.ToString(),
-            Foreground = Brushes.White,
-            FontSize = 11,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            TextWrapping = TextWrapping.Wrap,
-            MaxWidth = 130,
-            TextAlignment = TextAlignment.Center,
+            Classes = { "developer-icon-name" },
         };
         ToolTip toolTip = new ToolTip // Raw name tooltip
         {

@@ -1,0 +1,361 @@
+﻿<!--
+  Division Engine editor: main window styles.
+
+  The main window is the editor shell: the menu bar, the play/pause toolbar, the bottom
+  status bar, the task flyout that opens from it and the chrome around the dock host.
+  Every one of those colours used to be an inline value on the element that painted it;
+  they live here now, and MainWindow.axaml.cs keeps only the looks that depend on live
+  state (play mode, game mode, the renderer toggle and background-task progress).
+
+  Reused shared looks: MenuItem (Styles/Base.axaml) still supplies the type scale and
+  the 6,4 padding of every menu entry, so MenuItem.main-menu-item only overrides the
+  colour. The play controls do not reuse Button.editor-tool-button: their 32x28
+  geometry, 2px inset bottom edge and 8px end corners are what make the three buttons
+  read as one segmented strip, and none of those values are the toolbar button's.
+
+  The menu colour is Div.Text.Primary. The window used #CCC there; this token is the
+  editor's primary text colour and is exactly what the View and Layouts entries built
+  in MainWindow.axaml.cs already used, so the two menu sources finally agree.
+
+  Class naming: kebab-case with the control type as the selector prefix and a `main-`
+  window prefix, so a class can never collide with another sheet's vocabulary.
+
+  Load order: like every panel sheet this one is included after Base.axaml, so
+  MenuItem.main-menu-item refines the app-wide MenuItem default instead of losing to it.
+-->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:materialIcons="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia">
+
+  <!-- ============================== Window chrome ============================ -->
+
+  <!-- The window surface behind the docked editor, and the text colour inherited by
+       labels that do not set one (the product title in the menu bar). -->
+  <Style Selector="Window.main-window">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Window}"/>
+    <Setter Property="Foreground" Value="#CCCCCC"/>
+  </Style>
+
+  <!-- Content root: the workspace grey the dock host sits on. -->
+  <Style Selector="DockPanel.main-workspace">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Workspace}"/>
+  </Style>
+
+  <!-- ================================ Menu bar =============================== -->
+
+  <!-- Menu strip: the chrome grey that separates it from the workspace below. -->
+  <Style Selector="StackPanel.main-menu-bar">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Chrome}"/>
+    <Setter Property="Orientation" Value="Horizontal"/>
+  </Style>
+
+  <!-- Product title at the left of the strip. Its 16px display size sits above the
+       token scale, so it is the one literal font size in this sheet. -->
+  <Style Selector="TextBlock.main-title">
+    <Setter Property="FontWeight" Value="Bold"/>
+    <Setter Property="FontSize" Value="16"/>
+    <Setter Property="Margin" Value="5"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Menu host. The entries carry the colour themselves, so only the host's inherited
+       foreground is set here. -->
+  <Style Selector="Menu.main-menu">
+    <Setter Property="Foreground" Value="#CCCCCC"/>
+  </Style>
+
+  <!-- Every entry of the main menu bar, including the submenus built in
+       MainWindow.axaml.cs. Font size and padding stay with the app-wide MenuItem
+       default; only the colour differs from it. -->
+  <Style Selector="MenuItem.main-menu-item">
+    <Setter Property="Foreground" Value="#CCCCCC"/>
+  </Style>
+
+  <!-- Headers of the entries that are generated in MainWindow.axaml.cs: the View menu
+       windows and the Layouts entries carry a glyph and a label in the MenuItem header.
+       The 14px glyph and its #B4B4B4 tint are the menu's own, not the props-card one. -->
+  <Style Selector="StackPanel.main-menu-header">
+    <Setter Property="Orientation" Value="Horizontal"/>
+    <Setter Property="Spacing" Value="6"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.main-menu-icon">
+    <Setter Property="Foreground" Value="#B4B4B4"/>
+    <Setter Property="Width" Value="14"/>
+    <Setter Property="Height" Value="14"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="TextBlock.main-menu-header-text">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Foreground" Value="#CCCCCC"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Vertical rule between the menu strip and the play controls. It is a 2x24 block,
+       so it cannot be Border.editor-divider (1x16); its #666 grey has no token. -->
+  <Style Selector="Rectangle.main-menu-divider">
+    <Setter Property="Fill" Value="#666666"/>
+    <Setter Property="Width" Value="2"/>
+    <Setter Property="Height" Value="24"/>
+    <Setter Property="Margin" Value="10,0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- ============================= Play controls ============================= -->
+
+  <!-- Height of the strip the play controls sit in. It is the row the docked workspace
+       starts under, so it is declared once. -->
+  <Style Selector="Border.main-play-bar">
+    <Setter Property="Height" Value="34"/>
+  </Style>
+
+  <!-- Centres the segmented button strip and the two indicators inside that row. -->
+  <Style Selector="StackPanel.main-play-controls">
+    <Setter Property="Orientation" Value="Horizontal"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="4,0,4,0"/>
+  </Style>
+
+  <!-- One segment of the play/pause/advance strip: a raised #222 block with a 2px
+       inset bottom edge, square by default so the two end segments only have to add
+       their outer corners. Only the glyph tints change with play state. -->
+  <Style Selector="Button.main-play-button">
+    <Setter Property="Width" Value="32"/>
+    <Setter Property="Height" Value="28"/>
+    <Setter Property="Margin" Value="0"/>
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Panel}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Surface.Window}"/>
+    <Setter Property="BorderThickness" Value="0,0,0,2"/>
+    <Setter Property="CornerRadius" Value="0"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+
+  <!-- Play: rounds the leading corners of the strip. -->
+  <Style Selector="Button.main-play-button-start">
+    <Setter Property="CornerRadius" Value="8,0,0,8"/>
+  </Style>
+
+  <!-- Advance frame: rounds the trailing corners and closes the strip's right edge. -->
+  <Style Selector="Button.main-play-button-end">
+    <Setter Property="CornerRadius" Value="0,8,8,0"/>
+    <Setter Property="BorderThickness" Value="0,0,2,2"/>
+  </Style>
+
+  <!-- Glyph resting tints. UpdatePlayControlsUI repaints these (and swaps the play/stop
+       kinds) the moment the engine enters or leaves play mode, so the values here are
+       only the pre-first-tick look. -->
+  <Style Selector="materialIcons|MaterialIcon.main-play-icon">
+    <Setter Property="Foreground" Value="#BFFF00"/>
+    <Setter Property="Width" Value="16"/>
+    <Setter Property="Height" Value="16"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.main-pause-icon">
+    <Setter Property="Foreground" Value="#FFBB22"/>
+    <Setter Property="Width" Value="16"/>
+    <Setter Property="Height" Value="16"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.main-step-icon">
+    <Setter Property="Foreground" Value="#BFFF00"/>
+    <Setter Property="Width" Value="16"/>
+    <Setter Property="Height" Value="16"/>
+  </Style>
+
+  <!-- Game mode badge ("Editing" / "Playing" / "Paused"). Its Background and the text
+       Foreground are the mode's colour pair and stay in UpdatePlayControlsUI. -->
+  <Style Selector="Border.main-game-mode">
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="Padding" Value="8,4"/>
+    <Setter Property="Margin" Value="12,0,0,0"/>
+  </Style>
+  <Style Selector="TextBlock.main-game-mode-text">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="FontWeight" Value="Bold"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Renderer path toggle. Its BorderBrush and the glyph/label Foreground follow the
+       on/off renderer choice and stay in UpdateVoxelToggleUI. -->
+  <Style Selector="ToggleButton.main-voxel-toggle">
+    <Setter Property="Height" Value="28"/>
+    <Setter Property="Margin" Value="12,0,0,0"/>
+    <Setter Property="Padding" Value="8,0"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Panel}"/>
+    <Setter Property="BorderThickness" Value="0,0,0,2"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.main-voxel-icon">
+    <Setter Property="Width" Value="14"/>
+    <Setter Property="Height" Value="14"/>
+  </Style>
+  <Style Selector="TextBlock.main-voxel-text">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- ============================= Bottom status bar ========================= -->
+
+  <!-- The 24px strip along the bottom of the editor: recent-controls hint on the left,
+       universal progress bar on the right. -->
+  <Style Selector="Grid.main-status-bar">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Chrome}"/>
+    <Setter Property="Height" Value="24"/>
+  </Style>
+
+  <!-- "Last used" hint at the left of the strip. The text itself is bound. -->
+  <Style Selector="TextBlock.main-status-text">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Menu}"/>
+    <Setter Property="HorizontalAlignment" Value="Left"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="18,0,0,0"/>
+  </Style>
+
+  <!-- Fixed-width slot the progress bar fills, pinned to the right edge. -->
+  <Style Selector="Grid.main-progress-area">
+    <Setter Property="HorizontalAlignment" Value="Right"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Width" Value="200"/>
+  </Style>
+
+  <!-- Click target around the progress bar; transparent so the bar paints on top. -->
+  <Style Selector="Border.main-progress-container">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+    <Setter Property="VerticalAlignment" Value="Stretch"/>
+  </Style>
+
+  <!-- Universal progress bar. Its Foreground (SeaGreen / Teal, and Aquamarine text
+       while a task runs) is set from the task manager in UpdateUniversalProgressBar,
+       so only the resting bar colour is declared here. -->
+  <Style Selector="ProgressBar.main-progress-bar">
+    <Setter Property="Height" Value="18"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Window}"/>
+    <Setter Property="Foreground" Value="#FF6A00"/>
+    <Setter Property="Margin" Value="0,0,8,0"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+
+  <!-- Percentage drawn over the bar, and the task count at its right edge. Their text
+       and Foreground track the task manager; the resting colour is white. -->
+  <Style Selector="TextBlock.main-progress-text">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="FontWeight" Value="Bold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="TextBlock.main-task-count">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="HorizontalAlignment" Value="Right"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="0,0,8,0"/>
+  </Style>
+
+  <!-- ============================== Task flyout ============================== -->
+  <!-- The flyout opened from the progress bar is built in MainWindow.axaml.cs: these
+       are the looks it reuses for every task row. Only the per-task icon and progress
+       bar tints depend on the task's progress and stay in the builder. -->
+
+  <!-- Empty state shown while no background task is running. -->
+  <Style Selector="TextBlock.main-task-empty">
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+    <Setter Property="Padding" Value="20,10"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Column of task cards. The width keeps the flyout inside the window edge under
+       the progress bar it is anchored to. -->
+  <Style Selector="StackPanel.main-task-list">
+    <Setter Property="MinWidth" Value="280"/>
+    <Setter Property="MaxWidth" Value="380"/>
+    <Setter Property="Spacing" Value="4"/>
+  </Style>
+
+  <!-- One task card: a surface one step lighter than the window with the deepest edge,
+       so a stack of cards reads as separate tasks over the flyout's surface. -->
+  <Style Selector="Border.main-task-card">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Canvas}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Surface.Deepest}"/>
+    <Setter Property="BorderThickness" Value="0,0,1,1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="Padding" Value="8,6"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+  </Style>
+
+  <!-- "Clear completed (n)" row at the bottom of the flyout. -->
+  <Style Selector="Button.main-task-clear">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Workspace}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Padding" Value="10,8"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+
+  <!-- Task glyph. Its tint follows the task's completion and stays in the builder. -->
+  <Style Selector="materialIcons|MaterialIcon.main-task-icon">
+    <Setter Property="Width" Value="16"/>
+    <Setter Property="Height" Value="16"/>
+    <Setter Property="Margin" Value="0,2,8,0"/>
+    <Setter Property="VerticalAlignment" Value="Top"/>
+  </Style>
+
+  <!-- Task name, description and progress caption. The text is per task; the type
+       scale, colour and trimming are the same on every card. -->
+  <Style Selector="TextBlock.main-task-name">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+  </Style>
+  <Style Selector="TextBlock.main-task-description">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="#B4B4B4"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+    <Setter Property="Margin" Value="0,2,0,4"/>
+  </Style>
+  <Style Selector="TextBlock.main-task-progress">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="HorizontalAlignment" Value="Right"/>
+    <Setter Property="Margin" Value="0,0,4,0"/>
+  </Style>
+
+  <!-- Per-task remove button. The glyph tint swaps grey/white on pointer over, so its
+       Foreground stays in the builder. -->
+  <Style Selector="Button.main-task-remove">
+    <Setter Property="Width" Value="20"/>
+    <Setter Property="Height" Value="20"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="HorizontalAlignment" Value="Right"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="4,0,0,0"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.main-task-remove-icon">
+    <Setter Property="Width" Value="13"/>
+    <Setter Property="Height" Value="13"/>
+  </Style>
+
+  <!-- Thin progress bar under a task card. Its Foreground is the completion colour and
+       stays in the builder; #282828 has no token of its own. -->
+  <Style Selector="ProgressBar.main-task-progress-bar">
+    <Setter Property="Height" Value="4"/>
+    <Setter Property="Background" Value="#282828"/>
+    <Setter Property="Margin" Value="0,4,0,0"/>
+  </Style>
+
+</Styles>

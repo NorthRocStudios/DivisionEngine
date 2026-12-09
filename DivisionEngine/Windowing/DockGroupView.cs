@@ -1,4 +1,4 @@
-//
+﻿//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -701,11 +701,7 @@ namespace DivisionEngine.Editor.Windowing
 
         private ContextMenu CreateTabContextMenu(EditorWindowViewModel viewModel)
         {
-            ContextMenu menu = new()
-            {
-                Background = EditorColor.FromRGB(68, 68, 68),
-                BorderBrush = EditorColor.FromRGB(128, 128, 128),
-            };
+            ContextMenu menu = EditorMenus.Create();
 
             menu.Items.Add(MenuItemFor("Close", () => surface.CloseTab(viewModel)));
             MenuItem duplicate = MenuItemFor("Duplicate Tab", () => surface.DuplicateTab(viewModel));

@@ -1,0 +1,135 @@
+<!--
+  Division Engine editor: world panel styles.
+
+  The World window builds its entity list imperatively, so the looks live here and
+  WorldWindow.axaml.cs keeps only structure, content and the colours that depend on
+  state: a row's background is swapped for hover, selection and rename, and the
+  entity menu's Delete entry is red because it destroys an entity.
+
+  Entity rows are a Border subclass (EntityItemControl), so that class reports Border
+  as its style key: a type selector only matches the concrete key, and this keeps the
+  row look expressed as Border.world-row instead of a selector that cannot name the
+  private subclass.
+
+  Class naming: kebab-case with the control type as the selector prefix and a `world-`
+  panel prefix, so a class can never collide with another sheet's vocabulary.
+-->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:materialIcons="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia">
+
+  <!-- =============================== Entity rows ============================= -->
+
+  <!-- One entity row. The 1px right/bottom edge separates rows; the surface colour is
+       the row's state and stays in the builder. -->
+  <Style Selector="Border.world-row">
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Surface.Deepest}"/>
+    <Setter Property="BorderThickness" Value="0,0,1,1"/>
+    <Setter Property="Margin" Value="0"/>
+    <Setter Property="Padding" Value="10,2"/>
+    <Setter Property="CornerRadius" Value="0"/>
+  </Style>
+
+  <!-- Row content: entity id, name and the in-place rename box. -->
+  <Style Selector="StackPanel.world-row-content">
+    <Setter Property="Spacing" Value="2"/>
+  </Style>
+
+  <!-- Entity id column. Its MinWidth is the fixed id gutter and stays in the builder. -->
+  <Style Selector="TextBlock.world-row-id">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <Style Selector="TextBlock.world-row-name">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Secondary}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="2,0,0,0"/>
+  </Style>
+
+  <!-- In-place rename box: the row's own surface, no outline. Its visibility, MinWidth
+       and foreground stay with the builder; the foreground is local because the Fluent
+       TextBox theme swaps it on :focus and a rename box is focused while it is open. -->
+  <Style Selector="TextBox.world-row-rename">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Window}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="2,0,0,0"/>
+  </Style>
+
+  <!-- ================================= Header ================================ -->
+
+  <!-- Header strip above the entity list: entity count and the search field. -->
+  <Style Selector="StackPanel.world-header">
+    <Setter Property="Spacing" Value="5"/>
+    <Setter Property="Margin" Value="5,0"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+  </Style>
+
+  <!-- "visible / total" counter. The text carries the numbers and stays in the builder. -->
+  <Style Selector="TextBlock.world-count">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Magnifier shown inside the search field (the field's InnerLeftContent). -->
+  <Style Selector="materialIcons|MaterialIcon.world-search-icon">
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+    <Setter Property="Margin" Value="6,0,0,0"/>
+    <Setter Property="Width" Value="12"/>
+    <Setter Property="Height" Value="12"/>
+  </Style>
+
+  <!-- Search Entities box: reads as a flat field on the window surface. Its foreground
+       stays with the builder for the same reason as the rename box. -->
+  <Style Selector="TextBox.world-search">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Window}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+  </Style>
+
+  <!-- ============================== List + rule ============================== -->
+
+  <!-- Scrollable stack of entity rows, inset from the window edge. -->
+  <Style Selector="StackPanel.world-list">
+    <Setter Property="Margin" Value="8"/>
+  </Style>
+
+  <Style Selector="ScrollViewer.world-scroll">
+    <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+    <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+    <Setter Property="VerticalAlignment" Value="Stretch"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+  </Style>
+
+  <!-- Hairline between the header and the entity list. -->
+  <Style Selector="Border.world-separator">
+    <Setter Property="Background" Value="{DynamicResource Div.Border.Strong}"/>
+    <Setter Property="Height" Value="1"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+  </Style>
+
+  <!-- ============================== Context menus ============================ -->
+
+  <!-- The menu surface is the shared ContextMenu.editor-menu; only the entry look is
+       local: the world menu is the one that paints a glyph per entry on every item, so
+       its entries stay flat and flush and keep their icon at body size. -->
+  <Style Selector="MenuItem.world-entity-menu-item">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Margin" Value="0"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.world-menu-icon">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Margin" Value="0"/>
+  </Style>
+
+</Styles>

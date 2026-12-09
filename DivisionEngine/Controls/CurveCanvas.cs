@@ -1,4 +1,4 @@
-//
+﻿//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -1035,22 +1035,18 @@ namespace DivisionEngine.Editor
             int keyIndex = HitTestKey(position, plot);
             if (keyIndex >= 0) Select(keyIndex);
 
-            ContextMenu menu = new()
-            {
-                Background = EditorColor.FromRGB(68, 68, 68),
-                BorderBrush = EditorColor.FromRGB(128, 128, 128),
-                Placement = PlacementMode.Pointer,
-            };
+            ContextMenu menu = EditorMenus.Create();
+            menu.Placement = PlacementMode.Pointer;
 
-            menu.Items.Add(EditorUI.CreateContextMenuItem("Add Key Here", MaterialIconKind.Plus,
+            menu.Items.Add(EditorMenus.HeaderItem("Add Key Here", MaterialIconKind.Plus,
                 () => AddKeyAt(position, plot, snapToCurve: false)));
 
             if (keyIndex >= 0)
             {
-                menu.Items.Add(EditorUI.CreateContextMenuItem("Delete Key", MaterialIconKind.Delete,
+                menu.Items.Add(EditorMenus.HeaderItem("Delete Key", MaterialIconKind.Delete,
                     RemoveSelected, EditorColor.FromRGB(220, 120, 120)));
                 menu.Items.Add(new Separator());
-                menu.Items.Add(EditorUI.CreateContextMenuItem("Smooth Tangents", MaterialIconKind.TaskAuto,
+                menu.Items.Add(EditorMenus.HeaderItem("Smooth Tangents", MaterialIconKind.TaskAuto,
                     () =>
                     {
                         if (selectedIndex >= 0 && selectedIndex < curve.Length)
@@ -1060,7 +1056,7 @@ namespace DivisionEngine.Editor
                         }
                     }));
                 int flatIndex = keyIndex;
-                menu.Items.Add(EditorUI.CreateContextMenuItem("Flat Tangents", MaterialIconKind.Restore,
+                menu.Items.Add(EditorMenus.HeaderItem("Flat Tangents", MaterialIconKind.Restore,
                     () =>
                     {
                         if (flatIndex < 0 || flatIndex >= curve.Length) return;
@@ -1073,7 +1069,7 @@ namespace DivisionEngine.Editor
             }
 
             menu.Items.Add(new Separator());
-            menu.Items.Add(EditorUI.CreateContextMenuItem("Frame All", MaterialIconKind.FitToScreen, FrameAll));
+            menu.Items.Add(EditorMenus.HeaderItem("Frame All", MaterialIconKind.FitToScreen, FrameAll));
             menu.Open(this);
         }
 

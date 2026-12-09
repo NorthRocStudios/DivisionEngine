@@ -1,0 +1,205 @@
+<!--
+  Division Engine editor: console panel styles.
+
+  The console builds its rows imperatively, so the looks live here and the code keeps
+  only structure, content and the colours that depend on a log entry's level. Any
+  value that used to be an inline setter on every control now has exactly one home.
+
+  Colours that are specific to the console are literal for now; the shared ones go
+  through the Div.* tokens and will follow a theme automatically.
+-->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <!-- ============================== Toolbar ============================== -->
+
+  <!-- The strip itself is the shared StackPanel.editor-toolbar in Components.axaml. -->
+
+  <Style Selector="CheckBox.console-toggle">
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="8,0,0,0"/>
+  </Style>
+
+  <Style Selector="TextBox.console-search">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Secondary}"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Window}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="MinWidth" Value="150"/>
+    <Setter Property="Margin" Value="8,0,0,0"/>
+  </Style>
+
+  <!-- ============================ Command bar ============================ -->
+
+  <Style Selector="Border.console-command-bar">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.CommandBar}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Border.CommandBar}"/>
+    <Setter Property="BorderThickness" Value="0,1,0,0"/>
+    <Setter Property="Height" Value="30"/>
+  </Style>
+
+  <Style Selector="TextBlock.console-prompt">
+    <Setter Property="FontFamily" Value="Consolas, Menlo, monospace"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Subtitle}"/>
+    <Setter Property="FontWeight" Value="Bold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Accent.Prompt}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="8,0,6,0"/>
+  </Style>
+
+  <Style Selector="TextBox.console-command-input">
+    <Setter Property="FontFamily" Value="Consolas, Menlo, monospace"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Secondary}"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+  </Style>
+
+  <!-- ========================== Command help ============================ -->
+
+  <!-- Tooltip that lists the console commands. -->
+  <Style Selector="Border.console-help-popup">
+    <Setter Property="Background" Value="#181818"/>
+    <Setter Property="BorderBrush" Value="#505050"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="Padding" Value="8,6"/>
+  </Style>
+  <Style Selector="Border.console-help-popup TextBlock">
+    <Setter Property="FontFamily" Value="Consolas, Menlo, monospace"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Secondary}"/>
+  </Style>
+
+  <!-- ======================= Verbose log rows =========================== -->
+
+  <!-- Grouped-entry counter chip on a verbose log row. -->
+  <Style Selector="Border.count-badge">
+    <Setter Property="Background" Value="{DynamicResource Div.Border.Strong}"/>
+    <Setter Property="CornerRadius" Value="10"/>
+    <Setter Property="Padding" Value="6,1"/>
+    <Setter Property="Margin" Value="0,0,4,0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="Border.count-badge TextBlock">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="FontWeight" Value="Medium"/>
+  </Style>
+
+  <!-- One verbose entry: the card look is the shared Border.editor-row in
+       Components.axaml and the header controls are structure, so every repeated setter
+       lives there and the builder keeps only content. -->
+
+  <!-- Timestamp and level labels. The level colour stays in the builder because it
+       depends on the entry. -->
+  <Style Selector="TextBlock.console-header-text">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="0,0,4,0"/>
+  </Style>
+
+  <!-- Message preview line. -->
+  <Style Selector="SelectableTextBlock.console-log-message">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="TextWrapping" Value="NoWrap"/>
+  </Style>
+
+  <!-- Caller line. Its indent is per-row because it follows the expand button, so the
+       builder keeps the margin. -->
+  <Style Selector="TextBlock.console-log-caller">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="#505050"/>
+    <Setter Property="FontFamily" Value="Consolas, Courier New, monospace"/>
+  </Style>
+
+  <!-- Chevron that expands a multi-line entry. -->
+  <Style Selector="Button.console-row-button">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Padding" Value="2"/>
+    <Setter Property="Margin" Value="0,0,4,0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Width" Value="20"/>
+    <Setter Property="Height" Value="20"/>
+  </Style>
+
+  <!-- Per-row delete button, flush with the card's inset border. -->
+  <Style Selector="Button.console-delete-button">
+    <Setter Property="Background" Value="#0A0A0A"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Border.Inset}"/>
+    <Setter Property="BorderThickness" Value="1,1,0,0"/>
+    <Setter Property="Padding" Value="2"/>
+    <Setter Property="Margin" Value="4,0,0,0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="HorizontalAlignment" Value="Right"/>
+    <Setter Property="Width" Value="24"/>
+    <Setter Property="Height" Value="24"/>
+  </Style>
+
+  <!-- Full multi-line body revealed by the expand button. -->
+  <Style Selector="Border.console-log-expanded">
+    <Setter Property="Background" Value="#060606"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Border.Inset}"/>
+    <Setter Property="BorderThickness" Value="1,1,0,0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="Padding" Value="8,6"/>
+    <Setter Property="Margin" Value="24,4,0,0"/>
+  </Style>
+
+  <Style Selector="SelectableTextBlock.console-log-expanded-text">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+    <Setter Property="FontFamily" Value="Consolas, Courier New, monospace"/>
+  </Style>
+
+  <!-- ========================== Terminal rows =========================== -->
+
+  <!-- Compact monospace line. The foreground carries the log level. -->
+  <Style Selector="Border.console-terminal-line">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Padding" Value="6,0,6,0"/>
+  </Style>
+
+  <Style Selector="SelectableTextBlock.console-terminal-text">
+    <Setter Property="FontFamily" Value="Consolas, Menlo, monospace"/>
+    <Setter Property="FontSize" Value="11.5"/>
+    <Setter Property="TextWrapping" Value="NoWrap"/>
+    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+  </Style>
+
+  <!-- =========================== Diagnostics ============================ -->
+
+  <!-- Terminal diagnostic line. The left bar colour and the tinted background come
+       from the diagnostic's severity, so they stay in the builder. -->
+  <Style Selector="Border.console-diagnostic-line">
+    <Setter Property="Padding" Value="8,1,6,1"/>
+    <Setter Property="BorderThickness" Value="3,0,0,0"/>
+  </Style>
+
+  <!-- Verbose diagnostic card. The left edge takes the severity colour. -->
+  <Style Selector="Border.console-diagnostic-card">
+    <Setter Property="Background" Value="#141414"/>
+    <Setter Property="BorderThickness" Value="3,0,1,1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="Padding" Value="8,6"/>
+    <Setter Property="Margin" Value="6,2,6,2"/>
+  </Style>
+
+  <!-- Level and file labels on a diagnostic header. -->
+  <Style Selector="TextBlock.console-mono">
+    <Setter Property="FontFamily" Value="Consolas, Menlo, monospace"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+  </Style>
+
+</Styles>

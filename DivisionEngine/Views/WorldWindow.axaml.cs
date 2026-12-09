@@ -57,53 +57,49 @@ public partial class WorldWindow : EditorWindow
         public uint EntityId => entityId;
         public string? CurrentName => nameText.Text;
 
+        /// <summary>
+        /// Reports the base type as the style key. A row is a Border with extra behaviour,
+        /// and type selectors match the concrete key, so this is what lets the row look in
+        /// Styles/World.axaml be written as Border.world-row.
+        /// </summary>
+        protected override Type StyleKeyOverride => typeof(Border);
+
         public EntityItemControl(uint entityId, World? world)
         {
             this.entityId = entityId;
 
             // Set up visual appearance
+            Classes.Add("world-row");
+            // The surface carries the row's state (normal, hover, selected, renaming), so
+            // it is assigned by UpdateBackground/StartRename/CancelRename instead of styled.
             Background = EditorColor.FromRGB(17, 17, 17);
-            BorderBrush = EditorColor.FromRGB(10, 10, 10);
-            BorderThickness = new Thickness(0, 0, 1, 1);
-            Margin = new Thickness(0, 0);
-            Padding = new Thickness(10, 2);
-            CornerRadius = new CornerRadius(0);
 
             // Create content panel
             panel = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                Spacing = 2,
+                Classes = { "world-row-content" },
                 IsHitTestVisible = true,
             };
             idText = new TextBlock
             {
                 Text = $"{entityId}",
-                FontSize = 10,
-                Foreground = Brushes.Gray,
-                VerticalAlignment = VerticalAlignment.Center,
+                Classes = { "world-row-id" },
                 MinWidth = 20,
             };
             nameText = new TextBlock
             {
-                FontSize = 12,
-                Foreground = EditorColor.FromRGB(220, 220, 220),
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(2, 0, 0, 0),
+                Classes = { "world-row-name" },
             };
             renameTextBox = new TextBox
             {
                 PlaceholderText = "Rename",
-                FontSize = 12,
+                Classes = { "world-row-rename" },
                 IsVisible = false,
-                Margin = new Thickness(2, 0, 0, 0),
                 MinWidth = 100,
+                // The Fluent TextBox theme swaps Foreground on :focus, and a rename box is
+                // focused for its whole life, so this one colour stays local.
                 Foreground = EditorColor.FromRGB(220, 220, 220),
-                Background = EditorColor.FromRGB(17, 17, 17),
-                BorderThickness = new Thickness(0),
-                CornerRadius = new CornerRadius(0),
-                VerticalAlignment = VerticalAlignment.Center,
-                VerticalContentAlignment = VerticalAlignment.Center,
             };
 
             // Handle rename textbox events
@@ -160,21 +156,15 @@ public partial class WorldWindow : EditorWindow
         /// <returns>Context menu control for entity</returns>
         private ContextMenu CreateContextMenu(uint entityId)
         {
-            ContextMenu menu = new ContextMenu
-            {
-                Background = EditorColor.FromRGB(68, 68, 68),
-                BorderBrush = EditorColor.FromRGB(128, 128, 128),
-            };
+            ContextMenu menu = EditorMenus.Create();
             List<MenuItem> menuItems = [];
 
             // Rename entity
             MenuItem renameItem = new MenuItem
             {
                 Header = "Rename",
-                Icon = new MaterialIcon { Kind = MaterialIconKind.Rename, FontSize = 12, Margin = new Thickness(0) },
-                Background = Brushes.Transparent,
-                Foreground = Brushes.White,
-                Margin = new Thickness(0),
+                Icon = new MaterialIcon { Kind = MaterialIconKind.Rename, Classes = { "world-menu-icon" } },
+                Classes = { "world-entity-menu-item" },
             };
             renameItem.Click += (s, e) => StartRename();
             menuItems.Add(renameItem);
@@ -183,10 +173,8 @@ public partial class WorldWindow : EditorWindow
             MenuItem duplicateItem = new MenuItem
             {
                 Header = "Duplicate",
-                Icon = new MaterialIcon { Kind = MaterialIconKind.ContentDuplicate, FontSize = 12, Margin = new Thickness(0) },
-                Background = Brushes.Transparent,
-                Foreground = Brushes.White,
-                Margin = new Thickness(0),
+                Icon = new MaterialIcon { Kind = MaterialIconKind.ContentDuplicate, Classes = { "world-menu-icon" } },
+                Classes = { "world-entity-menu-item" },
             };
             duplicateItem.Click += (s, e) =>
             {
@@ -200,10 +188,9 @@ public partial class WorldWindow : EditorWindow
             MenuItem deleteItem = new MenuItem
             {
                 Header = "Delete",
-                Icon = new MaterialIcon { Kind = MaterialIconKind.Delete, FontSize = 12, Margin = new Thickness(0) },
-                Background = Brushes.Transparent,
+                Icon = new MaterialIcon { Kind = MaterialIconKind.Delete, Classes = { "world-menu-icon" } },
+                Classes = { "world-entity-menu-item" },
                 Foreground = EditorColor.FromRGB(220, 68, 68),
-                Margin = new Thickness(0),
             };
             deleteItem.Click += (s, e) =>
             {
@@ -331,37 +318,27 @@ public partial class WorldWindow : EditorWindow
         header = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 5,
-            Margin = new Thickness(5, 0),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Classes = { "world-header" },
         };
         entitiesHeader = new TextBlock
         {
             Text = "0",
-            FontSize = 10,
-            Foreground = Brushes.Gray,
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "world-count" },
         };
         MaterialIcon searchIcon = new MaterialIcon
         {
             Kind = MaterialIconKind.Search,
-            Foreground = EditorColor.FromRGB(128, 128, 128),
-            Margin = new Thickness(6, 0, 0, 0),
-            Width = 12,
-            Height = 12,
+            Classes = { "world-search-icon" },
         };
         headerSearchBox = new TextBox
         {
             InnerLeftContent = searchIcon,
             Text = "",
             PlaceholderText = "Search Entities...",
-            FontSize = 12,
+            Classes = { "world-search" },
+            // Same reason as the rename box: the field keeps one colour while hovered or
+            // focused, so Foreground stays local.
             Foreground = EditorColor.FromRGB(220, 220, 220),
-            Background = EditorColor.FromRGB(17, 17, 17),
-            BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(0),
-            VerticalAlignment = VerticalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
         };
         headerSearchBox.TextChanged += OnSearchTextChanged;
         header.Children.Add(entitiesHeader);
@@ -369,21 +346,16 @@ public partial class WorldWindow : EditorWindow
 
         entitiesPanel = new StackPanel
         {
-            Margin = new Thickness(8, 8, 8, 8),
+            Classes = { "world-list" },
         };
         Border separator = new Border
         {
-            Background = EditorColor.FromRGB(68, 68, 68),
-            Height = 1,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Classes = { "world-separator" },
         };
         scrollViewer = new ScrollViewer
         {
             Content = entitiesPanel,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            VerticalAlignment = VerticalAlignment.Stretch,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Classes = { "world-scroll" },
         };
 
         // Attach context menu
@@ -454,11 +426,7 @@ public partial class WorldWindow : EditorWindow
     /// </summary>
     private void AttachBackgroundContextMenu()
     {
-        ContextMenu backgroundContextMenu = new ContextMenu
-        {
-            Background = EditorColor.FromRGB(68, 68, 68),
-            BorderBrush = EditorColor.FromRGB(128, 128, 128),
-        };
+        ContextMenu backgroundContextMenu = EditorMenus.Create();
 
         // Bare entities first: they are the building blocks every other entry is made of.
         backgroundContextMenu.Items.Add(

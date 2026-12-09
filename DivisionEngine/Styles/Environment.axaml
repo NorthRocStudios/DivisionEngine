@@ -1,0 +1,100 @@
+<!--
+  Division Engine editor: environment panel styles.
+
+  The Environment window builds its render toolbar imperatively, so the looks live
+  here and EnvironmentWindow.axaml.cs keeps only structure, content, tooltips,
+  automation names and the checked state of the overlay toggles.
+
+  The toolbar is a single 25px strip: the height is what leaves pixels to the render
+  view below it, so it is declared exactly once here (StackPanel.env-toolbar) and must
+  not drift. Every caption, toggle, combo and divider in the strip shares the geometry
+  defined below, so the strip lines up without per-control values.
+
+  Class naming: kebab-case with the control type as the selector prefix and an `env-`
+  panel prefix, so a class can never collide with another sheet's vocabulary.
+-->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:materialIcons="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia">
+
+  <!-- ============================== Window body ============================== -->
+
+  <!-- Dock panel that stacks the toolbar, its rule and the render view. Transparent so
+       the window's own surface shows through. -->
+  <Style Selector="DockPanel.env-main">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+
+  <!-- ================================ Toolbar =============================== -->
+
+  <!-- The 25px toolbar strip. It is deliberately shorter than the shared
+       StackPanel.editor-toolbar (30px): the extra 5px go to the render view, so the
+       height is fixed here rather than per instance. -->
+  <Style Selector="StackPanel.env-toolbar">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Toolbar}"/>
+    <Setter Property="Height" Value="25"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Every toolbar caption: same size, weight and colour, and the same gap before the
+       control it labels. -->
+  <Style Selector="TextBlock.env-caption">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="FontWeight" Value="Regular"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="4,2,6,2"/>
+  </Style>
+
+  <!-- Debug overlay toggle. Only its checked state is driven from code. -->
+  <Style Selector="ToggleButton.env-toggle">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Deep}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Padding" Value="3,1"/>
+    <Setter Property="Margin" Value="0,2,8,2"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Glyph inside an overlay toggle. Its tint is the toolbar's muted control grey,
+       one step brighter than the captions. -->
+  <Style Selector="materialIcons|MaterialIcon.env-toggle-icon">
+    <Setter Property="Width" Value="16"/>
+    <Setter Property="Height" Value="16"/>
+    <Setter Property="Foreground" Value="#C4C4C4"/>
+  </Style>
+
+  <!-- Toolbar dropdowns. They add the shared editor-toolbar-combo look; this class only
+       keeps them sized to their own content instead of filling the strip. -->
+  <Style Selector="ComboBox.env-combo">
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Live render size / FPS readout at the end of the strip. The text itself is
+       refreshed by the window's timer. -->
+  <Style Selector="TextBlock.env-size-text">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="FontWeight" Value="Regular"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="4,2,4,2"/>
+  </Style>
+
+  <!-- Reset-camera tool button. Its button look is the shared editor-tool-button.icon;
+       only the margin that spaces it in the strip is its own. -->
+  <Style Selector="Button.env-camera-button">
+    <Setter Property="Margin" Value="2"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.env-camera-icon">
+    <Setter Property="Width" Value="18"/>
+    <Setter Property="Height" Value="18"/>
+    <Setter Property="Foreground" Value="#505050"/>
+  </Style>
+
+  <!-- Hairline between the toolbar and the render view. -->
+  <Style Selector="Border.env-separator">
+    <Setter Property="Background" Value="{DynamicResource Div.Border.Strong}"/>
+    <Setter Property="Height" Value="1"/>
+  </Style>
+
+</Styles>

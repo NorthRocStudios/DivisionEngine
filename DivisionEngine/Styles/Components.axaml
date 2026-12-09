@@ -1,0 +1,225 @@
+<!--
+  Division Engine editor: reusable component styles.
+
+  Everything here is opt-in: a control gets one of these looks by carrying the
+  matching style class. Components are grouped by what they are (buttons, field
+  editors, popups) rather than by which window happens to use them, so a panel can
+  pick up an existing look without copy-pasting setters.
+
+  Class naming: kebab-case with the control kind as the selector prefix, e.g.
+  Button.icon-btn. When several control types share a look they are listed in one
+  selector so the look is defined exactly once.
+-->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <!-- ============================ Small icon button ============================ -->
+  <!-- Square-ish icon-only button: card remove/close buttons, log toolbar buttons. -->
+  <Style Selector="Button.icon-btn">
+    <Setter Property="Padding" Value="2,1"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Window}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Primary}"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- ============================ Full-width menu row ========================== -->
+  <!-- List/flyout row that reads as a menu entry: add-component list, pickers. -->
+  <Style Selector="Button.menu-btn">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Sunken}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Primary}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="0"/>
+    <Setter Property="HorizontalContentAlignment" Value="Left"/>
+    <Setter Property="Padding" Value="8,2"/>
+    <Setter Property="Margin" Value="1"/>
+  </Style>
+
+  <!-- ============================= Dock chrome button ========================== -->
+  <!-- The add / maximise buttons that live in a tab group's tab strip. -->
+  <Style Selector="Button.dock-chrome-button">
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+  </Style>
+  <Style Selector="Button.dock-chrome-button:pointerover">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlHover}"/>
+  </Style>
+  <Style Selector="Button.dock-chrome-button:pressed">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlPressed}"/>
+  </Style>
+
+  <!-- Divider between toolbar groups. -->
+  <Style Selector="Border.editor-divider">
+    <Setter Property="Background" Value="{DynamicResource Div.Border.Strong}"/>
+    <Setter Property="Width" Value="1"/>
+    <Setter Property="Height" Value="16"/>
+    <Setter Property="Margin" Value="4,0"/>
+  </Style>
+
+  <!-- ============================= Panel toolbar ============================= -->
+  <!-- The strip along the top of a panel. The console and assets panels share it; the
+       environment panel deliberately keeps its own shorter StackPanel.env-toolbar
+       (Environment.axaml) so the render view gets the extra pixels. -->
+  <Style Selector="StackPanel.editor-toolbar">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Toolbar}"/>
+    <Setter Property="Height" Value="30"/>
+    <Setter Property="VerticalAlignment" Value="Top"/>
+  </Style>
+
+  <!-- ============================= Toolbar buttons ============================ -->
+  <!-- The one button look shared by every panel toolbar: text buttons such as the
+       console's Clear, and icon-only ones such as the view toggles. Padding and border
+       are identical across panels so the bars line up; the .icon class only tightens the
+       padding for glyph-only content. No content alignment is set, so each button keeps
+       the theme's normal centring. -->
+  <Style Selector="Button.editor-tool-button">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Window}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Primary}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="Padding" Value="6,2"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="Button.editor-tool-button:pointerover">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlHover}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+  </Style>
+  <Style Selector="Button.editor-tool-button:pressed">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlPressed}"/>
+  </Style>
+  <Style Selector="Button.editor-tool-button:disabled">
+    <Setter Property="Opacity" Value="0.4"/>
+  </Style>
+
+  <!-- Icon-only variant: same button, tighter padding so a glyph does not float in
+       a text-sized gap. -->
+  <Style Selector="Button.editor-tool-button.icon">
+    <Setter Property="Padding" Value="3,1"/>
+  </Style>
+
+  <!-- =============================== Toolbar combo ============================= -->
+  <!-- Flat dropdown used in panel toolbars. Height is left to the theme so every
+       combo in every panel keeps the same metrics. -->
+  <Style Selector="ComboBox.editor-toolbar-combo">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Window}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="4,2,8,2"/>
+  </Style>
+
+  <!-- ============================ Card header strip =========================== -->
+  <!-- One header strip for a component card, a compact foldout group and a settings
+       section: same surface, border and inset everywhere. The title and icon classes
+       stay per consumer, and the corner radius follows the expanded state in code. -->
+  <Style Selector="Border.editor-card-header">
+    <Setter Property="Background" Value="#2C2C2C"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Border.Window}"/>
+    <Setter Property="BorderThickness" Value="0,0,1,1"/>
+    <Setter Property="Margin" Value="4,8,12,0"/>
+    <Setter Property="Padding" Value="4,4"/>
+  </Style>
+
+  <!-- ================================ Labels ================================== -->
+  <!-- One caption look for an inspector field row, a setting row and a systems row
+       name. A consumer that needs its own margin or text trimming sets it in code. -->
+  <Style Selector="TextBlock.editor-label">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Foreground" Value="#D3D3D3"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- ================================== Popups ================================ -->
+  <!-- AssetRef chooser: the flyout presenter is only a host; the picker draws its
+       own surface, so the presenter must not paint anything. -->
+  <Style Selector="FlyoutPresenter.asset-picker">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="Margin" Value="0"/>
+    <Setter Property="CornerRadius" Value="0"/>
+  </Style>
+
+  <!-- ============================== Field editors ============================= -->
+  <!-- The compact inline editors used by the properties panel, post-process editor
+       and node inspector. Shared traits first, per-control refinements after. -->
+
+  <!-- Every field editor drops its outline and centres itself in its row. -->
+  <Style Selector="NumericUpDown.field-editor, TextBox.field-editor, ComboBox.field-editor, CheckBox.field-editor">
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Text-bearing editors share one surface and text colour. -->
+  <Style Selector="NumericUpDown.field-editor, TextBox.field-editor, ComboBox.field-editor">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Input}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+  </Style>
+
+  <!-- VerticalContentAlignment is declared per control type: it is not on the
+       TemplatedControl base the list selectors above resolve against. -->
+  <Style Selector="CheckBox.field-editor">
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+  </Style>
+
+  <Style Selector="NumericUpDown.field-editor">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Padding" Value="4"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+  </Style>
+  <!-- Compact spinner buttons: the stock pair is 34px wide with a 16x8 chevron,
+       which eats most of a narrow field and clips long values (e.g. Planet Radius
+       6371000). Shrink both the button pair and the arrow glyph itself. -->
+  <Style Selector="NumericUpDown.field-editor /template/ ButtonSpinner /template/ RepeatButton">
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="MinWidth" Value="0"/>
+    <Setter Property="Width" Value="15"/>
+  </Style>
+  <Style Selector="NumericUpDown.field-editor /template/ ButtonSpinner /template/ PathIcon">
+    <Setter Property="Width" Value="7"/>
+    <Setter Property="Height" Value="4"/>
+  </Style>
+
+  <Style Selector="TextBox.field-editor">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Padding" Value="4,2"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+  </Style>
+
+  <Style Selector="ComboBox.field-editor">
+    <Setter Property="Height" Value="20"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Sm}"/>
+    <Setter Property="Padding" Value="4,0"/>
+  </Style>
+
+  <Style Selector="Slider.field-editor">
+    <Setter Property="Height" Value="20"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Input}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Accent.SliderRail}"/>
+    <Setter Property="BackgroundSizing" Value="OuterBorderEdge"/>
+  </Style>
+
+  <!-- ================================ Flat rows =============================== -->
+  <!-- One flat row card for the console's verbose entries, the developer palette rows
+       and the systems rows. State colours (hover, selection, error) and the developer
+       row's pointer cursor stay with the consumer. -->
+  <Style Selector="Border.editor-row">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Window}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Surface.Deepest}"/>
+    <Setter Property="BorderThickness" Value="0,0,2,2"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="Padding" Value="4,4"/>
+    <Setter Property="Margin" Value="6,2,6,2"/>
+  </Style>
+
+</Styles>

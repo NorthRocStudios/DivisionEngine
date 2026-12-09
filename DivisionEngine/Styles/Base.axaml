@@ -1,0 +1,76 @@
+<!--
+  Division Engine editor: base control styling.
+
+  These styles target built-in Avalonia control types with no style class, so they
+  apply to every instance in the editor. Anything that only applies to a control
+  that has opted in with Classes="..." belongs in Components.axaml instead.
+
+  Order matters: Avalonia applies the last matching setter, so general rules are
+  written before the pseudo-class rules that refine them.
+-->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:presenters="using:Avalonia.Controls.Presenters">
+
+  <!-- =============================== Splitters =============================== -->
+  <!-- Thin, high-contrast drag handles between docked panes. -->
+  <Style Selector="GridSplitter">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Splitter}"/>
+    <Setter Property="MinHeight" Value="1"/>
+    <Setter Property="MinWidth" Value="1"/>
+  </Style>
+
+  <!-- ============================== Tab controls ============================= -->
+  <Style Selector="TabControl">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Window}"/>
+    <Setter Property="Padding" Value="0"/>
+  </Style>
+  <Style Selector="TabControl /template/ presenters|ItemsPresenter#PART_ItemsPresenter">
+    <Setter Property="Margin" Value="0,0,0,0"/>
+  </Style>
+
+  <!-- ================================ Tab items ============================== -->
+  <Style Selector="TabItem">
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Title}"/>
+    <Setter Property="Padding" Value="0,0,0,0"/>
+  </Style>
+  <!-- Selected tab: sits on the panel surface and is outlined against the strip. -->
+  <Style Selector="TabItem:selected">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Panel}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Border.Window}"/>
+  </Style>
+  <Style Selector="TabItem:pointerover">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.TabHover}"/>
+  </Style>
+  <!-- The 1px accent strip under the selected tab. -->
+  <Style Selector="TabItem:selected /template/ Border#PART_SelectedPipe">
+    <Setter Property="Background" Value="{DynamicResource Div.Accent.TabIndicator}"/>
+    <Setter Property="Height" Value="1"/>
+    <Setter Property="Margin" Value="0,0,0,0"/>
+  </Style>
+  <Style Selector="TabItem /template/ presenters|ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Padding" Value="4,2,4,2"/>
+  </Style>
+
+  <!-- ================================= Menus ================================= -->
+  <!-- Menu headers and items are deliberately a step quieter than body text. -->
+  <Style Selector="MenuItem">
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Menu}"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Padding" Value="6,4,6,4"/>
+  </Style>
+
+  <!-- Shared context-menu surface, built by EditorMenus.Create(). Items are painted
+       white here so panels never repeat a foreground per entry. -->
+  <Style Selector="ContextMenu.editor-menu">
+    <Setter Property="Background" Value="{DynamicResource Div.Border.Strong}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Text.Muted}"/>
+  </Style>
+  <Style Selector="ContextMenu.editor-menu MenuItem">
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+  </Style>
+
+</Styles>

@@ -80,24 +80,13 @@ namespace DivisionEngine.Editor
             summaryText = new TextBlock
             {
                 Text = "No world loaded",
-                FontSize = 12,
-                FontWeight = FontWeight.SemiBold,
-                Foreground = EditorColor.FromRGB(220, 220, 220),
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis,
+                Classes = { "systems-summary" },
             };
 
             searchBox = new TextBox
             {
                 PlaceholderText = "Filter systems...",
-                FontSize = 12,
-                Width = 220,
-                Height = 26,
-                Foreground = EditorColor.FromRGB(220, 220, 220),
-                Background = EditorColor.FromRGB(17, 17, 17),
-                BorderThickness = new Thickness(0),
-                CornerRadius = new CornerRadius(3),
-                VerticalContentAlignment = VerticalAlignment.Center,
+                Classes = { "systems-search" },
             };
             searchBox.TextChanged += (_, _) =>
             {
@@ -105,65 +94,52 @@ namespace DivisionEngine.Editor
                 ApplyFilter();
             };
 
-            DockPanel header = new() { Margin = new Thickness(10, 7, 10, 7) };
+            DockPanel header = new() { Classes = { "systems-header-content" } };
             header.Children.Add(summaryText);
             DockPanel.SetDock(searchBox, Dock.Right);
             header.Children.Add(searchBox);
 
             Border headerBorder = new()
             {
-                Background = EditorColor.FromRGB(30, 30, 30),
-                BorderBrush = EditorColor.FromRGB(12, 12, 12),
-                BorderThickness = new Thickness(0, 0, 0, 1),
+                Classes = { "systems-header" },
                 Child = header,
             };
 
             compileProgress = new ProgressBar
             {
-                Width = 120,
-                Height = 8,
                 Minimum = 0,
                 Maximum = 100,
                 Value = 0,
                 IsVisible = false,
-                Background = EditorColor.FromRGB(20, 20, 20),
                 Foreground = EditorColor.FromRGB(0, 160, 160),
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(8, 0, 0, 0),
+                Classes = { "systems-compile-progress" },
             };
             compileStatusText = new TextBlock
             {
                 Text = "No scripts compiled yet",
-                FontSize = 11,
                 Foreground = EditorColor.FromRGB(150, 150, 150),
-                VerticalAlignment = VerticalAlignment.Center,
+                Classes = { "systems-compile-status" },
             };
 
-            DockPanel compileRow = new() { Margin = new Thickness(10, 4) };
+            DockPanel compileRow = new() { Classes = { "systems-compile-row" } };
             compileRow.Children.Add(compileStatusText);
             DockPanel.SetDock(compileProgress, Dock.Right);
             compileRow.Children.Add(compileProgress);
 
             compileBanner = new Border
             {
-                Background = EditorColor.FromRGB(22, 22, 22),
-                BorderBrush = EditorColor.FromRGB(12, 12, 12),
-                BorderThickness = new Thickness(0, 0, 0, 1),
+                Classes = { "systems-compile-banner" },
                 Child = compileRow,
             };
 
             issuesText = new TextBlock
             {
-                FontSize = 11,
                 Foreground = EditorColor.FromRGB(240, 190, 90),
-                TextWrapping = TextWrapping.Wrap,
+                Classes = { "systems-issues-text" },
             };
             issuesBanner = new Border
             {
-                Background = EditorColor.FromRGB(52, 42, 18),
-                BorderBrush = EditorColor.FromRGB(120, 92, 32),
-                BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(10, 5),
+                Classes = { "systems-issues-banner" },
                 Child = issuesText,
                 IsVisible = false,
             };
@@ -171,16 +147,13 @@ namespace DivisionEngine.Editor
             emptyText = new TextBlock
             {
                 Text = "No systems are loaded in the current world.",
-                FontSize = 12,
-                Foreground = EditorColor.FromRGB(140, 140, 140),
-                Margin = new Thickness(12, 14),
+                Classes = { "systems-empty" },
                 IsVisible = false,
             };
 
             rowsPanel = new StackPanel
             {
-                Spacing = 4,
-                Margin = new Thickness(6),
+                Classes = { "systems-rows" },
             };
 
             StackPanel listContent = new();
@@ -434,20 +407,14 @@ namespace DivisionEngine.Editor
                 Kind = category.StartsWith("SCRIPT", StringComparison.Ordinal)
                     ? MaterialIconKind.CodeBraces
                     : MaterialIconKind.CogOutline,
-                Width = 15,
-                Height = 15,
+                Classes = { "systems-row-icon" },
                 Foreground = new SolidColorBrush(accent),
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 6, 0),
             };
 
             TextBlock nameText = new()
             {
                 Text = type.Name,
-                FontSize = 12,
-                FontWeight = FontWeight.SemiBold,
-                Foreground = EditorColor.FromRGB(225, 225, 225),
-                VerticalAlignment = VerticalAlignment.Center,
+                Classes = { "editor-label" },
             };
 
             Border assemblyBadge = CreateBadge(category, accent);
@@ -456,26 +423,18 @@ namespace DivisionEngine.Editor
             TextBlock errorBadgeText = new()
             {
                 Text = string.Empty,
-                FontSize = 10,
-                FontWeight = FontWeight.SemiBold,
-                Foreground = Brushes.White,
+                Classes = { "systems-error-badge-text" },
             };
             Border errorBadge = new()
             {
-                Background = new SolidColorBrush(Color.FromRgb(150, 55, 55)),
-                CornerRadius = new CornerRadius(3),
-                Padding = new Thickness(5, 1),
-                Margin = new Thickness(6, 0, 0, 0),
+                Classes = { "systems-error-badge" },
                 Child = errorBadgeText,
                 IsVisible = false,
-                VerticalAlignment = VerticalAlignment.Center,
             };
 
             StackPanel header = new()
             {
-                Orientation = Orientation.Horizontal,
-                Spacing = 0,
-                VerticalAlignment = VerticalAlignment.Center,
+                Classes = { "systems-row-header" },
             };
             header.Children.Add(icon);
             header.Children.Add(nameText);
@@ -486,16 +445,12 @@ namespace DivisionEngine.Editor
             TextBlock detailsText = new()
             {
                 Text = type.FullName ?? type.Name,
-                FontSize = 10,
-                Foreground = EditorColor.FromRGB(145, 145, 145),
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(21, 1, 0, 0),
+                Classes = { "systems-row-details" },
             };
 
             WrapPanel chipsPanel = new()
             {
-                Orientation = Orientation.Horizontal,
-                Margin = new Thickness(21, 4, 0, 0),
+                Classes = { "systems-row-chips" },
             };
 
             Dictionary<SystemCallback, (Border, TextBlock, bool)> chips = [];
@@ -504,10 +459,7 @@ namespace DivisionEngine.Editor
                 bool overridden = IsOverridden(type, callback);
                 Border chipBorder = new()
                 {
-                    CornerRadius = new CornerRadius(3),
-                    BorderThickness = new Thickness(1),
-                    Padding = new Thickness(5, 1),
-                    Margin = new Thickness(0, 0, 4, 3),
+                    Classes = { "systems-chip" },
                     Background = new SolidColorBrush(overridden
                         ? Color.FromRgb(32, 48, 48)
                         : Color.FromRgb(24, 24, 24)),
@@ -519,7 +471,7 @@ namespace DivisionEngine.Editor
                 TextBlock chipText = new()
                 {
                     Text = CallbackLabel(callback),
-                    FontSize = 10,
+                    Classes = { "systems-chip-text" },
                     Foreground = new SolidColorBrush(overridden
                         ? Color.FromRgb(180, 225, 225)
                         : Color.FromRgb(95, 95, 95)),
@@ -532,10 +484,7 @@ namespace DivisionEngine.Editor
 
             TextBlock errorText = new()
             {
-                FontSize = 10,
-                Foreground = EditorColor.FromRGB(240, 130, 130),
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(21, 2, 0, 0),
+                Classes = { "systems-row-error" },
                 IsVisible = false,
             };
 
@@ -547,11 +496,7 @@ namespace DivisionEngine.Editor
 
             Border row = new()
             {
-                Background = EditorColor.FromRGB(26, 26, 26),
-                BorderBrush = EditorColor.FromRGB(14, 14, 14),
-                BorderThickness = new Thickness(0, 0, 0, 1),
-                CornerRadius = new CornerRadius(3),
-                Padding = new Thickness(7, 5),
+                Classes = { "editor-row" },
                 Child = content,
             };
 
@@ -716,18 +661,13 @@ namespace DivisionEngine.Editor
 
         private static Border CreateBadge(string text, Color color) => new()
         {
+            Classes = { "systems-badge" },
             Background = new SolidColorBrush(Color.FromArgb(32, color.R, color.G, color.B)),
             BorderBrush = new SolidColorBrush(Color.FromArgb(110, color.R, color.G, color.B)),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(3),
-            Padding = new Thickness(5, 1),
-            Margin = new Thickness(6, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock
             {
                 Text = text,
-                FontSize = 9,
-                FontWeight = FontWeight.SemiBold,
+                Classes = { "systems-badge-text" },
                 Foreground = new SolidColorBrush(color),
             },
         };

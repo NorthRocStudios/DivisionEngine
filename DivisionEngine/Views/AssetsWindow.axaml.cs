@@ -173,14 +173,6 @@ public partial class AssetsWindow : EditorWindow
                 new TableViewColumn { Header = "Size", Width = new GridLength(110), Binding = new Binding(nameof(AssetRowItem.SizeLabel)) },
             },
         };
-        tableView.Styles.Add(new Style(s => s.OfType<TableViewRow>())
-        {
-            Setters =
-            {
-                new Setter(BackgroundProperty, new Binding(nameof(AssetRowItem.RowBackground))),
-                new Setter(ContextMenuProperty, new Binding(nameof(AssetRowItem.RowContextMenu))),
-            }
-        });
         tableView.SelectionChanged += TableView_SelectionChanged;
         tableView.DoubleTapped += TableView_DoubleTapped;
         tableView.AddHandler(TappedEvent, TableView_Tapped, RoutingStrategies.Bubble,
@@ -209,96 +201,71 @@ public partial class AssetsWindow : EditorWindow
         // Empty-state overlay (shown/hidden regardless of which view is active)
         emptyStateOverlay = new StackPanel
         {
-            Orientation = Orientation.Vertical,
-            Spacing = 10,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(20),
+            Classes = { "asset-empty-state" },
             IsHitTestVisible = false,
             IsVisible = false,
             Children =
             {
-                new MaterialIcon 
-                { 
-                    Kind = MaterialIconKind.FolderOpenOutline, 
-                    Width = 64, 
-                    Height = 64, 
-                    Foreground = Brushes.Gray
+                new MaterialIcon
+                {
+                    Kind = MaterialIconKind.FolderOpenOutline,
+                    Width = 64,
+                    Height = 64,
+                    Classes = { "asset-empty-icon" },
                 },
-                (emptyStateText = new TextBlock 
-                { 
-                    Foreground = Brushes.Gray, 
-                    FontStyle = FontStyle.Italic, 
-                    HorizontalAlignment = HorizontalAlignment.Center
-                }),
+                (emptyStateText = new TextBlock { Classes = { "asset-empty-text" } }),
             }
         };
 
         // Header setup
         header = new StackPanel
         {
-            Background = EditorColor.FromRGB(28, 28, 28),
+            Classes = { "editor-toolbar" },
             Orientation = Orientation.Horizontal,
             Spacing = 2,
-            Height = 32,
-            VerticalAlignment = VerticalAlignment.Top,
         };
         directoryField = new TextBox
         {
             Text = string.Empty,
             PlaceholderText = "No Project Loaded",
-            FontSize = 11,
-            Foreground = Brushes.White,
-            Margin = new Thickness(5),
-            BorderThickness = new Thickness(0),
-            Background = EditorColor.FromRGB(20, 20, 20),
-            VerticalAlignment = VerticalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
+            Classes = { "asset-path" },
         };
         itemCountText = new TextBlock
         {
             Text = "0 items",
-            FontSize = 12,
-            Foreground = EditorColor.FromRGB(128, 128, 128),
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(5),
+            Classes = { "asset-count" },
         };
         upDirButton = new Button
         {
-            Content = new MaterialIcon { Kind = MaterialIconKind.FolderUpload, Width = 18, Height = 18, 
-                Foreground = EditorColor.FromRGB(80, 80, 80) },
-            Background = EditorColor.FromRGB(12, 12, 12),
+            Content = new MaterialIcon
+            {
+                Kind = MaterialIconKind.FolderUpload,
+                Width = 18,
+                Height = 18,
+                Classes = { "asset-tool-icon" },
+            },
+            Classes = { "editor-tool-button", "icon" },
             Margin = new Thickness(8, 2, 2, 2),
-            Padding = new Thickness(3, 1, 3, 1),
-            VerticalAlignment = VerticalAlignment.Center,
         };
         viewButtonIcon = new MaterialIcon
         {
             Kind = MaterialIconKind.FormatListBulleted,
             Width = 18,
             Height = 18,
-            Foreground = EditorColor.FromRGB(80, 80, 80),
+            Classes = { "asset-tool-icon" },
             VerticalAlignment = VerticalAlignment.Center,
         };
         viewButton = new Button
         {
             Content = viewButtonIcon,
-            Background = EditorColor.FromRGB(12, 12, 12),
+            Classes = { "editor-tool-button", "icon" },
             Margin = new Thickness(2, 2, 2, 2),
-            Padding = new Thickness(3, 1, 3, 1),
-            VerticalAlignment = VerticalAlignment.Center,
         };
 
         filterDropdown = new ComboBox
         {
             MinWidth = 80,
-            Margin = new Thickness(2, 2, 2, 2),
-            Foreground = Brushes.White,
-            Background = EditorColor.FromRGB(17, 17, 17),
-            BorderThickness = new Thickness(0),
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "editor-toolbar-combo" },
         };
         filterDropdown.Items.Add(new ComboBoxItem { Content = "All Assets", Tag = AssetType.None });
         filterDropdown.Items.Add(new ComboBoxItem { Content = "Textures", Tag = AssetType.Texture });
@@ -324,7 +291,7 @@ public partial class AssetsWindow : EditorWindow
         header.Children.Add(directoryField);
         header.Children.Add(itemCountText);
 
-        Border separatorBorder = new Border { Background = EditorColor.FromRGB(68, 68, 68), Height = 1 };
+        Border separatorBorder = new Border { Classes = { "asset-separator" } };
         Panel contentArea = new Panel { Children = { scrollViewer, tableView, emptyStateOverlay } };
         contentArea.PointerPressed += (s, e) =>
         {
@@ -472,32 +439,32 @@ public partial class AssetsWindow : EditorWindow
 
     private void AttachBackgroundContextMenu()
     {
-        ContextMenu menu = CreateStyledContextMenu();
+        ContextMenu menu = EditorMenus.Create();
         backgroundContextMenu = menu;
-        menu.Items.Add(EditorUI.CreateContextMenuItem("Show in Explorer", MaterialIconKind.FolderOpen, () =>
+        menu.Items.Add(EditorMenus.HeaderItem("Show in Explorer", MaterialIconKind.FolderOpen, () =>
         {
             if (!string.IsNullOrEmpty(currentPath) && Directory.Exists(currentPath)) Process.Start("explorer.exe", currentPath);
         }));
         menu.Items.Add(new Separator());
-        menu.Items.Add(EditorUI.CreateContextMenuItem("New Folder", MaterialIconKind.FolderPlus, () => CreateNewAsset(true)));
+        menu.Items.Add(EditorMenus.HeaderItem("New Folder", MaterialIconKind.FolderPlus, () => CreateNewAsset(true)));
         menu.Items.Add(new Separator());
-        menu.Items.Add(EditorUI.CreateContextMenuItem("New Component", MaterialIconKind.CodeBraces, () =>
+        menu.Items.Add(EditorMenus.HeaderItem("New Component", MaterialIconKind.CodeBraces, () =>
             CreateNewAsset(false, "cs", ComponentTemplate, "NewComponent")));
-        menu.Items.Add(EditorUI.CreateContextMenuItem("New System", MaterialIconKind.Cog, () =>
+        menu.Items.Add(EditorMenus.HeaderItem("New System", MaterialIconKind.Cog, () =>
             CreateNewAsset(false, "cs", SystemTemplate, "NewSystem")));
-        menu.Items.Add(EditorUI.CreateContextMenuItem("New Singleton", MaterialIconKind.Numeric1Circle, () =>
+        menu.Items.Add(EditorMenus.HeaderItem("New Singleton", MaterialIconKind.Numeric1Circle, () =>
             CreateNewAsset(false, "cs", SingletonTemplate, "NewSingleton")));
-        menu.Items.Add(EditorUI.CreateContextMenuItem("New Script", MaterialIconKind.FileCode, () =>
+        menu.Items.Add(EditorMenus.HeaderItem("New Script", MaterialIconKind.FileCode, () =>
             CreateNewAsset(false, "cs", BlankTemplate, "NewScript")));
-        menu.Items.Add(EditorUI.CreateContextMenuItem("New Compute Shader", MaterialIconKind.Chip, () =>
+        menu.Items.Add(EditorMenus.HeaderItem("New Compute Shader", MaterialIconKind.Chip, () =>
             CreateNewAsset(false, "cs", ComputeShaderTemplate, "NewShader")));
-        menu.Items.Add(EditorUI.CreateContextMenuItem("New Post Process Shader", MaterialIconKind.Image, () =>
+        menu.Items.Add(EditorMenus.HeaderItem("New Post Process Shader", MaterialIconKind.Image, () =>
             CreateNewAsset(false, "cs", PostProcessShaderTemplate, "NewPostProcessShader")));
-        menu.Items.Add(EditorUI.CreateContextMenuItem("New Post Process Effect", MaterialIconKind.Image, () =>
+        menu.Items.Add(EditorMenus.HeaderItem("New Post Process Effect", MaterialIconKind.Image, () =>
             CreateNewAsset(false, "cs", PostProcessEffectTemplate, "NewPostProcessEffect")));
         menu.Items.Add(new Separator());
-        menu.Items.Add(EditorUI.CreateContextMenuItem("New Text File", MaterialIconKind.FileDocument, () => CreateNewAsset(false, "txt", "")));
-        menu.Items.Add(EditorUI.CreateContextMenuItem("New JSON File", MaterialIconKind.CodeJson, () => CreateNewAsset(false, "json", "{\n    \n}")));
+        menu.Items.Add(EditorMenus.HeaderItem("New Text File", MaterialIconKind.FileDocument, () => CreateNewAsset(false, "txt", "")));
+        menu.Items.Add(EditorMenus.HeaderItem("New JSON File", MaterialIconKind.CodeJson, () => CreateNewAsset(false, "json", "{\n    \n}")));
 
         // Shared between tile mode and table mode - a ContextMenu isn't part of the
         // visual tree until opened, so one instance can serve both owner controls.
@@ -517,18 +484,8 @@ public partial class AssetsWindow : EditorWindow
 
         string targetPath = currentPath;
 
-        Border tempItem = new Border
-        {
-            Width = 80,
-            Height = 85,
-            Background = EditorColor.FromRGB(34, 34, 68),
-            BorderThickness = new Thickness(2),
-            BorderBrush = EditorColor.FromRGB(100, 100, 200),
-            CornerRadius = new CornerRadius(4),
-            Margin = new Thickness(5),
-            Padding = new Thickness(5),
-        };
-        StackPanel itemStack = new() { Orientation = Orientation.Vertical, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        Border tempItem = new Border { Classes = { "asset-tile-editor" } };
+        StackPanel itemStack = new() { Classes = { "asset-tile-stack" } };
         itemStack.Children.Add(isFolder
             ? new MaterialIcon { Kind = MaterialIconKind.Folder, Width = 48, Height = 48, Foreground = EditorColor.FromColor(ColorPalette.Mint) }
             : CreateFileIcon($".{extension}", 48));
@@ -538,20 +495,12 @@ public partial class AssetsWindow : EditorWindow
             // Use the caller-supplied default name when provided (e.g. "NewSystem"
             // for the system template) instead of the generic "NewCSFile".
             Text = isFolder ? "New Folder" : (defaultName ?? $"New{extension.ToUpper()}File"),
-            FontSize = 10,
-            TextAlignment = TextAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Width = 70,
             MaxLength = 50,
-            Background = EditorColor.FromRGB(40, 40, 40),
-            Foreground = Brushes.White,
-            BorderThickness = new Thickness(1),
-            BorderBrush = EditorColor.FromRGB(100, 100, 100),
-            Margin = new Thickness(0, 5, 0, 0)
+            Classes = { "asset-rename-box" },
         };
         itemStack.Children.Add(nameBox);
         if (!isFolder && !string.IsNullOrEmpty(extension))
-            itemStack.Children.Add(new TextBlock { Text = $".{extension.ToUpper()}", Foreground = Brushes.LightGray, FontSize = 8, HorizontalAlignment = HorizontalAlignment.Center });
+            itemStack.Children.Add(new TextBlock { Text = $".{extension.ToUpper()}", Classes = { "asset-tile-subtitle" } });
 
         tempItem.Child = itemStack;
         assetsTileGrid.Children.Insert(0, tempItem); // Note: temp creation UI only renders in Tiles view (matches prior behavior)
@@ -1609,33 +1558,14 @@ public partial class AssetsWindow : EditorWindow
         // Base content - icon, name, subtitle.
         string display = name.Length > 12 ? string.Concat(name.AsSpan(0, 10), "..") : name;
         MaterialIcon icon = iconFactory(48);
+        // Icon factories may set their own margin, so the card overrides it here instead of
+        // relying on the asset-tile-icon style.
         icon.Margin = new Thickness(0, 0, 0, 5);
 
-        StackPanel stack = new()
-        {
-            Orientation = Orientation.Vertical,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(6, 8, 6, 8),
-        };
+        StackPanel stack = new() { Classes = { "asset-tile-content" } };
         stack.Children.Add(icon);
-        stack.Children.Add(new TextBlock
-        {
-            Text = display,
-            Foreground = Brushes.White,
-            FontSize = 10,
-            TextWrapping = TextWrapping.Wrap,
-            TextAlignment = TextAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            MaxWidth = 80,
-        });
-        if (subtitle != null) stack.Children.Add(new TextBlock
-        {
-            Text = subtitle,
-            Foreground = Brushes.LightGray,
-            FontSize = 8,
-            HorizontalAlignment = HorizontalAlignment.Center
-        });
+        stack.Children.Add(new TextBlock { Text = display, Classes = { "asset-tile-label" } });
+        if (subtitle != null) stack.Children.Add(new TextBlock { Text = subtitle, Classes = { "asset-tile-subtitle" } });
 
         Grid contentGrid = new();
         contentGrid.Children.Add(stack);
@@ -1645,18 +1575,8 @@ public partial class AssetsWindow : EditorWindow
             Border badge = new()
             {
                 Background = badgeBrush ?? EditorColor.FromRGB(60, 60, 60),
-                // Top-right rounded to match the border's corner; bottom-left rounded for a "ribbon tab" silhouette
-                CornerRadius = new CornerRadius(0, 3, 0, 5),
-                Padding = new Thickness(5, 1, 6, 1),
-                HorizontalAlignment = HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Top,
-                Child = new TextBlock
-                {
-                    Text = badgeText,
-                    FontSize = 7,
-                    FontWeight = FontWeight.Bold,
-                    Foreground = Brushes.White,
-                },
+                Classes = { "asset-tile-badge" },
+                Child = new TextBlock { Text = badgeText, Classes = { "asset-tile-badge-text" } },
             };
             contentGrid.Children.Add(badge);
         }
@@ -1699,9 +1619,7 @@ public partial class AssetsWindow : EditorWindow
             stack.Children[index] = new Image
             {
                 Source = bitmap,
-                Width = 48,
-                Height = 48,
-                Stretch = Stretch.UniformToFill,
+                Classes = { "asset-tile-thumbnail" },
                 Margin = icon.Margin,
             };
         });
@@ -1859,14 +1777,13 @@ public partial class AssetsWindow : EditorWindow
     {
         Width = width,
         Height = height,
+        // AttachFolderDropTarget() reads the card's edge before the card joins the tree,
+        // so the edge cannot come from the asset-tile style.
         BorderThickness = new Thickness(0, 0, 1, 1),
         BorderBrush = EditorColor.FromRGB(10, 10, 10),
         Background = TileDefaultBg,
         Tag = TileDefaultBg,
-        CornerRadius = new CornerRadius(4),
-        Margin = new Thickness(5),
-        Cursor = new Cursor(StandardCursorType.Hand),
-        ClipToBounds = true,
+        Classes = { "asset-tile" },
     };
 
     private static void SetTileBaseBackground(Border border, IBrush background)
@@ -1970,12 +1887,7 @@ public partial class AssetsWindow : EditorWindow
         MaterialIcon icon = item.IconFactory(20);
         icon.Margin = new Thickness(0);
 
-        TextBlock displayText = new()
-        {
-            FontSize = 13,
-            Foreground = Brushes.White,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
+        TextBlock displayText = new() { Classes = { "asset-row-name" } };
         displayText.Bind(TextBlock.TextProperty, new Binding(nameof(AssetRowItem.Name)));
         displayText.Bind(IsVisibleProperty, new Binding(nameof(AssetRowItem.IsEditing))
         {
@@ -1989,25 +1901,15 @@ public partial class AssetsWindow : EditorWindow
             badge = new Border
             {
                 Background = item.BadgeBrush ?? EditorColor.FromRGB(60, 60, 60),
-                CornerRadius = new CornerRadius(2),
-                Padding = new Thickness(3, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock
-                {
-                    Text = item.BadgeText,
-                    FontSize = 9,
-                    FontWeight = FontWeight.Bold,
-                    Foreground = Brushes.White,
-                },
+                Classes = { "asset-row-badge" },
+                Child = new TextBlock { Text = item.BadgeText, Classes = { "asset-row-badge-text" } },
             };
         }
 
         TextBox editBox = new()
         {
-            FontSize = 13,
-            VerticalAlignment = VerticalAlignment.Center,
             MaxLength = 50,
-            Padding = new Thickness(2),
+            Classes = { "asset-row-edit-box" },
         };
         editBox.Bind(TextBox.TextProperty, new Binding(nameof(AssetRowItem.Name)));
         editBox.Bind(IsVisibleProperty, new Binding(nameof(AssetRowItem.IsEditing)));
@@ -2025,9 +1927,7 @@ public partial class AssetsWindow : EditorWindow
 
         StackPanel panel = new()
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            Margin = new Thickness(6, 2, 2, 2),
+            Classes = { "asset-row-cell" },
             Children = { icon },
         };
         if (badge != null) panel.Children.Add(badge);
@@ -2121,20 +2021,14 @@ public partial class AssetsWindow : EditorWindow
     #endregion
     #region contextMenus
 
-    private static ContextMenu CreateStyledContextMenu() => new()
-    {
-        Background = EditorColor.FromRGB(68, 68, 68),
-        BorderBrush = EditorColor.FromRGB(128, 128, 128),
-    };
-
     private static ContextMenu BuildFolderContextMenu(DirectoryInfo folder, Action requestRename)
     {
-        ContextMenu menu = CreateStyledContextMenu();
-        menu.Items.Add(EditorUI.CreateContextMenuItem("Open", MaterialIconKind.FolderOpen, 
+        ContextMenu menu = EditorMenus.Create();
+        menu.Items.Add(EditorMenus.HeaderItem("Open", MaterialIconKind.FolderOpen, 
             () => Process.Start("explorer.exe", folder.FullName)));
-        menu.Items.Add(EditorUI.CreateContextMenuItem("Rename", MaterialIconKind.Pencil, requestRename));
+        menu.Items.Add(EditorMenus.HeaderItem("Rename", MaterialIconKind.Pencil, requestRename));
         menu.Items.Add(new Separator());
-        menu.Items.Add(EditorUI.CreateContextMenuItem("Delete", MaterialIconKind.Delete, async () =>
+        menu.Items.Add(EditorMenus.HeaderItem("Delete", MaterialIconKind.Delete, async () =>
         {
             if (!await ConfirmDeletion(folder.Name, "Folder", true)) return;
             try { Directory.Delete(folder.FullName, true); Debug.Info($"Deleted folder: {folder.Name}"); }
@@ -2145,14 +2039,14 @@ public partial class AssetsWindow : EditorWindow
 
     private ContextMenu BuildFileContextMenu(FileInfo file, Action requestRename)
     {
-        ContextMenu menu = CreateStyledContextMenu();
-        menu.Items.Add(EditorUI.CreateContextMenuItem("Open", MaterialIconKind.FileDocument, 
+        ContextMenu menu = EditorMenus.Create();
+        menu.Items.Add(EditorMenus.HeaderItem("Open", MaterialIconKind.FileDocument, 
             () => EditorUI.OpenFile(file)));
-        menu.Items.Add(EditorUI.CreateContextMenuItem("Rename", MaterialIconKind.Pencil, requestRename));
-        menu.Items.Add(EditorUI.CreateContextMenuItem("Copy Path", MaterialIconKind.ContentCopy, 
+        menu.Items.Add(EditorMenus.HeaderItem("Rename", MaterialIconKind.Pencil, requestRename));
+        menu.Items.Add(EditorMenus.HeaderItem("Copy Path", MaterialIconKind.ContentCopy, 
             () => CopyToClipboard(file.FullName)));
         menu.Items.Add(new Separator());
-        menu.Items.Add(EditorUI.CreateContextMenuItem("Delete", MaterialIconKind.Delete, async () =>
+        menu.Items.Add(EditorMenus.HeaderItem("Delete", MaterialIconKind.Delete, async () =>
         {
             if (!await ConfirmDeletion(file.Name, "File")) return;
             try { File.Delete(file.FullName); Debug.Info($"Deleted file: {file.Name}"); }
@@ -2164,27 +2058,27 @@ public partial class AssetsWindow : EditorWindow
     private ContextMenu BuildAssetContextMenu(AssetMetadata asset, Action requestRename)
     {
         string fullPath = Path.Combine(ProjectManager.CurrentProjectPath ?? "", asset.RelativePath);
-        ContextMenu menu = CreateStyledContextMenu();
-        menu.Items.Add(EditorUI.CreateContextMenuItem("Open", MaterialIconKind.FileDocument, () => 
+        ContextMenu menu = EditorMenus.Create();
+        menu.Items.Add(EditorMenus.HeaderItem("Open", MaterialIconKind.FileDocument, () => 
         {
             if (File.Exists(fullPath)) EditorUI.OpenFile(new FileInfo(fullPath));
         }));
-        menu.Items.Add(EditorUI.CreateContextMenuItem("Show in Explorer", MaterialIconKind.FolderOpen, () =>
+        menu.Items.Add(EditorMenus.HeaderItem("Show in Explorer", MaterialIconKind.FolderOpen, () =>
         {
             string? dir = Path.GetDirectoryName(fullPath);
             if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Process.Start("explorer.exe", dir);
         }));
-        menu.Items.Add(EditorUI.CreateContextMenuItem("Copy GUID", MaterialIconKind.Identifier, 
+        menu.Items.Add(EditorMenus.HeaderItem("Copy GUID", MaterialIconKind.Identifier, 
             () => CopyToClipboard(asset.ID)));
-        menu.Items.Add(EditorUI.CreateContextMenuItem("Copy Path", MaterialIconKind.ContentCopy, 
+        menu.Items.Add(EditorMenus.HeaderItem("Copy Path", MaterialIconKind.ContentCopy, 
             () => CopyToClipboard(asset.RelativePath)));
         menu.Items.Add(new Separator());
-        menu.Items.Add(EditorUI.CreateContextMenuItem("Rename", MaterialIconKind.Pencil, () =>
+        menu.Items.Add(EditorMenus.HeaderItem("Rename", MaterialIconKind.Pencil, () =>
         {
             if (File.Exists(fullPath)) requestRename();
         }));
         menu.Items.Add(new Separator());
-        menu.Items.Add(EditorUI.CreateContextMenuItem("Delete", MaterialIconKind.Delete, async () =>
+        menu.Items.Add(EditorMenus.HeaderItem("Delete", MaterialIconKind.Delete, async () =>
         {
             if (!File.Exists(fullPath) || !await ConfirmDeletion(asset.FileName, "Asset")) return;
             try { File.Delete(fullPath); Debug.Info($"Deleted asset: {asset.FileName}"); }
@@ -2217,54 +2111,26 @@ public partial class AssetsWindow : EditorWindow
         TextBox nameBox = new()
         {
             Text = currentName,
-            FontSize = 10,
-            TextAlignment = TextAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Width = 70,
             MaxLength = 50,
-            Background = EditorColor.FromRGB(40, 40, 40),
-            Foreground = Brushes.White,
-            BorderThickness = new Thickness(1),
-            BorderBrush = EditorColor.FromRGB(100, 100, 100),
-            Margin = new Thickness(0, 5, 0, 0)
+            Classes = { "asset-rename-box" },
         };
 
-        StackPanel editStack = new()
-        {
-            Orientation = Orientation.Vertical,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
+        StackPanel editStack = new() { Classes = { "asset-tile-stack" } };
         editStack.Children.Add(isFolder ? new MaterialIcon
             {
                 Kind = MaterialIconKind.Folder,
                 Width = 48,
-                Height = 48, 
+                Height = 48,
                 Foreground = EditorColor.FromColor(ColorPalette.Mint),
-                Margin = new Thickness(0, 0, 0, 5),
+                Classes = { "asset-tile-icon" },
             } : CreateFileIcon(extension, 48));
         editStack.Children.Add(nameBox);
         if (!isFolder && !string.IsNullOrEmpty(extension))
-        {
-            editStack.Children.Add(new TextBlock
-            {
-                Text = extension.ToUpper(),
-                Foreground = Brushes.LightGray,
-                FontSize = 8,
-                HorizontalAlignment = HorizontalAlignment.Center,
-            });
-        }
+            editStack.Children.Add(new TextBlock { Text = extension.ToUpper(), Classes = { "asset-tile-subtitle" } });
 
         targetBorder.Child = new Border
         {
-            Width = 80,
-            Height = 85,
-            Background = EditorColor.FromRGB(34, 34, 68),
-            BorderThickness = new Thickness(2),
-            BorderBrush = EditorColor.FromRGB(100, 100, 200),
-            CornerRadius = new CornerRadius(4),
-            Margin = new Thickness(5),
-            Padding = new Thickness(5),
+            Classes = { "asset-tile-editor" },
             Child = editStack,
         };
         nameBox.Focus();
@@ -2404,7 +2270,7 @@ public partial class AssetsWindow : EditorWindow
             Width = size,
             Height = size,
             Foreground = EditorColor.FromColor(iconColor),
-            Margin = new Thickness(0, 0, 0, 5),
+            Classes = { "asset-tile-icon" },
         };
     }
 

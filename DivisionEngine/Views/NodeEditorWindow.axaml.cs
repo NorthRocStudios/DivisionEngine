@@ -1,4 +1,4 @@
-//
+﻿//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -372,35 +372,31 @@ public partial class NodeEditorWindow : EditorWindow
     {
         if (viewModel is null || graphCanvas is null) return;
 
-        ContextMenu menu = new()
-        {
-            Background = EditorColor.FromRGB(68, 68, 68),
-            BorderBrush = EditorColor.FromRGB(128, 128, 128),
-            Placement = PlacementMode.Pointer,
-        };
+        ContextMenu menu = EditorMenus.Create();
+        menu.Placement = PlacementMode.Pointer;
 
         if (e.Node is not null || e.Port is not null)
         {
-            menu.Items.Add(EditorUI.CreateContextMenuItem("Duplicate", MaterialIconKind.ContentDuplicate,
+            menu.Items.Add(EditorMenus.HeaderItem("Duplicate", MaterialIconKind.ContentDuplicate,
                 viewModel.DuplicateSelection));
-            menu.Items.Add(EditorUI.CreateContextMenuItem("Delete", MaterialIconKind.Delete,
+            menu.Items.Add(EditorMenus.HeaderItem("Delete", MaterialIconKind.Delete,
                 viewModel.DeleteSelection, EditorColor.FromRGB(220, 120, 120)));
             menu.Items.Add(new Separator());
-            menu.Items.Add(EditorUI.CreateContextMenuItem("Frame Selection", MaterialIconKind.FitToScreen,
+            menu.Items.Add(EditorMenus.HeaderItem("Frame Selection", MaterialIconKind.FitToScreen,
                 viewModel.FrameSelection));
         }
         else if (e.Connection is not null)
         {
-            menu.Items.Add(EditorUI.CreateContextMenuItem("Delete Connection", MaterialIconKind.Delete,
+            menu.Items.Add(EditorMenus.HeaderItem("Delete Connection", MaterialIconKind.Delete,
                 () => viewModel.RemoveConnection(e.Connection), EditorColor.FromRGB(220, 120, 120)));
-            menu.Items.Add(EditorUI.CreateContextMenuItem("Select Source Node", MaterialIconKind.GraphOutline,
+            menu.Items.Add(EditorMenus.HeaderItem("Select Source Node", MaterialIconKind.GraphOutline,
                 () => viewModel.SelectNode(e.Connection.Output.Node)));
-            menu.Items.Add(EditorUI.CreateContextMenuItem("Select Target Node", MaterialIconKind.GraphOutline,
+            menu.Items.Add(EditorMenus.HeaderItem("Select Target Node", MaterialIconKind.GraphOutline,
                 () => viewModel.SelectNode(e.Connection.Input.Node)));
         }
         else
         {
-            menu.Items.Add(EditorUI.CreateContextMenuItem("Add Node…", MaterialIconKind.Plus,
+            menu.Items.Add(EditorMenus.HeaderItem("Add Nodeâ€¦", MaterialIconKind.Plus,
                 () => viewModel.OpenNodeSearch(e.WorldPoint.X, e.WorldPoint.Y)));
             menu.Items.Add(new Separator());
 
@@ -410,7 +406,7 @@ public partial class NodeEditorWindow : EditorWindow
                 foreach (NodeCatalogEntryViewModel entry in group.Entries)
                 {
                     NodeCatalogEntryViewModel captured = entry;
-                    items.Add(EditorUI.CreateContextMenuItem(entry.DisplayName, entry.Icon,
+                    items.Add(EditorMenus.HeaderItem(entry.DisplayName, entry.Icon,
                         () => viewModel.AddNode(captured.Registration, e.WorldPoint.X, e.WorldPoint.Y)));
                 }
 
@@ -473,7 +469,7 @@ public partial class NodeEditorWindow : EditorWindow
         foreach (NodeViewModel node in vm.SelectedNodes.Take(10))
             names.Children.Add(TextBlock(node.Name, 10.5, NodeEditorTheme.TextSecondary));
         if (vm.SelectedNodes.Count > 10)
-            names.Children.Add(TextBlock($"and {vm.SelectedNodes.Count - 10} more…", 10, NodeEditorTheme.TextDim));
+            names.Children.Add(TextBlock($"and {vm.SelectedNodes.Count - 10} moreâ€¦", 10, NodeEditorTheme.TextDim));
         inspectorPanel.Children.Add(names);
 
         inspectorPanel.Children.Add(Separator());
@@ -490,10 +486,10 @@ public partial class NodeEditorWindow : EditorWindow
         inspectorPanel.Children.Add(TextBlock(connection.Output.TypeName, 10, NodeEditorTheme.TextDim));
 
         StackPanel endpoints = new() { Spacing = 2, Margin = new Thickness(0, 6, 0, 2) };
-        endpoints.Children.Add(TextBlock($"{connection.Output.Node.Name} · {connection.Output.Name}",
+        endpoints.Children.Add(TextBlock($"{connection.Output.Node.Name} Â· {connection.Output.Name}",
             10.5, NodeEditorTheme.TextPrimary));
-        endpoints.Children.Add(TextBlock("↓", 11, NodeEditorTheme.TextDim));
-        endpoints.Children.Add(TextBlock($"{connection.Input.Node.Name} · {connection.Input.Name}",
+        endpoints.Children.Add(TextBlock("â†“", 11, NodeEditorTheme.TextDim));
+        endpoints.Children.Add(TextBlock($"{connection.Input.Node.Name} Â· {connection.Input.Name}",
             10.5, NodeEditorTheme.TextPrimary));
         inspectorPanel.Children.Add(endpoints);
 
@@ -637,13 +633,13 @@ public partial class NodeEditorWindow : EditorWindow
             VerticalAlignment = VerticalAlignment.Center,
         };
         source.Children.Add(dot);
-        TextBlock sourceName = TextBlock($"{connection.Output.Node.Name} · {connection.Output.Name}",
+        TextBlock sourceName = TextBlock($"{connection.Output.Node.Name} Â· {connection.Output.Name}",
             10, NodeEditorTheme.TextPrimary);
         sourceName.TextTrimming = TextTrimming.CharacterEllipsis;
         sourceName.MaxWidth = 126;
         sourceName.VerticalAlignment = VerticalAlignment.Center;
         source.Children.Add(sourceName);
-        Button disconnect = SmallButton("×", () =>
+        Button disconnect = SmallButton("Ã—", () =>
         {
             vm.DetachInput(port, out _);
             RebuildInspector();
@@ -848,7 +844,7 @@ public partial class NodeEditorWindow : EditorWindow
 
         TextBox readOnly = new()
         {
-            Text = value?.ToString() ?? "—",
+            Text = value?.ToString() ?? "â€”",
             IsReadOnly = true,
             FontSize = 10,
             Classes = { "field-editor" },

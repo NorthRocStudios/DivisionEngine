@@ -159,6 +159,11 @@ namespace DivisionEngine.Editor
             }
         }
 
+        /// <summary>
+        /// Creates the vertical divider used between toolbar groups.
+        /// </summary>
+        /// <returns>A divider styled by Border.editor-divider.</returns>
+        public static Border CreateToolbarDivider() => new() { Classes = { "editor-divider" } };
         public static MenuItem CreateContextMenuItem(string text, MaterialIconKind icon, Action action, IBrush? foreground = null)
         {
             MenuItem menuItem = CreateSubmenuHeader(text, icon, foreground);

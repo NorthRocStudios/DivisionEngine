@@ -4,8 +4,7 @@
              x:Class="DivisionEngine.Editor.App"
              xmlns:local="using:DivisionEngine.Editor"
              xmlns:vm="using:DivisionEngine.Editor.ViewModels"
-             RequestedThemeVariant="Dark"
-             xmlns:avalonia_controls_presenters="using:Avalonia.Controls.Presenters">
+             RequestedThemeVariant="Dark">
 
     <Application.DataTemplates>
       <!--Editor window content. These live at application scope so the same tab content
@@ -42,162 +41,15 @@
       </DataTemplate>
       <local:ViewLocator/>
     </Application.DataTemplates>
-  
+
     <Application.Styles>
-      <!--Theme-->
+      <!--Third-party themes and control themes-->
       <FluentTheme DensityStyle="Compact"/>
       <materialIcons:MaterialIconStyles/>
       <StyleInclude Source="avares://Avalonia.Controls.ColorPicker/Themes/Fluent/Fluent.xaml" />
 
-        <!--Division Engine Default Control Styling-->
-      
-        <!--Grid Splitter Styles-->
-        <Style Selector="GridSplitter">
-            <Setter Property="Background" Value="#444"/>
-            <Setter Property="MinHeight" Value="1"/>
-            <Setter Property="MinWidth" Value="1"/>
-        </Style>
-
-        <!--Tab Control Styles-->
-        <Style Selector="TabControl">
-            <Setter Property="Background" Value="#111"/>
-            <Setter Property="Padding" Value="0"/>
-        </Style>
-        <Style Selector="TabControl /template/ avalonia_controls_presenters|ItemsPresenter#PART_ItemsPresenter">
-            <Setter Property="Margin" Value="0,0,0,0"/>
-        </Style>
-      
-        <!--Tab Item Styles-->
-        <Style Selector="TabItem">
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="FontSize" Value="14"/>
-            <Setter Property="Padding" Value="0,0,0,0"/>
-        </Style>
-        <Style Selector="TabItem:selected">
-            <Setter Property="Background" Value="#222"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="BorderBrush" Value="#111"/>
-        </Style>
-        <Style Selector="TabItem:pointerover">
-            <Setter Property="Background" Value="#aaa"/>
-        </Style>
-        <Style Selector="TabItem:selected /template/ Border#PART_SelectedPipe">
-            <Setter Property="Background" Value="DarkCyan"/>
-            <Setter Property="Height" Value="1"/>
-            <Setter Property="Margin" Value="0,0,0,0"/>
-        </Style>
-        <Style Selector="TabItem /template/ avalonia_controls_presenters|ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Padding" Value="4,2,4,2"/>
-        </Style>
-
-        <!--Tab group chrome: the add and maximize/minimize buttons sit in the tab strip-->
-        <Style Selector="Button.dock-chrome-button">
-            <Setter Property="Padding" Value="0"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="CornerRadius" Value="3"/>
-        </Style>
-        <Style Selector="Button.dock-chrome-button:pointerover">
-            <Setter Property="Background" Value="#3d3d3d"/>
-        </Style>
-        <Style Selector="Button.dock-chrome-button:pressed">
-            <Setter Property="Background" Value="#505050"/>
-        </Style>
-
-        <!--AssetRef chooser: the flyout presenter is only a host; the picker draws its own surface.-->
-        <Style Selector="FlyoutPresenter.asset-picker">
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Padding" Value="0"/>
-            <Setter Property="Margin" Value="0"/>
-            <Setter Property="CornerRadius" Value="0"/>
-        </Style>
-      
-        <!--Menu Item Styles-->
-        <Style Selector="MenuItem">
-            <Setter Property="Foreground" Value="#bbb"/>
-            <Setter Property="FontSize" Value="12"/>
-            <Setter Property="Padding" Value="6,4,6,4"/>
-        </Style>
-
-        <!--Field Editor Control Styles (Properties Window) - applied via Classes="field-editor"-->
-        <Style Selector="NumericUpDown.field-editor">
-            <Setter Property="FontSize" Value="11"/>
-            <Setter Property="Background" Value="#202020"/>
-            <Setter Property="Foreground" Value="White"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Padding" Value="4"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
-            <Setter Property="HorizontalContentAlignment" Value="Center"/>
-        </Style>
-        <!--Compact spinner buttons: the stock pair is 34px wide with a 16x8 chevron,
-            which eats most of a narrow field and clips long values (e.g. Planet Radius
-            6371000). Shrink both the button pair and the arrow glyph itself.-->
-        <Style Selector="NumericUpDown.field-editor /template/ ButtonSpinner /template/ RepeatButton">
-            <Setter Property="Padding" Value="0"/>
-            <Setter Property="MinWidth" Value="0"/>
-            <Setter Property="Width" Value="15"/>
-        </Style>
-        <Style Selector="NumericUpDown.field-editor /template/ ButtonSpinner /template/ PathIcon">
-            <Setter Property="Width" Value="7"/>
-            <Setter Property="Height" Value="4"/>
-        </Style>
-        <Style Selector="TextBox.field-editor">
-            <Setter Property="FontSize" Value="12"/>
-            <Setter Property="Background" Value="#202020"/>
-            <Setter Property="Foreground" Value="White"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Padding" Value="4,2"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
-        </Style>
-        <Style Selector="ComboBox.field-editor">
-            <Setter Property="Height" Value="20"/>
-            <Setter Property="FontSize" Value="11"/>
-            <Setter Property="Background" Value="#202020"/>
-            <Setter Property="Foreground" Value="White"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="CornerRadius" Value="2"/>
-            <Setter Property="Padding" Value="4,0"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
-        </Style>
-        <Style Selector="CheckBox.field-editor">
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
-        </Style>
-        <Style Selector="Slider.field-editor">
-            <Setter Property="Height" Value="20"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
-            <Setter Property="Background" Value="#202020"/>
-            <Setter Property="Foreground" Value="#646464"/>
-            <Setter Property="BackgroundSizing" Value="OuterBorderEdge"/>
-        </Style>
-
-        <!--Small icon-only button, e.g. remove/close buttons on cards-->
-        <Style Selector="Button.icon-btn">
-            <Setter Property="Padding" Value="2,1"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Background" Value="#111"/>
-            <Setter Property="Foreground" Value="#c8c8c8"/>
-            <Setter Property="FontSize" Value="11"/>
-            <Setter Property="CornerRadius" Value="3"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
-        </Style>
-
-        <!--Full-width list/flyout row button, e.g. add-component list, asset picker list-->
-        <Style Selector="Button.menu-btn">
-            <Setter Property="FontSize" Value="11"/>
-            <Setter Property="Background" Value="#141414"/>
-            <Setter Property="Foreground" Value="#c8c8c8"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="CornerRadius" Value="0"/>
-            <Setter Property="HorizontalContentAlignment" Value="Left"/>
-            <Setter Property="Padding" Value="8,2"/>
-            <Setter Property="Margin" Value="1"/>
-        </Style>
+      <!--Division Engine editor stylesheet (see Styles/EditorStyles.axaml)-->
+      <StyleInclude Source="/Styles/EditorStyles.axaml"/>
     </Application.Styles>
   
 </Application>

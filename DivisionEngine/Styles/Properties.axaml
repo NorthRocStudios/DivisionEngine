@@ -1,0 +1,317 @@
+<!--
+  Division Engine editor: properties window styles.
+
+  The properties inspector builds its cards, rows and previews imperatively, so the
+  looks live here and PropertiesWindow.axaml.cs keeps only structure, content, layout
+  that varies per instance, and the colours that depend on state (hover, drag-over
+  highlight, compile status/severity, per-type icons).
+
+  This window was the biggest remaining source of inline setters: the same label, value
+  text, card strip and action-button look was spelled out at every construction site.
+  Each of those now has exactly one home here.
+
+  Class naming: kebab-case with the control type as the selector prefix and a `props-`
+  panel prefix, so a class can never collide with another sheet's vocabulary.
+-->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:materialIcons="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia">
+
+  <!-- ============================= Window chrome ============================= -->
+
+  <!-- Inspector body inside the window's scroll area (also used by the World tabs). -->
+  <Style Selector="ScrollViewer.props-scroll">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Panel}"/>
+    <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+  </Style>
+
+  <!-- Content of one World-view tab. -->
+  <Style Selector="StackPanel.props-world-tab">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Panel}"/>
+    <Setter Property="Margin" Value="0,4,0,4"/>
+  </Style>
+
+  <!-- Status line in a World-view info card (world stats, render-system info). -->
+  <Style Selector="TextBlock.props-info-text">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Primary}"/>
+  </Style>
+
+  <!-- Rule between the window header, the content and the footer. -->
+  <Style Selector="Border.props-separator">
+    <Setter Property="Background" Value="{DynamicResource Div.Border.Strong}"/>
+    <Setter Property="Height" Value="1"/>
+  </Style>
+
+  <!-- Header strip: the selected entity's or asset's name. -->
+  <Style Selector="StackPanel.props-header">
+    <Setter Property="Orientation" Value="Horizontal"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Toolbar}"/>
+    <Setter Property="VerticalAlignment" Value="Top"/>
+  </Style>
+  <Style Selector="TextBlock.props-header-title">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="FontWeight" Value="Bold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="Margin" Value="5"/>
+    <Setter Property="HorizontalAlignment" Value="Left"/>
+  </Style>
+
+  <!-- Footer "Add Component" button. Its icon keeps its own tint in the builder. -->
+  <Style Selector="Button.props-add-component">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Title}"/>
+    <Setter Property="FontWeight" Value="Medium"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Primary}"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Sunken}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="Height" Value="26"/>
+    <Setter Property="Margin" Value="12,5"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+  </Style>
+
+  <!-- ============================== Component cards ========================== -->
+
+  <!-- Card header strip. Full component cards and compact foldout groups both take the
+       shared Border.editor-card-header look from Components.axaml; the corner radius
+       follows the expanded state and stays in the builder. -->
+
+  <!-- Card title. Compact foldout groups use a slightly brighter label. -->
+  <Style Selector="TextBlock.props-card-title">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Title}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Primary}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="TextBlock.props-card-title-compact">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Title}"/>
+    <Setter Property="Foreground" Value="#CDCDCD"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Card header icons (component icon and expand chevron). Their margins differ per
+       icon, so those stay in the builder. -->
+  <Style Selector="materialIcons|MaterialIcon.props-card-icon">
+    <Setter Property="Width" Value="16"/>
+    <Setter Property="Height" Value="16"/>
+    <Setter Property="Foreground" Value="#949494"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Card body. The hover look swaps these same values, so it stays in the builder. -->
+  <Style Selector="Border.props-card-body">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Sunken}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Surface.Deepest}"/>
+    <Setter Property="BorderThickness" Value="0,0,1,1"/>
+    <Setter Property="CornerRadius" Value="0,0,4,4"/>
+    <Setter Property="Margin" Value="4,0,12,0"/>
+    <Setter Property="Padding" Value="8,4,4,4"/>
+  </Style>
+  <Style Selector="Border.props-card-body-compact">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Deep}"/>
+    <Setter Property="BorderBrush" Value="#060606"/>
+    <Setter Property="BorderThickness" Value="0,0,1,1"/>
+    <Setter Property="CornerRadius" Value="0,0,4,4"/>
+    <Setter Property="Margin" Value="0"/>
+    <Setter Property="Padding" Value="6,2,2,2"/>
+  </Style>
+
+  <!-- Collapsible section used by the script inspector: the same card chrome in a
+       darker pair. Its corner radius and cursor follow the expanded state and stay in
+       the builder. -->
+  <Style Selector="Border.props-section-header">
+    <Setter Property="Background" Value="#242424"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Border.Window}"/>
+    <Setter Property="BorderThickness" Value="0,0,1,1"/>
+    <Setter Property="Padding" Value="6,4"/>
+    <Setter Property="Margin" Value="0,8,0,0"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.props-section-icon">
+    <Setter Property="Width" Value="14"/>
+    <Setter Property="Height" Value="14"/>
+    <Setter Property="Foreground" Value="#949494"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="TextBlock.props-section-title">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Primary}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="Border.props-section-body">
+    <Setter Property="Background" Value="#101010"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Surface.Deepest}"/>
+    <Setter Property="BorderThickness" Value="0,0,1,1"/>
+    <Setter Property="CornerRadius" Value="0,0,4,4"/>
+    <Setter Property="Padding" Value="6"/>
+  </Style>
+
+  <!-- =============================== Field rows ============================== -->
+
+  <!-- Name label of an inspector field. The look is the shared TextBlock.editor-label
+       in Components.axaml; its trimming, margin and per-row MaxWidth stay in the
+       builder. -->
+
+  <!-- Header above a field group. -->
+  <Style Selector="TextBlock.props-field-heading">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Title}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="Margin" Value="0,12,0,6"/>
+  </Style>
+
+  <!-- ========================== Asset inspector rows ========================= -->
+
+  <!-- One metadata or import-setting row: label on the left, value on the right. -->
+  <Style Selector="DockPanel.props-row">
+    <Setter Property="Margin" Value="0,2,0,2"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+  </Style>
+  <Style Selector="TextBlock.props-row-label">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Foreground" Value="#B4B4B4"/>
+    <Setter Property="MinWidth" Value="100"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <!-- Row value. Wrapping, a state colour or a hyperlink decoration are per row, so
+       they stay in the builder. -->
+  <Style Selector="TextBlock.props-row-value, SelectableTextBlock.props-row-value">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Heading above a settings block, e.g. "Texture Import Settings". -->
+  <Style Selector="TextBlock.props-section-heading">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Subtitle}"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="Margin" Value="0,12,0,4"/>
+  </Style>
+
+  <!-- Action strip at the bottom of an asset card. Its margin differs per panel. -->
+  <Style Selector="StackPanel.props-actions">
+    <Setter Property="Orientation" Value="Horizontal"/>
+    <Setter Property="Spacing" Value="8"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+  </Style>
+  <!-- Asset action button (Load, Unload, Reload, Recompile). The background carries
+       the action, so it stays in the builder. -->
+  <Style Selector="Button.props-asset-action">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Padding" Value="12,6"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+  </Style>
+
+  <!-- Compile status strip; its left bar takes the status colour, set in the builder. -->
+  <Style Selector="Border.props-status-banner">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Toolbar}"/>
+    <Setter Property="BorderThickness" Value="2,0,0,0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="Padding" Value="8,5"/>
+    <Setter Property="Margin" Value="0,6,0,6"/>
+  </Style>
+  <!-- One diagnostic entry; its left bar takes the severity colour. -->
+  <Style Selector="Border.props-diagnostic">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Canvas}"/>
+    <Setter Property="BorderThickness" Value="2,0,0,0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Sm}"/>
+    <Setter Property="Padding" Value="6,4"/>
+    <Setter Property="Margin" Value="0,0,0,3"/>
+  </Style>
+  <!-- Selectable script source preview. -->
+  <Style Selector="SelectableTextBlock.props-mono-text">
+    <Setter Property="FontFamily" Value="Consolas, Menlo, monospace"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="TextWrapping" Value="NoWrap"/>
+  </Style>
+
+  <!-- ============================ Texture inspector ========================== -->
+
+  <!-- Thumbnail frame. The hover border colour is applied in the builder. -->
+  <Style Selector="Border.props-texture-preview">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Input}"/>
+    <Setter Property="BorderBrush" Value="#404040"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="Margin" Value="0,4,0,8"/>
+    <Setter Property="Padding" Value="4"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="MaxWidth" Value="300"/>
+    <Setter Property="MaxHeight" Value="200"/>
+  </Style>
+  <Style Selector="Image.props-texture-image">
+    <Setter Property="Stretch" Value="Uniform"/>
+    <Setter Property="MaxWidth" Value="290"/>
+    <Setter Property="MaxHeight" Value="190"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <!-- "Loading preview..." and its failure text: the colour says which state it is. -->
+  <Style Selector="TextBlock.props-preview-status">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- =============================== Field editors =========================== -->
+
+  <!-- Colour field editor. The shared frame and view flags live here; the current
+       colour and the per-field alpha choices stay in the builder. -->
+  <Style Selector="ColorPicker.props-color-picker">
+    <Setter Property="MinWidth" Value="110"/>
+    <Setter Property="Height" Value="20"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Input}"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="IsColorSpectrumVisible" Value="True"/>
+    <Setter Property="IsColorPreviewVisible" Value="True"/>
+    <Setter Property="IsColorComponentsVisible" Value="True"/>
+    <Setter Property="IsComponentSliderVisible" Value="True"/>
+    <Setter Property="IsComponentTextInputVisible" Value="False"/>
+    <Setter Property="IsHexInputVisible" Value="True"/>
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Asset-reference field button. Its surface is tinted while an asset is dragged
+       over it, so Background and BorderBrush stay in the builder. -->
+  <Style Selector="Button.props-asset-ref">
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Padding" Value="8,4"/>
+    <Setter Property="MinWidth" Value="90"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+  </Style>
+  <Style Selector="TextBlock.props-asset-ref-text">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Primary}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+  </Style>
+
+  <!-- Matrix field editor: the 4x4 button and the row/column headers inside its
+       flyout. -->
+  <Style Selector="Button.props-matrix-button">
+    <Setter Property="Padding" Value="8,4"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Input}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="HorizontalContentAlignment" Value="Left"/>
+  </Style>
+  <Style Selector="TextBlock.props-matrix-label">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="FontWeight" Value="Medium"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Primary}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Empty-list note, e.g. the add-component search result. -->
+  <Style Selector="TextBlock.props-empty-note">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Foreground" Value="#949494"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+  </Style>
+
+</Styles>

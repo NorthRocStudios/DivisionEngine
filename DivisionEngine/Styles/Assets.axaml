@@ -1,0 +1,225 @@
+<!--
+  Division Engine editor: assets panel styles.
+
+  Both views of the panel are built imperatively in AssetsWindow.axaml.cs, so every look
+  that does not depend on an item's state lives here: the header strip, the file cards and
+  their icon/label stack, the inline create/rename card, the script badges and the empty
+  state. The code keeps structure, content, layout that varies per item, and the brushes
+  that come from an item's load state, selection or drop highlighting.
+
+  The asset table is a TableView whose rows are data-bound to AssetRowItem, so the
+  row look is expressed here as a style over the row control rather than configured
+  imperatively when the table is built. RowBackground/RowContextMenu are per-item, so
+  the setters bind to the row's data context (AssetRowItem).
+
+  Keep panel-specific sheets like this one for looks that only that panel needs;
+  anything reusable belongs in Components.axaml.
+-->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:materialIcons="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia"
+        x:CompileBindings="False">
+  <!-- Reflection bindings are intentional: AssetRowItem is a private nested model, so
+       it cannot be named in an x:DataType. This matches the code-built style that used
+       to live in AssetsWindow.axaml.cs. -->
+
+  <!-- Asset list rows take their surface and context menu from the item so the
+       panel can tint rows per load state and rebuild menus per row type. -->
+  <Style Selector="TableViewRow">
+    <Setter Property="Background" Value="{Binding RowBackground}"/>
+    <Setter Property="ContextMenu" Value="{Binding RowContextMenu}"/>
+  </Style>
+
+  <!-- ================================ Toolbar ================================ -->
+
+  <!-- Header strip above the asset views. The strip look is the shared
+       StackPanel.editor-toolbar in Components.axaml; the row itself is laid out in
+       code. -->
+
+  <!-- Toolbar glyph tint (up one level, switch view). The button look itself is the
+       shared editor-tool-button in Components.axaml; only the icon colour stays local. -->
+  <Style Selector="materialIcons|MaterialIcon.asset-tool-icon">
+    <Setter Property="Foreground" Value="#505050"/>
+  </Style>
+
+  <!-- Folder path box: it reads as text until clicked, so it carries no outline. -->
+  <Style Selector="TextBox.asset-path">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Sunken}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="5"/>
+  </Style>
+
+  <!-- "N items" label at the end of the header. -->
+  <Style Selector="TextBlock.asset-count">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="5"/>
+  </Style>
+
+  <!-- Asset-type filter. MinWidth belongs to the header's layout, so it stays in code. -->
+  <!-- Hairline between the header and the asset views. -->
+  <Style Selector="Border.asset-separator">
+    <Setter Property="Background" Value="{DynamicResource Div.Border.Strong}"/>
+    <Setter Property="Height" Value="1"/>
+  </Style>
+
+  <!-- ================================= Tiles ================================= -->
+
+  <!-- One asset/folder card. Its Background is the asset's load tint and its edge is
+       re-read when the card becomes a drop target, so both stay in the builder. -->
+  <Style Selector="Border.asset-tile">
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="Margin" Value="5"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="ClipToBounds" Value="True"/>
+  </Style>
+
+  <!-- Icon + name stack inside a card. -->
+  <Style Selector="StackPanel.asset-tile-content">
+    <Setter Property="Orientation" Value="Vertical"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="6,8,6,8"/>
+  </Style>
+
+  <!-- The same stack inside an inline create/rename card, where the card's padding
+       already spaces the content, so there is no margin. -->
+  <Style Selector="StackPanel.asset-tile-stack">
+    <Setter Property="Orientation" Value="Vertical"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Card type icon: the bottom margin lifts the name off the glyph. -->
+  <Style Selector="materialIcons|MaterialIcon.asset-tile-icon">
+    <Setter Property="Margin" Value="0,0,0,5"/>
+  </Style>
+
+  <!-- Card name. Names are clipped to 12 characters in code, so the wrap is only a
+       safety net; MaxWidth keeps it inside the card. -->
+  <Style Selector="TextBlock.asset-tile-label">
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+    <Setter Property="TextAlignment" Value="Center"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="MaxWidth" Value="80"/>
+  </Style>
+
+  <!-- Second line of a card, and the extension line of a create/rename card. -->
+  <Style Selector="TextBlock.asset-tile-subtitle">
+    <Setter Property="Foreground" Value="#D3D3D3"/>
+    <Setter Property="FontSize" Value="8"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Decoded texture thumbnail that replaces a card's icon once it has loaded. Its
+       margin is copied from the icon it replaces, so it stays in code. -->
+  <Style Selector="Image.asset-tile-thumbnail">
+    <Setter Property="Width" Value="48"/>
+    <Setter Property="Height" Value="48"/>
+    <Setter Property="Stretch" Value="UniformToFill"/>
+  </Style>
+
+  <!-- Inline create/rename card that replaces a card's content while a name is typed. -->
+  <Style Selector="Border.asset-tile-editor">
+    <Setter Property="Width" Value="80"/>
+    <Setter Property="Height" Value="85"/>
+    <Setter Property="Background" Value="#222244"/>
+    <Setter Property="BorderBrush" Value="#6464C8"/>
+    <Setter Property="BorderThickness" Value="2"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="Margin" Value="5"/>
+    <Setter Property="Padding" Value="5"/>
+  </Style>
+
+  <!-- Name box of a create/rename card. MaxLength stays with the box in code. -->
+  <Style Selector="TextBox.asset-rename-box">
+    <Setter Property="Width" Value="70"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="TextAlignment" Value="Center"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="Background" Value="#282828"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="BorderBrush" Value="#646464"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Margin" Value="0,5,0,0"/>
+  </Style>
+
+  <!-- Script badge on a card: the top-right corner follows the card's radius, the
+       opposite corner is rounded for a ribbon-tab silhouette. The background is the
+       script's accent colour, so it stays in the builder. -->
+  <Style Selector="Border.asset-tile-badge">
+    <Setter Property="CornerRadius" Value="0,3,0,5"/>
+    <Setter Property="Padding" Value="5,1,6,1"/>
+    <Setter Property="HorizontalAlignment" Value="Right"/>
+    <Setter Property="VerticalAlignment" Value="Top"/>
+  </Style>
+  <Style Selector="TextBlock.asset-tile-badge-text">
+    <Setter Property="FontSize" Value="7"/>
+    <Setter Property="FontWeight" Value="Bold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+  </Style>
+
+  <!-- =============================== Table rows ============================== -->
+
+  <!-- Name cell: icon, optional badge, then the name or its in-place editor. -->
+  <Style Selector="StackPanel.asset-row-cell">
+    <Setter Property="Orientation" Value="Horizontal"/>
+    <Setter Property="Spacing" Value="6"/>
+    <Setter Property="Margin" Value="6,2,2,2"/>
+  </Style>
+
+  <Style Selector="TextBlock.asset-row-name">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Subtitle}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- In-place name editor, shown only while a row is being renamed. -->
+  <Style Selector="TextBox.asset-row-edit-box">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Subtitle}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Padding" Value="2"/>
+  </Style>
+
+  <!-- Script badge next to a row's icon. Background is the script's accent colour. -->
+  <Style Selector="Border.asset-row-badge">
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Sm}"/>
+    <Setter Property="Padding" Value="3,0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="TextBlock.asset-row-badge-text">
+    <Setter Property="FontSize" Value="9"/>
+    <Setter Property="FontWeight" Value="Bold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+  </Style>
+
+  <!-- =============================== Empty state ============================= -->
+
+  <!-- Overlay shown for an empty folder or when no project is loaded. Only its
+       visibility is driven from code. -->
+  <Style Selector="StackPanel.asset-empty-state">
+    <Setter Property="Orientation" Value="Vertical"/>
+    <Setter Property="Spacing" Value="10"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="20"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.asset-empty-icon">
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+  </Style>
+  <Style Selector="TextBlock.asset-empty-text">
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+    <Setter Property="FontStyle" Value="Italic"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+  </Style>
+
+</Styles>

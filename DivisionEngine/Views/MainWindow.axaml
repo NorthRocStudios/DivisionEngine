@@ -10,22 +10,22 @@
         x:Class="DivisionEngine.Editor.MainWindow"
         x:DataType="vm:MainWindowViewModel"
         Icon="/Assets/DivisionEngineLogoRAS.ico"
-        Title="Division Engine" Background="#111" Foreground="#ccc">
+        Title="Division Engine" Classes="main-window">
   <!--Editor window content templates live in App.axaml so floating windows can use them too.-->
 
   <!--Main Window-->
-  <DockPanel Background="#333">
+  <DockPanel Classes="main-workspace">
     <!--Main Menu-->
-    <StackPanel DockPanel.Dock="Top" Background="#444" Orientation="Horizontal">
-      <TextBlock Text="Division Engine" FontWeight="Bold" FontSize="16" Margin="5" VerticalAlignment="Center"/>
-        <Menu Foreground="#ccc" IsTextSearchEnabled="True">
+    <StackPanel DockPanel.Dock="Top" Classes="main-menu-bar">
+      <TextBlock Text="Division Engine" Classes="main-title"/>
+        <Menu Classes="main-menu" IsTextSearchEnabled="True">
             <!--File / Edit Menu-->
-        <MenuItem x:Name="FileMenu" Header="File" Foreground="#ccc">
-            <MenuItem Header="New" Command="{Binding NewProjectCommand}" Foreground="#ccc"/>
-            <MenuItem Header="Open" Command="{Binding OpenProjectCommand}" Foreground="#ccc"/>
+        <MenuItem x:Name="FileMenu" Header="File" Classes="main-menu-item">
+            <MenuItem Header="New" Command="{Binding NewProjectCommand}" Classes="main-menu-item"/>
+            <MenuItem Header="Open" Command="{Binding OpenProjectCommand}" Classes="main-menu-item"/>
 
             <!-- Recent Projects Submenu -->
-            <MenuItem Header="Recent Projects" Foreground="#ccc" IsEnabled="{Binding HasRecentProjects}"
+            <MenuItem Header="Recent Projects" Classes="main-menu-item" IsEnabled="{Binding HasRecentProjects}"
                         ItemsSource="{Binding RecentProjectMenuItems}">
                 <MenuItem.HeaderTemplate>
                     <DataTemplate>
@@ -35,108 +35,101 @@
             </MenuItem>
             <Separator/>
 
-            <MenuItem Header="Save" Command="{Binding SaveProjectCommand}" Foreground="#ccc"/>
-            <MenuItem Header="Save As" Command="{Binding SaveProjectAsCommand}" Foreground="#ccc"/>
+            <MenuItem Header="Save" Command="{Binding SaveProjectCommand}" Classes="main-menu-item"/>
+            <MenuItem Header="Save As" Command="{Binding SaveProjectAsCommand}" Classes="main-menu-item"/>
             <Separator/>
-            <MenuItem Header="Exit" Command="{Binding ExitCommand}" Foreground="#ccc"/>
+            <MenuItem Header="Exit" Command="{Binding ExitCommand}" Classes="main-menu-item"/>
         </MenuItem>
-        <MenuItem Header="Edit" Foreground="#ccc">
-            <MenuItem Header="Undo" Command="{Binding UndoCommand}" IsEnabled="{Binding CanUndo}" Foreground="#ccc"/>
-            <MenuItem Header="Redo" Command="{Binding RedoCommand}" IsEnabled="{Binding CanRedo}" Foreground="#ccc"/>
+        <MenuItem Header="Edit" Classes="main-menu-item">
+            <MenuItem Header="Undo" Command="{Binding UndoCommand}" IsEnabled="{Binding CanUndo}" Classes="main-menu-item"/>
+            <MenuItem Header="Redo" Command="{Binding RedoCommand}" IsEnabled="{Binding CanRedo}" Classes="main-menu-item"/>
             <Separator/>
-            <MenuItem Header="Reload Textures" Command="{Binding ReloadTexturesCommand}" Foreground="#ccc"/>
-            <MenuItem Header="Reload All Shaders" Command="{Binding ReloadAllShadersCommand}" Foreground="#ccc"/>
+            <MenuItem Header="Reload Textures" Command="{Binding ReloadTexturesCommand}" Classes="main-menu-item"/>
+            <MenuItem Header="Reload All Shaders" Command="{Binding ReloadAllShadersCommand}" Classes="main-menu-item"/>
             <Separator/>
-            <MenuItem Header="Recompile Scripts" Command="{Binding RecompileScriptsCommand}" Foreground="#ccc"/>
+            <MenuItem Header="Recompile Scripts" Command="{Binding RecompileScriptsCommand}" Classes="main-menu-item"/>
             <Separator/>
-            <MenuItem Header="Clear Shader Cache and Recompile" Command="{Binding ClearShaderCacheCommand}" Foreground="#ccc"/>
+            <MenuItem Header="Clear Shader Cache and Recompile" Command="{Binding ClearShaderCacheCommand}" Classes="main-menu-item"/>
         </MenuItem>
             <!--Add Entity Menu-->
-        <MenuItem Header="Add" Foreground="#ccc">
-            <MenuItem Header="Empty Entity" Command="{Binding CreateEntityCommand}" CommandParameter="empty" Foreground="#ccc"/>
-            <MenuItem Header="Empty Transform" Command="{Binding CreateEntityCommand}" CommandParameter="emptyTransform" Foreground="#ccc"/>
+        <MenuItem Header="Add" Classes="main-menu-item">
+            <MenuItem Header="Empty Entity" Command="{Binding CreateEntityCommand}" CommandParameter="empty" Classes="main-menu-item"/>
+            <MenuItem Header="Empty Transform" Command="{Binding CreateEntityCommand}" CommandParameter="emptyTransform" Classes="main-menu-item"/>
             <Separator/>
-            <MenuItem Header="Camera" Command="{Binding CreateEntityCommand}" CommandParameter="camera" Foreground="#ccc"/>
-            <MenuItem Header="Environment" Command="{Binding CreateEntityCommand}" CommandParameter="environment" Foreground="#ccc"/>
+            <MenuItem Header="Camera" Command="{Binding CreateEntityCommand}" CommandParameter="camera" Classes="main-menu-item"/>
+            <MenuItem Header="Environment" Command="{Binding CreateEntityCommand}" CommandParameter="environment" Classes="main-menu-item"/>
             <Separator/>
-            <MenuItem Header="Directional Light" Command="{Binding CreateEntityCommand}" CommandParameter="directionalLight" Foreground="#ccc"/>
-            <MenuItem Header="Point Light" Command="{Binding CreateEntityCommand}" CommandParameter="pointLight" Foreground="#ccc"/>
-            <MenuItem Header="Area Light" Command="{Binding CreateEntityCommand}" CommandParameter="areaLight" Foreground="#ccc"/>
+            <MenuItem Header="Directional Light" Command="{Binding CreateEntityCommand}" CommandParameter="directionalLight" Classes="main-menu-item"/>
+            <MenuItem Header="Point Light" Command="{Binding CreateEntityCommand}" CommandParameter="pointLight" Classes="main-menu-item"/>
+            <MenuItem Header="Area Light" Command="{Binding CreateEntityCommand}" CommandParameter="areaLight" Classes="main-menu-item"/>
             <Separator/>
-            <MenuItem Header="Sphere" Command="{Binding CreateEntityCommand}" CommandParameter="sphere" Foreground="#ccc"/>
-            <MenuItem Header="Box" Command="{Binding CreateEntityCommand}" CommandParameter="box" Foreground="#ccc"/>
-            <MenuItem Header="Rounded Box" Command="{Binding CreateEntityCommand}" CommandParameter="roundedBox" Foreground="#ccc"/>
-            <MenuItem Header="Donut" Command="{Binding CreateEntityCommand}" CommandParameter="torus" Foreground="#ccc"/>
-            <MenuItem Header="Pyramid" Command="{Binding CreateEntityCommand}" CommandParameter="pyramid" Foreground="#ccc"/>
-            <MenuItem Header="Plane" Command="{Binding CreateEntityCommand}" CommandParameter="plane" Foreground="#ccc"/>
-            <MenuItem Header="Cylinder" Command="{Binding CreateEntityCommand}" CommandParameter="cylinder" Foreground="#ccc"/>
-            <MenuItem Header="Capsule" Command="{Binding CreateEntityCommand}" CommandParameter="capsule" Foreground="#ccc"/>
-            <MenuItem Header="Cone" Command="{Binding CreateEntityCommand}" CommandParameter="cone" Foreground="#ccc"/>
+            <MenuItem Header="Sphere" Command="{Binding CreateEntityCommand}" CommandParameter="sphere" Classes="main-menu-item"/>
+            <MenuItem Header="Box" Command="{Binding CreateEntityCommand}" CommandParameter="box" Classes="main-menu-item"/>
+            <MenuItem Header="Rounded Box" Command="{Binding CreateEntityCommand}" CommandParameter="roundedBox" Classes="main-menu-item"/>
+            <MenuItem Header="Donut" Command="{Binding CreateEntityCommand}" CommandParameter="torus" Classes="main-menu-item"/>
+            <MenuItem Header="Pyramid" Command="{Binding CreateEntityCommand}" CommandParameter="pyramid" Classes="main-menu-item"/>
+            <MenuItem Header="Plane" Command="{Binding CreateEntityCommand}" CommandParameter="plane" Classes="main-menu-item"/>
+            <MenuItem Header="Cylinder" Command="{Binding CreateEntityCommand}" CommandParameter="cylinder" Classes="main-menu-item"/>
+            <MenuItem Header="Capsule" Command="{Binding CreateEntityCommand}" CommandParameter="capsule" Classes="main-menu-item"/>
+            <MenuItem Header="Cone" Command="{Binding CreateEntityCommand}" CommandParameter="cone" Classes="main-menu-item"/>
             <Separator/>
-            <MenuItem Header="Terrain" Command="{Binding CreateEntityCommand}" CommandParameter="terrain" Foreground="#ccc"/>
+            <MenuItem Header="Terrain" Command="{Binding CreateEntityCommand}" CommandParameter="terrain" Classes="main-menu-item"/>
         </MenuItem>
             <!--Layouts Menu (built in MainWindow.axaml.cs so custom layouts can appear)-->
-        <MenuItem x:Name="LayoutsMenu" Header="Layouts" IsEnabled="{Binding LayoutsEnabled}" Foreground="#ccc"/>
+        <MenuItem x:Name="LayoutsMenu" Header="Layouts" IsEnabled="{Binding LayoutsEnabled}" Classes="main-menu-item"/>
             <!--Other Menus-->
-        <MenuItem x:Name="ViewMenu" Header="View" Foreground="#ccc"/>
-        <MenuItem Header="Logs" Foreground="#ccc">
-            <MenuItem Header="Open Log Directory" Command="{Binding OpenLogDirectoryCommand}" Foreground="#ccc"/>
-            <MenuItem Header="Open Current Log File" Command="{Binding OpenLogFileCommand}" Foreground="#ccc"/>
+        <MenuItem x:Name="ViewMenu" Header="View" Classes="main-menu-item"/>
+        <MenuItem Header="Logs" Classes="main-menu-item">
+            <MenuItem Header="Open Log Directory" Command="{Binding OpenLogDirectoryCommand}" Classes="main-menu-item"/>
+            <MenuItem Header="Open Current Log File" Command="{Binding OpenLogFileCommand}" Classes="main-menu-item"/>
         </MenuItem>
-        <MenuItem Header="Help" Foreground="#ccc">
-            <MenuItem Header="About" Command="{Binding AboutCommand}" Foreground="#ccc"/>
-            <MenuItem Header="Roadmap" Command="{Binding RoadmapCommand}" Foreground="#ccc"/>
-            <MenuItem Header="Forum" Command="{Binding ForumCommand}" Foreground="#ccc"/>
+        <MenuItem Header="Help" Classes="main-menu-item">
+            <MenuItem Header="About" Command="{Binding AboutCommand}" Classes="main-menu-item"/>
+            <MenuItem Header="Roadmap" Command="{Binding RoadmapCommand}" Classes="main-menu-item"/>
+            <MenuItem Header="Forum" Command="{Binding ForumCommand}" Classes="main-menu-item"/>
             <Separator/>
-            <MenuItem Header="Check Out Our Website!" Command="{Binding NorthRocCommand}" Foreground="#ccc"/>
+            <MenuItem Header="Check Out Our Website!" Command="{Binding NorthRocCommand}" Classes="main-menu-item"/>
         </MenuItem>
         </Menu>
     
         <!-- Vertical Separator Line -->
-        <Rectangle Width="2" Height="24" Fill="#666" Margin="10,0" VerticalAlignment="Center"/>
+        <Rectangle Classes="main-menu-divider"/>
 
         <!-- Play Controls Toolbar -->
-        <Border Height="34">
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="4, 0, 4, 0">
+        <Border Classes="main-play-bar">
+            <StackPanel Classes="main-play-controls">
                 <!-- Play/Stop Button -->
-                <Button x:Name="PlayButton" Width="32" Height="28" Margin="0" Padding="0" Background="#222"
-                        BorderThickness="0, 0, 0, 2" BorderBrush="#111" CornerRadius="8, 0, 0, 8" Cursor="Hand">
+                <Button x:Name="PlayButton" Classes="main-play-button main-play-button-start">
                     <Button.Content>
-                        <icons:MaterialIcon x:Name="PlayIcon" Kind="Play" Width="16" Height="16" Foreground="#bfff00"/>
+                        <icons:MaterialIcon x:Name="PlayIcon" Kind="Play" Classes="main-play-icon"/>
                     </Button.Content>
                 </Button>
             
                 <!-- Pause/Resume Button -->
-                <Button x:Name="PauseButton" Width="32" Height="28" Margin="0" Padding="0" Background="#222"
-                        BorderThickness="0, 0, 0, 2" BorderBrush="#111" CornerRadius="0" Cursor="Hand">
+                <Button x:Name="PauseButton" Classes="main-play-button">
                     <Button.Content>
-                        <icons:MaterialIcon x:Name="PauseIcon" Kind="Pause" Width="16" Height="16" Foreground="#fb2"/>
+                        <icons:MaterialIcon x:Name="PauseIcon" Kind="Pause" Classes="main-pause-icon"/>
                     </Button.Content>
                 </Button>
             
                 <!-- Advance Frame Button (only enabled when paused) -->
-                <Button x:Name="AdvanceFrameButton" Width="32" Height="28" Margin="0" Padding="0" Background="#222" 
-                        BorderThickness="0, 0, 2, 2" BorderBrush="#111" CornerRadius="0, 8, 8, 0" Cursor="Hand" IsEnabled="False">
+                <Button x:Name="AdvanceFrameButton" Classes="main-play-button main-play-button-end" IsEnabled="False">
                     <Button.Content>
-                        <icons:MaterialIcon Kind="StepForward" Width="16" Height="16" Foreground="#bfff00"/>
+                        <icons:MaterialIcon Kind="StepForward" Classes="main-step-icon"/>
                     </Button.Content>
                 </Button>
             
                 <!-- Game Mode Indicator -->
-                <Border x:Name="GameModeIndicator" CornerRadius="4" Padding="8,4" Margin="12,0,0,0">
-                    <TextBlock x:Name="GameModeText" Text="Editing" FontSize="11" FontWeight="Bold" 
-                               Foreground="#888" VerticalAlignment="Center"/>
+                <Border x:Name="GameModeIndicator" Classes="main-game-mode">
+                    <TextBlock x:Name="GameModeText" Text="Editing" Classes="main-game-mode-text"/>
                 </Border>
 
                 <!-- Renderer Path Toggle -->
-                <ToggleButton x:Name="VoxelToggle" Height="28" Margin="12,0,0,0" Padding="8,0"
-                              Background="#222" BorderThickness="0,0,0,2" BorderBrush="#111"
-                              CornerRadius="4" Cursor="Hand"
+                <ToggleButton x:Name="VoxelToggle" Classes="main-voxel-toggle"
                               ToolTip.Tip="Toggle between exact SDF ray marching and the world-stable de-voxelized SDF clipmap">
                     <StackPanel Orientation="Horizontal" Spacing="5">
-                        <icons:MaterialIcon x:Name="VoxelIcon" Kind="CubeOutline" Width="14" Height="14" Foreground="#888"/>
-                        <TextBlock x:Name="VoxelText" Text="Voxel SDF (Preview)" FontSize="11" FontWeight="SemiBold" Foreground="#888"
-                                   VerticalAlignment="Center"/>
+                        <icons:MaterialIcon x:Name="VoxelIcon" Kind="CubeOutline" Classes="main-voxel-icon"/>
+                        <TextBlock x:Name="VoxelText" Text="Voxel SDF (Preview)" Classes="main-voxel-text"/>
                     </StackPanel>
                 </ToggleButton>
             </StackPanel>
@@ -144,24 +137,22 @@
     </StackPanel>
 
    <!--Bottom Utility Bar-->
-    <Grid DockPanel.Dock="Bottom" Background="#444" Height="24">
+    <Grid DockPanel.Dock="Bottom" Classes="main-status-bar">
         <!--Recent Controls Block-->
-        <TextBlock x:Name="RecentControlsText" Text="{Binding RecentControlsText}" FontSize="12" Foreground="#BBB"
-                HorizontalAlignment="Left" VerticalAlignment="Center" Margin="18, 0, 0, 0"/>
+        <TextBlock x:Name="RecentControlsText" Text="{Binding RecentControlsText}" Classes="main-status-text"/>
 
         <!--Progress Bar And Text-->
-        <Grid HorizontalAlignment="Right" VerticalAlignment="Center" Width="200">
-            <Border x:Name="ProgressBarContainer" Background="Transparent" CornerRadius="3" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
-                <ProgressBar x:Name="UniversalProgressBar" Height="18" Background="#111" Margin="0,0,8,0"
-                             Foreground="#FF6A00" Cursor="Hand" IsHitTestVisible="True"/>
+        <Grid Classes="main-progress-area">
+            <Border x:Name="ProgressBarContainer" Classes="main-progress-container">
+                <ProgressBar x:Name="UniversalProgressBar" Classes="main-progress-bar" IsHitTestVisible="True"/>
             </Border>
         
             <!--Text Overlays-->
-            <TextBlock x:Name="ProgressPercentageText" Text="0%" FontSize="10" FontWeight="Bold" Foreground="White"
-                       HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"
+            <TextBlock x:Name="ProgressPercentageText" Text="0%" Classes="main-progress-text"
+                       IsHitTestVisible="False"
                        IsVisible="{Binding #UniversalProgressBar.IsVisible}"/>
-            <TextBlock x:Name="TaskCountText" Text="0" FontSize="10" Foreground="White"
-                       HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0" IsHitTestVisible="False"
+            <TextBlock x:Name="TaskCountText" Text="0" Classes="main-task-count"
+                       IsHitTestVisible="False"
                        IsVisible="{Binding #UniversalProgressBar.IsVisible}"/>
         </Grid>
     </Grid>

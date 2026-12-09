@@ -102,10 +102,9 @@ public partial class PropertiesWindow : EditorWindow
         scrollViewer = new ScrollViewer
         {
             Content = propertiesPanel,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Classes = { "props-scroll" },
             VerticalAlignment = VerticalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Top,
-            Background = EditorColor.FromRGB(34, 34, 34),
         };
 
         TabItem statsTab = CreateWorldTab("World Stats", out statsPanel);
@@ -121,15 +120,13 @@ public partial class PropertiesWindow : EditorWindow
         Panel contentHost = new() { Children = { scrollViewer, worldTabs } };
 
         // Header
-        Border separator = new() { Background = EditorColor.FromRGB(68, 68, 68), Height = 1 };
-        header = new StackPanel { Orientation = Orientation.Horizontal, Background = EditorColor.FromRGB(28, 28, 28), 
-            VerticalAlignment = VerticalAlignment.Top };
-        headerText = new TextBlock { Text = "No Selection", FontSize = 12, FontWeight = FontWeight.Bold, 
-            Foreground = Brushes.White, Margin = new Thickness(5), HorizontalAlignment = HorizontalAlignment.Left };
+        Border separator = new() { Classes = { "props-separator" } };
+        header = new StackPanel { Classes = { "props-header" } };
+        headerText = new TextBlock { Text = "No Selection", Classes = { "props-header-title" } };
         header.Children.Add(headerText);
 
         // Footer (add component button)
-        Border separator2 = new() { Background = EditorColor.FromRGB(68, 68, 68), Height = 1 };
+        Border separator2 = new() { Classes = { "props-separator" } };
         DockPanel buttonContent = new() { VerticalAlignment = VerticalAlignment.Stretch };
         MaterialIcon buttonIcon = new() { Kind = MaterialIconKind.BoxAdd, Margin = new Thickness(4), 
             Foreground = EditorColor.FromRGB(200, 255, 200), VerticalAlignment = VerticalAlignment.Center };
@@ -142,15 +139,7 @@ public partial class PropertiesWindow : EditorWindow
         addComponentButton = new Button
         {
             Content = buttonContent,
-            FontSize = 14,
-            FontWeight = FontWeight.Medium,
-            Foreground = EditorColor.FromRGB(200, 200, 200),
-            Background = EditorColor.FromRGB(20, 20, 20),
-            BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(3),
-            Height = 26,
-            Margin = new Thickness(12, 5),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Classes = { "props-add-component" },
         };
         Flyout addComponentFlyout = new() { Placement = PlacementMode.Top, ShowMode = FlyoutShowMode.Standard, Content = CreateAddComponentMenu() };
         addComponentButton.Click += (_, _) =>
@@ -325,16 +314,11 @@ public partial class PropertiesWindow : EditorWindow
 
     private static TabItem CreateWorldTab(string title, out StackPanel content)
     {
-        content = new StackPanel
-        {
-            Margin = new Thickness(0, 4, 0, 4),
-            Background = EditorColor.FromRGB(34, 34, 34),
-        };
+        content = new StackPanel { Classes = { "props-world-tab" } };
         ScrollViewer scrollViewer = new ScrollViewer
         {
             Content = content,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Background = EditorColor.FromRGB(34, 34, 34),
+            Classes = { "props-scroll" },
         };
         return new TabItem { Header = title, Content = scrollViewer };
     }
@@ -415,8 +399,8 @@ public partial class PropertiesWindow : EditorWindow
         }
 
         if (compListPanel.Children.Count == 0)
-            compListPanel.Children.Add(new TextBlock { Text = "No components found", FontSize = 11, 
-                Foreground = EditorColor.FromRGB(148, 148, 148), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 20, 0, 20) });
+            compListPanel.Children.Add(new TextBlock { Text = "No components found", Classes = { "props-empty-note" }, 
+                Margin = new Thickness(0, 20, 0, 20) });
     }
 
     private static string FormatComponentName(string name)
@@ -645,9 +629,8 @@ public partial class PropertiesWindow : EditorWindow
         loadingPanel.Children.Add(new TextBlock
         {
             Text = "Loading preview...",
-            FontSize = 12,
+            Classes = { "props-preview-status" },
             Foreground = Brushes.Gray,
-            VerticalAlignment = VerticalAlignment.Center,
         });
         panel.Children.Add(loadingPanel);
 
@@ -677,9 +660,8 @@ public partial class PropertiesWindow : EditorWindow
                 loadingPanel.Children.Add(new TextBlock
                 {
                     Text = "Failed to load preview",
-                    FontSize = 12,
+                    Classes = { "props-preview-status" },
                     Foreground = EditorColor.FromRGB(200, 80, 80),
-                    VerticalAlignment = VerticalAlignment.Center,
                 });
             }
         }
@@ -690,9 +672,8 @@ public partial class PropertiesWindow : EditorWindow
             loadingPanel.Children.Add(new TextBlock
             {
                 Text = "Error loading preview",
-                FontSize = 12,
+                Classes = { "props-preview-status" },
                 Foreground = EditorColor.FromRGB(200, 80, 80),
-                VerticalAlignment = VerticalAlignment.Center,
             });
         }
     }
@@ -744,23 +725,10 @@ public partial class PropertiesWindow : EditorWindow
         }
 
         DockPanel row = new() { Margin = new Thickness(0, 4, 0, 8) };
-        TextBlock label = new()
-        {
-            Text = "State:",
-            FontSize = 11,
-            Foreground = EditorColor.FromRGB(180, 180, 180),
-            MinWidth = 100,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
+        TextBlock label = new() { Text = "State:", Classes = { "props-row-label" } };
         DockPanel.SetDock(label, Dock.Left);
 
-        TextBlock val = new()
-        {
-            Text = value,
-            FontSize = 11,
-            Foreground = valueColor,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
+        TextBlock val = new() { Text = value, Classes = { "props-row-value" }, Foreground = valueColor };
         DockPanel.SetDock(val, Dock.Left);
 
         row.Children.Add(label);
@@ -778,25 +746,15 @@ public partial class PropertiesWindow : EditorWindow
     {
         if (ProjectManager.AssetManager == null) return;
 
-        StackPanel actions = new()
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 8, 0, 4),
-        };
+        StackPanel actions = new() { Classes = { "props-actions" }, Margin = new Thickness(0, 8, 0, 4) };
 
         if (metadata.Type == AssetType.Texture)
         {
             Button reloadButton = new()
             {
                 Content = "Reload Textures",
-                FontSize = 12,
-                Padding = new Thickness(12, 6),
+                Classes = { "props-asset-action" },
                 Background = EditorColor.FromRGB(40, 40, 60),
-                Foreground = Brushes.White,
-                BorderThickness = new Thickness(0),
-                CornerRadius = new CornerRadius(4),
             };
             ToolTip.SetTip(reloadButton,
                 "Rebuilds the texture buffer. Because textures are decoded on demand "
@@ -813,12 +771,8 @@ public partial class PropertiesWindow : EditorWindow
             Button unloadButton = new()
             {
                 Content = "Unload Asset",
-                FontSize = 12,
-                Padding = new Thickness(12, 6),
+                Classes = { "props-asset-action" },
                 Background = EditorColor.FromRGB(60, 40, 40),
-                Foreground = Brushes.White,
-                BorderThickness = new Thickness(0),
-                CornerRadius = new CornerRadius(4),
             };
             unloadButton.Click += (_, _) =>
             {
@@ -832,12 +786,8 @@ public partial class PropertiesWindow : EditorWindow
             Button loadButton = new()
             {
                 Content = "Load Asset",
-                FontSize = 12,
-                Padding = new Thickness(12, 6),
+                Classes = { "props-asset-action" },
                 Background = EditorColor.FromRGB(40, 40, 40),
-                Foreground = Brushes.White,
-                BorderThickness = new Thickness(0),
-                CornerRadius = new CornerRadius(4),
             };
             loadButton.Click += async (_, _) =>
             {
@@ -901,10 +851,8 @@ public partial class PropertiesWindow : EditorWindow
     private void BuildStatsTab(World curWorld)
     {
         StackPanel fields = new() { Margin = new Thickness(8, 4, 4, 8) };
-        fields.Children.Add(new TextBlock { Text = $"Entities: {curWorld.entities.Count}", FontSize = 12, 
-            Foreground = EditorColor.FromRGB(200, 200, 200) });
-        fields.Children.Add(new TextBlock { Text = $"Next Entity ID: {curWorld.NextEntityId}", FontSize = 12, 
-            Foreground = EditorColor.FromRGB(200, 200, 200) });
+        fields.Children.Add(new TextBlock { Text = $"Entities: {curWorld.entities.Count}", Classes = { "props-info-text" } });
+        fields.Children.Add(new TextBlock { Text = $"Next Entity ID: {curWorld.NextEntityId}", Classes = { "props-info-text" } });
         statsPanel.Children.Add(BuildCard(curWorld.Name, MaterialIconKind.World, fields));
     }
 
@@ -951,9 +899,9 @@ public partial class PropertiesWindow : EditorWindow
     private StackPanel BuildRenderInfoCard()
     {
         StackPanel fields = new() { Margin = new Thickness(8, 4, 4, 8), Spacing = 2 };
-        renderInfoTextureText = new TextBlock { FontSize = 12, Foreground = EditorColor.FromRGB(200, 200, 200) };
-        renderInfoSdfText = new TextBlock { FontSize = 12, Foreground = EditorColor.FromRGB(200, 200, 200) };
-        renderInfoLightText = new TextBlock { FontSize = 12, Foreground = EditorColor.FromRGB(200, 200, 200) };
+        renderInfoTextureText = new TextBlock { Classes = { "props-info-text" } };
+        renderInfoSdfText = new TextBlock { Classes = { "props-info-text" } };
+        renderInfoLightText = new TextBlock { Classes = { "props-info-text" } };
         fields.Children.Add(renderInfoTextureText);
         fields.Children.Add(renderInfoSdfText);
         fields.Children.Add(renderInfoLightText);
@@ -1209,12 +1157,8 @@ public partial class PropertiesWindow : EditorWindow
 
         Border headerBorder = new()
         {
-            BorderThickness = compact ? new Thickness(0, 0, 1, 0) : new Thickness(0, 0, 1, 1),
-            BorderBrush = compact ? EditorColor.FromRGB(10, 10, 10) : EditorColor.FromRGB(17, 17, 17),
-            Background = compact ? EditorColor.FromRGB(26, 26, 26) : EditorColor.FromRGB(44, 44, 44),
+            Classes = { "editor-card-header" },
             CornerRadius = new CornerRadius(4, 4, 0, 0),
-            Margin = compact ? new Thickness(0, 6, 0, 0) : new Thickness(4, 8, 12, 0),
-            Padding = new Thickness(4, 4),
             Cursor = new Cursor(StandardCursorType.Hand),
         };
         DockPanel headerPanel = new();
@@ -1224,27 +1168,19 @@ public partial class PropertiesWindow : EditorWindow
             headerCompIcon = new MaterialIcon
             {
                 Kind = icon,
-                Width = 16,
-                Height = 16,
+                Classes = { "props-card-icon" },
                 Margin = new Thickness(6, 2, 6, 2),
-                Foreground = EditorColor.FromRGB(148, 148, 148),
-                VerticalAlignment = VerticalAlignment.Center,
             };
         }
         TextBlock titleText = new()
         {
             Text = title,
-            FontSize = 14,
-            Foreground = compact ? EditorColor.FromRGB(205, 205, 205) : EditorColor.FromRGB(200, 200, 200),
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { compact ? "props-card-title-compact" : "props-card-title" },
         };
         MaterialIcon chevronIcon = new()
         {
             Kind = expanded ? MaterialIconKind.ChevronDown : MaterialIconKind.ChevronRight,
-            Width = 16,
-            Height = 16,
-            Foreground = EditorColor.FromRGB(148, 148, 148),
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "props-card-icon" },
             Margin = new Thickness(4, 0, 4, 0),
         };
 
@@ -1274,12 +1210,7 @@ public partial class PropertiesWindow : EditorWindow
 
         Border contentBorder = new()
         {
-            BorderThickness = new Thickness(0, 0, 1, 1),
-            BorderBrush = compact ? EditorColor.FromRGB(6, 6, 6) : EditorColor.FromRGB(10, 10, 10),
-            Background = compact ? EditorColor.FromRGB(12, 12, 12) : EditorColor.FromRGB(20, 20, 20),
-            CornerRadius = new CornerRadius(0, 0, 4, 4),
-            Margin = compact ? new Thickness(0, 0, 0, 0) : new Thickness(4, 0, 12, 0),
-            Padding = compact ? new Thickness(6, 2, 2, 2) : new Thickness(8, 4, 4, 4),
+            Classes = { compact ? "props-card-body-compact" : "props-card-body" },
             Child = content,
             IsVisible = expanded,
         };
@@ -1448,18 +1379,21 @@ public partial class PropertiesWindow : EditorWindow
         if (headerAttr != null)
         {
             fieldPanel.Margin = new Thickness(0);
-            superFieldPanel.Children.Add(new TextBlock { Text = headerAttr.Header, FontSize = 14, 
-                Foreground = Brushes.White, Margin = new Thickness(0, 12, 0, 6) });
+            superFieldPanel.Children.Add(new TextBlock { Text = headerAttr.Header, Classes = { "props-field-heading" } });
             superFieldPanel.Children.Add(fieldPanel);
         }
 
         DisplayNameAttribute? displayNameAttr = field.GetCustomAttribute<DisplayNameAttribute>();
         string formattedFieldName = displayNameAttr?.Name
             ?? Thread.CurrentThread.CurrentCulture.TextInfo.ToTitleCase(FormattedFieldRegex().Replace(field.Name, "$1 $2"));
-        TextBlock nameLabel = new() { Text = formattedFieldName, FontSize = 12, 
-            Foreground = Brushes.LightGray, VerticalAlignment = VerticalAlignment.Center,
-            MaxWidth = 150, TextTrimming = TextTrimming.CharacterEllipsis,
-            Margin = new Thickness(0, 0, 4, 0) };
+        TextBlock nameLabel = new()
+        {
+            Text = formattedFieldName,
+            Classes = { "editor-label" },
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 0, 4, 0),
+            MaxWidth = 150,
+        };
         fieldPanel.Children.Add(nameLabel);
 
         // Never let the name take more than ~45% of the row: in a narrow pane the label
@@ -1769,12 +1703,7 @@ public partial class PropertiesWindow : EditorWindow
         Button matrixButton = new()
         {
             Content = CreateMatrixButtonContent(),
-            Padding = new Thickness(8, 4),
-            BorderThickness = new Thickness(0),
-            Background = EditorColor.FromRGB(32, 32, 32),
-            Foreground = Brushes.White,
-            CornerRadius = new CornerRadius(4),
-            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Classes = { "props-matrix-button" },
         };
 
         StackPanel mainPanel = new() { Spacing = 8 };
@@ -1797,9 +1726,8 @@ public partial class PropertiesWindow : EditorWindow
         for (int col = 0; col < 4; col++)
             columnHeaders.Children.Add(new Border
             {
-                Child = new TextBlock { Text = $"C{col + 1}", Foreground = EditorColor.FromRGB(200, 200, 200), 
-                    FontSize = 10, FontWeight = FontWeight.Medium, HorizontalAlignment = HorizontalAlignment.Center, 
-                    VerticalAlignment = VerticalAlignment.Center },
+                Child = new TextBlock { Text = $"C{col + 1}", Classes = { "props-matrix-label" }, 
+                    HorizontalAlignment = HorizontalAlignment.Center },
                 Width = 32,
                 Margin = new Thickness(2, 0, 2, 0),
             });
@@ -1810,8 +1738,7 @@ public partial class PropertiesWindow : EditorWindow
             DockPanel rowPanel = new();
             Border rowHeader = new()
             {
-                Child = new TextBlock { Text = $"R{row + 1}", Foreground = EditorColor.FromRGB(200, 200, 200), 
-                    FontSize = 10, FontWeight = FontWeight.Medium, VerticalAlignment = VerticalAlignment.Center, 
+                Child = new TextBlock { Text = $"R{row + 1}", Classes = { "props-matrix-label" }, 
                     HorizontalAlignment = HorizontalAlignment.Right },
                 Width = 20,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -1873,23 +1800,10 @@ public partial class PropertiesWindow : EditorWindow
 
         ColorPicker colorPicker = new()
         {
-            MinWidth = 110,
-            Height = 20,
+            Classes = { "props-color-picker" },
             Color = EditorColor.FromColor(colorValue).Color,
-            Background = EditorColor.FromRGB(32, 32, 32),
             IsAlphaVisible = colorAttr.ShowAlpha,
             IsAlphaEnabled = colorAttr.ShowAlpha,
-            IsColorSpectrumVisible = true,
-            IsColorPreviewVisible = true,
-            IsColorComponentsVisible = true,
-            IsComponentTextInputVisible = false,
-            IsComponentSliderVisible = true,
-            IsHexInputVisible = true,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            VerticalContentAlignment = VerticalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            FontSize = 12,
         };
         colorPicker.ColorChanged += (_, _) =>
         {
@@ -1906,23 +1820,10 @@ public partial class PropertiesWindow : EditorWindow
 
         ColorPicker colorPicker = new()
         {
-            MinWidth = 110,
-            Height = 20,
+            Classes = { "props-color-picker" },
             Color = EditorColor.FromColor(colorValue).Color,
-            Background = EditorColor.FromRGB(32, 32, 32),
             IsAlphaVisible = false,
             IsAlphaEnabled = false,
-            IsColorSpectrumVisible = true,
-            IsColorPreviewVisible = true,
-            IsColorComponentsVisible = true,
-            IsComponentTextInputVisible = false,
-            IsComponentSliderVisible = true,
-            IsHexInputVisible = true,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            VerticalContentAlignment = VerticalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            FontSize = 12,
         };
         colorPicker.ColorChanged += (_, _) =>
         {
@@ -2077,8 +1978,7 @@ public partial class PropertiesWindow : EditorWindow
         AssetMetadata? currentMeta = string.IsNullOrEmpty(currentId) ? null : AssetDatabase.GetAssetMetadataByID(currentId);
         string currentName = currentMeta != null ? Path.GetFileNameWithoutExtension(currentMeta.FileName) : (string.IsNullOrEmpty(currentId) ? "None" : "Missing");
 
-        TextBlock assetRefButtonText = new() { Text = currentName, FontSize = 12, Foreground = EditorColor.FromRGB(200, 200, 200),
-            VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        TextBlock assetRefButtonText = new() { Text = currentName, Classes = { "props-asset-ref-text" } };
         MaterialIcon typeIcon = EditorUI.CreateAssetTypeIcon(expectedType, 12);
         typeIcon.VerticalAlignment = VerticalAlignment.Center;
         typeIcon.Margin = new Thickness(0, 0, 5, 0);
@@ -2097,12 +1997,8 @@ public partial class PropertiesWindow : EditorWindow
         Button assetRefButton = new()
         {
             Content = buttonContent,
+            Classes = { "props-asset-ref" },
             Background = EditorColor.FromRGB(17, 17, 17),
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(8, 4),
-            MinWidth = 90,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
 
         void UpdateAssetDisplay(AssetMetadata? metadata)
@@ -2223,41 +2119,18 @@ public partial class PropertiesWindow : EditorWindow
     /// </summary>
     private static void AddPropertyRow(StackPanel panel, string label, string value)
     {
-        DockPanel row = new()
-        {
-            Margin = new Thickness(0, 2, 0, 2),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-        };
-        TextBlock labelBlock = new()
-        {
-            Text = label + ":",
-            FontSize = 11,
-            Foreground = EditorColor.FromRGB(180, 180, 180),
-            MinWidth = 100,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
+        DockPanel row = new() { Classes = { "props-row" } };
+        TextBlock labelBlock = new() { Text = label + ":", Classes = { "props-row-label" } };
         DockPanel.SetDock(labelBlock, Dock.Left);
-        TextBlock valueBlock = new()
-        {
-            Text = value,
-            FontSize = 11,
-            Foreground = Brushes.White,
-            VerticalAlignment = VerticalAlignment.Center,
-            TextWrapping = TextWrapping.Wrap,
-        };
+        TextBlock valueBlock = new() { Text = value, Classes = { "props-row-value" },
+            TextWrapping = TextWrapping.Wrap };
         DockPanel.SetDock(valueBlock, Dock.Left);
 
         // For long values like GUID, make them selectable
         if (label == "GUID")
         {
-            SelectableTextBlock selectableValue = new()
-            {
-                Text = value,
-                FontSize = 11,
-                Foreground = Brushes.White,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextWrapping = TextWrapping.Wrap,
-            };
+            SelectableTextBlock selectableValue = new() { Text = value, Classes = { "props-row-value" },
+                TextWrapping = TextWrapping.Wrap };
             row.Children.Add(labelBlock);
             row.Children.Add(selectableValue);
             panel.Children.Add(row);
@@ -2276,29 +2149,17 @@ public partial class PropertiesWindow : EditorWindow
     /// </summary>
     private static void AddPathPropertyRow(StackPanel panel, string? fullPath, string relativePath)
     {
-        DockPanel row = new()
-        {
-            Margin = new Thickness(0, 2, 0, 2),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-        };
-        TextBlock labelBlock = new()
-        {
-            Text = "Path:",
-            FontSize = 11,
-            Foreground = EditorColor.FromRGB(180, 180, 180),
-            MinWidth = 100,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
+        DockPanel row = new() { Classes = { "props-row" } };
+        TextBlock labelBlock = new() { Text = "Path:", Classes = { "props-row-label" } };
         DockPanel.SetDock(labelBlock, Dock.Left);
         bool canOpen = !string.IsNullOrEmpty(fullPath) && File.Exists(fullPath);
         TextBlock linkBlock = new()
         {
             Text = relativePath,
-            FontSize = 11,
+            Classes = { "props-row-value" },
             Foreground = canOpen ? EditorColor.FromRGB(100, 180, 255) : Brushes.White,
             TextDecorations = canOpen ? TextDecorations.Underline : null,
             Cursor = canOpen ? new Cursor(StandardCursorType.Hand) : Cursor.Default,
-            VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
         };
 
@@ -2359,25 +2220,13 @@ public partial class PropertiesWindow : EditorWindow
     {
         Border previewBorder = new Border // Create border with preview
         {
-            Background = new SolidColorBrush(Color.FromRgb(32, 32, 32)),
-            BorderBrush = new SolidColorBrush(Color.FromRgb(64, 64, 64)),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
-            Margin = new Thickness(0, 4, 0, 8),
-            Padding = new Thickness(4),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            MaxWidth = 300,
-            MaxHeight = 200,
+            Classes = { "props-texture-preview" },
             Cursor = new Cursor(StandardCursorType.Hand),
         };
         Image image = new Image // Create image control
         {
             Source = bitmap,
-            Stretch = Stretch.Uniform,
-            MaxWidth = 290,
-            MaxHeight = 190,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "props-texture-image" },
         };
 
         // Add tooltip showing file info
@@ -2451,24 +2300,14 @@ public partial class PropertiesWindow : EditorWindow
         panel.Children.Add(new TextBlock
         {
             Text = "Texture Import Settings",
-            FontSize = 13,
-            FontWeight = FontWeight.SemiBold,
-            Foreground = Brushes.White,
-            Margin = new Thickness(0, 12, 0, 4)
+            Classes = { "props-section-heading" },
         });
 
         StackPanel settingsPanel = new() { Margin = new Thickness(0, 0, 0, 8) };
 
         // Sampling
-        DockPanel samplingRow = new() { Margin = new Thickness(0, 2, 0, 2) };
-        TextBlock samplingLabel = new()
-        {
-            Text = "Sampling:",
-            FontSize = 11,
-            Foreground = EditorColor.FromRGB(180, 180, 180),
-            MinWidth = 100,
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        DockPanel samplingRow = new() { Classes = { "props-row" } };
+        TextBlock samplingLabel = new() { Text = "Sampling:", Classes = { "props-row-label" } };
         ComboBox samplingCombo = new()
         {
             ItemsSource = new[] { "Point", "Bilinear" },
@@ -2487,15 +2326,8 @@ public partial class PropertiesWindow : EditorWindow
         settingsPanel.Children.Add(samplingRow);
 
         // Texture type
-        DockPanel texTypeRow = new() { Margin = new Thickness(0, 2, 0, 2) };
-        TextBlock texTypeLabel = new()
-        {
-            Text = "Texture Type:",
-            FontSize = 11,
-            Foreground = EditorColor.FromRGB(180, 180, 180),
-            MinWidth = 100,
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        DockPanel texTypeRow = new() { Classes = { "props-row" } };
+        TextBlock texTypeLabel = new() { Text = "Texture Type:", Classes = { "props-row-label" } };
         ComboBox texTypeCombo = new()
         {
             ItemsSource = new[] { "Texture2D", "Texture3D", "Cubemap" },
@@ -2514,15 +2346,8 @@ public partial class PropertiesWindow : EditorWindow
         settingsPanel.Children.Add(texTypeRow);
 
         // Cubemap layout
-        DockPanel layoutRow = new() { Margin = new Thickness(0, 2, 0, 2) };
-        TextBlock layoutLabel = new()
-        {
-            Text = "Cubemap Layout:",
-            FontSize = 11,
-            Foreground = EditorColor.FromRGB(180, 180, 180),
-            MinWidth = 100,
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        DockPanel layoutRow = new() { Classes = { "props-row" } };
+        TextBlock layoutLabel = new() { Text = "Cubemap Layout:", Classes = { "props-row-label" } };
         ComboBox layoutCombo = new()
         {
             ItemsSource = new[] { "None", "Equirectangular", "Cross", "VerticalCross" },
@@ -2557,15 +2382,8 @@ public partial class PropertiesWindow : EditorWindow
         };
 
         // Max mipmap
-        DockPanel mipRow = new() { Margin = new Thickness(0, 2, 0, 2) };
-        TextBlock mipLabel = new()
-        {
-            Text = "Max Mipmap:",
-            FontSize = 11,
-            Foreground = EditorColor.FromRGB(180, 180, 180),
-            MinWidth = 100,
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        DockPanel mipRow = new() { Classes = { "props-row" } };
+        TextBlock mipLabel = new() { Text = "Max Mipmap:", Classes = { "props-row-label" } };
         NumericUpDown mipBox = CreateIntegerNumericBox(
             currentMaxMip,
             val =>
@@ -2593,10 +2411,7 @@ public partial class PropertiesWindow : EditorWindow
         panel.Children.Add(new TextBlock
         {
             Text = "Script Compilation",
-            FontSize = 13,
-            FontWeight = FontWeight.SemiBold,
-            Foreground = Brushes.White,
-            Margin = new Thickness(0, 12, 0, 4),
+            Classes = { "props-section-heading" },
         });
 
         // Compile target + assembly name
@@ -2615,24 +2430,16 @@ public partial class PropertiesWindow : EditorWindow
             (manifest.PlayerScripts.Any(s => s.ID == metadata.ID) ||
              manifest.EditorScripts.Any(s => s.ID == metadata.ID));
 
-        DockPanel manifestRow = new() { Margin = new Thickness(0, 2, 0, 2) };
-        TextBlock manifestLabel = new()
-        {
-            Text = "In Manifest:",
-            FontSize = 11,
-            Foreground = EditorColor.FromRGB(180, 180, 180),
-            MinWidth = 100,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
+        DockPanel manifestRow = new() { Classes = { "props-row" } };
+        TextBlock manifestLabel = new() { Text = "In Manifest:", Classes = { "props-row-label" } };
         DockPanel.SetDock(manifestLabel, Dock.Left);
         TextBlock manifestValue = new()
         {
             Text = inManifest ? "Yes" : "No",
-            FontSize = 11,
+            Classes = { "props-row-value" },
             Foreground = inManifest
                 ? new SolidColorBrush(Color.FromRgb(76, 175, 80))
                 : Brushes.Gray,
-            VerticalAlignment = VerticalAlignment.Center,
         };
         DockPanel.SetDock(manifestValue, Dock.Left);
         manifestRow.Children.Add(manifestLabel);
@@ -2666,12 +2473,8 @@ public partial class PropertiesWindow : EditorWindow
 
             Border banner = new()
             {
-                Background = new SolidColorBrush(Color.FromRgb(28, 28, 28)),
+                Classes = { "props-status-banner" },
                 BorderBrush = new SolidColorBrush(statusColor),
-                BorderThickness = new Thickness(2, 0, 0, 0),
-                CornerRadius = new CornerRadius(3),
-                Padding = new Thickness(8, 5),
-                Margin = new Thickness(0, 6, 0, 6),
                 Child = new TextBlock
                 {
                     Text = statusText,
@@ -2709,12 +2512,8 @@ public partial class PropertiesWindow : EditorWindow
 
                     Border diagBorder = new()
                     {
-                        Background = new SolidColorBrush(Color.FromRgb(24, 24, 24)),
+                        Classes = { "props-diagnostic" },
                         BorderBrush = new SolidColorBrush(diagColor),
-                        BorderThickness = new Thickness(2, 0, 0, 0),
-                        CornerRadius = new CornerRadius(2),
-                        Padding = new Thickness(6, 4),
-                        Margin = new Thickness(0, 0, 0, 3),
                     };
 
                     StackPanel diagContent = new() { Spacing = 2 };
@@ -2751,10 +2550,8 @@ public partial class PropertiesWindow : EditorWindow
             SelectableTextBlock sourceText = new()
             {
                 Text = preview,
-                FontFamily = new FontFamily("Consolas, Menlo, monospace"),
-                FontSize = 11,
+                Classes = { "props-mono-text" },
                 Foreground = EditorColor.FromRGB(200, 200, 200),
-                TextWrapping = TextWrapping.NoWrap,
             };
 
             ScrollViewer sourceScroll = new()
@@ -2777,23 +2574,13 @@ public partial class PropertiesWindow : EditorWindow
         }
 
         // Actions
-        StackPanel actions = new()
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 6, 0, 4),
-        };
+        StackPanel actions = new() { Classes = { "props-actions" }, Margin = new Thickness(0, 6, 0, 4) };
 
         Button recompileButton = new()
         {
             Content = "Recompile Project",
-            FontSize = 12,
-            Padding = new Thickness(12, 6),
+            Classes = { "props-asset-action" },
             Background = EditorColor.FromRGB(40, 60, 80),
-            Foreground = Brushes.White,
-            BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(4),
         };
         recompileButton.Click += async (_, _) =>
         {
@@ -2832,41 +2619,28 @@ public partial class PropertiesWindow : EditorWindow
         }
         Border headerBorder = new()
         {
-            Background = EditorColor.FromRGB(36, 36, 36),
-            BorderBrush = EditorColor.FromRGB(17, 17, 17),
-            BorderThickness = new Thickness(0, 0, 1, 1),
+            Classes = { "props-section-header" },
             CornerRadius = expanded
                 ? new CornerRadius(4, 4, 0, 0)
                 : new CornerRadius(4, 4, 4, 4),
-            Padding = new Thickness(6, 4),
-            Margin = new Thickness(0, 8, 0, 0),
             Cursor = new Cursor(StandardCursorType.Hand),
         };
         MaterialIcon chevron = new()
         {
             Kind = expanded ? MaterialIconKind.ChevronDown : MaterialIconKind.ChevronRight,
-            Width = 14,
-            Height = 14,
-            Foreground = EditorColor.FromRGB(148, 148, 148),
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "props-section-icon" },
             Margin = new Thickness(0, 0, 4, 0),
         };
         MaterialIcon sectionIcon = new()
         {
             Kind = icon,
-            Width = 14,
-            Height = 14,
-            Foreground = EditorColor.FromRGB(148, 148, 148),
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "props-section-icon" },
             Margin = new Thickness(0, 0, 6, 0),
         };
         TextBlock titleText = new()
         {
             Text = title,
-            FontSize = 12,
-            FontWeight = FontWeight.SemiBold,
-            Foreground = EditorColor.FromRGB(200, 200, 200),
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "props-section-title" },
         };
         headerBorder.Child = new StackPanel
         {
@@ -2875,11 +2649,7 @@ public partial class PropertiesWindow : EditorWindow
         };
         Border contentBorder = new()
         {
-            Background = EditorColor.FromRGB(16, 16, 16),
-            BorderBrush = EditorColor.FromRGB(10, 10, 10),
-            BorderThickness = new Thickness(0, 0, 1, 1),
-            CornerRadius = new CornerRadius(0, 0, 4, 4),
-            Padding = new Thickness(6, 6, 6, 6),
+            Classes = { "props-section-body" },
             Child = content,
             IsVisible = expanded,
         };

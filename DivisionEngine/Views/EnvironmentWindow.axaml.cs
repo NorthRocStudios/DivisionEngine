@@ -53,73 +53,23 @@ public partial class EnvironmentWindow : EditorWindow
         // Create main dock panel
         mainPanel = new DockPanel
         {
-            Background = Brushes.Transparent,
+            Classes = { "env-main" },
         };
         headerPanel = new StackPanel
         {
-            Background = EditorColor.FromRGB(28, 28, 28),
             Orientation = Orientation.Horizontal,
-            Height = 25,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        TextBlock debugModeText = new TextBlock
-        {
-            Text = "Debug Mode",
-            FontSize = 12,
-            FontWeight = FontWeight.Regular,
-            Foreground = EditorColor.FromRGB(128, 128, 128),
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(4, 2, 4, 2),
+            Classes = { "env-toolbar" },
         };
         debugMode = new ComboBox
         {
             ItemsSource = new[] { "None", "Depth", "World Normals", "Object ID", "Ray Steps", "Shadows", "BRDF", "Specular", "Diffuse", "Mip Cascades" },
             SelectedIndex = 0,
-            FontSize = 12,
-            FontWeight = FontWeight.Regular,
-            BorderThickness = new Thickness(0),
-            Background = EditorColor.FromRGB(17, 17, 17),
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(4, 2, 4, 2),
+            Classes = { "editor-toolbar-combo", "env-combo" },
         };
         debugMode.SelectionChanged += (e, s) => UpdateRendererDebugMode();
 
-        Border iconsSeparator = new Border
-        {
-            Background = EditorColor.FromRGB(68, 68, 68),
-            Width = 1,
-            Height = 16,
-            Margin = new Thickness(4, 0),
-        };
-        TextBlock iconsText = new TextBlock
-        {
-            Text = "Icons",
-            FontSize = 12,
-            FontWeight = FontWeight.Regular,
-            Foreground = EditorColor.FromRGB(128, 128, 128),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(4, 2, 2, 2),
-        };
-
-        iconsToggle = new ToggleButton
-        {
-            Content = new MaterialIcon
-            {
-                Kind = MaterialIconKind.Eye,
-                Width = 16,
-                Height = 16,
-                Foreground = EditorColor.FromRGB(196, 196, 196),
-            },
-            IsChecked = IconRendererSystem.Enabled,
-            Background = EditorColor.FromRGB(12, 12, 12),
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(3, 1, 3, 1),
-            Margin = new Thickness(2, 2, 8, 2),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        ToolTip.SetTip(iconsToggle, "Show or hide editor icons");
+        Border iconsSeparator = EditorUI.CreateToolbarDivider();
+        iconsToggle = BuildToggleGroup(MaterialIconKind.Eye, IconRendererSystem.Enabled, "Show or hide editor icons");
         AutomationProperties.SetName(iconsToggle, "Toggle icons");
         iconsToggle.IsCheckedChanged += (e, s) =>
         {
@@ -127,78 +77,16 @@ public partial class EnvironmentWindow : EditorWindow
             if (!IconRendererSystem.Enabled) RenderPipeline.Instance?.ClearIcons();
         };
 
-        Border boundsSeparator = new Border
-        {
-            Background = EditorColor.FromRGB(68, 68, 68),
-            Width = 1,
-            Height = 16,
-            Margin = new Thickness(4, 0),
-        };
-        TextBlock boundsText = new TextBlock
-        {
-            Text = "Bounds",
-            FontSize = 12,
-            FontWeight = FontWeight.Regular,
-            Foreground = EditorColor.FromRGB(128, 128, 128),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(4, 2, 2, 2),
-        };
-        ToggleButton boundsToggle = new ToggleButton
-        {
-            Content = new MaterialIcon
-            {
-                Kind = MaterialIconKind.CubeOutline,
-                Width = 16,
-                Height = 16,
-                Foreground = EditorColor.FromRGB(196, 196, 196),
-            },
-            IsChecked = RenderPipeline.ShowBoundingBoxes,
-            Background = EditorColor.FromRGB(12, 12, 12),
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(3, 1, 3, 1),
-            Margin = new Thickness(2, 2, 8, 2),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        ToolTip.SetTip(boundsToggle, "Show or hide object bounds");
+        Border boundsSeparator = EditorUI.CreateToolbarDivider();
+        ToggleButton boundsToggle = BuildToggleGroup(MaterialIconKind.CubeOutline, RenderPipeline.ShowBoundingBoxes, "Show or hide object bounds");
         AutomationProperties.SetName(boundsToggle, "Toggle bounds");
         boundsToggle.IsCheckedChanged += (e, s) =>
         {
             RenderPipeline.ShowBoundingBoxes = boundsToggle.IsChecked ?? false;
         };
 
-        Border gridSeparator = new Border
-        {
-            Background = EditorColor.FromRGB(68, 68, 68),
-            Width = 1,
-            Height = 16,
-            Margin = new Thickness(4, 0),
-        };
-        TextBlock gridText = new TextBlock
-        {
-            Text = "Grid",
-            FontSize = 12,
-            FontWeight = FontWeight.Regular,
-            Foreground = EditorColor.FromRGB(128, 128, 128),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(4, 2, 2, 2),
-        };
-        ToggleButton gridToggle = new ToggleButton
-        {
-            Content = new MaterialIcon
-            {
-                Kind = MaterialIconKind.ViewGrid,
-                Width = 16,
-                Height = 16,
-                Foreground = EditorColor.FromRGB(196, 196, 196),
-            },
-            IsChecked = Handles.ShowGrid,
-            Background = EditorColor.FromRGB(12, 12, 12),
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(3, 1, 3, 1),
-            Margin = new Thickness(2, 2, 2, 2),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        ToolTip.SetTip(gridToggle, "Show or hide the editor gridlines");
+        Border gridSeparator = EditorUI.CreateToolbarDivider();
+        ToggleButton gridToggle = BuildToggleGroup(MaterialIconKind.ViewGrid, Handles.ShowGrid, "Show or hide the editor gridlines");
         AutomationProperties.SetName(gridToggle, "Toggle gridlines");
         gridToggle.IsCheckedChanged += (e, s) =>
         {
@@ -211,13 +99,7 @@ public partial class EnvironmentWindow : EditorWindow
         {
             ItemsSource = new[] { "XZ plane", "XY plane", "YZ plane" },
             SelectedIndex = (int)Handles.GridPlane,
-            FontSize = 12,
-            FontWeight = FontWeight.Regular,
-            BorderThickness = new Thickness(0),
-            Background = EditorColor.FromRGB(17, 17, 17),
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(4, 2, 8, 2),
+            Classes = { "editor-toolbar-combo", "env-combo" },
         };
         ToolTip.SetTip(gridPlane, "Plane the gridlines are drawn on");
         AutomationProperties.SetName(gridPlane, "Grid plane");
@@ -237,34 +119,18 @@ public partial class EnvironmentWindow : EditorWindow
         widthHeightText = new TextBlock
         {
             Text = $"(Width {width}px,  Height {height}px,  FPS {math.round(TimeSystem.FPS)})",
-            FontSize = 12,
-            FontWeight = FontWeight.Regular,
-            Foreground = EditorColor.FromRGB(128, 128, 128),
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(4, 2, 4, 2),
+            Classes = { "env-size-text" },
         };
 
-        Border cameraSeparator = new Border
-        {
-            Background = EditorColor.FromRGB(68, 68, 68),
-            Width = 1,
-            Height = 16,
-            Margin = new Thickness(4, 0),
-        };
+        Border cameraSeparator = EditorUI.CreateToolbarDivider();
         Button resetCameraButton = new Button
         {
             Content = new MaterialIcon
             {
                 Kind = MaterialIconKind.CameraRetake,
-                Width = 18,
-                Height = 18,
-                Foreground = EditorColor.FromRGB(80, 80, 80),
+                Classes = { "env-camera-icon" },
             },
-            Background = EditorColor.FromRGB(12, 12, 12),
-            Margin = new Thickness(2, 2, 2, 2),
-            Padding = new Thickness(3, 1, 3, 1),
-            VerticalAlignment = VerticalAlignment.Center,
+            Classes = { "editor-tool-button", "icon", "env-camera-button" },
         };
         ToolTip.SetTip(resetCameraButton, "Reset the editor camera rotation (levels the view, keeps its position)");
         // The button is icon-only, so give assistive tech (and UI tests) something to name.
@@ -272,28 +138,22 @@ public partial class EnvironmentWindow : EditorWindow
         resetCameraButton.Click += (s, e) => EditorCameraSystem.ResetRotation();
 
         // Add controls to header
-        headerPanel.Children.Add(debugModeText);
-        headerPanel.Children.Add(debugMode);
+        AddLabeled(headerPanel, "Debug Mode", debugMode);
         headerPanel.Children.Add(iconsSeparator);
-        headerPanel.Children.Add(iconsText);
-        headerPanel.Children.Add(iconsToggle);
+        AddLabeled(headerPanel, "Icons", iconsToggle);
         headerPanel.Children.Add(boundsSeparator);
-        headerPanel.Children.Add(boundsText);
-        headerPanel.Children.Add(boundsToggle);
+        AddLabeled(headerPanel, "Bounds", boundsToggle);
         headerPanel.Children.Add(gridSeparator);
-        headerPanel.Children.Add(gridText);
-        headerPanel.Children.Add(gridToggle);
+        AddLabeled(headerPanel, "Grid", gridToggle);
         headerPanel.Children.Add(gridPlane);
         headerPanel.Children.Add(cameraSeparator);
         headerPanel.Children.Add(resetCameraButton);
-        headerPanel.Children.Add(widthHeightText);
-        DockPanel.SetDock(headerPanel, Dock.Top);
+        headerPanel.Children.Add(widthHeightText);        DockPanel.SetDock(headerPanel, Dock.Top);
         mainPanel.Children.Add(headerPanel);
 
         Border separator = new Border
         {
-            Background = EditorColor.FromRGB(68, 68, 68),
-            Height = 1,
+            Classes = { "env-separator" },
         };
         DockPanel.SetDock(separator, Dock.Top);
         mainPanel.Children.Add(separator);
@@ -308,6 +168,8 @@ public partial class EnvironmentWindow : EditorWindow
 
         renderVisualizerFrame = new DivisionRenderView
         {
+            // Stretch is the framework default for both alignments; the render target
+            // simply fills whatever the dock leaves it.
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
         };
@@ -324,6 +186,52 @@ public partial class EnvironmentWindow : EditorWindow
     /// <summary>
     /// Syncs the environment window tool values to the renderer window.
     /// </summary>
+    /// <summary>
+    /// Builds the caption used by every toolbar entry, so they share size, colour and
+    /// the gap before their control.
+    /// </summary>
+    /// <param name="text">Caption text.</param>
+    /// <returns>The caption control.</returns>
+    private static TextBlock BuildCaption(string text) => new()
+    {
+        Text = text,
+        Classes = { "env-caption" },
+    };
+
+    /// <summary>
+    /// Adds a caption and its control to the toolbar as one entry.
+    /// </summary>
+    /// <param name="toolbar">Toolbar to append to.</param>
+    /// <param name="caption">Caption text.</param>
+    /// <param name="control">Control that follows the caption.</param>
+    private static void AddLabeled(StackPanel toolbar, string caption, Control control)
+    {
+        toolbar.Children.Add(BuildCaption(caption));
+        toolbar.Children.Add(control);
+    }
+
+    /// <summary>
+    /// Builds a debug overlay toggle, so all three stay identical in size and colour.
+    /// </summary>
+    /// <param name="icon">Icon painted in the toggle.</param>
+    /// <param name="isChecked">Initial checked state.</param>
+    /// <param name="tooltip">Tooltip explaining the toggle.</param>
+    /// <returns>The created toggle.</returns>
+    private static ToggleButton BuildToggleGroup(MaterialIconKind icon, bool isChecked, string tooltip)
+    {
+        ToggleButton toggle = new()
+        {
+            Content = new MaterialIcon
+            {
+                Kind = icon,
+                Classes = { "env-toggle-icon" },
+            },
+            IsChecked = isChecked,
+            Classes = { "env-toggle" },
+        };
+        ToolTip.SetTip(toggle, tooltip);
+        return toggle;
+    }
     public static void SyncToolValuesToRenderer()
     {
         for (int i = 0; i < currentWindows.Count; i++)

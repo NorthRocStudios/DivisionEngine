@@ -1,4 +1,4 @@
-//
+﻿//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -17,6 +17,12 @@ namespace DivisionEngine.Editor.ViewModels
     /// the graph canvas. Keeping them in one place makes custom node views trivial to
     /// theme consistently.
     /// </summary>
+    /// <remarks>
+    /// The colours themselves are tokens declared in Styles/Theme.axaml and resolved
+    /// through <see cref="EditorPalette"/>; the values here are only fallbacks for the
+    /// case where no Avalonia application is available. Retheming the graph therefore
+    /// means editing the "Div.Node.*" tokens, not this file.
+    /// </remarks>
     public static class NodeEditorTheme
     {
         /// <summary>Default width of a node, in graph units.</summary>
@@ -41,58 +47,58 @@ namespace DivisionEngine.Editor.ViewModels
         public const double MaxZoom = 2.5;
 
         /// <summary>Graph background. Deliberately darker than the node and panel surfaces.</summary>
-        public static IBrush CanvasBackground { get; } = Brush("#141414");
+        public static IBrush CanvasBackground { get; } = EditorPalette.Brush("Div.Node.Canvas", "#141414");
 
         /// <summary>Minor grid line colour: barely above the background.</summary>
-        public static IBrush GridDot { get; } = Brush("#191919");
+        public static IBrush GridDot { get; } = EditorPalette.Brush("Div.Node.Grid", "#191919");
 
         /// <summary>Major grid line colour: still close to the background.</summary>
-        public static IBrush GridDotMajor { get; } = Brush("#202020");
+        public static IBrush GridDotMajor { get; } = EditorPalette.Brush("Div.Node.GridMajor", "#202020");
 
         /// <summary>Node body surface, one step lighter than the canvas and side panel.</summary>
-        public static IBrush NodeBody { get; } = Brush("#2E2E2E");
+        public static IBrush NodeBody { get; } = EditorPalette.Brush("Div.Node.Body", "#2E2E2E");
 
         /// <summary>Idle node outline. Deliberately near-invisible so cards read as one surface.</summary>
-        public static IBrush NodeBorder { get; } = Brush("#1B1B1B");
+        public static IBrush NodeBorder { get; } = EditorPalette.Brush("Div.Node.Border", "#1B1B1B");
 
         /// <summary>Selected node outline.</summary>
-        public static IBrush NodeBorderSelected { get; } = Brush("#5B7FA6");
+        public static IBrush NodeBorderSelected { get; } = EditorPalette.Brush("Div.Node.BorderSelected", "#5B7FA6");
 
         /// <summary>Node drop shadow.</summary>
-        public static IBrush NodeShadow { get; } = new SolidColorBrush(Color.FromArgb(55, 0, 0, 0));
+        public static IBrush NodeShadow { get; } = EditorPalette.Brush("Div.Node.Shadow", "#37000000");
 
         /// <summary>Primary text.</summary>
-        public static IBrush TextPrimary { get; } = Brush("#E2E2E2");
+        public static IBrush TextPrimary { get; } = EditorPalette.Brush("Div.Node.TextPrimary", "#E2E2E2");
 
         /// <summary>Secondary text.</summary>
-        public static IBrush TextSecondary { get; } = Brush("#A8A8A8");
+        public static IBrush TextSecondary { get; } = EditorPalette.Brush("Div.Node.TextSecondary", "#A8A8A8");
 
         /// <summary>Dimmed text.</summary>
-        public static IBrush TextDim { get; } = Brush("#777777");
+        public static IBrush TextDim { get; } = EditorPalette.Brush("Div.Node.TextDim", "#777777");
 
         /// <summary>Value field fill. No outline: cards are surfaces, not boxes.</summary>
-        public static IBrush FieldBackground { get; } = Brush("#232323");
+        public static IBrush FieldBackground { get; } = EditorPalette.Brush("Div.Node.Field", "#232323");
 
         /// <summary>Value field outline used only where a boundary is functionally needed.</summary>
-        public static IBrush FieldBorder { get; } = Brush("#2E2E2E");
+        public static IBrush FieldBorder { get; } = EditorPalette.Brush("Div.Node.FieldBorder", "#2E2E2E");
 
         /// <summary>Accent used for marquee selection and highlights.</summary>
-        public static IBrush Selection { get; } = Brush("#3F6E9E");
+        public static IBrush Selection { get; } = EditorPalette.Brush("Div.Node.Selection", "#3F6E9E");
 
         /// <summary>Accepted-connection glow colour.</summary>
-        public static IBrush ConnectionValid { get; } = Brush("#7FA870");
+        public static IBrush ConnectionValid { get; } = EditorPalette.Brush("Div.Node.ConnectionValid", "#7FA870");
 
         /// <summary>Default connection colour.</summary>
-        public static IBrush Connection { get; } = Brush("#8A8A8A");
+        public static IBrush Connection { get; } = EditorPalette.Brush("Div.Node.Connection", "#8A8A8A");
 
         /// <summary>Pending / invalid connection colour.</summary>
-        public static IBrush ConnectionInvalid { get; } = Brush("#C06060");
+        public static IBrush ConnectionInvalid { get; } = EditorPalette.Brush("Div.Node.ConnectionInvalid", "#C06060");
 
         /// <summary>Toolbar background.</summary>
-        public static IBrush ToolbarBackground { get; } = Brush("#3A3A3A");
+        public static IBrush ToolbarBackground { get; } = EditorPalette.Brush("Div.Node.Toolbar", "#3A3A3A");
 
         /// <summary>Toolbar border.</summary>
-        public static IBrush ToolbarBorder { get; } = Brush("#222222");
+        public static IBrush ToolbarBorder { get; } = EditorPalette.Brush("Div.Node.ToolbarBorder", "#222222");
 
         /// <summary>Default typeface used by custom node previews.</summary>
         public static Typeface Typeface { get; } = new(FontFamily.Default);
@@ -168,3 +174,4 @@ namespace DivisionEngine.Editor.ViewModels
         }
     }
 }
+
