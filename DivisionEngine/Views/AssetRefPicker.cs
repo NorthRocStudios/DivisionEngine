@@ -471,7 +471,7 @@ namespace DivisionEngine.Editor
             if (bitmap == null || !rows.Contains(row) || row.Thumbnail == null) return;
             row.Thumbnail.Source = bitmap;
             row.Thumbnail.IsVisible = true;
-            if (row.Placeholder != null) row.Placeholder.IsVisible = false;
+            row.Placeholder?.IsVisible = false;
         }
 
         private static bool TryGetCachedThumbnail(string key, out Bitmap? bitmap)

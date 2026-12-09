@@ -55,12 +55,12 @@ public class DivisionRenderView : Control
 
     private void Subscribe()
     {
-        if (App.Renderer != null) App.Renderer.FrameAvailable += OnFrameAvailable;
+        App.Renderer?.FrameAvailable += OnFrameAvailable;
     }
 
     private void Unsubscribe()
     {
-        if (App.Renderer != null) App.Renderer.FrameAvailable -= OnFrameAvailable;
+        App.Renderer?.FrameAvailable -= OnFrameAvailable;
     }
 
     private void OnFrameAvailable() => Dispatcher.UIThread.Post(InvalidateVisual, DispatcherPriority.Render);

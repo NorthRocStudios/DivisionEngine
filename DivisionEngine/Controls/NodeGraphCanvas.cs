@@ -987,27 +987,27 @@ public sealed class NodeGraphCanvas : Control
     private void SetHoverNode(NodeViewModel? node)
     {
         if (ReferenceEquals(hoverNode, node)) return;
-        if (hoverNode is not null) hoverNode.IsHovered = false;
+        hoverNode?.IsHovered = false;
         hoverNode = node;
-        if (hoverNode is not null) hoverNode.IsHovered = true;
+        hoverNode?.IsHovered = true;
         InvalidateVisual();
     }
 
     private void SetHoverPort(NodePortViewModel? port)
     {
         if (ReferenceEquals(hoverPort, port)) return;
-        if (hoverPort is not null) hoverPort.IsHovered = false;
+        hoverPort?.IsHovered = false;
         hoverPort = port;
-        if (hoverPort is not null) hoverPort.IsHovered = true;
+        hoverPort?.IsHovered = true;
         InvalidateVisual();
     }
 
     private void SetDropPort(NodePortViewModel? port)
     {
         if (ReferenceEquals(dropPort, port)) return;
-        if (dropPort is not null) dropPort.IsDropTarget = false;
+        dropPort?.IsDropTarget = false;
         dropPort = port;
-        if (dropPort is not null) dropPort.IsDropTarget = true;
+        dropPort?.IsDropTarget = true;
         InvalidateVisual();
     }
 

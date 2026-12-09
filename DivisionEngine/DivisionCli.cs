@@ -58,38 +58,21 @@ namespace DivisionEngine.Editor
 
             try
             {
-                switch (command)
+                if (command is "help" or "--help" or "-h")
                 {
-                    case "arealighttest": return AreaLightTest.Run(args);
-                    case "assettest": return AssetMoveTest.Run(args);
-                    case "bench": return RunBench(args);
-                    case "compare": return RunCompare(args);
-                    case "compute": return DivisionComputeCLI.TryRun(args);
-                    case "ctsstest": return CtssTest.Run(args);
-                    case "curvetest": return CurveTest.Run(args);
-                    case "custompost": return CustomPostProcessTest.Run(args);
-                    case "denoisetest": return DenoiseTest.Run(args);
-                    case "geometrytest": return GeometryTest.Run(args);
-                    case "info": return RunInfo();
-                    case "nodetest": return NodeGraphTest.Run(args);
-                    case "posttest": return PostProcessTest.Run(args);
-                    case "selftest": return EngineSelfTest.Run();
-                    case "scripttest": return ScriptPipelineTest.Run(args);
-                    case "shadowtest": return ShadowTest.Run(args);
-                    case "skyprobe": return RunSkyProbe();
-                    case "terrain": return TerrainTest.Run(args);
-                    case "shot": return RunShot(args);
-                    case "voxeltest": return VoxelSdfTest.Run(args);
-                    case "windowtest": return WindowTest.Run(args);
-                    case "help":
-                    case "--help":
-                    case "-h": PrintHelp(); return true;
-                    default:
-                        Console.Error.WriteLine($"Unknown command '{command}'.");
-                        PrintHelp();
-                        ExitCode = 1;
-                        return true;
+                    // `--cli help <command>` filters the list, which keeps the full text
+                    // discoverable without scrolling through every command.
+                    PrintHelp(args.Length > 2 ? args[2] : null);
+                    return true;
                 }
+
+                if (CliCommandCatalog.TryFind(command, out CliCommandInfo info))
+                    return info.Run!(args);
+
+                Console.Error.WriteLine($"Unknown command '{command}'.");
+                PrintHelp();
+                ExitCode = 1;
+                return true;
             }
             catch (Exception ex)
             {
@@ -125,7 +108,7 @@ namespace DivisionEngine.Editor
                                   "several minutes (this is normal on a fresh checkout or after a shader edit)");
         }
 
-        private static bool RunBench(string[] args)
+        internal static bool RunBench(string[] args)
         {
             int width = GetInt(args, "--width", 1280);
             int height = GetInt(args, "--height", 720);
@@ -167,7 +150,7 @@ namespace DivisionEngine.Editor
             return true;
         }
 
-        private static bool RunShot(string[] args)
+        internal static bool RunShot(string[] args)
         {
             int width = GetInt(args, "--width", 1280);
             int height = GetInt(args, "--height", 720);
@@ -362,7 +345,7 @@ namespace DivisionEngine.Editor
         /// Exit code is 1 when any pixel differs by more than <c>--tolerance</c> (in
         /// 8-bit LSBs), which is the golden-image gate.
         /// </summary>
-        private static bool RunCompare(string[] args)
+        internal static bool RunCompare(string[] args)
         {
             string a = GetString(args, "--a", "");
             string b = GetString(args, "--b", "");
@@ -464,7 +447,7 @@ namespace DivisionEngine.Editor
             return bytes;
         }
 
-        private static bool RunSkyProbe()
+        internal static bool RunSkyProbe()
         {
             WorldManager.CreateDefaultWorld(makeCurrent: true);
             World world = WorldManager.CurrentWorld!;
@@ -496,7 +479,7 @@ namespace DivisionEngine.Editor
             return true;
         }
 
-        private static bool RunInfo()
+        internal static bool RunInfo()
         {
             Console.WriteLine("Division Engine CLI");
             Console.WriteLine($"Runtime: {System.Environment.Version}");
@@ -506,126 +489,17 @@ namespace DivisionEngine.Editor
             return true;
         }
 
-        private static void PrintHelp()
+        /// <summary>
+        /// Prints the command list generated from <see cref="CliCommandCatalog"/>, so the
+        /// help text, dispatch table and console command reference cannot drift apart.
+        /// </summary>
+        /// <param name="filter">Optional name/alias/summary filter.</param>
+        private static void PrintHelp(string? filter = null)
         {
-            Console.WriteLine("""
-                Division CLI
-
-                Usage:
-                  DivisionEngine.Editor.exe --cli <command> [options]
-
-                Commands:
-                  arealighttest  Area light checks: spherical shadows vs Monte Carlo ground truth,
-                            rectangular lights vs a CPU mirror of the paper's integration, and
-                            additivity of combined light rigs; exits 1 on failure
-                            Options: --scene all|sphere|rect|mix|demo --width N --height N --out-dir <dir>
-                                     --samples N --denoise 0|1   (demo scene only)
-                  assettest  Asset move checks: GUID and import-settings preservation, metadata
-                            consistency on disk and in memory, conflict/outside-Assets rejection,
-                            cached asset paths, and drag payload encoding; exits 1 on failure
-                  bench     Render frames offscreen and report frame times
-                            Options: --width N --height N --frames N --warmup N
-                                     --voxel --voxel-resolution N
-                                     --move N  (translate the camera N units per frame)
-                  compare   Compare two PNG renders per channel (golden-image gate)
-                            Options: --a <golden.png> --b <candidate.png> [--tolerance N] [--diff file.png]
-                  compute   DivisionCompute tooling (see --cli compute help)
-                  ctsstest  Render no-AA, CTSS and a 4x-SSAA reference; compare edge error
-                            Options: --width N --height N --fixed-frame N --out <dir>
-                            Exits 1 when CTSS touches <0.2% of pixels or does not
-                            reduce their error against the reference by 25%
-                  curvetest Run headless animation curve checks (evaluation, tangents, weights,
-                            wrap modes, key editing, cloning, project serialization);
-                            exits 1 on failure
-                            Options: --ui  also render the inspector field to --out <file>
-                                     (default artifacts/curve-field.png)
-                  custompost  End-to-end custom post-process test: compiles a script-asset
-                            lens-distortion shader and component, renders before/after,
-                            hot-reloads the shader, and verifies error isolation
-                            Options: --width N --height N
-                            Exits 1 on failure; writes PNGs under artifacts/custom-post
-                  denoisetest  Render a reflective/refractive scene with and without the unified
-                            denoiser and check it against a converged reference; writes noisy,
-                            denoised, reference, mask and channel PNGs; exits 1 on failure
-                            Options: --width N --height N --fixed-frame N --spp N
-                                     --reference-spp N --glass-cutoff F --rough-cutoff F
-                                     --rough-sphere --no-temporal --motion --out <dir>
-                                     --no-gates --nan-test --donut-test
-                  info      Print engine/runtime information
-                  geometrytest  Run DSDF format and Geometry Editor checks: operator table and node
-                            coverage, JSON/binary readers, validation limits, hash-consed evaluator,
-                            published conformance vectors, graph import/export and closure parity;
-                            writes a round-tripped frog asset under artifacts/geometry-editor;
-                            exits 1 on failure
-                  nodetest  Run headless node graph model checks (registry, typed connections,
-                            evaluation, cycle rejection, serialization); exits 1 on failure
-                  posttest  Lens-distortion, chromatic-aberration and colour-curve checks;
-                            renders synthetic shader probes and default-world frames, writes
-                            PNGs under artifacts/post-work, exits 1 on failure
-                            Options: --width N --height N --out <dir> --ui (also render the
-                                     PostProcessing inspector offscreen)
-                  selftest  Run headless regression checks (locale serialization, snapshots,
-                            undo, matrix accessors, terrain noise); exits 1 on any failure
-                  scripttest Run the script pipeline end-to-end: implicit usings, player/editor
-                            compilation, component and system registration, live recompilation,
-                            failure recovery and system exception isolation
-                            Options: --out <dir>  (artifacts directory, default artifacts/script-pipeline)
-                                     --project <dir>  import the .cs files from an existing project
-                                                      instead of running the generated test suite
-                  shadowtest  Render a shadow scene and verify it numerically; exits 1 on failure
-                            Options: --scene soft|colored|point  (colored checks glass tints combine;
-                                     point checks occluders behind a point light cannot cast shadows)
-                                     --caustics  also render/compare the caustic shadow style
-                  skyprobe  Print environment sun/atmosphere values for the default world
-                  terrain   Terrain tools and tests (see --cli terrain help)
-                  voxeltest Run the world-stable clipmap regression test; exits 1 on failure
-                            Options: --width N --height N --resolution N (32-128)
-                  windowtest Run dockable window layout checks (dock tree, splits, floating
-                            groups, drop geometry, built-in layout presets, custom layouts,
-                            project persistence); exits 1 on failure
-                  shot      Render one frame to a PNG
-                            Options: --sky <solid|gradient|hdri|procedural> --pos x,y,z --look x,y,z --out file --width N --height N
-                                     --fixed-frame N --seed N  (deterministic capture)
-                                     --debug-mode N  (0 = shaded, 1 = depth ... 9 = mip levels, 10 = LOD levels,
-                                                      11 = per-pixel roughness, 12 = material flags,
-                                                      13 = reflection cutoff mask, 14 = terrain layer weights,
-                                                      15 = terrain masks, 16 = refraction diagnostics,
-                                                      17 = grass mask, 18 = grass placement)
-                                     --voxel --voxel-resolution N  (de-voxelized SDF path)
-                                     --no-voxel                   (force the exact SDF path)
-                                     --ctss                       (cone-traced adaptive AA)
-                                     --ctss-coverage N            (cone radius in pixels, default 1)
-                                     --ctss-debug N               (1 = edge map, 2 = coverage)
-                                     --no-ctss                    (force CTSS off)
-                                     --sample-center              (pixel-centre primary rays for comparisons)
-                                     --no-checkerboard --no-post --no-denoise --no-fxaa
-                                     --spp N                      (primary samples per pixel, default 2)
-                                     --denoise-channel N          (1 = reflection, 2 = refraction, 3 = base)
-                                     --no-temporal                (disable temporal accumulation)
-                                     --no-terrain  (remove terrain from the default scene)
-                                     --grass / --no-grass  (terrain grass blades on every terrain material)
-                                     --grid [--grid-plane 0|1|2]  (draw the editor gridlines; 0 = XZ,
-                                                                  1 = XY, 2 = YZ; editor overlay only)
-                                     --reload-shaders  (drop compiled shaders mid-capture)
-                  help      Show this message
-
-                Deterministic capture (--fixed-frame N) renders exactly N frames at a fixed
-                1/60 s step with temporal jitter (checkerboard rendering) disabled and the
-                world RNG seeded, so every run produces identical pixels.
-
-                Examples:
-                  DivisionEngine.Editor.exe --cli bench --width 1280 --height 720 --frames 120
-                  DivisionEngine.Editor.exe --cli shot --fixed-frame 8 --width 1280 --height 720 --out golden.png
-                  DivisionEngine.Editor.exe --cli compare --a golden.png --b shot.png --tolerance 2
-                  DivisionEngine.Editor.exe --cli compute selftest
-                """);
+            Console.Write(CliCommandCatalog.BuildHelpText(filter));
+            ExitCode = 0;
         }
 
-        /// <summary>
-        /// Applies the render-testing switches used by `shot` and `bench`:
-        /// `--effects` turns on a fixed set of post-processing effects for the first
-        /// camera, and `--bloom` includes the (nondeterministic) bloom effect.
-        /// </summary>
         /// <summary>
         /// Applies the headless voxel-mode switches. Using the runtime overrides keeps
         /// CLI runs from rewriting the user's persisted engine settings.

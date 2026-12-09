@@ -93,7 +93,7 @@ namespace DivisionEngine.Editor.Windowing
         {
             floating.Group.PropertyChanged -= OnGroupPropertyChanged;
             floating.Group.Tabs.CollectionChanged -= OnTabsChanged;
-            if (titleTab != null) titleTab.PropertyChanged -= OnTitleTabPropertyChanged;
+            titleTab?.PropertyChanged -= OnTitleTabPropertyChanged;
             Surface.Unregister();
             manager.NotifyWindowClosed(this);
             host.Dispose();
@@ -134,10 +134,10 @@ namespace DivisionEngine.Editor.Windowing
 
         private void UpdateTitle()
         {
-            if (titleTab != null) titleTab.PropertyChanged -= OnTitleTabPropertyChanged;
+            titleTab?.PropertyChanged -= OnTitleTabPropertyChanged;
 
             titleTab = floating.Group.SelectedTab;
-            if (titleTab != null) titleTab.PropertyChanged += OnTitleTabPropertyChanged;
+            titleTab?.PropertyChanged += OnTitleTabPropertyChanged;
 
             Title = titleTab?.Title ?? "Division Engine";
         }

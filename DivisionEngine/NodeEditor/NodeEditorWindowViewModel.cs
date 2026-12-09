@@ -165,9 +165,9 @@ namespace DivisionEngine.Editor.ViewModels
             private set
             {
                 if (ReferenceEquals(selectedConnection, value)) return;
-                if (selectedConnection is not null) selectedConnection.IsSelected = false;
+                selectedConnection?.IsSelected = false;
                 selectedConnection = value;
-                if (selectedConnection is not null) selectedConnection.IsSelected = true;
+                selectedConnection?.IsSelected = true;
                 this.RaisePropertyChanged();
                 this.RaisePropertyChanged(nameof(HasSelection));
                 this.RaisePropertyChanged(nameof(SelectionSummary));
@@ -798,7 +798,7 @@ namespace DivisionEngine.Editor.ViewModels
         private void SelectConnectionInternal(ConnectionViewModel? connection, bool notify)
         {
             if (ReferenceEquals(SelectedConnection, connection)) return;
-            if (SelectedConnection is not null) SelectedConnection.IsSelected = false;
+            SelectedConnection?.IsSelected = false;
             if (!ReferenceEquals(SelectedConnection, connection)) SelectedConnection = connection;
             if (connection is null) return;
 

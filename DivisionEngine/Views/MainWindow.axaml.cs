@@ -459,12 +459,9 @@ namespace DivisionEngine.Editor
                 VoxelToggle.IsChecked = enabled;
 
             bool on = enabled;
-            if (VoxelText != null)
-                VoxelText.Foreground = on ? EditorColor.FromRGB(180, 255, 60) : EditorColor.FromRGB(136, 136, 136);
-            if (VoxelIcon != null)
-                VoxelIcon.Foreground = on ? EditorColor.FromRGB(180, 255, 60) : EditorColor.FromRGB(136, 136, 136);
-            if (VoxelToggle != null)
-                VoxelToggle.BorderBrush = on
+            VoxelText?.Foreground = on ? EditorColor.FromRGB(180, 255, 60) : EditorColor.FromRGB(136, 136, 136);
+            VoxelIcon?.Foreground = on ? EditorColor.FromRGB(180, 255, 60) : EditorColor.FromRGB(136, 136, 136);
+            VoxelToggle?.BorderBrush = on
                     ? EditorColor.FromRGB(120, 180, 30)
                     : EditorPalette.Brush("Div.Surface.Window", "#111111");
         }

@@ -107,6 +107,29 @@ namespace DivisionEngine
         }
 
         /// <summary>
+        /// Returns a snapshot of every entity id in the world. The array is safe to
+        /// enumerate from the editor UI while systems add or remove entities.
+        /// </summary>
+        public uint[] GetEntityIds()
+        {
+            lock (gate) return [.. entities];
+        }
+
+        /// <summary>
+        /// Returns a snapshot of how many entities own each component type.
+        /// </summary>
+        public Dictionary<Type, int> GetComponentTypeCounts()
+        {
+            lock (gate)
+            {
+                Dictionary<Type, int> counts = [];
+                foreach ((Type componentType, Dictionary<uint, IComponent> store) in components)
+                    counts[componentType] = store.Count;
+                return counts;
+            }
+        }
+
+        /// <summary>
         /// Creates a new entity in the world.
         /// </summary>
         /// <returns>The new entity id created</returns>

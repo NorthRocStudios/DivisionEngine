@@ -61,20 +61,112 @@
     <Setter Property="VerticalContentAlignment" Value="Center"/>
   </Style>
 
-  <!-- ========================== Command help ============================ -->
+  <!-- ======================= Command reference dialog ==================== -->
 
-  <!-- Tooltip that lists the console commands. -->
-  <Style Selector="Border.console-help-popup">
-    <Setter Property="Background" Value="#181818"/>
-    <Setter Property="BorderBrush" Value="#505050"/>
-    <Setter Property="BorderThickness" Value="1"/>
-    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
-    <Setter Property="Padding" Value="8,6"/>
+  <Style Selector="TextBlock.console-help-title">
+    <Setter Property="FontSize" Value="18"/>
+    <Setter Property="FontWeight" Value="Bold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
   </Style>
-  <Style Selector="Border.console-help-popup TextBlock">
-    <Setter Property="FontFamily" Value="Consolas, Menlo, monospace"/>
+
+  <Style Selector="TextBlock.console-help-subtitle">
     <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
     <Setter Property="Foreground" Value="{DynamicResource Div.Text.Secondary}"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+
+  <Style Selector="TextBox.console-help-search">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="Background" Value="#1B1B1B"/>
+    <Setter Property="BorderBrush" Value="#333333"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="Padding" Value="8,5"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+  </Style>
+
+  <Style Selector="TextBlock.console-help-count">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="#888888"/>
+  </Style>
+
+  <Style Selector="TextBlock.console-help-group">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="FontWeight" Value="Bold"/>
+    <Setter Property="Foreground" Value="#B9C8D4"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <Style Selector="TextBlock.console-help-group-subtitle">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="#666666"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <Style Selector="Border.console-help-row">
+    <Setter Property="Background" Value="#161616"/>
+    <Setter Property="BorderBrush" Value="#2A2A2A"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
+    <Setter Property="Padding" Value="10,8"/>
+  </Style>
+
+  <Style Selector="SelectableTextBlock.console-help-name">
+    <Setter Property="FontFamily" Value="Consolas, Menlo, monospace"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="FontWeight" Value="Bold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+
+  <Style Selector="TextBlock.console-help-alias">
+    <Setter Property="FontFamily" Value="Consolas, Menlo, monospace"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="#777777"/>
+  </Style>
+
+  <Style Selector="SelectableTextBlock.console-help-summary">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Foreground" Value="#CFCFCF"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+
+  <Style Selector="SelectableTextBlock.console-help-usage">
+    <Setter Property="FontFamily" Value="Consolas, Menlo, monospace"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="#8FB3C7"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+
+  <Style Selector="Border.console-help-tag">
+    <Setter Property="Background" Value="#263340"/>
+    <Setter Property="CornerRadius" Value="8"/>
+    <Setter Property="Padding" Value="6,2"/>
+  </Style>
+
+  <Style Selector="Border.console-help-tag.editor">
+    <Setter Property="Background" Value="#2B3326"/>
+  </Style>
+
+  <Style Selector="TextBlock.console-help-tag-text">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="#B7C7D2"/>
+  </Style>
+
+  <Style Selector="Border.console-help-tag.editor TextBlock.console-help-tag-text">
+    <Setter Property="Foreground" Value="#B7C9A8"/>
+  </Style>
+
+  <Style Selector="TextBlock.console-help-empty">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Foreground" Value="#888888"/>
+    <Setter Property="Margin" Value="2,24,0,0"/>
+  </Style>
+
+  <Style Selector="TextBlock.console-help-footer">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="#777777"/>
   </Style>
 
   <!-- ======================= Verbose log rows =========================== -->

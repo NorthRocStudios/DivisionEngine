@@ -117,7 +117,7 @@ namespace DivisionEngine.Editor.Windowing
             else
             {
                 topRow = center;
-                if (center != null) center.Size = DockSize.Star(1);
+                center?.Size = DockSize.Star(1);
             }
 
             DockNode core;

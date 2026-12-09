@@ -67,13 +67,10 @@ public partial class NodeEditorWindow : EditorWindow
 
         // Clicking the canvas dismisses the add-node search overlay. The overlay sits
         // above the canvas, so its own clicks never reach this handler.
-        if (graphCanvas is not null)
-        {
-            graphCanvas.AddHandler(PointerPressedEvent, (_, _) =>
+        graphCanvas?.AddHandler(PointerPressedEvent, (_, _) =>
             {
                 if (viewModel?.IsNodeSearchOpen == true) viewModel.CloseNodeSearch();
             }, RoutingStrategies.Tunnel);
-        }
     }
 
     private void AttachViewModel(NodeEditorWindowViewModel? vm)
@@ -282,7 +279,7 @@ public partial class NodeEditorWindow : EditorWindow
         }
         catch (Exception ex)
         {
-            if (viewModel is not null) viewModel.StatusText = $"Could not import the DSDF scene: {ex.Message}";
+            viewModel?.StatusText = $"Could not import the DSDF scene: {ex.Message}";
         }
     }
 
@@ -310,7 +307,7 @@ public partial class NodeEditorWindow : EditorWindow
         }
         catch (Exception ex)
         {
-            if (viewModel is not null) viewModel.StatusText = $"Could not export the DSDF scene: {ex.Message}";
+            viewModel?.StatusText = $"Could not export the DSDF scene: {ex.Message}";
         }
     }
 

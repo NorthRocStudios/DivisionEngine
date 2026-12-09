@@ -78,8 +78,7 @@ namespace DivisionEngine.Editor
 
                 float3 originalCameraPosition = cameraTransform?.position ?? new float3(0f);
                 float cell0 = clipmap.Levels[0].CellSize;
-                if (cameraTransform is not null)
-                    cameraTransform.position += new float3(cell0 * 0.1f, 0f, 0f);
+                cameraTransform?.position += new float3(cell0 * 0.1f, 0f, 0f);
 
                 Render(pipeline, width, height);
                 int subCellBakeDelta = clipmap.BakeCount - bakeAfterPrime;
@@ -87,8 +86,7 @@ namespace DivisionEngine.Editor
                                      SameCell(activeAfterPrime, clipmap.Levels[0].ActiveMinCell);
 
                 // Crossing several cells must shift at least the finest level.
-                if (cameraTransform is not null)
-                    cameraTransform.position = originalCameraPosition + new float3(cell0 * 3f, 0f, 0f);
+                cameraTransform?.position = originalCameraPosition + new float3(cell0 * 3f, 0f, 0f);
 
                 float4[] voxelCellShift = Render(pipeline, width, height);
                 int cellBakeDelta = clipmap.BakeCount - bakeAfterPrime;
@@ -113,7 +111,7 @@ namespace DivisionEngine.Editor
                 int objectChangedPixels = moved ? Compare(voxelCellShift, voxelObjectMove).ChangedPixels : 0;
                 bool objectRebaked = moved && objectBakeDelta > 0 && objectChangedPixels > 100;
 
-                if (cameraTransform is not null) cameraTransform.position = originalCameraPosition;
+                cameraTransform?.position = originalCameraPosition;
                 foreach ((uint id, Transform transform) in world.QueryData<Transform>())
                 {
                     if (!world.HasComponent<SDFSphere>(id)) continue;
@@ -124,8 +122,7 @@ namespace DivisionEngine.Editor
                 // Teleport far enough to invalidate every level, then give the
                 // asynchronous queue a few frames to stream the new windows in.
                 int bakeBeforeTeleport = clipmap.BakeCount;
-                if (cameraTransform is not null)
-                    cameraTransform.position = originalCameraPosition + new float3(cell0 * 100f, 0f, 0f);
+                cameraTransform?.position = originalCameraPosition + new float3(cell0 * 100f, 0f, 0f);
                 float4[]? teleportPixels = pipeline.RenderFixedFrames(width, height, 6, 1.0 / 60.0);
                 int teleportBakeDelta = clipmap.BakeCount - bakeBeforeTeleport;
                 Stats teleportStats = Analyze(teleportPixels ?? []);
@@ -133,7 +130,7 @@ namespace DivisionEngine.Editor
                                      clipmap.ReadyLevelCount == VoxelClipmapRenderer.LevelCount &&
                                      teleportStats.NonBlack > width * height * 0.5f &&
                                      teleportStats.NaN == 0;
-                if (cameraTransform is not null) cameraTransform.position = originalCameraPosition;
+                cameraTransform?.position = originalCameraPosition;
 
                 RenderPipeline.VoxelModeOverride = false;
                 float4[] exactB = Render(pipeline, width, height);

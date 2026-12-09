@@ -81,7 +81,7 @@ public partial class ConfirmationDialog : Window
 
         // Add to window
         Border? border = this.FindControl<Border>("MainBorder");
-        if (border != null) border.Child = mainPanel;
+        border?.Child = mainPanel;
     }
 
     private void OnYesClicked(object? obj, RoutedEventArgs args) => Close(true);

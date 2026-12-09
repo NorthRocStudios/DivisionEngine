@@ -1,0 +1,439 @@
+//
+// Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
+//
+// This file is part of Division Engine and is subject to the terms
+// of the MIT License. See the LICENSE file in the project root
+// for full license terms.
+//
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+
+namespace DivisionEngine.Editor;
+
+/// <summary>
+/// One top-level command exposed by <c>DivisionEngine.Editor.exe --cli</c>.
+/// </summary>
+/// <remarks>
+/// The catalog is the single source of truth for command names, dispatch and the
+/// help text produced by <c>--cli help</c>. The console window reads the same list
+/// for its command-reference dialog, so a new CLI command is discoverable in both
+/// places as soon as it is added here.
+/// </remarks>
+internal sealed class CliCommandInfo(
+    string name,
+    string usage,
+    string summary,
+    string[] details,
+    Func<string[], bool>? run,
+    params string[] aliases)
+{
+    /// <summary>Canonical command name, without the <c>--cli</c> prefix.</summary>
+    public string Name { get; } = name;
+
+    /// <summary>Short usage line shown in the command reference.</summary>
+    public string Usage { get; } = usage;
+
+    /// <summary>One-line description shown in the command reference and help.</summary>
+    public string Summary { get; } = summary;
+
+    /// <summary>Extra help lines printed under the summary by <c>--cli help</c>.</summary>
+    public IReadOnlyList<string> Details { get; } = details;
+
+    /// <summary>Entries with no handler are handled specially by the dispatcher.</summary>
+    public Func<string[], bool>? Run { get; } = run;
+
+    /// <summary>Alternative names accepted by the dispatcher.</summary>
+    public IReadOnlyList<string> Aliases { get; } = aliases;
+
+    /// <summary>How the command is typed in the console terminal.</summary>
+    public string Invocation => $"--cli {Name}";
+
+    /// <summary>Aliases formatted for display, or an empty string.</summary>
+    public string AliasLabel => Aliases.Count == 0 ? string.Empty : string.Join(", ", Aliases);
+
+    /// <summary>Whether <paramref name="command"/> names this command or one of its aliases.</summary>
+    public bool Matches(string command) =>
+        Name.Equals(command, StringComparison.OrdinalIgnoreCase) ||
+        Aliases.Any(alias => alias.Equals(command, StringComparison.OrdinalIgnoreCase));
+}
+
+/// <summary>
+/// The complete top-level Division CLI command set. This is the one place commands
+/// are registered for dispatch, help output and the console's command reference.
+/// </summary>
+internal static class CliCommandCatalog
+{
+    /// <summary>Every top-level command, in help order.</summary>
+    public static IReadOnlyList<CliCommandInfo> All { get; } =
+    [
+        new(
+            "arealighttest",
+            "arealighttest [--scene all|sphere|rect|mix|demo] [--width N] [--height N]",
+            "Area-light checks: spherical shadows, rectangular lights and light-rig additivity.",
+            [
+                "Options: --scene all|sphere|rect|mix|demo --width N --height N --out-dir <dir>",
+                "         --samples N --denoise 0|1   (demo scene only)",
+                "Exits 1 on failure.",
+            ],
+            AreaLightTest.Run),
+        new(
+            "assettest",
+            "assettest",
+            "Asset move checks: GUIDs, metadata, conflicts, cached paths and drag payloads.",
+            [
+                "Verifies GUID/import-settings preservation, metadata consistency on disk and",
+                "in memory, conflict/outside-Assets rejection, cached asset paths and drag",
+                "payload encoding. Exits 1 on failure.",
+            ],
+            AssetMoveTest.Run),
+        new(
+            "bench",
+            "bench [--width N] [--height N] [--frames N] [--warmup N] [--move N]",
+            "Render frames offscreen and report frame times.",
+            [
+                "Options: --width N --height N --frames N --warmup N",
+                "         --voxel --voxel-resolution N",
+                "         --move N  (translate the camera N units per frame)",
+            ],
+            DivisionCLI.RunBench),
+        new(
+            "compare",
+            "compare --a <golden.png> --b <candidate.png> [--tolerance N] [--diff <file>]",
+            "Compare two PNG renders per channel (golden-image gate).",
+            [
+                "Options: --a <golden.png> --b <candidate.png> [--tolerance N] [--diff file.png]",
+            ],
+            DivisionCLI.RunCompare),
+        new(
+            "compute",
+            "compute <info|list|compile|selftest> [options]",
+            "DivisionCompute tooling: device info, shader listing, compilation and GPU self-test.",
+            [
+                "Subcommands: info, list, compile, selftest",
+                "Run '--cli compute help' for the full option list.",
+            ],
+            DivisionComputeCLI.TryRun),
+        new(
+            "ctsstest",
+            "ctsstest [--width N] [--height N] [--fixed-frame N] [--out <dir>]",
+            "Compare CTSS edge quality against a supersampled reference.",
+            [
+                "Options: --width N --height N --fixed-frame N --out <dir>",
+                "Exits 1 when CTSS touches <0.2% of pixels or does not reduce their error",
+                "against the reference by 25%.",
+            ],
+            CtssTest.Run),
+        new(
+            "curvetest",
+            "curvetest [--ui] [--out <file>]",
+            "Headless animation-curve checks (evaluation, tangents, wrap and serialization).",
+            [
+                "Options: --ui  also render the inspector field to --out <file>",
+                "        (default artifacts/curve-field.png)",
+            ],
+            CurveTest.Run),
+        new(
+            "custompost",
+            "custompost [--width N] [--height N]",
+            "End-to-end custom post-process test with shader hot reload.",
+            [
+                "Options: --width N --height N",
+                "Writes PNGs under artifacts/custom-post; exits 1 on failure.",
+            ],
+            CustomPostProcessTest.Run),
+        new(
+            "denoisetest",
+            "denoisetest [options]",
+            "Compare the unified denoiser against a converged reference.",
+            [
+                "Options: --width N --height N --fixed-frame N --spp N",
+                "         --reference-spp N --glass-cutoff F --rough-cutoff F",
+                "         --rough-sphere --no-temporal --motion --out <dir>",
+                "         --no-gates --nan-test --donut-test",
+            ],
+            DenoiseTest.Run),
+        new(
+            "geometrytest",
+            "geometrytest",
+            "DSDF format, operator coverage and Geometry Editor round-trip checks.",
+            [
+                "Writes a round-tripped frog asset under artifacts/geometry-editor; exits 1",
+                "on failure.",
+            ],
+            GeometryTest.Run),
+        new(
+            "info",
+            "info",
+            "Print engine and runtime information.",
+            [],
+            _ => DivisionCLI.RunInfo()),
+        new(
+            "nodetest",
+            "nodetest",
+            "Headless node graph checks (registry, typing, evaluation and serialization).",
+            [
+                "Checks the registry, typed connections, evaluation, cycle rejection and",
+                "serialization; exits 1 on failure.",
+            ],
+            NodeGraphTest.Run),
+        new(
+            "posttest",
+            "posttest [--width N] [--height N] [--out <dir>] [--ui]",
+            "Lens distortion, chromatic aberration and colour-curve checks.",
+            [
+                "Options: --width N --height N --out <dir> --ui",
+                "        (--ui also renders the PostProcessing inspector offscreen)",
+                "Writes PNGs under artifacts/post-work; exits 1 on failure.",
+            ],
+            PostProcessTest.Run),
+        new(
+            "selftest",
+            "selftest",
+            "Headless regression checks (serialization, undo, matrix accessors and terrain noise).",
+            [
+                "Exits 1 on any failure.",
+            ],
+            _ => EngineSelfTest.Run()),
+        new(
+            "scripttest",
+            "scripttest [--out <dir>] [--project <dir>]",
+            "Run the script pipeline end-to-end or compile a specific project.",
+            [
+                "Options: --out <dir>  (artifacts directory, default artifacts/script-pipeline)",
+                "         --project <dir>  import the .cs files from an existing project",
+                "                          instead of running the generated test suite",
+            ],
+            ScriptPipelineTest.Run),
+        new(
+            "shadowtest",
+            "shadowtest [--scene soft|colored|point] [--caustics]",
+            "Render a shadow scene and verify it numerically.",
+            [
+                "Options: --scene soft|colored|point",
+                "         (colored checks glass tints combine; point checks occluders behind",
+                "          a point light cannot cast shadows)",
+                "         --caustics  also render/compare the caustic shadow style",
+            ],
+            ShadowTest.Run),
+        new(
+            "skyprobe",
+            "skyprobe",
+            "Print the default world's sun and atmosphere values.",
+            [],
+            _ => DivisionCLI.RunSkyProbe()),
+        new(
+            "terrain",
+            "terrain <command> [options]",
+            "Terrain tools and tests (image, bench, unit, gputest, preview and more).",
+            [
+                "Subcommands: image, bench, unit, gputest, preview, shot, textures, glass,",
+                "             grass, stream, project, default",
+                "Run '--cli terrain help' for the full option list.",
+            ],
+            TerrainTest.Run),
+        new(
+            "shot",
+            "shot [options]",
+            "Render one frame of the default scene to a PNG.",
+            [
+                "Options: --sky <solid|gradient|hdri|procedural> --pos x,y,z --look x,y,z",
+                "         --out file --width N --height N",
+                "         --fixed-frame N --seed N  (deterministic capture)",
+                "         --debug-mode N  (0 = shaded, 1 = depth ... 9 = mip levels,",
+                "                          10 = LOD levels, 11 = per-pixel roughness,",
+                "                          12 = material flags, 13 = reflection cutoff mask,",
+                "                          14 = terrain layer weights, 15 = terrain masks,",
+                "                          16 = refraction diagnostics, 17 = grass mask,",
+                "                          18 = grass placement)",
+                "         --voxel --voxel-resolution N  (de-voxelized SDF path)",
+                "         --no-voxel                   (force the exact SDF path)",
+                "         --ctss                       (cone-traced adaptive AA)",
+                "         --ctss-coverage N            (cone radius in pixels, default 1)",
+                "         --ctss-debug N               (1 = edge map, 2 = coverage)",
+                "         --no-ctss                    (force CTSS off)",
+                "         --sample-center              (pixel-centre primary rays for comparisons)",
+                "         --no-checkerboard --no-post --no-denoise --no-fxaa",
+                "         --spp N                      (primary samples per pixel, default 2)",
+                "         --denoise-channel N          (1 = reflection, 2 = refraction, 3 = base)",
+                "         --no-temporal                (disable temporal accumulation)",
+                "         --no-terrain  (remove terrain from the default scene)",
+                "         --grass / --no-grass  (terrain grass blades on every terrain material)",
+                "         --grid [--grid-plane 0|1|2]  (draw the editor gridlines; 0 = XZ,",
+                "                                      1 = XY, 2 = YZ; editor overlay only)",
+                "         --reload-shaders  (drop compiled shaders mid-capture)",
+            ],
+            DivisionCLI.RunShot),
+        new(
+            "voxeltest",
+            "voxeltest [--width N] [--height N] [--resolution N]",
+            "World-stable voxel clipmap regression test.",
+            [
+                "Options: --width N --height N --resolution N (32-128)",
+                "Exits 1 on failure.",
+            ],
+            VoxelSdfTest.Run),
+        new(
+            "windowtest",
+            "windowtest",
+            "Dockable window layout checks (dock tree, splits, floating groups and layouts).",
+            [
+                "Covers the dock tree, splits, floating groups, drop geometry, built-in layout",
+                "presets, custom layouts and project persistence; exits 1 on failure.",
+            ],
+            WindowTest.Run),
+        new(
+            "recompile",
+            "recompile [--project <dir>] [--verbose]",
+            "Compile a Division project's scripts and report diagnostics.",
+            [
+                "Options: --project <dir>  project directory (default: current directory)",
+                "         --verbose        include Info diagnostics",
+                "Exits 1 when the project's scripts fail to compile.",
+            ],
+            ProjectDiagnosticsCLI.RunRecompile,
+            "build"),
+        new(
+            "diagnostics",
+            "diagnostics [--project <dir>] [--verbose]",
+            "Compile a project and list its script diagnostics.",
+            [
+                "Options: --project <dir>  project directory (default: current directory)",
+                "         --verbose        include Info diagnostics",
+                "Exits 1 when the project's scripts fail to compile.",
+            ],
+            ProjectDiagnosticsCLI.RunDiagnostics,
+            "diag"),
+        new(
+            "count",
+            "count [--project <dir>]",
+            "Compile a project and print in-memory log and diagnostic counts.",
+            [
+                "Options: --project <dir>  project directory (default: current directory)",
+            ],
+            ProjectDiagnosticsCLI.RunCount),
+        new(
+            "log",
+            "log <open|dir>",
+            "Open the editor log file or its directory.",
+            [
+                "Subcommands: open  open the newest editor log file",
+                "             dir   open the editor log directory",
+            ],
+            ProjectDiagnosticsCLI.RunLog),
+        new(
+            "help",
+            "help [command]",
+            "Show this message, or one command's help.",
+            [
+                "Option: <command>  show the help for one command",
+            ],
+            null),
+    ];
+
+    private static readonly Dictionary<string, CliCommandInfo> Lookup = BuildLookup();
+
+    private static Dictionary<string, CliCommandInfo> BuildLookup()
+    {
+        Dictionary<string, CliCommandInfo> lookup = new(StringComparer.OrdinalIgnoreCase);
+        foreach (CliCommandInfo command in All)
+        {
+            lookup[command.Name] = command;
+            foreach (string alias in command.Aliases)
+                lookup[alias] = command;
+        }
+        return lookup;
+    }
+
+    /// <summary>Finds a command by canonical name or alias.</summary>
+    public static bool TryFind(string command, out CliCommandInfo info)
+    {
+        if (Lookup.TryGetValue(command, out CliCommandInfo? found))
+        {
+            info = found;
+            return true;
+        }
+
+        info = null!;
+        return false;
+    }
+
+    /// <summary>
+    /// Builds the text printed by <c>--cli help</c>. Pass <paramref name="filter"/> to
+    /// show only commands whose name, alias or summary contains it.
+    /// </summary>
+    public static string BuildHelpText(string? filter = null)
+    {
+        StringBuilder text = new();
+        text.AppendLine("Division CLI");
+        text.AppendLine();
+        text.AppendLine("Usage:");
+        text.AppendLine("  DivisionEngine.Editor.exe --cli <command> [options]");
+
+        List<CliCommandInfo> matches = [];
+        foreach (CliCommandInfo command in All)
+        {
+            if (filter is not null)
+            {
+                bool match = command.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                             command.Aliases.Any(alias => alias.Contains(filter, StringComparison.OrdinalIgnoreCase)) ||
+                             command.Summary.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                             command.Usage.Contains(filter, StringComparison.OrdinalIgnoreCase);
+                if (!match) continue;
+            }
+            matches.Add(command);
+        }
+
+        if (filter is null)
+        {
+            text.AppendLine();
+            text.AppendLine("Commands:");
+        }
+        else
+        {
+            text.AppendLine();
+            text.AppendLine(matches.Count == 0
+                ? $"No commands match '{filter}'."
+                : $"Commands matching '{filter}':");
+        }
+
+        const int column = 20;
+        foreach (CliCommandInfo command in matches)
+        {
+            string label = command.Name;
+            if (command.Aliases.Count > 0)
+                label += $" ({string.Join(", ", command.Aliases)})";
+
+            text.Append("  ");
+            text.Append(label.PadRight(column));
+            text.AppendLine(command.Summary);
+
+            foreach (string detail in command.Details)
+            {
+                text.Append("  ");
+                text.Append(' ', column);
+                text.AppendLine(detail);
+            }
+        }
+
+        if (filter is not null) return text.ToString();
+
+        text.AppendLine();
+        text.AppendLine("Nested command groups:");
+        text.AppendLine("  compute   --cli compute help");
+        text.AppendLine("  terrain   --cli terrain help");
+        text.AppendLine();
+        text.AppendLine("Deterministic capture (--fixed-frame N) renders exactly N frames at a fixed");
+        text.AppendLine("1/60 s step with temporal jitter (checkerboard rendering) disabled and the");
+        text.AppendLine("world RNG seeded, so every run produces identical pixels.");
+        text.AppendLine();
+        text.AppendLine("Examples:");
+        text.AppendLine("  DivisionEngine.Editor.exe --cli bench --width 1280 --height 720 --frames 120");
+        text.AppendLine("  DivisionEngine.Editor.exe --cli shot --fixed-frame 8 --width 1280 --height 720 --out golden.png");
+        text.AppendLine("  DivisionEngine.Editor.exe --cli compare --a golden.png --b shot.png --tolerance 2");
+        text.AppendLine("  DivisionEngine.Editor.exe --cli compute selftest");
+        text.AppendLine("  DivisionEngine.Editor.exe --cli recompile --project path\\to\\project");
+        return text.ToString();
+    }
+}

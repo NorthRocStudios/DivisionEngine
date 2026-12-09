@@ -90,7 +90,7 @@ public partial class DeveloperWindow : EditorWindow
         mainPanel.Children.Add(tabControl);
 
         Border? border = this.FindControl<Border>("MainBorder");
-        if (border != null) border.Child = mainPanel;
+        border?.Child = mainPanel;
     }
 
     private Grid CreateColorsTab()

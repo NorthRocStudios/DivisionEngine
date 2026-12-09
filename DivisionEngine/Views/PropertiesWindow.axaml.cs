@@ -1242,7 +1242,7 @@ public partial class PropertiesWindow : EditorWindow
         {
             expanded = value;
             contentBorder.IsVisible = expanded;
-            if (separatorBorder != null) separatorBorder.IsVisible = expanded;
+            separatorBorder?.IsVisible = expanded;
             chevronIcon.Kind = expanded ? MaterialIconKind.ChevronDown : MaterialIconKind.ChevronRight;
             headerBorder.CornerRadius = expanded ? new CornerRadius(4, 4, 0, 0) : new CornerRadius(4, 4, 4, 4);
 

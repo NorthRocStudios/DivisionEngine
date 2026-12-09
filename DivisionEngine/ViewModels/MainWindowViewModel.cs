@@ -594,7 +594,7 @@ namespace DivisionEngine.Editor.ViewModels
         public void FocusTab(EditorWindowViewModel tab)
         {
             DockGroupNode? group = Layout.FindGroup(tab);
-            if (group != null) group.SelectedTab = tab;
+            group?.SelectedTab = tab;
         }
 
         /// <summary>
@@ -613,8 +613,7 @@ namespace DivisionEngine.Editor.ViewModels
         public async Task ApplyEditorLayoutAsync(EditorLayoutData layout)
         {
             EditorLayoutData copy = layout.Clone();
-            if (ProjectManager.CurrentProjectData != null)
-                ProjectManager.CurrentProjectData.EditorLayout = copy;
+            ProjectManager.CurrentProjectData?.EditorLayout = copy;
 
             if (mainWindow is MainWindow window)
             {

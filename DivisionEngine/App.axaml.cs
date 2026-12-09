@@ -159,6 +159,9 @@ namespace DivisionEngine.Editor
                 {
                     Debug.Info($"Editor application exit with code: {e.ApplicationExitCode}");
 
+                    // A long-running console CLI child must not outlive the editor.
+                    CliProcessRunner.ShutdownShared();
+
                     WorldManager.CurrentWorld?.CallAppExit(); // Invoke application exit callback
                     SettingsManager.SaveSettings(settings); // Save editor settings on editor close
                     Renderer?.RendererWindow?.Close();
@@ -166,8 +169,8 @@ namespace DivisionEngine.Editor
                     // Close project if open on exit
                     if (ProjectManager.IsCurrentLoaded) ProjectManager.CloseProject();
                 };
-                desktop.MainWindow.Activated += (_, _) => AppFocused!(true);
-                desktop.MainWindow.Deactivated += (_, _) => AppFocused!(false);
+                desktop.MainWindow.Activated += (_, _) => AppFocused?.Invoke(true);
+                desktop.MainWindow.Deactivated += (_, _) => AppFocused?.Invoke(false);
                 vm.RequestClose += () => desktop.Shutdown(); // Bind close request
             }
 

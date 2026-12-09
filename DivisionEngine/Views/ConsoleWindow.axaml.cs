@@ -6,6 +6,7 @@
 // for full license terms.
 //
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
@@ -13,8 +14,12 @@ using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using DivisionEngine.Editor.Systems;
+using DivisionEngine.Editor.ViewModels;
+using DivisionEngine.Editor.Windowing;
 using DivisionEngine.MathLib;
 using DivisionEngine.MathUtilities;
+using DivisionEngine.Projects;
 using DivisionEngine.Projects.Scripting;
 using Material.Icons;
 using Material.Icons.Avalonia;
@@ -63,14 +68,20 @@ public partial class ConsoleWindow : EditorWindow
     private readonly MaterialIcon searchIcon;
     private readonly Border commandBar;
     private readonly TextBox commandInput;
+    private readonly Button stopButton;
 
     // State
     private bool autoScroll;
     private bool collapseEnabled;
+    private bool logSubscribed;
+    private bool runnerSubscribed;
     private string searchFilter = string.Empty;
 
     // Static so the view mode persists across console window instances
-    private static ConsoleView currentView = ConsoleView.Verbose;
+    private static ConsoleView currentView = ConsoleView.Terminal;
+
+    // Set by `cd`; null means "follow the open project, or the editor's launch directory".
+    private static string? workingDirectoryOverride;
 
     private readonly Lock threadLock;
 
@@ -166,6 +177,7 @@ public partial class ConsoleWindow : EditorWindow
         ToolTip.SetTip(viewToggleButton, currentView == ConsoleView.Verbose
             ? "Switch to terminal view"
             : "Switch to verbose view");
+        AutomationProperties.SetName(viewToggleButton, "Toggle console view");
         viewToggleButton.Click += (_, _) => ToggleView();
 
         logList = new StackPanel { Orientation = Orientation.Vertical };
@@ -188,8 +200,9 @@ public partial class ConsoleWindow : EditorWindow
         controlsPanel.Children.Add(searchBox);
         controlsPanel.Children.Add(filterLogTypeBox);
 
-        commandBar = BuildCommandBar(out commandInput);
+        commandBar = BuildCommandBar(out commandInput, out stopButton);
         commandBar.IsVisible = currentView == ConsoleView.Terminal;
+        stopButton.IsVisible = false;
 
         DockPanel mainPanel = new DockPanel { Background = EditorColor.FromRGB(45, 45, 45) };
         DockPanel.SetDock(controlsPanel, Dock.Top);
@@ -200,23 +213,58 @@ public partial class ConsoleWindow : EditorWindow
 
         AttachBackgroundContextMenu();
 
-        // ---- Subscriptions ----------------------------------------------
-        Debug.OnLogUpdate += Debug_OnLogUpdate;
+        Loaded += (_, _) =>
+        {
+            SubscribeToLogs();
+            SubscribeToRunner();
+            ReloadLogs();
 
-        // We re-query the pipeline's LastResult on every render, so missing
-        // this event while unloaded is harmless - but subscribing keeps the
-        // view live while the window is open.
-        ScriptCompilationPipeline.CompilationCompleted += OnCompilationCompleted;
+            if (currentView == ConsoleView.Terminal)
+                Dispatcher.UIThread.Post(() => commandInput.Focus(), DispatcherPriority.Background);
+        };
 
+        // The dock recreates window content when tabs are switched, so these
+        // subscriptions are tied to the visual lifetime instead of the instance.
         Unloaded += (_, _) =>
         {
-            Debug.OnLogUpdate -= Debug_OnLogUpdate;
-            ScriptCompilationPipeline.CompilationCompleted -= OnCompilationCompleted;
+            UnsubscribeFromLogs();
+            UnsubscribeFromRunner();
         };
 
         ReloadLogs();
         Border? border = this.FindControl<Border>("MainBorder");
         border?.Child = mainPanel;
+    }
+
+    private void SubscribeToLogs()
+    {
+        if (logSubscribed) return;
+        Debug.OnLogUpdate += Debug_OnLogUpdate;
+        ScriptCompilationPipeline.CompilationCompleted += OnCompilationCompleted;
+        logSubscribed = true;
+    }
+
+    private void UnsubscribeFromLogs()
+    {
+        if (!logSubscribed) return;
+        Debug.OnLogUpdate -= Debug_OnLogUpdate;
+        ScriptCompilationPipeline.CompilationCompleted -= OnCompilationCompleted;
+        logSubscribed = false;
+    }
+
+    private void SubscribeToRunner()
+    {
+        if (runnerSubscribed) return;
+        CliProcessRunner.Shared.Finished += OnCliCommandFinished;
+        runnerSubscribed = true;
+        SetCommandRunning(CliProcessRunner.Shared.IsRunning);
+    }
+
+    private void UnsubscribeFromRunner()
+    {
+        if (!runnerSubscribed) return;
+        CliProcessRunner.Shared.Finished -= OnCliCommandFinished;
+        runnerSubscribed = false;
     }
 
     #region viewMode
@@ -246,7 +294,7 @@ public partial class ConsoleWindow : EditorWindow
     #endregion
     #region commandBar
 
-    private Border BuildCommandBar(out TextBox input)
+    private Border BuildCommandBar(out TextBox input, out Button stop)
     {
         TextBlock prompt = new()
         {
@@ -254,7 +302,7 @@ public partial class ConsoleWindow : EditorWindow
             Classes = { "console-prompt" },
         };
 
-        // Help icon with command list tooltip
+        // The help button opens the full command reference instead of a tooltip.
         MaterialIcon helpIcon = new()
         {
             Kind = MaterialIconKind.HelpCircleOutline,
@@ -262,47 +310,56 @@ public partial class ConsoleWindow : EditorWindow
             Height = 14,
             Foreground = EditorColor.FromRGB(140, 140, 140),
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 4, 0),
         };
-        ToolTip.SetTip(helpIcon, BuildCommandsTooltip());
-        ToolTip.SetPlacement(helpIcon, PlacementMode.Top);
-        ToolTip.SetShowDelay(helpIcon, 200);
+        Button helpButton = new()
+        {
+            Content = helpIcon,
+            Classes = { "editor-tool-button", "icon" },
+            Margin = new Thickness(4, 0, 0, 0),
+        };
+        ToolTip.SetTip(helpButton, "Command reference");
+        AutomationProperties.SetName(helpButton, "Console command reference");
+        helpButton.Click += (_, _) => CommandHelp([]);
 
-        input = new TextBox { Classes = { "console-command-input" } };
+        // Only visible while a child CLI command is running.
+        MaterialIcon stopIcon = new()
+        {
+            Kind = MaterialIconKind.StopCircleOutline,
+            Width = 14,
+            Height = 14,
+            Foreground = EditorColor.FromRGB(220, 130, 110),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        stop = new Button
+        {
+            Content = stopIcon,
+            Classes = { "editor-tool-button", "icon" },
+            Margin = new Thickness(2, 0, 0, 0),
+        };
+        ToolTip.SetTip(stop, "Stop the running command");
+        AutomationProperties.SetName(stop, "Stop running console command");
+        stop.Click += (_, _) => CommandCancel([]);
+
+        input = new TextBox
+        {
+            Classes = { "console-command-input" },
+            PlaceholderText = "Division CLI command or console command",
+        };
+        AutomationProperties.SetName(input, "Console command input");
         input.KeyDown += CommandInput_KeyDown;
 
         Border bar = new() { Classes = { "console-command-bar" } };
 
         DockPanel layout = new();
         DockPanel.SetDock(prompt, Dock.Left);
-        DockPanel.SetDock(helpIcon, Dock.Right);
+        DockPanel.SetDock(helpButton, Dock.Right);
+        DockPanel.SetDock(stop, Dock.Right);
         layout.Children.Add(prompt);
-        layout.Children.Add(helpIcon);
+        layout.Children.Add(helpButton);
+        layout.Children.Add(stop);
         layout.Children.Add(input);
         bar.Child = layout;
         return bar;
-    }
-
-    private static Border BuildCommandsTooltip()
-    {
-        const string commands =
-            "help ---------------------- Show this list\n" +
-            "clear | cls --------------- Clear non-diagnostic logs\n" +
-            "recompile | build --------- Recompile project scripts\n" +
-            "filter <level> ------------ Set log filter (all|info|debug|warning|error)\n" +
-            "search <text> ------------- Set search filter\n" +
-            "count --------------------- Show log counts\n" +
-            "diagnostics | diag -------- Show build diagnostic summary\n" +
-            "view <mode> --------------- Switch view (verbose|terminal)\n" +
-            "collapse <on|off> --------- Toggle collapse\n" +
-            "autoscroll <on|off> ------- Toggle auto-scroll\n" +
-            "log <open|dir> ------------ Open log file or directory";
-
-        return new Border
-        {
-            Classes = { "console-help-popup" },
-            Child = new TextBlock { Text = commands },
-        };
     }
 
     private void CommandInput_KeyDown(object? sender, KeyEventArgs e)
@@ -350,6 +407,12 @@ public partial class ConsoleWindow : EditorWindow
         }
     }
 
+    /// <summary>
+    /// Splits the typed line, then either handles it as an editor console command or
+    /// forwards it to the Division CLI in a child process. Prefixing a command with
+    /// <c>--cli</c> forces the CLI path, which is how the headless versions of
+    /// <c>recompile</c>, <c>diagnostics</c>, <c>count</c> and <c>log</c> are reached.
+    /// </summary>
     private void ExecuteCommand(string rawInput)
     {
         string input = rawInput.Trim();
@@ -361,58 +424,149 @@ public partial class ConsoleWindow : EditorWindow
 
         Debug.Log($"> {input}", LogLevel.Info);
 
-        string[] parts = input.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        string verb = parts[0].ToLowerInvariant();
-        string[] args = parts.Length > 1 ? parts[1..] : [];
-
+        List<string> tokens;
         try
         {
-            switch (verb)
+            tokens = CommandLineParser.Split(input);
+        }
+        catch (FormatException ex)
+        {
+            Debug.Error(ex.Message);
+            return;
+        }
+
+        if (tokens.Count == 0) return;
+
+        bool forceCli = tokens[0].Equals("--cli", StringComparison.OrdinalIgnoreCase);
+        if (forceCli)
+        {
+            tokens.RemoveAt(0);
+            if (tokens.Count == 0)
             {
-                case "help": CommandHelp(); break;
-                case "clear": CommandClear(); break;
-                case "cls": CommandClear(); break;
-                case "recompile":
-                case "build": CommandRecompile(); break;
-                case "filter": CommandFilter(args); break;
-                case "search": CommandSearch(args); break;
-                case "count": CommandCount(); break;
-                case "diagnostics":
-                case "diag": CommandDiagnostics(); break;
-                case "view": CommandView(args); break;
-                case "collapse": CommandCollapse(args); break;
-                case "autoscroll": CommandAutoscroll(args); break;
-                case "log": CommandLog(args); break;
-                case "open":
-                case "open-log": Debug.OpenLogFile(); break;
-                case "dir":
-                case "open-dir": Debug.OpenLogDirectory(); break;
-                default:
-                    Debug.Warning($"Unknown command: '{verb}'. Type 'help' for a list.");
-                    break;
+                Debug.Warning("Usage: --cli <command> [options]");
+                return;
             }
         }
-        catch (Exception ex)
+
+        string verb = tokens[0].ToLowerInvariant();
+        string[] args = [.. tokens.Skip(1)];
+
+        if (!forceCli && ConsoleCommandCatalog.TryFind(verb, out ConsoleCommandInfo consoleCommand))
         {
-            Debug.Error($"Command failed: {ex.Message}");
+            ExecuteConsoleCommand(consoleCommand, args);
+            return;
+        }
+
+        if (CliCommandCatalog.TryFind(verb, out CliCommandInfo cliCommand))
+        {
+            RunCliCommand(cliCommand, args);
+            return;
+        }
+
+        Debug.Warning(forceCli
+            ? $"Unknown Division CLI command: '{verb}'. Type 'help' for the command reference."
+            : $"Unknown command: '{verb}'. Type 'help' for the command reference.");
+    }
+
+    private void ExecuteConsoleCommand(ConsoleCommandInfo command, string[] args)
+    {
+        switch (command.Name)
+        {
+            case "help": CommandHelp(args); break;
+            case "clear": CommandClear(); break;
+            case "recompile": CommandRecompile(); break;
+            case "filter": CommandFilter(args); break;
+            case "search": CommandSearch(args); break;
+            case "count": CommandCount(); break;
+            case "diagnostics": CommandDiagnostics(); break;
+            case "view": CommandView(args); break;
+            case "collapse": CommandCollapse(args); break;
+            case "autoscroll": CommandAutoscroll(args); break;
+            case "log": CommandLog(args); break;
+            case "open": CommandLogOpen(); break;
+            case "dir": CommandLogDir(); break;
+            case "exit": CommandExit(); break;
+            case "cancel": CommandCancel(args); break;
+            case "cd": CommandCd(args); break;
+            case "pwd": CommandPwd(); break;
+            case "play": CommandPlay(args); break;
+            case "save": CommandSave(); break;
+            case "reload-shaders": CommandReloadShaders(); break;
+            case "world": CommandWorld(); break;
+            case "entities": CommandEntities(args); break;
+            case "layout": CommandLayout(args); break;
+            default:
+                Debug.Warning($"Console command '{command.Name}' is registered but not handled.");
+                break;
         }
     }
 
-    private static void CommandHelp()
+    private void RunCliCommand(CliCommandInfo command, string[] args)
     {
-        Debug.Info("Available commands:");
-        Debug.Info("  help                        Show this list");
-        Debug.Info("  clear | cls                 Clear non-diagnostic logs");
-        Debug.Info("  recompile | build           Recompile project scripts");
-        Debug.Info("  filter <all|info|debug|warning|error>   Set log filter");
-        Debug.Info("  search <text>               Set search filter (empty to clear)");
-        Debug.Info("  count                       Show total log count");
-        Debug.Info("  diagnostics | diag          Show current build diagnostics");
-        Debug.Info("  view <verbose|terminal>     Switch view mode");
-        Debug.Info("  collapse <on|off>           Toggle collapse");
-        Debug.Info("  autoscroll <on|off>         Toggle auto-scroll");
-        Debug.Info("  log <open|dir>              Open log file or directory");
-        Debug.Info("  exit | close                Close this console window");
+        if (CliProcessRunner.Shared.IsRunning)
+        {
+            Debug.Warning($"'{CliProcessRunner.Shared.CurrentCommand}' is still running. Wait for it or type 'cancel'.");
+            return;
+        }
+
+        List<string> tokens = [command.Name, .. args];
+        if (!CliProcessRunner.Shared.TryStart(tokens, WorkingDirectory, out string? error))
+        {
+            Debug.Error(error ?? "Could not start the Division CLI.");
+            return;
+        }
+
+        SetCommandRunning(true);
+    }
+
+    private void OnCliCommandFinished(CliCommandResult result)
+    {
+        void UpdateStopButton() => SetCommandRunning(CliProcessRunner.Shared.IsRunning);
+
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            UpdateStopButton();
+            return;
+        }
+
+        try
+        {
+            Dispatcher.UIThread.Post(UpdateStopButton);
+        }
+        catch (InvalidOperationException)
+        {
+            // The editor is shutting down and the dispatcher is already gone.
+        }
+    }
+
+    private void SetCommandRunning(bool running)
+    {
+        stopButton.IsVisible = running;
+        if (running || currentView != ConsoleView.Terminal) return;
+
+        try
+        {
+            Dispatcher.UIThread.Post(() => commandInput.Focus(), DispatcherPriority.Background);
+        }
+        catch (InvalidOperationException)
+        {
+            // The editor is shutting down and the dispatcher is already gone.
+        }
+    }
+
+    private async void CommandHelp(string[] args)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner)
+        {
+            Debug.Warning("The command reference needs an editor window.");
+            return;
+        }
+
+        ConsoleHelpDialog dialog = new(args.Length == 0 ? null : string.Join(' ', args), WorkingDirectory);
+        await dialog.ShowDialog(owner);
+
+        if (currentView == ConsoleView.Terminal)
+            Dispatcher.UIThread.Post(() => commandInput.Focus(), DispatcherPriority.Background);
     }
 
     private void CommandClear()
@@ -421,10 +575,22 @@ public partial class ConsoleWindow : EditorWindow
         ReloadLogs();
     }
 
-    private static async void CommandRecompile()
+    private async void CommandRecompile()
     {
-        Debug.Info("Triggering script recompile...");
-        await ScriptCompilationPipeline.RefreshAndCompileAsync();
+        Debug.Info("Recompiling project scripts...");
+        try
+        {
+            ScriptCompileResult result = await ScriptCompilationPipeline.RefreshAndCompileAsync();
+            int errors = result.Diagnostics.Count(d => d.Severity == ScriptDiagnosticSeverity.Error);
+            int warnings = result.Diagnostics.Count(d => d.Severity == ScriptDiagnosticSeverity.Warning);
+            string summary = $"{errors} error(s), {warnings} warning(s) in {result.Duration.TotalMilliseconds:F0} ms";
+            if (result.Success) Debug.Info($"Recompile finished: {summary}");
+            else Debug.Error($"Recompile failed: {summary}");
+        }
+        catch (Exception ex)
+        {
+            Debug.Error("Recompile failed", ex);
+        }
     }
 
     private void CommandFilter(string[] args)
@@ -451,7 +617,8 @@ public partial class ConsoleWindow : EditorWindow
         filterLogTypeBox.SelectedIndex = index;
     }
 
-    private void CommandSearch(string[] args) => searchBox.Text = args.Length == 0 ? string.Empty : string.Join(' ', args);
+    private void CommandSearch(string[] args) =>
+        searchBox.Text = args.Length == 0 ? string.Empty : string.Join(' ', args);
 
     private static void CommandCount()
     {
@@ -494,7 +661,7 @@ public partial class ConsoleWindow : EditorWindow
     {
         if (args.Length == 0)
         {
-            Debug.Warning("Usage: view <verbose|terminal>");
+            Debug.Info($"Current view: {(currentView == ConsoleView.Terminal ? "terminal" : "verbose")}");
             return;
         }
         ConsoleView target = args[0].ToLowerInvariant() switch
@@ -546,7 +713,256 @@ public partial class ConsoleWindow : EditorWindow
         }
     }
 
+    private static void CommandLogOpen() => Debug.OpenLogFile();
+
+    private static void CommandLogDir() => Debug.OpenLogDirectory();
+
+    private void CommandExit()
+    {
+        if (DataContext is not EditorWindowViewModel tab ||
+            App.MainWindow?.DataContext is not MainWindowViewModel main)
+        {
+            Debug.Warning("This console is not hosted in an editor tab.");
+            return;
+        }
+
+        if (CliProcessRunner.Shared.IsRunning)
+            Debug.Warning($"'{CliProcessRunner.Shared.CurrentCommand}' will keep running after the console closes; type 'cancel' first to stop it.");
+
+        // Closing the tab disposes this view, so do it after the command finishes.
+        Dispatcher.UIThread.Post(() => main.Layout.CloseTab(tab));
+    }
+
+    private void CommandCancel(string[] args)
+    {
+        if (!CliProcessRunner.Shared.IsRunning)
+        {
+            Debug.Info("No Division CLI command is running.");
+            return;
+        }
+
+        if (CliProcessRunner.Shared.Cancel()) Debug.Warning("Stopping the running command...");
+        else Debug.Warning("The running command could not be stopped.");
+    }
+
+    private void CommandCd(string[] args)
+    {
+        if (args.Length == 0)
+        {
+            Debug.Info($"Working directory: {WorkingDirectory}");
+            return;
+        }
+
+        string target = string.Join(' ', args);
+        string resolved;
+        try
+        {
+            resolved = Path.GetFullPath(Path.IsPathRooted(target)
+                ? target
+                : Path.Combine(WorkingDirectory, target));
+        }
+        catch (Exception ex)
+        {
+            Debug.Warning($"Invalid path: {ex.Message}");
+            return;
+        }
+
+        if (!Directory.Exists(resolved))
+        {
+            Debug.Warning($"Directory not found: {resolved}");
+            return;
+        }
+
+        workingDirectoryOverride = resolved;
+        Debug.Info($"Working directory: {resolved}");
+    }
+
+    private static void CommandPwd() => Debug.Info(WorkingDirectory);
+
+    private void CommandPlay(string[] args)
+    {
+        if (args.Length == 0)
+        {
+            string state = !EngineCore.IsInPlayMode
+                ? "stopped"
+                : EngineCore.IsPaused ? "paused" : "playing";
+            Debug.Info($"Play mode: {state}");
+            return;
+        }
+
+        switch (args[0].ToLowerInvariant())
+        {
+            case "start":
+                if (EngineCore.IsInPlayMode) Debug.Warning("Already in play mode.");
+                else EngineCore.EnterPlayMode();
+                break;
+            case "stop":
+                if (!EngineCore.IsInPlayMode) Debug.Warning("Not in play mode.");
+                else EngineCore.ExitPlayMode();
+                break;
+            case "pause":
+                if (!EngineCore.IsInPlayMode) Debug.Warning("Not in play mode.");
+                else EngineCore.Pause();
+                break;
+            case "resume":
+                if (!EngineCore.IsInPlayMode) Debug.Warning("Not in play mode.");
+                else EngineCore.Resume();
+                break;
+            case "step":
+                if (!EngineCore.IsInPlayMode) Debug.Warning("Not in play mode.");
+                else if (!EngineCore.IsPaused) Debug.Warning("Pause play mode before stepping a frame.");
+                else if (!EngineCore.RunFrame(step: true)) Debug.Warning("The frame could not be run.");
+                break;
+            default:
+                Debug.Warning("Usage: play [start|pause|resume|stop|step]");
+                break;
+        }
+    }
+
+    private void CommandSave()
+    {
+        if (!ProjectManager.IsCurrentLoaded)
+        {
+            Debug.Warning("No project is open.");
+            return;
+        }
+
+        if (ProjectManager.SaveCurrentProject())
+            Debug.Info($"Saved project '{ProjectManager.CurrentProjectName}'.");
+        else
+            Debug.Error("The project could not be saved.");
+    }
+
+    private void CommandReloadShaders()
+    {
+        if (ShaderReload.IsRunning)
+        {
+            Debug.Info("Shader reload is already in progress.");
+            return;
+        }
+
+        ShaderReload.Run();
+    }
+
+    private static void CommandWorld()
+    {
+        World? world = WorldManager.CurrentWorld;
+        if (world is null)
+        {
+            Debug.Warning("No current world.");
+            return;
+        }
+
+        uint[] entities = world.GetEntityIds();
+        int componentTypes = world.GetComponentTypeCounts().Count;
+        string project = ProjectManager.IsCurrentLoaded
+            ? $"{ProjectManager.CurrentProjectName} ({ProjectManager.CurrentProjectPath})"
+            : "(none)";
+        string engine = EngineCore.IsInPlayMode
+            ? EngineCore.IsPaused ? "play mode, paused" : "play mode, running"
+            : EngineCore.IsRunning ? "running, not in play mode" : "stopped";
+
+        Debug.Info($"World: {world.Name} | entities: {entities.Length} | systems: {world.systems.Count} | component types: {componentTypes}");
+        Debug.Info($"Project: {project}");
+        Debug.Info($"Engine: {engine}");
+
+        if (world.SystemLoadErrors.Count > 0)
+        {
+            Debug.Warning($"System load errors: {world.SystemLoadErrors.Count}");
+            foreach (string error in world.SystemLoadErrors)
+                Debug.Warning($"  {error}");
+        }
+    }
+
+    private static void CommandEntities(string[] args)
+    {
+        World? world = WorldManager.CurrentWorld;
+        if (world is null)
+        {
+            Debug.Warning("No current world.");
+            return;
+        }
+
+        string filter = string.Join(' ', args);
+        uint[] entities = world.GetEntityIds();
+        Array.Sort(entities);
+
+        const int limit = 200;
+        int matched = 0;
+        int shown = 0;
+        foreach (uint id in entities)
+        {
+            DivisionEngine.Components.Name? name = world.GetComponent<DivisionEngine.Components.Name>(id);
+            string label = name?.name ?? string.Empty;
+            bool matches = filter.Length == 0 ||
+                           id.ToString().Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                           label.Contains(filter, StringComparison.OrdinalIgnoreCase);
+            if (!matches) continue;
+
+            matched++;
+            if (shown >= limit) continue;
+
+            List<IComponent> components = world.GetAllComponents(id);
+            string componentList = string.Join(", ", components.Select(component => component.GetType().Name));
+            Debug.Info($"#{id} {(string.IsNullOrEmpty(label) ? "(unnamed)" : label)} [{componentList}]");
+            shown++;
+        }
+
+        string noun = matched == 1 ? "entity" : "entities";
+        Debug.Info(matched == 0
+            ? $"No {noun} matched{(filter.Length == 0 ? "." : $" '{filter}'.")}"
+            : $"{matched} {noun} matched" + (matched > shown ? $"; showing the first {shown}." : "."));
+    }
+
+    private async void CommandLayout(string[] args)
+    {
+        if (args.Length == 0)
+        {
+            Debug.Info("Available layouts:");
+            foreach (EditorLayoutPreset available in EditorLayoutPresets.All)
+                Debug.Info($"  {available.Id,-14} {available.Name} — {available.Description}");
+            Debug.Info("Usage: layout <name>");
+            return;
+        }
+
+        string name = string.Join(' ', args);
+        EditorLayoutPreset? preset = EditorLayoutPresets.Find(name);
+        preset ??= EditorLayoutPresets.All.FirstOrDefault(candidate =>
+            candidate.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+        if (preset is null)
+        {
+            Debug.Warning($"Unknown layout: '{name}'. Run 'layout' to list the built-in layouts.");
+            return;
+        }
+
+        if (App.MainWindow?.DataContext is not MainWindowViewModel main)
+        {
+            Debug.Warning("The main editor window is unavailable.");
+            return;
+        }
+
+        Debug.Info($"Applying layout '{preset.Name}'...");
+        try
+        {
+            await main.ApplyEditorLayoutAsync(preset.Create());
+            Debug.Info($"Applied layout '{preset.Name}'.");
+        }
+        catch (Exception ex)
+        {
+            Debug.Error($"Applying layout '{preset.Name}' failed", ex);
+        }
+    }
+
+    private static string DefaultWorkingDirectory =>
+        ProjectManager.IsCurrentLoaded && !string.IsNullOrEmpty(ProjectManager.CurrentProjectPath)
+            ? ProjectManager.CurrentProjectPath!
+            : Environment.CurrentDirectory;
+
+    private static string WorkingDirectory => workingDirectoryOverride ?? DefaultWorkingDirectory;
+
     #endregion
+
     #region compilationDiagnostics
 
     private void OnCompilationCompleted(ScriptCompileResult result) => Dispatcher.UIThread.Post(ReloadLogs);
@@ -803,7 +1219,7 @@ public partial class ConsoleWindow : EditorWindow
             _ => "LOG",
         };
 
-        string countSuffix = count > 1 ? $" (Ã—{count})" : "";
+        string countSuffix = count > 1 ? $" (×{count})" : "";
 
         Border wrapper = new()
         {
@@ -928,7 +1344,7 @@ public partial class ConsoleWindow : EditorWindow
         {
             mainPanel.Children.Add(new TextBlock
             {
-                Text = $"â””â”€ {log.CallerInfo}",
+                Text = $"└─ {log.CallerInfo}",
                 Classes = { "console-log-caller" },
                 Margin = new Thickness(isMultiLine ? 24 : 0, 0, 0, 2),
             });

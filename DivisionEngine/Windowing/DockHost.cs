@@ -68,7 +68,7 @@ namespace DivisionEngine.Editor.Windowing
         {
             if (disposed) return;
 
-            if (layout != null) layout.StructureChanged -= OnStructureChanged;
+            layout?.StructureChanged -= OnStructureChanged;
             surface = dockSurface;
             layout = dockSurface.Layout;
             layout.StructureChanged += OnStructureChanged;
@@ -393,7 +393,7 @@ namespace DivisionEngine.Editor.Windowing
             if (disposed) return;
             disposed = true;
             maximizedGroup = null;
-            if (layout != null) layout.StructureChanged -= OnStructureChanged;
+            layout?.StructureChanged -= OnStructureChanged;
             foreach (DockGroupView view in groupViews.Values) view.Dispose();
             groupViews.Clear();
             cells.Clear();

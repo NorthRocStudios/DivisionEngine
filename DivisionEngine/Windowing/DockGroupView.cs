@@ -847,11 +847,8 @@ namespace DivisionEngine.Editor.Windowing
 
         private void ResetDragState()
         {
-            if (pressedHeader != null)
-            {
-                pressedHeader.Container.Opacity = 1;
-                pressedHeader = null;
-            }
+            pressedHeader?.Container.Opacity = 1;
+            pressedHeader = null;
 
             pressedTab = null;
             dragPointer = null;
