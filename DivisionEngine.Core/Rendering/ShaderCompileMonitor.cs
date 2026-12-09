@@ -180,13 +180,13 @@ namespace DivisionEngine.Rendering
             if (shaderStart < 0) return false;
             int shaderEnd = message.IndexOf('\'', shaderStart + 8);
             if (shaderEnd < 0) return false;
-            shader = message.Substring(shaderStart + 8, shaderEnd - (shaderStart + 8));
+            shader = message[(shaderStart + 8)..shaderEnd];
 
             int kernelStart = message.IndexOf("kernel '", shaderEnd, StringComparison.Ordinal);
             if (kernelStart < 0) return false;
             int kernelEnd = message.IndexOf('\'', kernelStart + 8);
             if (kernelEnd < 0) return false;
-            kernel = message.Substring(kernelStart + 8, kernelEnd - (kernelStart + 8));
+            kernel = message[(kernelStart + 8)..kernelEnd];
 
             string rest = message.AsSpan(kernelEnd + 1).ToString();
             if (rest.StartsWith(": compiling HLSL", StringComparison.Ordinal))

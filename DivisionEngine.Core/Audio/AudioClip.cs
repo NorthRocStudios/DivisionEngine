@@ -58,8 +58,8 @@ namespace DivisionEngine.Audio
         /// </summary>
         public AudioClip(string name, int sampleRate, int channels, float[] samples)
         {
-            if (sampleRate <= 0) throw new ArgumentOutOfRangeException(nameof(sampleRate));
-            if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels));
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sampleRate);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(channels);
             if (samples.Length % channels != 0)
                 throw new ArgumentException("Sample count must be a multiple of the channel count.", nameof(samples));
 

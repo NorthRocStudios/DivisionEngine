@@ -97,7 +97,7 @@ namespace DivisionEngine.Audio
 
                 int frames = (int)Math.Min(frameCount - written, remaining);
                 clip.Samples.AsSpan((int)position * channels, frames * channels)
-                    .CopyTo(destination.Slice(written * channels));
+                    .CopyTo(destination[(written * channels)..]);
 
                 position += frames;
                 written += frames;

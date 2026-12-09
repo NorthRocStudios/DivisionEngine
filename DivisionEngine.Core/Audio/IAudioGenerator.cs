@@ -40,16 +40,11 @@ namespace DivisionEngine.Audio
     /// <summary>
     /// Convenience base class with sane defaults for generators.
     /// </summary>
-    public abstract class AudioGenerator : IAudioGenerator
+    public abstract class AudioGenerator(int sampleRate = 48000) : IAudioGenerator
     {
-        public virtual int SampleRate { get; }
+        public virtual int SampleRate { get; } = sampleRate;
 
         public virtual int Channels => 1;
-
-        protected AudioGenerator(int sampleRate = 48000)
-        {
-            SampleRate = sampleRate;
-        }
 
         public abstract void Generate(Span<float> destination, int frameCount);
 
@@ -59,26 +54,19 @@ namespace DivisionEngine.Audio
     /// <summary>
     /// A simple sine wave generator.
     /// </summary>
-    public sealed class SineGenerator : AudioGenerator
+    public sealed class SineGenerator(double frequency = 440d, float amplitude = 0.25f, int sampleRate = 48000) : AudioGenerator(sampleRate)
     {
         private double phase;
 
         /// <summary>
         /// Frequency in Hz.
         /// </summary>
-        public double Frequency { get; set; }
+        public double Frequency { get; set; } = frequency;
 
         /// <summary>
         /// Output amplitude (0-1).
         /// </summary>
-        public float Amplitude { get; set; }
-
-        public SineGenerator(double frequency = 440d, float amplitude = 0.25f, int sampleRate = 48000)
-            : base(sampleRate)
-        {
-            Frequency = frequency;
-            Amplitude = amplitude;
-        }
+        public float Amplitude { get; set; } = amplitude;
 
         public override void Generate(Span<float> destination, int frameCount)
         {

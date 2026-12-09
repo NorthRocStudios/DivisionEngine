@@ -40,7 +40,7 @@ namespace DivisionEngine.Audio
         public static AudioSpectrum Analyze(ReadOnlySpan<float> interleaved, int channels, int sampleRate,
             int fftSize = DefaultFftSize, int bandCount = DefaultBandCount, FftWindow window = FftWindow.Hann)
         {
-            if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels));
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(channels);
             if (!Fft.IsPowerOfTwo(fftSize)) fftSize = DefaultFftSize;
             if (bandCount <= 0) bandCount = DefaultBandCount;
 

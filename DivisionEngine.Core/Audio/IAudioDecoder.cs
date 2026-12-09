@@ -52,7 +52,7 @@ namespace DivisionEngine.Audio
         /// </summary>
         public static void Register(IAudioDecoder decoder)
         {
-            if (decoder == null) throw new ArgumentNullException(nameof(decoder));
+            ArgumentNullException.ThrowIfNull(decoder);
             decoders.Insert(0, decoder);
         }
 
@@ -63,7 +63,7 @@ namespace DivisionEngine.Audio
         {
             string extension = Path.GetExtension(fileName);
             foreach (IAudioDecoder decoder in decoders)
-                if (decoder.CanDecode(extension, ReadOnlySpan<byte>.Empty)) return true;
+                if (decoder.CanDecode(extension, [])) return true;
             return false;
         }
 

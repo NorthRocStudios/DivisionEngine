@@ -67,8 +67,7 @@ namespace DivisionEngine.Audio
 
             al.SourceStop(source);
 
-            int pending = 0;
-            al.GetSourceProperty(source, GetSourceInteger.BuffersQueued, out pending);
+            al.GetSourceProperty(source, GetSourceInteger.BuffersQueued, out int pending);
             while (pending-- > 0)
             {
                 uint buffer;
@@ -87,8 +86,7 @@ namespace DivisionEngine.Audio
 
             if (!IsPlaying || Provider == null) return;
 
-            int processed = 0;
-            al.GetSourceProperty(source, GetSourceInteger.BuffersProcessed, out processed);
+            al.GetSourceProperty(source, GetSourceInteger.BuffersProcessed, out int processed);
 
             while (processed-- > 0)
             {

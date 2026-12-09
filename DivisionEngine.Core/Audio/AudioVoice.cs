@@ -111,7 +111,7 @@ namespace DivisionEngine.Audio
         /// </summary>
         public void Play(AudioSourceProvider source)
         {
-            if (source == null) throw new ArgumentNullException(nameof(source));
+            ArgumentNullException.ThrowIfNull(source);
 
             StopStreaming();
             provider?.Dispose();
