@@ -530,7 +530,7 @@ namespace DivisionEngine.Editor.ViewModels
         {
             Process.Start(new ProcessStartInfo
             {
-                FileName = "https://github.com/DivisionEngine/DivisionEngine",
+                FileName = "https://github.com/NorthRocStudios/DivisionEngine/wiki",
                 UseShellExecute = true,
             });
         }
@@ -550,7 +550,7 @@ namespace DivisionEngine.Editor.ViewModels
         {
             Process.Start(new ProcessStartInfo
             {
-                FileName = "https://github.com/orgs/DivisionEngine/discussions",
+                FileName = "https://github.com/NorthRocStudios/DivisionEngine/discussions",
                 UseShellExecute = true,
             });
         }
