@@ -20,6 +20,11 @@ namespace DivisionEngine.Nodes
         Any,
         /// <summary>Single precision floating point value.</summary>
         Float,
+        /// <summary>
+        /// Generic numeric value: a float or a vector whose type is resolved from the
+        /// connected inputs. Used by polymorphic numeric math nodes.
+        /// </summary>
+        Numeric,
         /// <summary>Signed integer value.</summary>
         Int,
         /// <summary>Boolean value.</summary>
@@ -72,6 +77,7 @@ namespace DivisionEngine.Nodes
         /// <summary>Friendly name shown in the editor.</summary>
         public string DisplayName => Kind switch
         {
+            NodeValueKind.Numeric => "Float/Vector",
             NodeValueKind.Vector2 => "Vector2",
             NodeValueKind.Vector3 => "Vector3",
             NodeValueKind.Vector4 => "Vector4",
@@ -85,6 +91,16 @@ namespace DivisionEngine.Nodes
 
         /// <summary>Convenience instance for float ports.</summary>
         public static NodeDataType Float => new(NodeValueKind.Float, typeof(float));
+
+        /// <summary>Convenience instance for polymorphic numeric ports.</summary>
+        public static NodeDataType Numeric => new(NodeValueKind.Numeric);
+
+        /// <summary>True when a value kind participates in numeric math.</summary>
+        /// <param name="kind">Value kind to test.</param>
+        /// <returns>True for float, integer, vector and numeric kinds.</returns>
+        public static bool IsNumericKind(NodeValueKind kind) =>
+            kind is NodeValueKind.Float or NodeValueKind.Int or NodeValueKind.Numeric
+                or NodeValueKind.Vector2 or NodeValueKind.Vector3 or NodeValueKind.Vector4;
 
         /// <summary>Convenience instance for integer ports.</summary>
         public static NodeDataType Int => new(NodeValueKind.Int, typeof(int));
@@ -149,6 +165,14 @@ namespace DivisionEngine.Nodes
         public bool IsCompatibleWith(NodeDataType inputType)
         {
             if (Kind == NodeValueKind.Any || inputType.Kind == NodeValueKind.Any) return true;
+
+            // Polymorphic numeric ports accept every scalar/vector numeric type, and a
+            // generic numeric output may feed any concrete numeric input (the graph
+            // coerces the value to the receiving port's type).
+            if (Kind == NodeValueKind.Numeric || inputType.Kind == NodeValueKind.Numeric)
+            {
+                return IsNumericKind(Kind) && IsNumericKind(inputType.Kind);
+            }
 
             if (Kind == inputType.Kind)
             {

@@ -69,6 +69,7 @@ namespace DivisionEngine.Editor
             Check("cancelled preview renders never surface exceptions", PreviewCancellationIsSilent);
             Check("node catalogs separate geometry from shared base nodes", NodeCatalogsAreScoped);
             Check("merged Boolean nodes preserve imported operations", MergedBooleanRoundTrip);
+            Check("geometry export coerces polymorphic math values", MathToGeometryParameterCoercion);
             Check("[Color] marks float4 properties as colours", ColorAttributeMarksColors);
             Check("Geometry Editor document actions round-trip a .dsdf", EditorDocumentActionsRoundTrip);
 
@@ -712,7 +713,9 @@ namespace DivisionEngine.Editor
 
             Type[] shared =
             [
-                typeof(FloatNode), typeof(MathNode),
+                typeof(FloatNode), typeof(AddNode), typeof(SubtractNode),
+                typeof(MultiplyNode), typeof(DivideNode), typeof(ModuloNode),
+                typeof(RoundNode), typeof(LerpNode), typeof(InverseLerpNode),
                 typeof(Vector3Node), typeof(Vector4Node), typeof(ColorNode),
                 typeof(QuaternionToEulerNode), typeof(EulerToQuaternionNode),
             ];
@@ -744,7 +747,7 @@ namespace DivisionEngine.Editor
             Type[] hiddenTypes =
             [
                 typeof(DsdfBoxNode), typeof(DsdfSubtractNode), typeof(DsdfIntersectNode),
-                typeof(AddNode), typeof(MultiplyNode), typeof(SubtractNode),
+                typeof(MathNode),
             ];
             foreach (Type hidden in hiddenTypes)
             {
@@ -795,6 +798,45 @@ namespace DivisionEngine.Editor
                 if (restoredBoolean is null || restoredBoolean.Operation != operation)
                     return (false, $"opcode 0x{opcode:X4} did not survive native graph serialization");
             }
+            return (true, null);
+        }
+
+        private static (bool, string?) MathToGeometryParameterCoercion()
+        {
+            NodeGraph graph = new("math-to-geometry");
+            Vector3Node a = new();
+            a.Inputs[0].DefaultValue = 1f;
+            a.Inputs[1].DefaultValue = 2f;
+            a.Inputs[2].DefaultValue = 3f;
+            Vector3Node b = new();
+            AddNode add = new();
+            DsdfRoundedBoxNode box = new();
+            GeometryOutputNode output = new();
+            graph.AddNode(a);
+            graph.AddNode(b);
+            graph.AddNode(add);
+            graph.AddNode(box);
+            graph.AddNode(output);
+            if (!graph.TryConnect(a.Outputs[0], add.FindPort("A", NodePortDirection.Input),
+                    out _, out string? error) ||
+                !graph.TryConnect(b.Outputs[0], add.FindPort("B", NodePortDirection.Input),
+                    out _, out error) ||
+                !graph.TryConnect(add.Outputs[0],
+                    box.FindPort("Half Extents", NodePortDirection.Input), out _, out error) ||
+                !graph.TryConnect(box.Outputs[0],
+                    output.FindPort("SDF", NodePortDirection.Input), out _, out error))
+                return (false, error);
+
+            DsdfExportResult exported = DsdfGraphConverter.Export(graph, "Math to geometry", null, null);
+            DsdfNode? roundedBox = exported.Document.Nodes
+                .FirstOrDefault(node => node.Opcode == DsdfOpcode.RoundedBox);
+            if (roundedBox is null)
+                return (false, "the rounded box was not exported");
+            if (roundedBox.Parameters.Length < 3 ||
+                MathF.Abs(roundedBox.Parameters[0] - 1f) > 1e-5f ||
+                MathF.Abs(roundedBox.Parameters[1] - 2f) > 1e-5f ||
+                MathF.Abs(roundedBox.Parameters[2] - 3f) > 1e-5f)
+                return (false, $"box parameters did not receive the vector math result ({string.Join(", ", roundedBox.Parameters)})");
             return (true, null);
         }
 

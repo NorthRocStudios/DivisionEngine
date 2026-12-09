@@ -553,13 +553,16 @@ namespace DivisionEngine.Nodes
 
                     if (links.Count == 0)
                     {
-                        inputValues[input.Name] = [input.DefaultValue];
+                        inputValues[input.Name] = [NodeValueCoercion.Coerce(input.DefaultValue, input.DataType)];
                         continue;
                     }
 
                     List<object?> values = [];
                     foreach (NodeConnection link in links)
-                        values.Add(EvaluatePort(link.Output, cache, visiting, errors));
+                    {
+                        object? upstream = EvaluatePort(link.Output, cache, visiting, errors);
+                        values.Add(NodeValueCoercion.Coerce(upstream, input.DataType));
+                    }
                     inputValues[input.Name] = values;
                 }
 
@@ -587,8 +590,9 @@ namespace DivisionEngine.Nodes
             List<string> errors)
         {
             IReadOnlyList<NodeConnection> links = GetInputConnections(input);
-            if (links.Count == 0) return input.DefaultValue;
-            return EvaluatePort(links[0].Output, cache, visiting, errors);
+            if (links.Count == 0) return NodeValueCoercion.Coerce(input.DefaultValue, input.DataType);
+            return NodeValueCoercion.Coerce(EvaluatePort(links[0].Output, cache, visiting, errors),
+                input.DataType);
         }
 
         private bool WouldCreateCycle(NodePort output, NodePort input)

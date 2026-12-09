@@ -11,6 +11,9 @@ using DivisionEngine.Editor.Controls;
 using DivisionEngine.Editor.Settings;
 using DivisionEngine.Editor.ViewModels;
 using DivisionEngine.Editor.Windowing;
+using DivisionEngine.Nodes;
+using DivisionEngine.Nodes.Math;
+using DivisionEngine.Nodes.Values;
 using DivisionEngine.Projects;
 using DivisionEngine.Serialization;
 using System;
@@ -73,10 +76,38 @@ namespace DivisionEngine.Editor
             Check("empty tab groups can be closed explicitly", EmptyGroupClose);
             Check("Euler rotation control round-trips quaternions", EulerRotationControlRoundTrip);
             Check("node graph zoom reaches five percent", NodeGraphZoomRange);
+            Check("polymorphic math ports report their resolved type", MathPortTypeDisplay);
 
             Console.WriteLine($"windowtest: {passed} passed, {failed} failed");
             DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
             return true;
+        }
+
+        private static string? MathPortTypeDisplay()
+        {
+            NodeEditorExampleViewModel editor = new();
+            NodeTypeRegistration addRegistration = NodeTypeRegistry.All
+                .First(registration => registration.NodeType == typeof(AddNode));
+            NodeTypeRegistration vectorRegistration = NodeTypeRegistry.All
+                .First(registration => registration.NodeType == typeof(Vector3Node));
+
+            NodeViewModel? add = editor.AddNode(addRegistration, 400, 200);
+            NodeViewModel? vector = editor.AddNode(vectorRegistration, 100, 200);
+            if (add is null || vector is null) return ("could not create the math test nodes");
+
+            if (!editor.Graph.TryConnect(vector.Outputs[0].Model,
+                    add.Inputs.First(port => port.Name == "A").Model, out _, out string? error))
+                return (error);
+
+            NodePortViewModel output = add.Outputs[0];
+            NodePortViewModel input = add.Inputs.First(port => port.Name == "A");
+            if (output.TypeName != "Vector3")
+                return ($"math output displays '{output.TypeName}' instead of Vector3");
+            if (input.TypeName != "Vector3")
+                return ($"math input displays '{input.TypeName}' instead of Vector3");
+            if (output.Kind != NodeValueKind.Vector3)
+                return ($"math output colour kind is {output.Kind} instead of Vector3");
+            return null;
         }
 
         private static string? NodeGraphZoomRange()

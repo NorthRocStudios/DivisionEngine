@@ -33,7 +33,7 @@ namespace DivisionEngine.Editor.ViewModels
 
             FloatNode a = new() { Name = "A", Value = 2.5f, X = 40, Y = 60 };
             FloatNode b = new() { Name = "B", Value = 1.25f, X = 40, Y = 190 };
-            MathNode math = new() { Name = "Math", X = 320, Y = 110 };
+            AddNode add = new() { X = 320, Y = 110 };
             Vector3Node euler = new() { Name = "Euler Angles", X = 40, Y = 420 };
             euler.FindPort("X", NodePortDirection.Input)!.DefaultValue = 45f;
             euler.FindPort("Y", NodePortDirection.Input)!.DefaultValue = 30f;
@@ -44,14 +44,14 @@ namespace DivisionEngine.Editor.ViewModels
 
             graph.AddNode(a);
             graph.AddNode(b);
-            graph.AddNode(math);
+            graph.AddNode(add);
             graph.AddNode(euler);
             graph.AddNode(toQuaternion);
             graph.AddNode(toEuler);
             graph.AddNode(vector4);
 
-            graph.TryConnect(a.Outputs[0], math.FindPort("A", NodePortDirection.Input), out _, out _);
-            graph.TryConnect(b.Outputs[0], math.FindPort("B", NodePortDirection.Input), out _, out _);
+            graph.TryConnect(a.Outputs[0], add.FindPort("A", NodePortDirection.Input), out _, out _);
+            graph.TryConnect(b.Outputs[0], add.FindPort("B", NodePortDirection.Input), out _, out _);
             graph.TryConnect(euler.Outputs[0],
                 toQuaternion.FindPort("Euler", NodePortDirection.Input), out _, out _);
             graph.TryConnect(toQuaternion.Outputs[0],

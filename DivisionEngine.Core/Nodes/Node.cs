@@ -207,6 +207,15 @@ namespace DivisionEngine.Nodes
         public virtual void OnGraphDetached() { }
 
         /// <summary>
+        /// Returns the concrete data type of an output port. Nodes with polymorphic
+        /// outputs override this to resolve their type from their connected inputs; the
+        /// default is the port's declared type.
+        /// </summary>
+        /// <param name="output">Output port to inspect.</param>
+        /// <returns>The concrete output data type.</returns>
+        public virtual NodeDataType ResolveOutputDataType(NodePort output) => output.DataType;
+
+        /// <summary>
         /// Notifies listeners that node data changed (defaults, properties, etc.).
         /// </summary>
         public void NotifyChanged()

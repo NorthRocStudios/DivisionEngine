@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -119,6 +119,7 @@ namespace DivisionEngine.Editor.ViewModels
             => PortBrushes.GetOrAdd(kind, static k => k switch
             {
                 NodeValueKind.Float => Brush("#A8C46A"),
+                NodeValueKind.Numeric => Brush("#B7BA78"),
                 NodeValueKind.Int => Brush("#7FB7A9"),
                 NodeValueKind.Bool => Brush("#C06060"),
                 NodeValueKind.String => Brush("#B08BC0"),

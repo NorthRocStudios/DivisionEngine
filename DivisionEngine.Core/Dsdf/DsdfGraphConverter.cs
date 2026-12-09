@@ -310,7 +310,7 @@ namespace DivisionEngine.Dsdf
                     if (!graph.TryEvaluateOutput(connection.Output, out object? value, out string? error))
                         throw new DsdfFormatException(
                             $"Could not evaluate the value feeding '{node.Name}.{port.Name}': {error}");
-                    return value;
+                    return NodeValueCoercion.Coerce(value, port.DataType);
                 });
 
                 List<int> inputs = [];

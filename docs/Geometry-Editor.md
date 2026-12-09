@@ -56,13 +56,20 @@ groups entries by category path (for example **Geometry / Combine**):
 | Geometry/Material | Set Material |
 | Geometry/Parameters | Control |
 | Output | Geometry Output |
-| Input/Math/Values | Float, Math (Add/Subtract/Multiply), Vector 3, Vector 4, Color, Quaternion to Euler, Euler to Quaternion (and the rest of the shared base node library) |
+| Input | Float, Vector 3, Vector 4, Color |
+| Math | Add, Subtract, Multiply, Divide, Modulo, Round, Lerp, Inverse Lerp, Quaternion to Euler, Euler to Quaternion (plus the rest of the shared base node library) |
 
 The merged nodes are semantic conveniences, not new format operators:
 - **Boolean** selects union, subtraction or intersection through its Operation property.
   Existing `.dsdf` subtraction/intersection nodes import as a Boolean node with the right
   operation, and export back to the original opcode.
-- **Math** selects add, subtract or multiply through its Operation property.
+- **Math** nodes are separate operations (Add, Subtract, Multiply, Divide, Modulo, Round,
+  Lerp, Inverse Lerp). Their ports accept float, float2, float3 or float4 values; scalar
+  inputs broadcast across vector components, the result follows the widest connected
+  input, and numeric results are coerced to a receiving port's concrete type. Divide and
+  Modulo return 0 when a divisor component is zero; Round uses nearest-integer rounding.
+  The old merged Math node remains loadable for older graphs but is hidden from the add
+  menu.
 - **Box** is the single box authoring primitive and carries an optional corner radius;
   a rounding radius of zero is an exact box. The separate Box and Rounded Box catalog
   entries were folded into it.

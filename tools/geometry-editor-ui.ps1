@@ -285,7 +285,17 @@ Start-Sleep -Milliseconds 700
 Start-Sleep -Milliseconds 1200
 Save-WindowShot '14-float4-field.png'
 
-# 12. Zoom the graph out and confirm every node label/value scales together.
+# 12. Show the categorized Math nodes and add one through the search panel.
+Click-InWindow 945 108
+Start-Sleep -Milliseconds 700
+[System.Windows.Forms.SendKeys]::SendWait('math')
+Start-Sleep -Milliseconds 800
+Save-WindowShot '18-math-menu.png'
+[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+Start-Sleep -Milliseconds 1200
+Save-WindowShot '19-math-node.png'
+
+# 13. Zoom the graph out and confirm every node label/value scales together.
 [GeometryUiNative]::MouseWheel(700, 500, -240)
 Start-Sleep -Milliseconds 250
 [GeometryUiNative]::MouseWheel(700, 500, -240)
@@ -294,7 +304,7 @@ Start-Sleep -Milliseconds 250
 Start-Sleep -Milliseconds 900
 Save-WindowShot '15-zoomed-fields.png'
 
-# 13. Click a categorized add-menu result (not just Enter) to confirm the group buttons work.
+# 14. Click a categorized add-menu result (not just Enter) to confirm the group buttons work.
 Click-InWindow 945 108
 Start-Sleep -Milliseconds 700
 [System.Windows.Forms.SendKeys]::SendWait('boolean')
@@ -303,7 +313,7 @@ Click-InWindow 400 225
 Start-Sleep -Milliseconds 1200
 Save-WindowShot '16-add-menu-click.png'
 
-# 14. Zoom all the way to the new 5% minimum for large-graph overview.
+# 15. Zoom all the way to the new 5% minimum for large-graph overview.
 for ($i = 0; $i -lt 20; $i++) {
     [GeometryUiNative]::MouseWheel(700, 500, -240)
     Start-Sleep -Milliseconds 80
@@ -311,7 +321,7 @@ for ($i = 0; $i -lt 20; $i++) {
 Start-Sleep -Milliseconds 700
 Save-WindowShot '17-zoom-5-percent.png'
 
-# 15. Close gracefully and confirm the process exits.
+# 16. Close gracefully and confirm the process exits.
 if (-not $KeepOpen) {
     $script:window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     $process.WaitForExit(20000) | Out-Null

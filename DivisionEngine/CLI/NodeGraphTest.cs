@@ -35,7 +35,7 @@ namespace DivisionEngine.Editor
 
             Check("registry discovers built-in nodes", RegistryDiscoversNodes);
             Check("float + add evaluates", AddEvaluates);
-            Check("merged math node evaluates every operation", MathNodeOperationsEvaluate);
+            Check("numeric math nodes evaluate floats and vectors", NumericMathNodesEvaluate);
             Check("unconnected inputs use defaults", InputDefaultsEvaluate);
             Check("type incompatible connections are rejected", TypeCompatibilityIsEnforced);
             Check("cycles are rejected", CyclesAreRejected);
@@ -83,7 +83,8 @@ namespace DivisionEngine.Editor
             IReadOnlyList<NodeTypeRegistration> all = NodeTypeRegistry.All;
             string[] expected =
             [
-                "FloatNode", "MathNode", "AddNode", "MultiplyNode", "SubtractNode",
+                "FloatNode", "AddNode", "SubtractNode", "MultiplyNode", "DivideNode",
+                "ModuloNode", "RoundNode", "LerpNode", "InverseLerpNode",
                 "Vector3Node", "Vector4Node", "ColorNode",
                 "QuaternionToEulerNode", "EulerToQuaternionNode",
             ];
@@ -91,10 +92,12 @@ namespace DivisionEngine.Editor
             if (missing.Length > 0) return (false, $"missing registrations: {string.Join(", ", missing)}");
 
             NodeTypeRegistration math = all.First(r => r.NodeType == typeof(MathNode));
-            if (math.Hidden || math.MenuPath != "Math/Math")
-                return (false, $"unexpected merged Math registration ({math.MenuPath}, hidden={math.Hidden})");
-            if (!all.First(r => r.NodeType == typeof(AddNode)).Hidden)
-                return (false, "superseded AddNode is still visible in the add menu");
+            if (!math.Hidden || math.MenuPath != "Math/Math")
+                return (false, $"legacy merged Math node is still visible ({math.MenuPath}, hidden={math.Hidden})");
+            if (all.First(r => r.NodeType == typeof(AddNode)).Hidden)
+                return (false, "AddNode is hidden from the add menu");
+            if (all.First(r => r.NodeType == typeof(DivideNode)).Hidden)
+                return (false, "DivideNode is hidden from the add menu");
 
             string[] retired =
             [
@@ -111,33 +114,172 @@ namespace DivisionEngine.Editor
             return (node is AddNode, null);
         }
 
-        private static (bool, string?) MathNodeOperationsEvaluate()
+        private static (bool, string?) NumericMathNodesEvaluate()
         {
-            (ArithmeticOperation Operation, float Expected)[] cases =
-            [
-                (ArithmeticOperation.Add, 5f),
-                (ArithmeticOperation.Subtract, -1f),
-                (ArithmeticOperation.Multiply, 6f),
-            ];
-            foreach ((ArithmeticOperation operation, float expected) in cases)
+            static Vector3Node MakeVector(float x, float y, float z)
             {
-                NodeGraph graph = new("math-test");
-                FloatNode a = new() { Value = 2f };
-                FloatNode b = new() { Value = 3f };
-                MathNode math = new() { Operation = operation };
+                Vector3Node node = new();
+                node.Inputs[0].DefaultValue = x;
+                node.Inputs[1].DefaultValue = y;
+                node.Inputs[2].DefaultValue = z;
+                return node;
+            }
+
+            static (bool, string?) FloatBinary(NumericMathNode math, float a, float b, float expected)
+            {
+                NodeGraph graph = new("numeric-float");
+                FloatNode left = new() { Value = a };
+                FloatNode right = new() { Value = b };
+                graph.AddNode(left);
+                graph.AddNode(right);
+                graph.AddNode(math);
+                if (!graph.TryConnect(left.Outputs[0],
+                        math.FindPort("A", NodePortDirection.Input), out _, out string? error) ||
+                    !graph.TryConnect(right.Outputs[0],
+                        math.FindPort("B", NodePortDirection.Input), out _, out error))
+                    return (false, $"{math.Name}: {error}");
+                if (!graph.TryEvaluateOutput(math.Outputs[0], out object? value, out error))
+                    return (false, $"{math.Name}: {error}");
+                return (value is float result && MathF.Abs(result - expected) < 1e-5f,
+                    $"{math.Name}: expected {expected}, got {value}");
+            }
+
+            static (bool, string?) VectorBinary(NumericMathNode math, float3 a, float3 b, float3 expected)
+            {
+                NodeGraph graph = new("numeric-vector");
+                Vector3Node left = MakeVector(a.x, a.y, a.z);
+                Vector3Node right = MakeVector(b.x, b.y, b.z);
+                graph.AddNode(left);
+                graph.AddNode(right);
+                graph.AddNode(math);
+                if (!graph.TryConnect(left.Outputs[0],
+                        math.FindPort("A", NodePortDirection.Input), out _, out string? error) ||
+                    !graph.TryConnect(right.Outputs[0],
+                        math.FindPort("B", NodePortDirection.Input), out _, out error))
+                    return (false, $"{math.Name}: {error}");
+                if (!graph.TryEvaluateOutput(math.Outputs[0], out object? value, out error))
+                    return (false, $"{math.Name}: {error}");
+                if (math.ResolveOutputDataType(math.Outputs[0]).Kind != NodeValueKind.Vector3)
+                    return (false, $"{math.Name}: output did not resolve to Vector3");
+                return (value is float3 result &&
+                        MathF.Abs(result.x - expected.x) < 1e-5f &&
+                        MathF.Abs(result.y - expected.y) < 1e-5f &&
+                        MathF.Abs(result.z - expected.z) < 1e-5f,
+                    $"{math.Name}: expected ({expected.x}, {expected.y}, {expected.z}), got {value}");
+            }
+
+            (bool Ok, string? Error)[] checks =
+            [
+                FloatBinary(new AddNode(), 2f, 3f, 5f),
+                FloatBinary(new SubtractNode(), 2f, 3f, -1f),
+                FloatBinary(new MultiplyNode(), 2f, 3f, 6f),
+                FloatBinary(new DivideNode(), 6f, 4f, 1.5f),
+                FloatBinary(new ModuloNode(), 7f, 4f, 3f),
+                VectorBinary(new AddNode(), new float3(6, 8, 10), new float3(3, 2, 4),
+                    new float3(9, 10, 14)),
+                VectorBinary(new SubtractNode(), new float3(6, 8, 10), new float3(3, 2, 4),
+                    new float3(3, 6, 6)),
+                VectorBinary(new MultiplyNode(), new float3(6, 8, 10), new float3(3, 2, 4),
+                    new float3(18, 16, 40)),
+                VectorBinary(new DivideNode(), new float3(6, 8, 10), new float3(3, 2, 4),
+                    new float3(2, 4, 2.5f)),
+                VectorBinary(new ModuloNode(), new float3(7, 8, 10), new float3(4, 3, 4),
+                    new float3(3, 2, 2)),
+            ];
+            foreach ((bool ok, string? error) in checks)
+                if (!ok) return (false, error);
+
+            // Round a vector component-wise.
+            NodeGraph roundGraph = new("round-vector");
+            Vector3Node roundInput = MakeVector(1.4f, 2.6f, -1.7f);
+            RoundNode round = new();
+            roundGraph.AddNode(roundInput);
+            roundGraph.AddNode(round);
+            if (!roundGraph.TryConnect(roundInput.Outputs[0],
+                    round.FindPort("Value", NodePortDirection.Input), out _, out string? roundError))
+                return (false, roundError);
+            if (!roundGraph.TryEvaluateOutput(round.Outputs[0], out object? rounded, out roundError))
+                return (false, roundError);
+            if (rounded is not float3 roundedVector ||
+                MathF.Abs(roundedVector.x - 1f) > 1e-5f ||
+                MathF.Abs(roundedVector.y - 3f) > 1e-5f ||
+                MathF.Abs(roundedVector.z + 2f) > 1e-5f)
+                return (false, $"Round vector returned {rounded}");
+
+            // Lerp and inverse lerp with a vector target and scalar parameter.
+            static (bool, string?) LerpVectors(NumericMathNode math, string parameterName, float parameter,
+                float3 expected)
+            {
+                NodeGraph graph = new("lerp-vector");
+                Vector3Node a = MakeVector(0f, 10f, 20f);
+                Vector3Node b = MakeVector(10f, 20f, 40f);
                 graph.AddNode(a);
                 graph.AddNode(b);
                 graph.AddNode(math);
-                if (!graph.TryConnect(a.Outputs[0], math.FindPort("A", NodePortDirection.Input),
-                        out _, out string? error) ||
-                    !graph.TryConnect(b.Outputs[0], math.FindPort("B", NodePortDirection.Input),
-                        out _, out error))
-                    return (false, error);
+                if (!graph.TryConnect(a.Outputs[0],
+                        math.FindPort("A", NodePortDirection.Input), out _, out string? error) ||
+                    !graph.TryConnect(b.Outputs[0],
+                        math.FindPort("B", NodePortDirection.Input), out _, out error))
+                    return (false, $"{math.Name}: {error}");
+                NodePort? parameterPort = math.FindPort(parameterName, NodePortDirection.Input);
+                if (parameterPort is null) return (false, $"{math.Name}: missing {parameterName} port");
+                parameterPort.DefaultValue = parameter;
                 if (!graph.TryEvaluateOutput(math.Outputs[0], out object? value, out error))
-                    return (false, error);
-                if (value is not float result || MathF.Abs(result - expected) > 1e-5f)
-                    return (false, $"{operation}: expected {expected}, got {value}");
+                    return (false, $"{math.Name}: {error}");
+                return (value is float3 result &&
+                        MathF.Abs(result.x - expected.x) < 1e-5f &&
+                        MathF.Abs(result.y - expected.y) < 1e-5f &&
+                        MathF.Abs(result.z - expected.z) < 1e-5f,
+                    $"{math.Name}: expected {expected}, got {value}");
             }
+            foreach ((bool ok, string? error) in new[]
+                     {
+                         LerpVectors(new LerpNode(), "T", 0.5f, new float3(5f, 15f, 30f)),
+                         LerpVectors(new InverseLerpNode(), "Value", 5f,
+                             new float3(0.5f, -0.5f, -0.75f)),
+                     })
+                if (!ok) return (false, error);
+
+            // Float4 vectors follow the same component-wise path and resolve their type.
+            NodeGraph vector4Graph = new("numeric-float4");
+            Vector4Node vector4Input = new();
+            vector4Input.Inputs[0].DefaultValue = 1f;
+            vector4Input.Inputs[1].DefaultValue = 2f;
+            vector4Input.Inputs[2].DefaultValue = 3f;
+            vector4Input.Inputs[3].DefaultValue = 4f;
+            AddNode vector4Add = new();
+            vector4Graph.AddNode(vector4Input);
+            vector4Graph.AddNode(vector4Add);
+            if (!vector4Graph.TryConnect(vector4Input.Outputs[0],
+                    vector4Add.FindPort("A", NodePortDirection.Input), out _, out string? vector4Error) ||
+                !vector4Graph.TryEvaluateOutput(vector4Add.Outputs[0],
+                    out object? vector4Value, out vector4Error))
+                return (false, vector4Error);
+            if (vector4Add.ResolveOutputDataType(vector4Add.Outputs[0]).Kind != NodeValueKind.Vector4 ||
+                vector4Value is not float4 vector4Result ||
+                MathF.Abs(vector4Result.x - 1f) > 1e-5f ||
+                MathF.Abs(vector4Result.y - 2f) > 1e-5f ||
+                MathF.Abs(vector4Result.z - 3f) > 1e-5f ||
+                MathF.Abs(vector4Result.w - 4f) > 1e-5f)
+                return (false, $"float4 math returned {vector4Value}");
+
+            // A polymorphic vector result feeding a concrete float port is coerced.
+            NodeGraph coerceGraph = new("numeric-coerce");            AddNode add = new();
+            Vector3Node vector = MakeVector(1f, 2f, 3f);
+            Vector4Node sink = new();
+            coerceGraph.AddNode(vector);
+            coerceGraph.AddNode(add);
+            coerceGraph.AddNode(sink);
+            if (!coerceGraph.TryConnect(vector.Outputs[0], add.FindPort("A", NodePortDirection.Input),
+                    out _, out string? coerceError) ||
+                !coerceGraph.TryConnect(add.Outputs[0], sink.FindPort("X", NodePortDirection.Input),
+                    out _, out coerceError))
+                return (false, coerceError);
+            if (!coerceGraph.TryEvaluateOutput(sink.Outputs[0], out object? sinkValue, out coerceError))
+                return (false, coerceError);
+            if (sinkValue is not float4 sinkVector || MathF.Abs(sinkVector.x - 1f) > 1e-5f)
+                return (false, $"numeric output was not coerced to the float input (got {sinkValue})");
+
             return (true, null);
         }
 

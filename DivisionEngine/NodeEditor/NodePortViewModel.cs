@@ -45,14 +45,32 @@ namespace DivisionEngine.Editor.ViewModels
         /// <summary>True for output ports.</summary>
         public bool IsOutput => Model.IsOutput;
 
-        /// <summary>Value kind.</summary>
-        public NodeValueKind Kind => Model.DataType.Kind;
+        /// <summary>Value kind, resolved from connected inputs for polymorphic ports.</summary>
+        public NodeValueKind Kind => DataType.Kind;
 
-        /// <summary>Full data type.</summary>
-        public NodeDataType DataType => Model.DataType;
+        /// <summary>
+        /// Full data type. Polymorphic numeric outputs resolve their concrete type from
+        /// their connected inputs; connected polymorphic inputs mirror the source type.
+        /// </summary>
+        public NodeDataType DataType
+        {
+            get
+            {
+                if (Model.Direction == NodePortDirection.Output)
+                    return Model.Node.ResolveOutputDataType(Model);
+
+                if (Model.DataType.Kind == NodeValueKind.Numeric &&
+                    Model.Node.Graph?.GetInputConnection(Model) is { } connection)
+                {
+                    return connection.Output.Node.ResolveOutputDataType(connection.Output);
+                }
+
+                return Model.DataType;
+            }
+        }
 
         /// <summary>Friendly type name.</summary>
-        public string TypeName => Model.DataType.DisplayName;
+        public string TypeName => DataType.DisplayName;
 
         /// <summary>Optional tooltip.</summary>
         public string? Tooltip => Model.Tooltip;
@@ -79,7 +97,7 @@ namespace DivisionEngine.Editor.ViewModels
         /// True when the default value can be edited directly inside the node row.
         /// </summary>
         public bool SupportsInlineEditing => IsInput && !IsConnected &&
-            Kind is NodeValueKind.Float or NodeValueKind.Int or NodeValueKind.Bool;
+            Kind is NodeValueKind.Float or NodeValueKind.Int or NodeValueKind.Bool or NodeValueKind.Numeric;
 
         /// <summary>True when the port can display a colour swatch inline.</summary>
         public bool SupportsColorSwatch => IsInput && !IsConnected && Kind == NodeValueKind.Color;
