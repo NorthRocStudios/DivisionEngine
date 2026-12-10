@@ -9,6 +9,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
+using Avalonia.Media;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -22,6 +23,15 @@ namespace DivisionEngine.Editor.Windowing
     /// </summary>
     public sealed class DockHost : UserControl, IDisposable
     {
+        // The layout slot and visible line stay at one pixel. The splitter control is
+        // wider than its slot so the grab target is comfortable; a template paints the
+        // line in the middle of that transparent band.
+        private const double SplitterThickness = 1;
+        private const double SplitterHitThickness = 9;
+        private const string SplitterHoverClass = "splitter-hovered";
+        private static readonly IBrush SplitterBrush = EditorColor.FromRGB(68, 68, 68);
+        private static readonly IBrush SplitterHoverBrush = EditorColor.FromRGB(76, 76, 76);
+
         private readonly Grid treeRoot = new();
         private readonly Dictionary<DockGroupNode, DockGroupView> groupViews = [];
         private readonly Dictionary<DockNode, (Grid Grid, int Index, bool Horizontal)> cells = [];
@@ -192,27 +202,10 @@ namespace DivisionEngine.Editor.Windowing
             {
                 if (i > 0)
                 {
-                    GridSplitter splitter = new()
-                    {
-                        ResizeDirection = horizontal ? GridResizeDirection.Columns : GridResizeDirection.Rows,
-                        ResizeBehavior = GridResizeBehavior.PreviousAndNext,
-                        Background = EditorColor.FromRGB(68, 68, 68),
-                        HorizontalAlignment = HorizontalAlignment.Stretch,
-                        VerticalAlignment = VerticalAlignment.Stretch,
-                        Cursor = new Cursor(horizontal ? StandardCursorType.SizeWestEast : StandardCursorType.SizeNorthSouth),
-                    };
-                    splitter.DragCompleted += (_, _) => CommitSplitSizes(split, grid, horizontal);
-
-                    if (horizontal)
-                    {
-                        grid.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(2, GridUnitType.Pixel)));
-                        Grid.SetColumn(splitter, i * 2 - 1);
-                    }
-                    else
-                    {
-                        grid.RowDefinitions.Add(new RowDefinition(new GridLength(2, GridUnitType.Pixel)));
-                        Grid.SetRow(splitter, i * 2 - 1);
-                    }
+                    int splitterIndex = i * 2 - 1;
+                    GridSplitter splitter = CreateDockSplitter(split, grid, horizontal);
+                    if (horizontal) Grid.SetColumn(splitter, splitterIndex);
+                    else Grid.SetRow(splitter, splitterIndex);
                     grid.Children.Add(splitter);
                 }
 
@@ -243,6 +236,81 @@ namespace DivisionEngine.Editor.Windowing
             }
 
             return grid;
+        }
+
+        /// <summary>
+        /// Creates a splitter for the gap between two docked tab groups. The grid slot
+        /// is one pixel, but the control itself is a wider transparent band with a
+        /// one-pixel line centred over the slot, giving a large grab target without
+        /// changing the visible separator width or reflowing the panels.
+        /// </summary>
+        private GridSplitter CreateDockSplitter(DockSplitNode split, Grid grid, bool horizontal)
+        {
+            if (horizontal)
+            {
+                grid.ColumnDefinitions.Add(
+                    new ColumnDefinition(new GridLength(SplitterThickness, GridUnitType.Pixel)));
+            }
+            else
+            {
+                grid.RowDefinitions.Add(
+                    new RowDefinition(new GridLength(SplitterThickness, GridUnitType.Pixel)));
+            }
+
+            GridSplitter splitter = new()
+            {
+                ResizeDirection = horizontal ? GridResizeDirection.Columns : GridResizeDirection.Rows,
+                ResizeBehavior = GridResizeBehavior.PreviousAndNext,
+                Background = SplitterBrush,
+                HorizontalAlignment = horizontal ? HorizontalAlignment.Center : HorizontalAlignment.Stretch,
+                VerticalAlignment = horizontal ? VerticalAlignment.Stretch : VerticalAlignment.Center,
+                Width = horizontal ? SplitterHitThickness : double.NaN,
+                Height = horizontal ? double.NaN : SplitterHitThickness,
+                Cursor = new Cursor(horizontal ? StandardCursorType.SizeWestEast : StandardCursorType.SizeNorthSouth),
+            };
+            splitter.Classes.Add(horizontal ? "dock-splitter-columns" : "dock-splitter-rows");
+
+            // The transparent band overhangs both neighbouring panels, so keep it above
+            // them; otherwise clicks near the separator would go to the wrong control.
+            splitter.ZIndex = 1;
+
+            bool dragging = false;
+
+            void ApplyHover(bool hover)
+            {
+                if (hover)
+                {
+                    if (!splitter.Classes.Contains(SplitterHoverClass))
+                        splitter.Classes.Add(SplitterHoverClass);
+                }
+                else
+                {
+                    splitter.Classes.Remove(SplitterHoverClass);
+                }
+
+                splitter.Background = hover ? SplitterHoverBrush : SplitterBrush;
+            }
+
+            splitter.PointerEntered += (_, _) => ApplyHover(true);
+            splitter.PointerExited += (_, _) =>
+            {
+                if (!dragging) ApplyHover(false);
+            };
+            splitter.DragStarted += (_, _) =>
+            {
+                // Keep the line lit for the whole drag; the pointer commonly leaves the
+                // visible line while resizing.
+                dragging = true;
+                ApplyHover(true);
+            };
+            splitter.DragCompleted += (_, _) =>
+            {
+                dragging = false;
+                ApplyHover(splitter.IsPointerOver);
+                CommitSplitSizes(split, grid, horizontal);
+            };
+
+            return splitter;
         }
 
         private void CommitSplitSizes(DockSplitNode split, Grid grid, bool horizontal)

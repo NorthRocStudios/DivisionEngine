@@ -53,6 +53,51 @@
     <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlPressed}"/>
   </Style>
 
+  <!-- ============================= Dock splitters ============================= -->
+  <!-- The splitter control is a wider transparent grab band; its template paints the
+       real one-pixel separator over the one-pixel grid slot at the centre of the band.
+       The margin of 4px is half of the 9px hit band minus the 1px slot. Hovering widens
+       the line by one more pixel to the right/down and the builder swaps its Background
+       brush to the lighter hover colour. -->
+  <Style Selector="GridSplitter.dock-splitter-columns">
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Background="Transparent">
+          <Border x:Name="PART_Line"
+                  HorizontalAlignment="Left"
+                  VerticalAlignment="Stretch"
+                  Margin="4,0,0,0"
+                  Background="{TemplateBinding Background}"/>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="GridSplitter.dock-splitter-rows">
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Background="Transparent">
+          <Border x:Name="PART_Line"
+                  HorizontalAlignment="Stretch"
+                  VerticalAlignment="Top"
+                  Margin="0,4,0,0"
+                  Background="{TemplateBinding Background}"/>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="GridSplitter.dock-splitter-columns /template/ Border#PART_Line">
+    <Setter Property="Width" Value="1"/>
+  </Style>
+  <Style Selector="GridSplitter.dock-splitter-rows /template/ Border#PART_Line">
+    <Setter Property="Height" Value="1"/>
+  </Style>
+  <Style Selector="GridSplitter.dock-splitter-columns.splitter-hovered /template/ Border#PART_Line">
+    <Setter Property="Width" Value="2"/>
+  </Style>
+  <Style Selector="GridSplitter.dock-splitter-rows.splitter-hovered /template/ Border#PART_Line">
+    <Setter Property="Height" Value="2"/>
+  </Style>
+
   <!-- Divider between toolbar groups. -->
   <Style Selector="Border.editor-divider">
     <Setter Property="Background" Value="{DynamicResource Div.Border.Strong}"/>
