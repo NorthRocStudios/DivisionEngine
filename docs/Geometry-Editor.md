@@ -58,6 +58,7 @@ groups entries by category path (for example **Geometry / Combine**):
 | Output | Geometry Output |
 | Input | Float, Vector 3, Vector 4, Color |
 | Math | Add, Subtract, Multiply, Divide, Modulo, Round, Lerp, Inverse Lerp, Quaternion to Euler, Euler to Quaternion (plus the rest of the shared base node library) |
+| Math/Trig | Sin, Cos, Tangent, Asin, Acos, Atan (radians, float/vector) |
 
 The merged nodes are semantic conveniences, not new format operators:
 - **Boolean** selects union, subtraction or intersection through its Operation property.
@@ -70,6 +71,9 @@ The merged nodes are semantic conveniences, not new format operators:
   Modulo return 0 when a divisor component is zero; Round uses nearest-integer rounding.
   The old merged Math node remains loadable for older graphs but is hidden from the add
   menu.
+- **Trig** nodes (Sin, Cos, Tangent, Asin, Acos, Atan) use the same polymorphic numeric
+  ports and component-wise evaluation. Angles are in radians; Asin/Acos clamp their input
+  to the valid `[-1, 1]` domain.
 - **Box** is the single box authoring primitive and carries an optional corner radius;
   a rounding radius of zero is an exact box. The separate Box and Rounded Box catalog
   entries were folded into it.

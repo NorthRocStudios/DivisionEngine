@@ -36,6 +36,7 @@ namespace DivisionEngine.Editor
             Check("registry discovers built-in nodes", RegistryDiscoversNodes);
             Check("float + add evaluates", AddEvaluates);
             Check("numeric math nodes evaluate floats and vectors", NumericMathNodesEvaluate);
+            Check("trig nodes evaluate floats and vectors", TrigNodesEvaluate);
             Check("unconnected inputs use defaults", InputDefaultsEvaluate);
             Check("type incompatible connections are rejected", TypeCompatibilityIsEnforced);
             Check("cycles are rejected", CyclesAreRejected);
@@ -85,6 +86,7 @@ namespace DivisionEngine.Editor
             [
                 "FloatNode", "AddNode", "SubtractNode", "MultiplyNode", "DivideNode",
                 "ModuloNode", "RoundNode", "LerpNode", "InverseLerpNode",
+                "SinNode", "CosNode", "TangentNode", "AsinNode", "AcosNode", "AtanNode",
                 "Vector3Node", "Vector4Node", "ColorNode",
                 "QuaternionToEulerNode", "EulerToQuaternionNode",
             ];
@@ -99,6 +101,10 @@ namespace DivisionEngine.Editor
             if (all.First(r => r.NodeType == typeof(DivideNode)).Hidden)
                 return (false, "DivideNode is hidden from the add menu");
 
+            NodeTypeRegistration sin = all.First(r => r.NodeType == typeof(SinNode));
+            if (sin.Hidden || sin.MenuPath != "Math/Trig/Sin")
+                return (false, $"Sin is not in the Math/Trig section ({sin.MenuPath}, hidden={sin.Hidden})");
+
             string[] retired =
             [
                 "SdfSphereNode", "SdfBoxNode", "SdfUnionNode", "SdfPreviewNode", "SineWaveNode",
@@ -112,6 +118,56 @@ namespace DivisionEngine.Editor
             if (!NodeTypeRegistry.TryCreate(add.TypeId, out Node? node, out string? error))
                 return (false, error);
             return (node is AddNode, null);
+        }
+
+        private static (bool, string?) TrigNodesEvaluate()
+        {
+            static (bool, string?) Unary(NumericMathNode math, float input, float expected, float tolerance)
+            {
+                NodeGraph graph = new("trig-float");
+                FloatNode value = new() { Value = input };
+                graph.AddNode(value);
+                graph.AddNode(math);
+                if (!graph.TryConnect(value.Outputs[0],
+                        math.FindPort("Value", NodePortDirection.Input), out _, out string? error) ||
+                    !graph.TryEvaluateOutput(math.Outputs[0], out object? result, out error))
+                    return (false, $"{math.Name}: {error}");
+                return (result is float actual && MathF.Abs(actual - expected) <= tolerance,
+                    $"{math.Name}({input}) expected {expected}, got {result}");
+            }
+
+            foreach ((bool ok, string? error) in new[]
+                     {
+                         Unary(new SinNode(), 0f, 0f, 1e-6f),
+                         Unary(new CosNode(), 0f, 1f, 1e-6f),
+                         Unary(new TangentNode(), 0f, 0f, 1e-6f),
+                         Unary(new AsinNode(), 0f, 0f, 1e-6f),
+                         Unary(new AcosNode(), 0f, MathF.PI * 0.5f, 1e-6f),
+                         Unary(new AtanNode(), 0f, 0f, 1e-6f),
+                         Unary(new AsinNode(), 2f, MathF.PI * 0.5f, 1e-6f),
+                     })
+                if (!ok) return (false, error);
+
+            NodeGraph vectorGraph = new("trig-vector");
+            Vector3Node vector = new();
+            vector.Inputs[0].DefaultValue = 0f;
+            vector.Inputs[1].DefaultValue = MathF.PI * 0.5f;
+            vector.Inputs[2].DefaultValue = MathF.PI;
+            SinNode sin = new();
+            vectorGraph.AddNode(vector);
+            vectorGraph.AddNode(sin);
+            if (!vectorGraph.TryConnect(vector.Outputs[0],
+                    sin.FindPort("Value", NodePortDirection.Input), out _, out string? vectorError) ||
+                !vectorGraph.TryEvaluateOutput(sin.Outputs[0], out object? vectorValue, out vectorError))
+                return (false, vectorError);
+            if (sin.ResolveOutputDataType(sin.Outputs[0]).Kind != NodeValueKind.Vector3)
+                return (false, "Sin vector output did not resolve to Vector3");
+            if (vectorValue is not float3 resultVector ||
+                MathF.Abs(resultVector.x) > 1e-5f ||
+                MathF.Abs(resultVector.y - 1f) > 1e-5f ||
+                MathF.Abs(resultVector.z) > 1e-5f)
+                return (false, $"Sin vector returned {vectorValue}");
+            return (true, null);
         }
 
         private static (bool, string?) NumericMathNodesEvaluate()

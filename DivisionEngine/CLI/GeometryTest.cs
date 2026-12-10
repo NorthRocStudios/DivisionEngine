@@ -716,6 +716,8 @@ namespace DivisionEngine.Editor
                 typeof(FloatNode), typeof(AddNode), typeof(SubtractNode),
                 typeof(MultiplyNode), typeof(DivideNode), typeof(ModuloNode),
                 typeof(RoundNode), typeof(LerpNode), typeof(InverseLerpNode),
+                typeof(SinNode), typeof(CosNode), typeof(TangentNode),
+                typeof(AsinNode), typeof(AcosNode), typeof(AtanNode),
                 typeof(Vector3Node), typeof(Vector4Node), typeof(ColorNode),
                 typeof(QuaternionToEulerNode), typeof(EulerToQuaternionNode),
             ];
