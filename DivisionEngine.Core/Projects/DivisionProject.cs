@@ -134,6 +134,14 @@ namespace DivisionEngine.Projects
         /// <summary>Selected window type name when this is a group.</summary>
         public string? SelectedTab { get; set; }
 
+        /// <summary>
+        /// Per-window state for tabs in this group. Entries are matched to
+        /// <see cref="Tabs"/> by <see cref="EditorWindowStateData.TabIndex"/> and type,
+        /// so a window that has no state (or a layout written before state existed)
+        /// simply keeps its defaults.
+        /// </summary>
+        public List<EditorWindowStateData> WindowStates { get; set; } = [];
+
         /// <summary>Creates a deep copy of this node and everything below it.</summary>
         public EditorDockNodeData Clone() => new()
         {
@@ -145,6 +153,48 @@ namespace DivisionEngine.Projects
             Children = Children?.Select(child => child.Clone()).ToList() ?? [],
             Tabs = Tabs is null ? [] : [.. Tabs],
             SelectedTab = SelectedTab,
+            WindowStates = WindowStates is null ? [] : [.. WindowStates.Select(state => state.Clone())],
+        };
+    }
+
+    /// <summary>
+    /// Serialized per-window state for one tab in a dock group. Today this carries the
+    /// Properties window's lock, but the type/index pair lets future windows add their
+    /// own fields without changing the tab list format.
+    /// </summary>
+    public class EditorWindowStateData
+    {
+        /// <summary>Index of the window within the group's tab list.</summary>
+        public int TabIndex { get; set; }
+
+        /// <summary>Window type name (the view model class name without "ViewModel").</summary>
+        public string Type { get; set; } = string.Empty;
+
+        /// <summary>True when the window is pinned to its target.</summary>
+        public bool Locked { get; set; }
+
+        /// <summary>Kind of locked target: "entity", "asset" or "none".</summary>
+        public string LockKind { get; set; } = "none";
+
+        /// <summary>Entity ID (decimal) or asset GUID, when <see cref="Locked"/> is true.</summary>
+        public string? LockTargetId { get; set; }
+
+        /// <summary>
+        /// Display name captured with the lock. It keeps the tab title meaningful even
+        /// when the layout is loaded without a live world (for example in tests), and
+        /// the view replaces it with the live name once the target is available.
+        /// </summary>
+        public string? LockTargetName { get; set; }
+
+        /// <summary>Creates a deep copy of this state.</summary>
+        public EditorWindowStateData Clone() => new()
+        {
+            TabIndex = TabIndex,
+            Type = Type,
+            Locked = Locked,
+            LockKind = LockKind,
+            LockTargetId = LockTargetId,
+            LockTargetName = LockTargetName,
         };
     }
 

@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -6,15 +6,181 @@
 // for full license terms.
 //
 using Material.Icons;
+using ReactiveUI;
+using System;
 
 namespace DivisionEngine.Editor.ViewModels
 {
+    /// <summary>What a Properties window is pinned to while its lock is active.</summary>
+    public enum PropertiesLockKind
+    {
+        /// <summary>Not locked to anything.</summary>
+        None,
+        /// <summary>Pinned to an entity in the current world.</summary>
+        Entity,
+        /// <summary>Pinned to an asset in the project.</summary>
+        Asset,
+    }
+
+    /// <summary>
+    /// View model for a Properties window. Beyond the shared title/icon it carries the
+    /// inspector lock: a locked window keeps showing one entity or asset while the
+    /// editor selection moves on, which is what allows several inspectors to edit
+    /// different objects at once.
+    /// </summary>
     public partial class PropertiesWindowViewModel : EditorWindowViewModel
     {
+        private const int MaxTargetNameLength = 32;
+
+        private bool isLocked;
+        private PropertiesLockKind lockKind;
+        private uint lockedEntityId;
+        private string? lockedAssetId;
+        private string? lockedTargetName;
+
         public PropertiesWindowViewModel()
         {
             Title = "Properties";
             Icon = MaterialIconKind.Build;
+        }
+
+        /// <summary>True when this window is pinned to <see cref="LockKind"/>'s target.</summary>
+        public bool IsLocked
+        {
+            get => isLocked;
+            private set => this.RaiseAndSetIfChanged(ref isLocked, value);
+        }
+
+        /// <summary>The kind of object this window is locked to.</summary>
+        public PropertiesLockKind LockKind
+        {
+            get => lockKind;
+            private set => this.RaiseAndSetIfChanged(ref lockKind, value);
+        }
+
+        /// <summary>Entity ID of the locked target when <see cref="LockKind"/> is Entity.</summary>
+        public uint LockedEntityId
+        {
+            get => lockedEntityId;
+            private set => this.RaiseAndSetIfChanged(ref lockedEntityId, value);
+        }
+
+        /// <summary>Asset GUID of the locked target when <see cref="LockKind"/> is Asset.</summary>
+        public string? LockedAssetId
+        {
+            get => lockedAssetId;
+            private set => this.RaiseAndSetIfChanged(ref lockedAssetId, value);
+        }
+
+        /// <summary>The display name captured for the locked target, when one is known.</summary>
+        public string? LockTargetName => lockedTargetName;
+
+        /// <summary>
+        /// Pins this window to an entity. The name is only used for the tab title; the
+        /// view resolves the live name when it displays the target.
+        /// </summary>
+        public bool LockEntity(uint entityId, string? displayName)
+        {
+            if (entityId == uint.MaxValue) return false;
+
+            LockKind = PropertiesLockKind.Entity;
+            LockedEntityId = entityId;
+            LockedAssetId = null;
+            lockedTargetName = displayName;
+            IsLocked = true;
+            UpdateLockTitle();
+            return true;
+        }
+
+        /// <summary>Pins this window to an asset.</summary>
+        public bool LockAsset(string assetId, string? displayName)
+        {
+            if (string.IsNullOrWhiteSpace(assetId)) return false;
+
+            LockKind = PropertiesLockKind.Asset;
+            LockedEntityId = uint.MaxValue;
+            LockedAssetId = assetId;
+            lockedTargetName = displayName;
+            IsLocked = true;
+            UpdateLockTitle();
+            return true;
+        }
+
+        /// <summary>Stops following one target and returns the window to the live selection.</summary>
+        public void Unlock()
+        {
+            IsLocked = false;
+            LockKind = PropertiesLockKind.None;
+            LockedEntityId = uint.MaxValue;
+            LockedAssetId = null;
+            lockedTargetName = null;
+            UpdateLockTitle();
+        }
+
+        /// <summary>
+        /// Restores a lock read from an editor layout. The target name is resolved by the
+        /// view once the world or asset database is available.
+        /// </summary>
+        public void RestoreLock(PropertiesLockKind kind, uint entityId, string? assetId)
+        {
+            switch (kind)
+            {
+                case PropertiesLockKind.Entity when entityId != uint.MaxValue:
+                    LockKind = PropertiesLockKind.Entity;
+                    LockedEntityId = entityId;
+                    LockedAssetId = null;
+                    lockedTargetName = null;
+                    IsLocked = true;
+                    UpdateLockTitle();
+                    break;
+
+                case PropertiesLockKind.Asset when !string.IsNullOrWhiteSpace(assetId):
+                    LockKind = PropertiesLockKind.Asset;
+                    LockedEntityId = uint.MaxValue;
+                    LockedAssetId = assetId;
+                    lockedTargetName = null;
+                    IsLocked = true;
+                    UpdateLockTitle();
+                    break;
+
+                default:
+                    Unlock();
+                    break;
+            }
+        }
+
+        /// <summary>
+        /// Updates the name shown in the tab title after the view resolves the locked
+        /// target (or discovers that it no longer exists).
+        /// </summary>
+        public void SetLockTargetName(string? displayName)
+        {
+            if (!IsLocked) return;
+            lockedTargetName = displayName;
+            UpdateLockTitle();
+        }
+
+        private void UpdateLockTitle()
+        {
+            if (!IsLocked)
+            {
+                Title = "Properties";
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(lockedTargetName))
+            {
+                Title = "Properties (Locked)";
+                return;
+            }
+
+            // The tab icon already identifies this as a Properties window, so the title
+            // can use the whole label for the object and save scarce tab-strip room.
+            string name = lockedTargetName.Trim();
+            if (name.Length > MaxTargetNameLength)
+                name = name[..(MaxTargetNameLength - 3)] + "...";
+
+            Title = name;
         }
     }
 }

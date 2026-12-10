@@ -8,9 +8,11 @@
 using Avalonia.Layout;
 using DivisionEngine.Editor.ViewModels;
 using DivisionEngine.Projects;
+using DivisionEngine.Projects.Assets;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 
 namespace DivisionEngine.Editor.Windowing
@@ -206,12 +208,67 @@ namespace DivisionEngine.Editor.Windowing
                 EditorWindowViewModel? viewModel = CreateViewModel(typeName);
                 if (viewModel != null) group.Tabs.Add(viewModel);
             }
+            ApplyWindowStates(group, data.WindowStates);
             if (group.Tabs.Count == 0) return group;
 
             EditorWindowViewModel? selected = group.Tabs.FirstOrDefault(
                 tab => string.Equals(GetTypeName(tab), data.SelectedTab, StringComparison.Ordinal));
             group.SelectedTab = selected ?? group.Tabs[0];
             return group;
+        }
+
+        /// <summary>
+        /// Restores per-window state (currently the Properties lock) onto freshly created
+        /// tab view models. The stored tab index is preferred; the type name is only a
+        /// fallback for layouts whose tab order changed.
+        /// </summary>
+        private static void ApplyWindowStates(DockGroupNode group,
+            List<EditorWindowStateData>? states)
+        {
+            if (states == null || states.Count == 0) return;
+
+            foreach (EditorWindowStateData state in states)
+            {
+                if (!state.Locked) continue;
+
+                EditorWindowViewModel? target = null;
+                if (state.TabIndex >= 0 && state.TabIndex < group.Tabs.Count &&
+                    string.Equals(GetTypeName(group.Tabs[state.TabIndex]), state.Type,
+                        StringComparison.Ordinal))
+                {
+                    target = group.Tabs[state.TabIndex];
+                }
+
+                target ??= group.Tabs.FirstOrDefault(
+                    tab => string.Equals(GetTypeName(tab), state.Type, StringComparison.Ordinal));
+
+                if (target is not PropertiesWindowViewModel properties) continue;
+
+                if (string.Equals(state.LockKind, "entity", StringComparison.OrdinalIgnoreCase) &&
+                    uint.TryParse(state.LockTargetId, NumberStyles.Integer, CultureInfo.InvariantCulture,
+                        out uint entityId))
+                {
+                    properties.RestoreLock(PropertiesLockKind.Entity, entityId, null);
+                    properties.SetLockTargetName(state.LockTargetName);
+                    if (WorldManager.CurrentWorld is { } world && world.EntityExists(entityId))
+                    {
+                        string name = world.TryGetEntityName(entityId);
+                        properties.SetLockTargetName(string.IsNullOrWhiteSpace(name)
+                            ? $"Entity_{entityId}"
+                            : name);
+                    }
+                }
+                else if (string.Equals(state.LockKind, "asset", StringComparison.OrdinalIgnoreCase))
+                {
+                    properties.RestoreLock(PropertiesLockKind.Asset, uint.MaxValue, state.LockTargetId);
+                    properties.SetLockTargetName(state.LockTargetName);
+                    AssetMetadata? metadata = string.IsNullOrWhiteSpace(state.LockTargetId)
+                        ? null
+                        : AssetDatabase.GetAssetMetadataByID(state.LockTargetId);
+                    if (metadata != null)
+                        properties.SetLockTargetName(Path.GetFileNameWithoutExtension(metadata.FileName));
+                }
+            }
         }
 
         private static EditorDockNodeData ToData(DockNode node)
@@ -237,6 +294,43 @@ namespace DivisionEngine.Editor.Windowing
                 SizeType = group.Size.IsPixel ? "pixel" : "star",
                 Tabs = [.. group.Tabs.Select(GetTypeName)],
                 SelectedTab = group.SelectedTab == null ? null : GetTypeName(group.SelectedTab),
+                WindowStates = [.. group.Tabs.Select(ToWindowState).OfType<EditorWindowStateData>()],
+            };
+        }
+
+        /// <summary>
+        /// Captures the state a window wants to persist. Only windows that are actually
+        /// locked produce an entry, so layouts stay free of default-state noise.
+        /// </summary>
+        private static EditorWindowStateData? ToWindowState(EditorWindowViewModel tab, int index)
+        {
+            if (tab is not PropertiesWindowViewModel properties || !properties.IsLocked)
+                return null;
+
+            string kind;
+            string? targetId;
+            switch (properties.LockKind)
+            {
+                case PropertiesLockKind.Entity:
+                    kind = "entity";
+                    targetId = properties.LockedEntityId.ToString(CultureInfo.InvariantCulture);
+                    break;
+                case PropertiesLockKind.Asset:
+                    kind = "asset";
+                    targetId = properties.LockedAssetId;
+                    break;
+                default:
+                    return null;
+            }
+
+            return new EditorWindowStateData
+            {
+                TabIndex = index,
+                Type = GetTypeName(tab),
+                Locked = true,
+                LockKind = kind,
+                LockTargetId = targetId,
+                LockTargetName = properties.LockTargetName,
             };
         }
 

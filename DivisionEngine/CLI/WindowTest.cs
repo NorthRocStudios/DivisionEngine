@@ -54,6 +54,8 @@ namespace DivisionEngine.Editor
             Check("dock-back target is never a floating group", DockBackTargetIsDocked);
             Check("floating groups keep independent selections", FloatingSelections);
             Check("layout survives JSON project round-trip", PersistenceRoundTrip);
+            Check("locked Properties windows persist independently", LockedPropertiesWindowsPersist);
+            Check("Properties lock state survives layout clones", LockStateCloneIndependence);
             Check("saved layout also refreshes the legacy panel fields", LegacyFieldsWritten);
             Check("unknown window types are skipped when loading", UnknownWindowTypeSkipped);
             Check("empty floating groups are ignored when loading", EmptyFloatingGroupSkipped);
@@ -567,6 +569,130 @@ namespace DivisionEngine.Editor
                 return $"floating groups changed:\n  before {beforeFloating}\n  after  {afterFloating}";
             if (restored.AllTabs.Count() != original.AllTabs.Count()) return "tab count changed";
             return Invariants(restored);
+        }
+
+        /// <summary>
+        /// Two Properties windows locked to different objects must survive a layout
+        /// round-trip independently, including one living in a floating window. The
+        /// unlocked window must stay unlocked.
+        /// </summary>
+        private static string? LockedPropertiesWindowsPersist()
+        {
+            DockLayout original = NewLayout();
+            DockGroupNode right = Zone(original, "right");
+
+            PropertiesWindowViewModel lockedEntity = right.Tabs.OfType<PropertiesWindowViewModel>().First();
+            if (!lockedEntity.LockEntity(7, "Rounded Box"))
+                return "could not lock the first Properties window";
+
+            PropertiesWindowViewModel lockedAsset = new();
+            original.AddTab(right, lockedAsset);
+            if (!lockedAsset.LockAsset("asset-guid-123", "Checker"))
+                return "could not lock the second Properties window";
+
+            PropertiesWindowViewModel unlocked = new();
+            original.AddTab(right, unlocked);
+
+            // Put one locked inspector in its own floating window: state must follow the
+            // tab wherever the layout stores it.
+            if (original.FloatTab(lockedAsset, 180, 140, 460, 340) == null)
+                return "could not float the second Properties window";
+
+            EditorLayoutData data = new();
+            DockLayoutSerialization.Capture(data, original);
+            string json = Serialize.Default(data);
+            if (!json.Contains("WindowStates", StringComparison.Ordinal))
+                return "the captured layout has no window states";
+            if (!json.Contains("asset-guid-123", StringComparison.Ordinal))
+                return "the asset lock target was not serialized";
+
+            EditorLayoutData? reloaded = Deserialize.Default<EditorLayoutData>(json);
+            if (reloaded == null) return "JSON deserialization returned null";
+
+            DockLayout restored = new();
+            DockLayoutSerialization.Apply(reloaded, restored);
+            string? invariant = Invariants(restored);
+            if (invariant != null) return invariant;
+
+            List<PropertiesWindowViewModel> properties = [.. restored.AllTabs
+                .OfType<PropertiesWindowViewModel>()];
+            if (properties.Count != 3)
+                return $"expected three Properties windows, got {properties.Count}";
+
+            PropertiesWindowViewModel? entity = properties.FirstOrDefault(
+                window => window is { IsLocked: true, LockKind: PropertiesLockKind.Entity });
+            if (entity == null) return "the entity lock was lost";
+            if (entity.LockedEntityId != 7)
+                return $"the entity lock points at {entity.LockedEntityId} instead of 7";
+            if (entity.Title != "Rounded Box")
+                return $"the restored entity lock title is '{entity.Title}'";
+
+            PropertiesWindowViewModel? asset = properties.FirstOrDefault(
+                window => window is { IsLocked: true, LockKind: PropertiesLockKind.Asset });
+            if (asset == null) return "the asset lock was lost";
+            if (asset.LockedAssetId != "asset-guid-123")
+                return $"the asset lock points at '{asset.LockedAssetId}'";
+            if (!asset.Title.Contains("Checker", StringComparison.Ordinal))
+                return $"the restored asset lock title is '{asset.Title}'";
+
+            PropertiesWindowViewModel? plain = properties.FirstOrDefault(window => !window.IsLocked);
+            if (plain == null) return "the unlocked Properties window did not stay unlocked";
+
+            if (!restored.FloatingGroups.Any(group =>
+                    group.Group.Tabs.Contains(asset)))
+                return "the locked Properties window lost its floating group";
+            return null;
+        }
+
+        /// <summary>
+        /// Custom layouts are stored as independent clones; mutating a clone's window
+        /// state must not change the original layout definition.
+        /// </summary>
+        private static string? LockStateCloneIndependence()
+        {
+            EditorLayoutData original = EditorLayoutPresets.DefaultPreset.Create();
+            EditorDockNodeData right = FindGroupData(original.DockTree!, "right");
+            if (right == null) return "the Default preset has no right group";
+
+            EditorWindowStateData state = new()
+            {
+                TabIndex = 0,
+                Type = "PropertiesWindow",
+                Locked = true,
+                LockKind = "entity",
+                LockTargetId = "3",
+            };
+            right.WindowStates.Add(state);
+
+            EditorLayoutData clone = original.Clone();
+            EditorDockNodeData clonedRight = FindGroupData(clone.DockTree!, "right")!;
+            if (clonedRight.WindowStates.Count != 1) return "the clone lost the window state entry";
+            if (ReferenceEquals(right.WindowStates, clonedRight.WindowStates))
+                return "window state lists are shared between clones";
+            if (ReferenceEquals(state, clonedRight.WindowStates[0]))
+                return "window state entries are shared between clones";
+
+            clonedRight.WindowStates[0].LockTargetId = "99";
+            clonedRight.WindowStates.Clear();
+            if (right.WindowStates.Count != 1 || state.LockTargetId != "3")
+                return "mutating the clone changed the original lock state";
+            return null;
+        }
+
+        private static EditorDockNodeData? FindGroupData(EditorDockNodeData node, string zone)
+        {
+            if (string.Equals(node.Type, "group", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(node.Zone, zone, StringComparison.OrdinalIgnoreCase))
+            {
+                return node;
+            }
+
+            foreach (EditorDockNodeData child in node.Children ?? [])
+            {
+                EditorDockNodeData? found = FindGroupData(child, zone);
+                if (found != null) return found;
+            }
+            return null;
         }
 
         private static string? LegacyFieldsWritten()
@@ -1084,6 +1210,12 @@ namespace DivisionEngine.Editor
             if (original.FloatingGroups.Count != 2)
                 return $"expected two floating groups, got {original.FloatingGroups.Count}";
 
+            // Custom layouts must carry the inspector lock too, not just project layouts.
+            PropertiesWindowViewModel lockedProperties = Zone(original, "right").Tabs
+                .OfType<PropertiesWindowViewModel>().First();
+            if (!lockedProperties.LockEntity(4, "Mandelbulb"))
+                return "failed to lock the Properties window for the custom layout";
+
             string expectedTree = DockLayoutSerialization.Describe(original.Root);
             string expectedFloating = FloatingShape(original);
             int expectedTabs = original.AllTabs.Count();
@@ -1112,6 +1244,13 @@ namespace DivisionEngine.Editor
                 return "the restored layout lost tabs";
             string? invariant = Invariants(restored);
             if (invariant != null) return invariant;
+
+            PropertiesWindowViewModel? restoredProperties = restored.AllTabs
+                .OfType<PropertiesWindowViewModel>().FirstOrDefault(window => window.IsLocked);
+            if (restoredProperties == null || restoredProperties.LockedEntityId != 4)
+                return "the custom layout lost the Properties lock";
+            if (restoredProperties.Title != "Mandelbulb")
+                return $"the restored custom-layout lock title is '{restoredProperties.Title}'";
 
             // Applying a stored layout must also work on a copy: closing a tab in the
             // applied layout must not edit the definition.

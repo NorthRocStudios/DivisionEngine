@@ -119,6 +119,6 @@ namespace DivisionEngine.Editor.Editing
         }
 
         /// <summary>Rebuilds the entire properties panel for the selected entity.</summary>
-        public void RefreshEntity() => PropertiesWindow.LoadEntityComponents(EntityId);
+        public void RefreshEntity() => owner.ReloadEntity(EntityId);
     }
 }

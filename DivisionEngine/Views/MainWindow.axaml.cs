@@ -308,6 +308,18 @@ namespace DivisionEngine.Editor
         {
             if (DataContext is not MainWindowViewModel vm) return;
 
+            // Properties windows are deliberately multi-instance: each can be locked to a
+            // different object, so View > Properties always opens a fresh inspector
+            // (Unity's Inspector behaves the same way). Other window types keep the
+            // single-instance focus behaviour.
+            if (entry.ViewModelType == typeof(PropertiesWindowViewModel))
+            {
+                if (EditorWindowCatalog.Create(entry.ViewModelType) is not { } properties) return;
+                vm.OpenWindow(properties, entry.DefaultZone);
+                ActivateGroup(vm.Layout.FindGroup(properties));
+                return;
+            }
+
             EditorWindowViewModel? existing = vm.Layout.AllTabs
                 .FirstOrDefault(window => entry.ViewModelType.IsInstanceOfType(window));
 

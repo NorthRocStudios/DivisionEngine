@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -410,6 +410,24 @@ namespace DivisionEngine.Editor.Windowing
             };
             label.Children.Add(icon);
             label.Children.Add(title);
+
+            // A small lock badge distinguishes pinned Properties tabs from inspectors
+            // that still follow the editor selection.
+            if (tab is PropertiesWindowViewModel)
+            {
+                MaterialIcon lockBadge = new()
+                {
+                    Kind = MaterialIconKind.Lock,
+                    Width = 10,
+                    Height = 10,
+                    Margin = new Thickness(6, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = EditorColor.FromRGB(120, 225, 230),
+                };
+                lockBadge.Bind(Visual.IsVisibleProperty,
+                    new Binding(nameof(PropertiesWindowViewModel.IsLocked)) { Source = tab });
+                label.Children.Add(lockBadge);
+            }
 
             // A very soft top sheen and a cyan light seam give the active tab the
             // luminous, SDF-like surface without interrupting the blend into content.

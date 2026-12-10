@@ -6,6 +6,7 @@
 // for full license terms.
 //
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
@@ -21,6 +22,7 @@ using DivisionEngine.Components.SDFs.Effects;
 using DivisionEngine.Editor.Editing;
 using DivisionEngine.Editor.Systems;
 using DivisionEngine.Editor.Undo;
+using DivisionEngine.Editor.ViewModels;
 using DivisionEngine.Rendering;
 using DivisionEngine.MathLib;
 using DivisionEngine.MathUtilities;
@@ -63,15 +65,19 @@ public partial class PropertiesWindow : EditorWindow
     // Previews attached to the current panel. Tracked so they are disposed when the panel
     // is rebuilt or the window goes away instead of waiting for finalization.
     private readonly List<Bitmap> previewBitmaps = [];
-    private bool previewBitmapsReleased;
 
     private readonly StackPanel propertiesPanel;
     private readonly ScrollViewer scrollViewer;
     private readonly TabControl worldTabs;
     private readonly StackPanel statsPanel, environmentPanel, renderingPanel;
-    private readonly StackPanel header;
+    private readonly DockPanel header;
     private readonly TextBlock headerText;
     private readonly Button addComponentButton;
+    private readonly Button lockButton;
+    private readonly MaterialIcon lockIcon;
+
+    private PropertiesWindowViewModel? viewModel;
+    private bool eventsSubscribed;
 
     private object? currentSelection;
 
@@ -87,11 +93,6 @@ public partial class PropertiesWindow : EditorWindow
     // Rendering-info tab: live system stats, refreshed on a timer while the World view is open
     private DispatcherTimer? renderInfoRefreshTimer;
     private TextBlock? renderInfoTextureText, renderInfoSdfText, renderInfoLightText;
-
-    /// <summary>
-    /// Loads this entity when the properties window is opened.
-    /// </summary>
-    private static uint LastSelected { get; set; } = uint.MaxValue;
 
     public PropertiesWindow()
     {
@@ -119,11 +120,34 @@ public partial class PropertiesWindow : EditorWindow
 
         Panel contentHost = new() { Children = { scrollViewer, worldTabs } };
 
-        // Header
+        // Header: the selected object's name on the left, the Unity-style inspector lock
+        // on the right. A locked window ignores selection changes until it is unlocked.
         Border separator = new() { Classes = { "props-separator" } };
-        header = new StackPanel { Classes = { "props-header" } };
+        header = new DockPanel { Classes = { "props-header" }, LastChildFill = false };
         headerText = new TextBlock { Text = "No Selection", Classes = { "props-header-title" } };
+        lockIcon = new MaterialIcon
+        {
+            Kind = MaterialIconKind.LockOpen,
+            Width = 12,
+            Height = 12,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = EditorColor.FromRGB(190, 190, 190),
+        };
+        lockButton = new Button
+        {
+            Content = lockIcon,
+            Classes = { "editor-tool-button", "icon" },
+            Margin = new Thickness(0, 0, 5, 0),
+            IsVisible = false,
+        };
+        AutomationProperties.SetName(lockButton, "Lock properties inspector");
+        ToolTip.SetTip(lockButton, "Lock this Properties window to the current selection");
+        lockButton.Click += (_, _) => ToggleLock();
+        DockPanel.SetDock(headerText, Dock.Left);
+        DockPanel.SetDock(lockButton, Dock.Right);
         header.Children.Add(headerText);
+        header.Children.Add(lockButton);
 
         // Footer (add component button)
         Border separator2 = new() { Classes = { "props-separator" } };
@@ -141,7 +165,6 @@ public partial class PropertiesWindow : EditorWindow
             Content = buttonContent,
             Classes = { "props-add-component" },
         };
-        Flyout addComponentFlyout = new() { Placement = PlacementMode.Top, ShowMode = FlyoutShowMode.Standard, Content = CreateAddComponentMenu() };
         addComponentButton.Click += (_, _) =>
         {
             // Build the menu fresh on every open so newly-compiled component types are picked up without requiring the window to be reopened
@@ -183,25 +206,19 @@ public partial class PropertiesWindow : EditorWindow
         // their Changed events then keep the panel live across script recompiles.
         ComponentEditorRegistry.EnsureInitialized();
         CustomPostProcessRegistry.EnsureInitialized();
-        CustomPostProcessRegistry.Changed += OnCustomPostProcessRegistryChanged;
-        CustomPostProcessRegistry.ShaderErrorChanged += OnCustomPostProcessRegistryChanged;
-        ComponentEditorRegistry.Changed += OnComponentEditorRegistryChanged;
-        AssetDatabase.AssetMoved += OnAssetPathChanged;
-        AssetDatabase.AssetRenamed += OnAssetPathChanged;
+
+        DataContextChanged += (_, _) => AttachViewModel(DataContext as PropertiesWindowViewModel);
 
         Loaded += (_, _) =>
         {
-            ScriptCompilationPipeline.CompilationCompleted += OnScriptCompilationCompleted;
+            AttachViewModel(DataContext as PropertiesWindowViewModel);
+            if (!currentWindows.Contains(this)) currentWindows.Add(this);
+            SubscribeEvents();
 
             // The window may have been detached (tab drag or layout change) and had its
             // image previews released while it was gone. Rebuild the panel so the current
-            // selection is shown again.
-            if (!previewBitmapsReleased) return;
-            previewBitmapsReleased = false;
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (IsLoaded) OnSelectedObject(Selection.SelectedObj);
-            });
+            // selection (or the locked target) is shown again.
+            InitializeForCurrentState();
         };
 
         Unloaded += (_, _) =>
@@ -210,42 +227,102 @@ public partial class PropertiesWindow : EditorWindow
             // Release the preview images (and any decoded texture inside them) now that the
             // window is off the visual tree; Loaded rebuilds them if it is reattached.
             ReleasePreviewBitmaps();
-            previewBitmapsReleased = true;
-            CustomPostProcessRegistry.Changed -= OnCustomPostProcessRegistryChanged;
-            CustomPostProcessRegistry.ShaderErrorChanged -= OnCustomPostProcessRegistryChanged;
-            ComponentEditorRegistry.Changed -= OnComponentEditorRegistryChanged;
-            AssetDatabase.AssetMoved -= OnAssetPathChanged;
-            AssetDatabase.AssetRenamed -= OnAssetPathChanged;
-            ScriptCompilationPipeline.CompilationCompleted -= OnScriptCompilationCompleted;
+            UnsubscribeEvents();
+            currentWindows.Remove(this);
         };
+    }
 
-        if (W.EntityExists(LastSelected)) DisplayEntityComponents(LastSelected);
-        else CreateWorldEditor(WorldManager.CurrentWorld);
+    /// <summary>True when this instance is pinned to a target instead of the live selection.</summary>
+    private bool IsLocked => viewModel?.IsLocked == true;
+
+    /// <summary>
+    /// Binds the window to its view model. The content presenter assigns the DataContext
+    /// after construction, so this can run before or after the window is loaded.
+    /// </summary>
+    private void AttachViewModel(PropertiesWindowViewModel? model)
+    {
+        if (ReferenceEquals(viewModel, model)) return;
+        viewModel = model;
+        UpdateLockChrome();
+
+        // DataContext is normally assigned before Loaded, but a direct host may set it
+        // afterwards. Restore the lock as soon as both pieces are available.
+        if (IsLoaded) InitializeForCurrentState();
+    }
+
+    private void SubscribeEvents()
+    {
+        if (eventsSubscribed) return;
+        eventsSubscribed = true;
 
         Selection.OnSelectionChanged += OnSelectedObject;
+        CustomPostProcessRegistry.Changed += OnCustomPostProcessRegistryChanged;
+        CustomPostProcessRegistry.ShaderErrorChanged += OnCustomPostProcessRegistryChanged;
+        ComponentEditorRegistry.Changed += OnComponentEditorRegistryChanged;
+        AssetDatabase.AssetMoved += OnAssetPathChanged;
+        AssetDatabase.AssetRenamed += OnAssetPathChanged;
+        ScriptCompilationPipeline.CompilationCompleted += OnScriptCompilationCompleted;
+    }
+
+    private void UnsubscribeEvents()
+    {
+        if (!eventsSubscribed) return;
+        eventsSubscribed = false;
+
+        Selection.OnSelectionChanged -= OnSelectedObject;
+        CustomPostProcessRegistry.Changed -= OnCustomPostProcessRegistryChanged;
+        CustomPostProcessRegistry.ShaderErrorChanged -= OnCustomPostProcessRegistryChanged;
+        ComponentEditorRegistry.Changed -= OnComponentEditorRegistryChanged;
+        AssetDatabase.AssetMoved -= OnAssetPathChanged;
+        AssetDatabase.AssetRenamed -= OnAssetPathChanged;
+        ScriptCompilationPipeline.CompilationCompleted -= OnScriptCompilationCompleted;
+    }
+
+    /// <summary>
+    /// Shows the locked target when the window has a lock, otherwise follows the current
+    /// editor selection. Called whenever the tab is reattached, so a hidden window is
+    /// up to date when it becomes visible again.
+    /// </summary>
+    private void InitializeForCurrentState()
+    {
+        if (viewModel == null) viewModel = DataContext as PropertiesWindowViewModel;
+
+        if (IsLocked)
+        {
+            ShowLockedTarget();
+            return;
+        }
+
+        ApplySelection(Selection.SelectedObj);
     }
 
     private void OnCustomPostProcessRegistryChanged()
         => Dispatcher.UIThread.Post(ReloadSelectionForRegistryChange);
 
     /// <summary>
-    /// Rebuilds the asset inspector when the selected asset is moved or renamed, so
+    /// Rebuilds the asset inspector when the displayed asset is moved or renamed, so
     /// its path row and any type-specific panel reflect the new location immediately.
+    /// This follows the window's own target, not the global selection: a locked window
+    /// must not jump to an asset the user selected elsewhere.
     /// </summary>
     private void OnAssetPathChanged(string assetId)
     {
         if (!IsLoaded) return;
 
-        if (Selection.SelectedType == SelectionType.Asset && Selection.Asset == assetId)
+        if (currentSelection is string displayedAsset && displayedAsset == assetId)
         {
-            Dispatcher.UIThread.Post(() => DisplayAssetProperties(assetId));
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (IsLoaded && currentSelection is string stillDisplayed && stillDisplayed == assetId)
+                    DisplayAssetProperties(assetId);
+            });
             return;
         }
 
         // An entity's AssetRef fields show the referenced file name, so rebuild the
         // entity inspector after a referenced asset's path changes. Coalesce the
         // folder-rename case, which fires one event per contained asset.
-        if (Selection.SelectedType == SelectionType.Entity && Selection.Entity != uint.MaxValue)
+        if (currentSelection is uint entityId)
             QueueEntityRefresh();
     }
 
@@ -258,13 +335,13 @@ public partial class PropertiesWindow : EditorWindow
         {
             entityRefreshQueued = false;
             if (!IsLoaded) return;
-            if (Selection.SelectedType != SelectionType.Entity || Selection.Entity == uint.MaxValue) return;
-            if (W.EntityExists(Selection.Entity)) DisplayEntityComponents(Selection.Entity);
+            if (currentSelection is uint entityId && W.EntityExists(entityId))
+                DisplayEntityComponents(entityId);
         }, DispatcherPriority.Background);
     }
 
     /// <summary>
-    /// Rebuilds the selected script's compilation panel after a compile finishes, so
+    /// Rebuilds the displayed script's compilation panel after a compile finishes, so
     /// its status banner and diagnostics reflect the pass that just completed.
     /// </summary>
     private void OnScriptCompilationCompleted(ScriptCompileResult result)
@@ -273,13 +350,11 @@ public partial class PropertiesWindow : EditorWindow
 
         Dispatcher.UIThread.Post(() =>
         {
-            if (!IsLoaded || Selection.SelectedType != SelectionType.Asset ||
-                string.IsNullOrEmpty(Selection.Asset))
-                return;
+            if (!IsLoaded || currentSelection is not string assetId) return;
 
-            AssetMetadata? metadata = AssetDatabase.GetAssetMetadataByID(Selection.Asset);
+            AssetMetadata? metadata = AssetDatabase.GetAssetMetadataByID(assetId);
             if (metadata?.Type == AssetType.Script)
-                DisplayAssetProperties(Selection.Asset);
+                DisplayAssetProperties(assetId);
         });
     }
 
@@ -287,7 +362,7 @@ public partial class PropertiesWindow : EditorWindow
         => Dispatcher.UIThread.Post(ReloadSelectionForRegistryChange);
 
     /// <summary>
-    /// Rebuilds the selected entity after a script compile so newly registered effect
+    /// Rebuilds the displayed entity after a script compile so newly registered effect
     /// components, shaders and custom editors show up without reopening the window.
     /// </summary>
     private void ReloadSelectionForRegistryChange()
@@ -297,20 +372,214 @@ public partial class PropertiesWindow : EditorWindow
             DisplayEntityComponents(entityId);
     }
 
-    // Add this method to handle asset selection
+    /// <summary>
+    /// Handles a global selection change. A locked window deliberately ignores it and
+    /// keeps showing (and editing) its pinned object instead.
+    /// </summary>
     private void OnSelectedObject(object? selection)
     {
+        if (!IsLoaded || IsLocked) return;
+        ApplySelection(selection);
+    }
+
+    /// <summary>Displays whatever the current selection points at, or the World overview.</summary>
+    private void ApplySelection(object? selection)
+    {
+        if (IsLocked) return;
+
         if (selection == null)
         {
             CreateWorldEditor(WorldManager.CurrentWorld);
             return;
         }
 
-        if (Selection.SelectedType == SelectionType.Entity && selection is uint entityId) LoadEntityComponents(entityId);
-        else if (Selection.SelectedType == SelectionType.Asset && selection is string assetId) DisplayAssetProperties(assetId);
-        else if (selection is AssetMetadata assetMeta) DisplayAssetProperties(assetMeta.ID);
-        else CreateWorldEditor(WorldManager.CurrentWorld);
+        if (Selection.SelectedType == SelectionType.Entity && selection is uint entityId)
+            DisplayEntityComponents(entityId);
+        else if (Selection.SelectedType == SelectionType.Asset && selection is string assetId)
+            DisplayAssetProperties(assetId);
+        else if (selection is AssetMetadata assetMeta)
+            DisplayAssetProperties(assetMeta.ID);
+        else
+            CreateWorldEditor(WorldManager.CurrentWorld);
     }
+
+    #region inspectorLock
+
+    /// <summary>
+    /// Toggles the inspector lock. Locking captures the object currently displayed; the
+    /// window then keeps editing that object while the global selection moves on.
+    /// </summary>
+    private void ToggleLock()
+    {
+        if (viewModel == null) return;
+
+        if (viewModel.IsLocked)
+        {
+            viewModel.Unlock();
+            UpdateLockChrome();
+            ApplySelection(Selection.SelectedObj);
+            return;
+        }
+
+        switch (currentSelection)
+        {
+            case uint entityId when WorldManager.CurrentWorld != null &&
+                                   entityId != uint.MaxValue && W.EntityExists(entityId):
+            {
+                string name = W.TryGetEntityName(entityId);
+                viewModel.LockEntity(entityId, string.IsNullOrWhiteSpace(name)
+                    ? $"Entity_{entityId}"
+                    : name);
+                break;
+            }
+            case string assetId when !string.IsNullOrWhiteSpace(assetId):
+            {
+                AssetMetadata? metadata = AssetDatabase.GetAssetMetadataByID(assetId);
+                viewModel.LockAsset(assetId, metadata == null
+                    ? "Missing Asset"
+                    : Path.GetFileNameWithoutExtension(metadata.FileName));
+                break;
+            }
+            default:
+                // The World overview has no object to pin.
+                return;
+        }
+
+        UpdateLockChrome();
+    }
+
+    /// <summary>Shows the pinned object, or a clear placeholder when it has gone away.</summary>
+    private void ShowLockedTarget()
+    {
+        if (viewModel == null) return;
+
+        switch (viewModel.LockKind)
+        {
+            case PropertiesLockKind.Entity:
+            {
+                uint entityId = viewModel.LockedEntityId;
+                if (WorldManager.CurrentWorld != null && W.EntityExists(entityId))
+                {
+                    viewModel.SetLockTargetName(string.IsNullOrWhiteSpace(W.TryGetEntityName(entityId))
+                        ? $"Entity_{entityId}"
+                        : W.TryGetEntityName(entityId));
+                    DisplayEntityComponents(entityId);
+                }
+                else
+                {
+                    DisplayMissingLockedTarget(entityId,
+                        $"Entity {entityId} no longer exists in this world.");
+                }
+                break;
+            }
+            case PropertiesLockKind.Asset:
+            {
+                string? assetId = viewModel.LockedAssetId;
+                if (string.IsNullOrWhiteSpace(assetId))
+                {
+                    viewModel.Unlock();
+                    ApplySelection(Selection.SelectedObj);
+                    break;
+                }
+
+                AssetMetadata? metadata = AssetDatabase.GetAssetMetadataByID(assetId);
+                if (metadata != null)
+                {
+                    viewModel.SetLockTargetName(Path.GetFileNameWithoutExtension(metadata.FileName));
+                    DisplayAssetProperties(assetId);
+                }
+                else
+                {
+                    DisplayMissingLockedTarget(null,
+                        "The locked asset no longer exists in this project.");
+                }
+                break;
+            }
+            default:
+                viewModel.Unlock();
+                ApplySelection(Selection.SelectedObj);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Renders the placeholder shown when a layout restores a lock whose target has
+    /// since been deleted. The window stays locked so the saved layout is not silently
+    /// rewritten; the lock button unlocks it.
+    /// </summary>
+    private void DisplayMissingLockedTarget(uint? missingEntityId, string detail)
+    {
+        StopRenderInfoRefresh();
+        worldTabs.IsVisible = false;
+        scrollViewer.IsVisible = true;
+
+        ReleasePreviewBitmaps();
+        propertiesPanel.Children.Clear();
+        componentFieldPanels.Clear();
+
+        // Keep a target in currentSelection so the lock button can still unlock, but
+        // there is no live object to add components to while the target is missing.
+        currentSelection = missingEntityId.HasValue
+            ? missingEntityId.Value
+            : viewModel?.LockedAssetId;
+        addComponentButton.IsEnabled = false;
+        headerText.Text = missingEntityId.HasValue ? "Missing Entity" : "Missing Asset";
+        viewModel?.SetLockTargetName(missingEntityId.HasValue ? "Missing Entity" : "Missing Asset");
+
+        StackPanel fields = new() { Margin = new Thickness(8, 4, 4, 8), Spacing = 6 };
+        fields.Children.Add(new TextBlock
+        {
+            Text = detail,
+            Classes = { "props-info-text" },
+            TextWrapping = TextWrapping.Wrap,
+        });
+        fields.Children.Add(new TextBlock
+        {
+            Text = "This Properties window stays locked to its saved target. " +
+                   "Click the lock button to follow the current selection again.",
+            Classes = { "props-empty-note" },
+            TextWrapping = TextWrapping.Wrap,
+        });
+        propertiesPanel.Children.Add(BuildCard("Locked Target", MaterialIconKind.LockAlert, fields));
+        UpdateLockChrome();
+    }
+
+    /// <summary>Retargets the lock button's icon, tooltip and enabled state.</summary>
+    private void UpdateLockChrome()
+    {
+        bool hasViewModel = viewModel != null;
+        lockButton.IsVisible = hasViewModel;
+        if (!hasViewModel) return;
+
+        bool locked = viewModel!.IsLocked;
+        lockIcon.Kind = locked ? MaterialIconKind.Lock : MaterialIconKind.LockOpen;
+        lockIcon.Foreground = locked
+            ? EditorColor.FromRGB(120, 225, 230)
+            : EditorColor.FromRGB(200, 200, 200);
+
+        if (locked)
+        {
+            if (!lockButton.Classes.Contains("locked")) lockButton.Classes.Add("locked");
+            lockButton.Background = EditorColor.FromRGB(20, 72, 78);
+        }
+        else
+        {
+            lockButton.Classes.Remove("locked");
+            // Clear the local value so the shared lock-button styles (including the
+            // pointer-over tint) control the unlocked look.
+            lockButton.ClearValue(Button.BackgroundProperty);
+        }
+
+        AutomationProperties.SetName(lockButton,
+            locked ? "Unlock properties inspector" : "Lock properties inspector");
+        ToolTip.SetTip(lockButton, locked
+            ? "Unlock this Properties window so it follows the selection again"
+            : "Lock this Properties window to the current selection");
+
+        lockButton.IsEnabled = locked || currentSelection is uint or string;
+    }
+
+    #endregion
 
     private static TabItem CreateWorldTab(string title, out StackPanel content)
     {
@@ -390,7 +659,7 @@ public partial class PropertiesWindow : EditorWindow
                     if (Activator.CreateInstance(type) is IComponent instance)
                     {
                         UndoManager.Execute(new AddComponentCommand(curEntityId, instance));
-                        LoadEntityComponents(curEntityId);
+                        ReloadEntity(curEntityId);
                     }
                     else Debug.Warning($"Failed to add component of type {type.Name}");
                 };
@@ -455,31 +724,71 @@ public partial class PropertiesWindow : EditorWindow
     #region routing
 
     /// <summary>
-    /// Load properties for an entity.
+    /// Load properties for an entity in every unlocked Properties window. Locked windows
+    /// are deliberately skipped: a pinned inspector keeps its own object while the
+    /// editor selection moves on.
     /// </summary>
     /// <param name="entityId">Entity ID to pull component data from</param>
-    public static void LoadEntityComponents(uint entityId)
+    public static void LoadEntityComponents(uint entityId) => LoadEntityComponents(entityId, null);
+
+    /// <summary>
+    /// Broadcasts an entity selection to unlocked windows, optionally skipping the
+    /// window that initiated the refresh (it rebuilds itself directly).
+    /// </summary>
+    private static void LoadEntityComponents(uint entityId, PropertiesWindow? except)
     {
-        LastSelected = entityId;
         ValidatePropertiesWindows();
-        foreach (PropertiesWindow? window in currentWindows) Dispatcher.UIThread.Post(() => window!.DisplayEntityComponents(entityId));
+        foreach (PropertiesWindow? window in currentWindows.ToArray())
+        {
+            if (window == null || ReferenceEquals(window, except) || window.IsLocked) continue;
+
+            PropertiesWindow target = window;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (target.IsLoaded && !target.IsLocked)
+                    target.DisplayEntityComponents(entityId);
+            });
+        }
     }
 
     /// <summary>
-    /// Load properties for a world.
+    /// Load properties for a world. Unlocked windows show the World overview; locked
+    /// windows revalidate their pinned target so a target removed with the old world
+    /// turns into the missing-target placeholder instead of stale cards.
     /// </summary>
     /// <param name="world">World to pull data from</param>
     public static void LoadWorldData(World? world)
     {
-        LastSelected = uint.MaxValue;
         ValidatePropertiesWindows();
-        foreach (PropertiesWindow? window in currentWindows) Dispatcher.UIThread.Post(() => window!.CreateWorldEditor(world));
+        foreach (PropertiesWindow? window in currentWindows.ToArray())
+        {
+            if (window == null) continue;
+
+            PropertiesWindow target = window;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!target.IsLoaded) return;
+                if (target.IsLocked) target.ShowLockedTarget();
+                else target.CreateWorldEditor(world);
+            });
+        }
     }
 
     private static void ValidatePropertiesWindows()
     {
         foreach (PropertiesWindow? window in currentWindows.ToArray())
             if (window == null || !window.IsLoaded) currentWindows.Remove(window);
+    }
+
+    /// <summary>
+    /// Rebuilds this window's panel for an entity regardless of its lock, then refreshes
+    /// the other unlocked Properties windows that show the same entity.
+    /// </summary>
+    internal void ReloadEntity(uint entityId)
+    {
+        if (!IsLoaded) return;
+        DisplayEntityComponents(entityId);
+        LoadEntityComponents(entityId, this);
     }
 
     private bool DisplayEntityComponents(uint entityId)
@@ -490,11 +799,20 @@ public partial class PropertiesWindow : EditorWindow
             return false;
         }
 
+        // A locked window only ever shows its pinned entity; an unrelated refresh must
+        // not retarget it.
+        if (IsLocked &&
+            (viewModel?.LockKind != PropertiesLockKind.Entity || viewModel.LockedEntityId != entityId))
+        {
+            return false;
+        }
+
         StopRenderInfoRefresh();
         worldTabs.IsVisible = false;
         scrollViewer.IsVisible = true;
+        addComponentButton.IsEnabled = true;
 
-        PropertiesRefreshSystem.OnEntitySelected(entityId);
+        if (!IsLocked) PropertiesRefreshSystem.OnEntitySelected(entityId);
         // Drop the previous panel's preview images (native Skia memory) before the cards
         // that reference them are discarded.
         ReleasePreviewBitmaps();
@@ -502,8 +820,10 @@ public partial class PropertiesWindow : EditorWindow
         componentFieldPanels.Clear();
 
         string entityName = W.TryGetEntityName(entityId);
-        headerText.Text = string.IsNullOrEmpty(entityName) ? $"Entity_{entityId}" : entityName;
+        string displayName = string.IsNullOrEmpty(entityName) ? $"Entity_{entityId}" : entityName;
+        headerText.Text = displayName;
         currentSelection = entityId;
+        if (IsLocked) viewModel?.SetLockTargetName(displayName);
 
         // Custom post-process components are drawn inside the PostProcessing card as
         // one ordered effect list, so suppress their standalone cards. If the entity
@@ -521,6 +841,7 @@ public partial class PropertiesWindow : EditorWindow
 
             CreateComponentEditor(propertiesPanel, componentType, component, entityId);
         }
+        UpdateLockChrome();
         return true;
     }
 
@@ -532,18 +853,33 @@ public partial class PropertiesWindow : EditorWindow
     /// </summary>
     private async void DisplayAssetProperties(string assetId)
     {
+        if (IsLocked &&
+            (viewModel?.LockKind != PropertiesLockKind.Asset || viewModel.LockedAssetId != assetId))
+        {
+            return;
+        }
+
         StopRenderInfoRefresh();
         worldTabs.IsVisible = false;
         scrollViewer.IsVisible = true;
+        addComponentButton.IsEnabled = true;
 
         ReleasePreviewBitmaps();
         propertiesPanel.Children.Clear();
         componentFieldPanels.Clear();
+        currentSelection = assetId;
 
         AssetMetadata? metadata = AssetDatabase.GetAssetMetadataByID(assetId);
         if (metadata == null)
         {
+            if (IsLocked)
+            {
+                DisplayMissingLockedTarget(null, "The locked asset no longer exists in this project.");
+                return;
+            }
+
             headerText.Text = "Unknown Asset";
+            UpdateLockChrome();
             return;
         }
 
@@ -553,6 +889,7 @@ public partial class PropertiesWindow : EditorWindow
 
         string assetName = Path.GetFileNameWithoutExtension(metadata.FileName);
         headerText.Text = $"{assetName} (Asset)";
+        if (IsLocked) viewModel?.SetLockTargetName(assetName);
 
         StackPanel assetPanel = new() { Margin = new Thickness(8, 4, 4, 8) };
 
@@ -586,6 +923,7 @@ public partial class PropertiesWindow : EditorWindow
 
         propertiesPanel.Children.Add(card);
         scrollViewer.ScrollToHome();
+        UpdateLockChrome();
     }
 
     /// <summary>
@@ -828,14 +1166,21 @@ public partial class PropertiesWindow : EditorWindow
     /// <param name="curWorld">World to pull data from</param>
     public void CreateWorldEditor(World? curWorld)
     {
-        LastSelected = uint.MaxValue;
+        if (IsLocked)
+        {
+            ShowLockedTarget();
+            return;
+        }
+
         currentSelection = null;
         componentFieldPanels.Clear();
         StopRenderInfoRefresh();
+        addComponentButton.IsEnabled = true;
 
         scrollViewer.IsVisible = false;
         worldTabs.IsVisible = true;
         headerText.Text = curWorld?.Name ?? "World";
+        UpdateLockChrome();
 
         statsPanel.Children.Clear();
         environmentPanel.Children.Clear();
@@ -977,7 +1322,7 @@ public partial class PropertiesWindow : EditorWindow
             componentFieldPanels.Remove((entityId, compType));
             string key = $"{compType.Name}_{entityId}";
             lock (stateLock) { cardExpandedState.Remove(key); }
-            LoadEntityComponents(entityId);
+            ReloadEntity(entityId);
         }
         : null;
 
@@ -1088,7 +1433,7 @@ public partial class PropertiesWindow : EditorWindow
         uint entityId)
     {
         StackPanel panel = new() { Spacing = 1 };
-        AddFieldsToPanel(panel, fields, component, entityId, () => LoadEntityComponents(entityId));
+        AddFieldsToPanel(panel, fields, component, entityId, () => ReloadEntity(entityId));
         return panel;
     }
 
@@ -1287,7 +1632,7 @@ public partial class PropertiesWindow : EditorWindow
         // re-query the world and recreate its own layout.
         if (ComponentEditorRegistry.TryGet(compType, out _))
         {
-            LoadEntityComponents(entityId);
+            ReloadEntity(entityId);
             return;
         }
 
@@ -1327,7 +1672,7 @@ public partial class PropertiesWindow : EditorWindow
         => [.. GetEditableFields(componentType)];
 
     internal Control? BuildFieldEditorForCustomEditor(FieldInfo field, IComponent component, uint entityId)
-        => CreateFieldEditor(field, component, entityId, () => LoadEntityComponents(entityId));
+        => CreateFieldEditor(field, component, entityId, () => ReloadEntity(entityId));
 
     internal Control BuildCardForCustomEditor(string title, MaterialIconKind icon, Control content,
         Action? onRemove, string? cardKey)

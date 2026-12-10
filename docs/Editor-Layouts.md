@@ -50,6 +50,29 @@ current screens so a layout saved on a disconnected monitor still appears.
 The arrangement - including custom splits and every floating window's position
 and size - is saved with the project.
 
+## Locked Properties windows
+
+A Properties window can be pinned to the object it is showing, like Unity's
+Inspector lock:
+
+- Select an entity or asset, then click the **lock** button at the right of the
+  Properties header. The window keeps showing and editing that object while the
+  editor selection moves on.
+- A locked tab shows a small lock badge and uses the target name as its title,
+  for example **Camera**. The window icon still identifies it as a Properties
+  window. Click the lock button again to unlock the window and make it follow
+  the selection.
+- **View > Properties** opens an additional Properties window each time. The tab
+  strip's **+** menu and **Duplicate Tab** also create independent windows, so
+  several inspectors can be locked to different objects and edited at once.
+- The World overview (no selection) has nothing to pin, so the lock button is
+  disabled there.
+- The lock and its target are part of the editor layout: they are saved with the
+  project and with custom layouts. Reopening a project restores the locked
+  windows. If a saved target no longer exists, the window stays locked and shows
+  a missing-target placeholder so the saved layout is not silently changed; the
+  lock button unlocks it.
+
 ## Saving a custom layout
 
 1. Arrange the tab groups and floating windows the way you want them.
@@ -73,4 +96,15 @@ DivisionEngine.Editor.exe --cli windowtest
 The headless windowing suite validates the built-in presets (complete, valid
 dock trees with every window resolvable), applying a preset over custom groups
 and multiple floating windows, name validation and overwrite rules, deep-copy
-independence, and saving/reloading custom layouts through the settings JSON.
+independence, saving/reloading custom layouts through the settings JSON, and
+Properties window lock persistence for docked and floating inspectors.
+
+The real-editor lock flow (select Camera, lock, open a second Properties window,
+verify independent targets, save, reopen) is covered by:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\properties-lock-ui.ps1
+```
+
+Screenshots and the disposable project copy are written under
+`artifacts/properties-lock/`.

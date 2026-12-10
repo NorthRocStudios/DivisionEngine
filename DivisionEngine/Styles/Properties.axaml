@@ -49,13 +49,21 @@
     <Setter Property="Background" Value="{DynamicResource Div.Surface.Toolbar}"/>
     <Setter Property="VerticalAlignment" Value="Top"/>
   </Style>
+  <Style Selector="DockPanel.props-header">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Toolbar}"/>
+    <Setter Property="VerticalAlignment" Value="Top"/>
+  </Style>
   <Style Selector="TextBlock.props-header-title">
     <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
     <Setter Property="FontWeight" Value="Bold"/>
     <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
     <Setter Property="Margin" Value="5"/>
     <Setter Property="HorizontalAlignment" Value="Left"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
+
+  <!-- Inspector lock: the button itself uses the shared small toolbar-button look
+       (Button.editor-tool-button.icon); only its pinned-state colour is set in code. -->
 
   <!-- Footer "Add Component" button. Its icon keeps its own tint in the builder. -->
   <Style Selector="Button.props-add-component">
