@@ -19,6 +19,10 @@ namespace DivisionEngine.Systems
     {
         public override void Update()
         {
+            // In the editor this flag is only true while the 3D viewport has focus, so a
+            // text field cannot move the player. Player builds keep the default true.
+            if (!InputSystem.WorldViewportFocused) return;
+
             foreach (var (_, transform, player) in W.QueryData<Transform, Player>())
             {
                 HandleKeyboardMovement(transform, player);

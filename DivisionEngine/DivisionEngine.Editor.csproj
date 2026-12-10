@@ -29,6 +29,12 @@
     <Content Include="CLI\TestAssets\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- Built-in DSDF Demo Library. Shipped beside the editor so the assets window's
+       Demo Library tab works before a project is opened. -->
+  <ItemGroup>
+    <Content Include="DemoLibrary\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Include="..\README.md">
       <Pack>True</Pack>

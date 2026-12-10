@@ -457,10 +457,20 @@ namespace DivisionEngine.Dsdf
                     warnings.Add($"'{node.Name}' has a negative material index and was written as 0.");
 
                 DsdfMaterial target = document.Materials[materialIndex];
-                if (!writtenSlots.Add(materialIndex))
+                bool differs = target.BaseColor.x != node.BaseColor.x ||
+                               target.BaseColor.y != node.BaseColor.y ||
+                               target.BaseColor.z != node.BaseColor.z ||
+                               target.BaseColor.w != node.BaseColor.w ||
+                               target.Metallic != node.Metallic ||
+                               target.Roughness != node.Roughness ||
+                               target.Emission.x != node.Emission.x ||
+                               target.Emission.y != node.Emission.y ||
+                               target.Emission.z != node.Emission.z ||
+                               target.Emission.w != node.Emission.w;
+                if (!writtenSlots.Add(materialIndex) && differs)
                 {
-                    warnings.Add($"Material slot {materialIndex} is written by more than one node; " +
-                                 $"'{node.Name}' wins.");
+                    warnings.Add($"Material slot {materialIndex} is written by more than one node with " +
+                                 $"different values; '{node.Name}' wins.");
                 }
                 target.BaseColor = node.BaseColor;
                 target.Metallic = node.Metallic;

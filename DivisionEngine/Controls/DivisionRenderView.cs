@@ -51,15 +51,19 @@ public class DivisionRenderView : Control
 
         AttachedToVisualTree += (s, e) => Subscribe();
         DetachedFromVisualTree += (s, e) => Unsubscribe();
+        GotFocus += (_, _) => InputSystem.WorldViewportFocused = true;
+        LostFocus += (_, _) => InputSystem.WorldViewportFocused = false;
     }
 
     private void Subscribe()
     {
+        InputSystem.WorldViewportFocused = IsFocused;
         App.Renderer?.FrameAvailable += OnFrameAvailable;
     }
 
     private void Unsubscribe()
     {
+        if (InputSystem.WorldViewportFocused) InputSystem.WorldViewportFocused = false;
         App.Renderer?.FrameAvailable -= OnFrameAvailable;
     }
 

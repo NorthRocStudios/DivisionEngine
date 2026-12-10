@@ -36,6 +36,75 @@
        StackPanel.editor-toolbar in Components.axaml; the row itself is laid out in
        code. -->
 
+  <!-- Internal Assets / Demo Library page rail. It runs down the left edge above the
+       folder toolbar; the two pages are views of one Assets window, not dock tabs. -->
+  <Style Selector="Border.asset-tab-bar">
+    <Setter Property="Background" Value="#1b1b1d"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Border.Strong}"/>
+    <Setter Property="BorderThickness" Value="0,0,1,0"/>
+  </Style>
+  <Style Selector="Button.asset-window-tab">
+    <Setter Property="Width" Value="34"/>
+    <Setter Property="Height" Value="34"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Foreground" Value="#9a9a9a"/>
+    <Setter Property="BorderThickness" Value="2,0,0,0"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="CornerRadius" Value="4"/>
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="Button.asset-window-tab.selected">
+    <Setter Property="Background" Value="#2a2a2e"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="BorderBrush" Value="#5d9fd8"/>
+  </Style>
+  <Style Selector="Button.asset-window-tab:pointerover">
+    <Setter Property="Background" Value="#252529"/>
+  </Style>
+
+  <!-- ============================== Demo Library ============================ -->
+
+  <Style Selector="TextBlock.asset-library-heading">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Subtitle}"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="TextBlock.asset-library-name">
+    <Setter Property="FontSize" Value="10.5"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+  </Style>
+  <Style Selector="TextBlock.asset-library-category">
+    <Setter Property="FontSize" Value="8.5"/>
+    <Setter Property="Foreground" Value="#8fb7ad"/>
+  </Style>
+  <Style Selector="TextBlock.asset-library-meta">
+    <Setter Property="FontSize" Value="8"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+  </Style>
+  <Style Selector="Button.asset-library-add">
+    <Setter Property="Height" Value="20"/>
+    <Setter Property="Padding" Value="6,0"/>
+    <Setter Property="Background" Value="#263d34"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="3"/>
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="Button.asset-library-add:pointerover">
+    <Setter Property="Background" Value="#34594a"/>
+  </Style>
+  <Style Selector="Button.asset-library-add:disabled">
+    <Setter Property="Opacity" Value="0.35"/>
+  </Style>
+  <Style Selector="TextBlock.asset-library-import-text">
+    <Setter Property="FontSize" Value="9"/>
+    <Setter Property="Foreground" Value="#78b99a"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
   <!-- Toolbar glyph tint (up one level, switch view). The button look itself is the
        shared editor-tool-button in Components.axaml; only the icon colour stays local. -->
   <Style Selector="materialIcons|MaterialIcon.asset-tool-icon">

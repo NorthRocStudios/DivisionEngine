@@ -382,9 +382,11 @@ namespace DivisionEngine.Rendering
                     py -= 2.0f * dot2 * ky;
                     px -= clamp(px, -kz * prm.x, kz * prm.x);
                     py -= prm.x;
-                    float dx = length3(px, py, 0.0f) - prm.x;
-                    float dy = abs(p.z) - prm.y;
-                    return min(max(dx, dy), 0.0f) + length3(max(dx, 0.0f), max(dy, 0.0f), 0.0f);
+                    float crossSection = sqrt(px * px + py * py) * (py >= 0.0f ? 1.0f : -1.0f);
+                    float height = abs(p.z) - prm.y;
+                    return min(max(crossSection, height), 0.0f) +
+                           sqrt(max(crossSection, 0.0f) * max(crossSection, 0.0f) +
+                                max(height, 0.0f) * max(height, 0.0f));
                 }
                 if (op == 0x000C)
                 {

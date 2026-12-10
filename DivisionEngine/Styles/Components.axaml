@@ -126,6 +126,11 @@
     <Setter Property="Margin" Value="4,8,12,0"/>
     <Setter Property="Padding" Value="4,4"/>
   </Style>
+  <!-- Foldout groups are flush with their body (Margin 0 on both), so the header's
+       outer edges line up with the field rows underneath instead of sitting inset. -->
+  <Style Selector="Border.editor-card-header.compact">
+    <Setter Property="Margin" Value="0,6,0,0"/>
+  </Style>
 
   <!-- ================================ Labels ================================== -->
   <!-- One caption look for an inspector field row, a setting row and a systems row

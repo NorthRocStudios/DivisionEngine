@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -393,26 +393,72 @@ public partial class NodeEditorWindow : EditorWindow
         }
         else
         {
-            menu.Items.Add(EditorMenus.HeaderItem("Add Nodeâ€¦", MaterialIconKind.Plus,
+            menu.Items.Add(EditorMenus.HeaderItem("Add Node…", MaterialIconKind.Plus,
                 () => viewModel.OpenNodeSearch(e.WorldPoint.X, e.WorldPoint.Y)));
             menu.Items.Add(new Separator());
 
             foreach (NodeCatalogGroupViewModel group in viewModel.CatalogGroups)
-            {
-                List<MenuItem> items = [];
-                foreach (NodeCatalogEntryViewModel entry in group.Entries)
-                {
-                    NodeCatalogEntryViewModel captured = entry;
-                    items.Add(EditorMenus.HeaderItem(entry.DisplayName, entry.Icon,
-                        () => viewModel.AddNode(captured.Registration, e.WorldPoint.X, e.WorldPoint.Y)));
-                }
-
-                if (items.Count > 0)
-                    menu.Items.Add(EditorUI.CreateSubmenu(group.Name, MaterialIconKind.Shape, items));
-            }
+                AddCatalogGroup(menu, group, viewModel, e.WorldPoint.X, e.WorldPoint.Y);
         }
 
         menu.Open(graphCanvas);
+    }
+
+    /// <summary>
+    /// Adds one top-level catalog category as a submenu, nesting the node menu paths
+    /// below it (for example Geometry → Primitives → Sphere) instead of flattening every
+    /// geometry operator into one long list.
+    /// </summary>
+    private void AddCatalogGroup(ContextMenu menu, NodeCatalogGroupViewModel group,
+        NodeEditorWindowViewModel viewModel, double worldX, double worldY)
+    {
+        List<NodeCatalogEntryViewModel> direct = [];
+        Dictionary<string, List<NodeCatalogEntryViewModel>> subcategories =
+            new(StringComparer.OrdinalIgnoreCase);
+
+        foreach (NodeCatalogEntryViewModel entry in group.Entries)
+        {
+            string[] parts = entry.MenuPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 3)
+            {
+                if (!subcategories.TryGetValue(parts[1], out List<NodeCatalogEntryViewModel>? list))
+                {
+                    list = [];
+                    subcategories[parts[1]] = list;
+                }
+                list.Add(entry);
+            }
+            else
+            {
+                direct.Add(entry);
+            }
+        }
+
+        List<MenuItem> children = [];
+        foreach (NodeCatalogEntryViewModel entry in direct.OrderBy(e => e.DisplayName,
+                     StringComparer.OrdinalIgnoreCase))
+        {
+            NodeCatalogEntryViewModel captured = entry;
+            children.Add(EditorMenus.HeaderItem(entry.DisplayName, entry.Icon,
+                () => viewModel.AddNode(captured.Registration, worldX, worldY)));
+        }
+
+        foreach ((string name, List<NodeCatalogEntryViewModel> entries) in subcategories
+                     .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            List<MenuItem> subItems = [];
+            foreach (NodeCatalogEntryViewModel entry in entries.OrderBy(e => e.DisplayName,
+                         StringComparer.OrdinalIgnoreCase))
+            {
+                NodeCatalogEntryViewModel captured = entry;
+                subItems.Add(EditorMenus.HeaderItem(entry.DisplayName, entry.Icon,
+                    () => viewModel.AddNode(captured.Registration, worldX, worldY)));
+            }
+            children.Add(EditorUI.CreateSubmenu(name, MaterialIconKind.Shape, subItems));
+        }
+
+        if (children.Count > 0)
+            menu.Items.Add(EditorUI.CreateSubmenu(group.Name, MaterialIconKind.Shape, children));
     }
 
     private void RebuildInspector()
@@ -466,7 +512,7 @@ public partial class NodeEditorWindow : EditorWindow
         foreach (NodeViewModel node in vm.SelectedNodes.Take(10))
             names.Children.Add(TextBlock(node.Name, 10.5, NodeEditorTheme.TextSecondary));
         if (vm.SelectedNodes.Count > 10)
-            names.Children.Add(TextBlock($"and {vm.SelectedNodes.Count - 10} moreâ€¦", 10, NodeEditorTheme.TextDim));
+            names.Children.Add(TextBlock($"and {vm.SelectedNodes.Count - 10} more…", 10, NodeEditorTheme.TextDim));
         inspectorPanel.Children.Add(names);
 
         inspectorPanel.Children.Add(Separator());
@@ -483,10 +529,10 @@ public partial class NodeEditorWindow : EditorWindow
         inspectorPanel.Children.Add(TextBlock(connection.Output.TypeName, 10, NodeEditorTheme.TextDim));
 
         StackPanel endpoints = new() { Spacing = 2, Margin = new Thickness(0, 6, 0, 2) };
-        endpoints.Children.Add(TextBlock($"{connection.Output.Node.Name} Â· {connection.Output.Name}",
+        endpoints.Children.Add(TextBlock($"{connection.Output.Node.Name} · {connection.Output.Name}",
             10.5, NodeEditorTheme.TextPrimary));
         endpoints.Children.Add(TextBlock("â†“", 11, NodeEditorTheme.TextDim));
-        endpoints.Children.Add(TextBlock($"{connection.Input.Node.Name} Â· {connection.Input.Name}",
+        endpoints.Children.Add(TextBlock($"{connection.Input.Node.Name} · {connection.Input.Name}",
             10.5, NodeEditorTheme.TextPrimary));
         inspectorPanel.Children.Add(endpoints);
 
@@ -630,13 +676,13 @@ public partial class NodeEditorWindow : EditorWindow
             VerticalAlignment = VerticalAlignment.Center,
         };
         source.Children.Add(dot);
-        TextBlock sourceName = TextBlock($"{connection.Output.Node.Name} Â· {connection.Output.Name}",
+        TextBlock sourceName = TextBlock($"{connection.Output.Node.Name} · {connection.Output.Name}",
             10, NodeEditorTheme.TextPrimary);
         sourceName.TextTrimming = TextTrimming.CharacterEllipsis;
         sourceName.MaxWidth = 126;
         sourceName.VerticalAlignment = VerticalAlignment.Center;
         source.Children.Add(sourceName);
-        Button disconnect = SmallButton("Ã—", () =>
+        Button disconnect = SmallButton("×", () =>
         {
             vm.DetachInput(port, out _);
             RebuildInspector();
@@ -841,7 +887,7 @@ public partial class NodeEditorWindow : EditorWindow
 
         TextBox readOnly = new()
         {
-            Text = value?.ToString() ?? "â€”",
+            Text = value?.ToString() ?? "—",
             IsReadOnly = true,
             FontSize = 10,
             Classes = { "field-editor" },

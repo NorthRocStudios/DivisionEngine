@@ -125,6 +125,11 @@ namespace DivisionEngine.Editor.Systems
 
         private static void HandleEditorCameraInput()
         {
+            // Keyboard/mouse-look input belongs to the 3D viewport. Without this guard a
+            // text field anywhere in the editor would still drive the camera through the
+            // window-wide key state.
+            if (!InputSystem.WorldViewportFocused) return;
+
             Transform? transform = W.GetComponent<Transform>(EditorCamera.EditorCameraId);
             EditorCamera? editorCamera = W.GetComponent<EditorCamera>(EditorCamera.EditorCameraId);
 

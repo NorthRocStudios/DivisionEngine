@@ -151,6 +151,9 @@ namespace DivisionEngine.Editor
                 WorldManager.CurrentWorld?.CallAwake();
                 StartEditorEngineLoop();
                 UserInput = new InputSystem();
+                // Editor starts with no 3D viewport focus; keyboard/mouse camera input
+                // turns on when the render view is clicked.
+                InputSystem.WorldViewportFocused = false;
                 StartRenderer(); // Start the SDFRenderer in a separate thread
                 SetupAvaloniaInput(desktop);
 
@@ -172,6 +175,17 @@ namespace DivisionEngine.Editor
                 desktop.MainWindow.Activated += (_, _) => AppFocused?.Invoke(true);
                 desktop.MainWindow.Deactivated += (_, _) => AppFocused?.Invoke(false);
                 vm.RequestClose += () => desktop.Shutdown(); // Bind close request
+
+                if (!string.IsNullOrEmpty(EditorProgram.StartupProjectPath))
+                {
+                    string projectPath = EditorProgram.StartupProjectPath;
+                    Debug.Info($"Opening startup project '{projectPath}'");
+                    desktop.MainWindow.Opened += async (_, _) =>
+                    {
+                        try { await vm.LoadProjectFromPathAsync(projectPath); }
+                        catch (Exception ex) { Debug.Error($"Startup project failed: {projectPath}", ex); }
+                    };
+                }
             }
 
             base.OnFrameworkInitializationCompleted();

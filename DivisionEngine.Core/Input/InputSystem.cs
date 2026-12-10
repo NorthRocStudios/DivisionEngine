@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -130,6 +130,14 @@ namespace DivisionEngine.Input
         /// Instance of the Input class, used for singleton access.
         /// </summary>
         public static InputSystem? Instance { get; private set; }
+
+        /// <summary>
+        /// Whether gameplay/camera keyboard and mouse-look input should be accepted.
+        /// The editor keeps this false until its 3D viewport has keyboard focus, so typing
+        /// in a text field cannot move the editor or player camera. Player builds leave
+        /// the default true because they have no editor viewport.
+        /// </summary>
+        public static bool WorldViewportFocused { get; set; } = true;
 
         private readonly HashSet<KeyCode> pressedKeys;
         private readonly HashSet<MouseCode> pressedMouseKeys;

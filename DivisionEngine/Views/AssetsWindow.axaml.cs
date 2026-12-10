@@ -6,6 +6,7 @@
 // for full license terms.
 //
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
@@ -37,6 +38,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Path = System.IO.Path;
 
@@ -48,6 +50,9 @@ namespace DivisionEngine.Editor;
 public partial class AssetsWindow : EditorWindow
 {
     public enum ViewState { Tiles, List }
+
+    /// <summary>Internal pages of the Assets window, shown as tabs above the toolbar.</summary>
+    public enum AssetsTab { Assets, DemoLibrary }
 
     public static ViewState CurrentView { get; private set; } = ViewState.Tiles;
 
@@ -80,8 +85,34 @@ public partial class AssetsWindow : EditorWindow
     private readonly TextBlock itemCountText;
     private readonly Button upDirButton;
     private readonly Button viewButton;
+    private readonly Button importDsdfButton;
     private readonly ComboBox filterDropdown;
     private readonly MaterialIcon viewButtonIcon;
+
+    // Internal page tabs and the built-in DSDF Demo Library.
+    private readonly Grid rootLayout;
+    private readonly Grid assetsPage;
+    private readonly Grid libraryPage;
+    private readonly Button assetsTabButton;
+    private readonly Button demoTabButton;
+    private readonly WrapPanel libraryGrid;
+    private readonly TextBox librarySearchField;
+    private readonly TextBlock libraryCountText;
+    private readonly TextBlock libraryEmptyText;
+    private readonly ScrollViewer libraryScrollViewer;
+    private readonly List<DemoLibraryEntry> libraryEntries = [];
+    private readonly List<Border> libraryCards = [];
+    private readonly Dictionary<Border, DemoLibraryEntry> libraryCardEntries = [];
+    private readonly List<Bitmap> libraryThumbnails = [];
+    private readonly List<Button> libraryAddButtons = [];
+    private CancellationTokenSource? libraryThumbnailCancellation;
+    private AssetsTab activeTab = AssetsTab.Assets;
+    private bool libraryBuilt;
+    private string? selectedLibraryPath;
+
+    // Reuse the Assets window's own tile palette so the Demo Library does not introduce
+    // a second, slightly cooler card colour. Selection matches an asset tile selection.
+    // These are declared after TileDefaultBg/TintHover so the static initialisers see them.
 
     // Data vars
     private string currentPath;
@@ -97,6 +128,10 @@ public partial class AssetsWindow : EditorWindow
     private static readonly IBrush TintUnloaded = EditorColor.FromRGB(46, 24, 24);
     private static readonly IBrush TintHover = EditorColor.FromRGB(30, 30, 34);
     private static readonly IBrush TileDefaultBg = EditorColor.FromRGB(20, 20, 20);
+
+    private static readonly IBrush LibraryCardBackground = TileDefaultBg;
+    private static readonly IBrush LibraryCardHover = TintHover;
+    private static readonly IBrush LibraryCardSelected = EditorColor.FromRGB(60, 90, 120);
 
     // Selection
     private string? selectedItemPath;
@@ -117,8 +152,11 @@ public partial class AssetsWindow : EditorWindow
     private Thickness externalDropBorderThickness;
     private bool externalDropHighlighted;
 
-    // Slow double-click (click an already-selected item again) renames it.
-    private const double SlowDoubleClickMaxMs = 1500;
+    // Slow double-click (click an already-selected item again) renames it, but only
+    // after a deliberate pause and only when the name text itself was hit. This keeps a
+    // normal double-click on a folder card from turning into a rename attempt.
+    private const double SlowDoubleClickMinMs = 1200;
+    private const double SlowDoubleClickMaxMs = 3500;
     private string? lastTileTapIdentifier;
     private long lastTileTapTimestamp;
 
@@ -261,6 +299,20 @@ public partial class AssetsWindow : EditorWindow
             Classes = { "editor-tool-button", "icon" },
             Margin = new Thickness(2, 2, 2, 2),
         };
+        importDsdfButton = new Button
+        {
+            Content = new MaterialIcon
+            {
+                Kind = MaterialIconKind.CubeOutline,
+                Width = 18,
+                Height = 18,
+                Classes = { "asset-tool-icon" },
+            },
+            Classes = { "editor-tool-button", "icon" },
+            Margin = new Thickness(2, 2, 2, 2),
+            IsEnabled = ProjectManager.IsCurrentLoaded,
+        };
+        ToolTip.SetTip(importDsdfButton, "Import a .dsdf model into this folder");
 
         filterDropdown = new ComboBox
         {
@@ -285,8 +337,10 @@ public partial class AssetsWindow : EditorWindow
         directoryField.TextChanged += DirectoryField_TextChanged;
         upDirButton.Click += (s, e) => NavigateUpOneLevel();
         viewButton.Click += (s, e) => ToggleViewState();
+        importDsdfButton.Click += (s, e) => _ = ImportDsdfFilesAsync();
         header.Children.Add(upDirButton);
         header.Children.Add(viewButton);
+        header.Children.Add(importDsdfButton);
         header.Children.Add(filterDropdown);
         header.Children.Add(directoryField);
         header.Children.Add(itemCountText);
@@ -325,8 +379,134 @@ public partial class AssetsWindow : EditorWindow
         grid.Children.Add(header);
         grid.Children.Add(separatorBorder);
         grid.Children.Add(contentArea);
+
+        // Demo Library page. It is built before a project is opened, so its cards and
+        // thumbnails must not depend on the asset database or the current folder.
+        StackPanel libraryHeader = new()
+        {
+            Classes = { "editor-toolbar" },
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+        };
+        libraryHeader.Children.Add(new MaterialIcon
+        {
+            Kind = MaterialIconKind.CubeOutline,
+            Width = 18,
+            Height = 18,
+            Foreground = EditorColor.FromColor(ColorPalette.LightSeaGreen),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 0, 0),
+        });
+        libraryHeader.Children.Add(new TextBlock
+        {
+            Text = "Demo Library",
+            Classes = { "asset-library-heading" },
+        });
+        MaterialIcon librarySearchIcon = new()
+        {
+            Kind = MaterialIconKind.Search,
+            Width = 13,
+            Height = 13,
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = EditorColor.FromRGB(128, 128, 128),
+        };
+        librarySearchField = new TextBox
+        {
+            Width = 210,
+            Height = 24,
+            PlaceholderText = "Search models",
+            Classes = { "asset-path" },
+            InnerLeftContent = librarySearchIcon,
+            TextAlignment = TextAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+        };
+        librarySearchField.TextChanged += (_, _) => ApplyLibraryFilter();
+        libraryHeader.Children.Add(librarySearchField);
+        libraryCountText = new TextBlock
+        {
+            Text = "0 models",
+            Classes = { "asset-count" },
+        };
+        libraryHeader.Children.Add(libraryCountText);
+
+        Border librarySeparator = new() { Classes = { "asset-separator" } };
+        libraryGrid = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        libraryScrollViewer = new ScrollViewer
+        {
+            Content = libraryGrid,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        };
+        libraryEmptyText = new TextBlock
+        {
+            Classes = { "asset-empty-text" },
+            IsVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(24),
+        };
+        Panel libraryContent = new() { Children = { libraryScrollViewer, libraryEmptyText } };
+        libraryPage = new Grid
+        {
+            IsVisible = false,
+            RowDefinitions =
+            {
+                new RowDefinition(32, GridUnitType.Pixel),
+                new RowDefinition(1, GridUnitType.Pixel),
+                new RowDefinition(1, GridUnitType.Star),
+            },
+        };
+        Grid.SetRow(libraryHeader, 0);
+        Grid.SetRow(librarySeparator, 1);
+        Grid.SetRow(libraryContent, 2);
+        libraryPage.Children.Add(libraryHeader);
+        libraryPage.Children.Add(librarySeparator);
+        libraryPage.Children.Add(libraryContent);
+
+        // Internal page rail. It runs down the left edge so the folder toolbar and the
+        // page content keep the full width and the two pages cannot stack two toolbars.
+        StackPanel rail = new()
+        {
+            Orientation = Orientation.Vertical,
+            Spacing = 4,
+            Margin = new Thickness(4, 4, 4, 0),
+        };
+        assetsTabButton = CreateWindowTab("Assets", MaterialIconKind.FolderMedia, AssetsTab.Assets);
+        demoTabButton = CreateWindowTab("Demo Library", MaterialIconKind.CubeOutline, AssetsTab.DemoLibrary);
+        rail.Children.Add(assetsTabButton);
+        rail.Children.Add(demoTabButton);
+        Border railBorder = new()
+        {
+            Classes = { "asset-tab-bar" },
+            Child = rail,
+        };
+
+        rootLayout = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(42, GridUnitType.Pixel),
+                new ColumnDefinition(1, GridUnitType.Star),
+            },
+        };
+        Grid.SetColumn(railBorder, 0);
+        Grid.SetColumn(grid, 1);
+        Grid.SetColumn(libraryPage, 1);
+        rootLayout.Children.Add(railBorder);
+        rootLayout.Children.Add(grid);
+        rootLayout.Children.Add(libraryPage);
+
+        assetsPage = grid;
         mainBorder = this.FindControl<Border>("MainBorder")!;
-        mainBorder.Child = grid;
+        mainBorder.Child = rootLayout;
+        SelectAssetsTab(AssetsTab.Assets, force: true);
 
         AttachBackgroundContextMenu();
         AttachExternalDropTarget();
@@ -359,11 +539,14 @@ public partial class AssetsWindow : EditorWindow
             SyncAssetManagerSubscription();
             if (!string.IsNullOrEmpty(currentPath))
                 Dispatcher.UIThread.Post(() => { if (IsLoaded) LoadAssetsAtPathNew(currentPath); });
+            if (activeTab == AssetsTab.DemoLibrary) Dispatcher.UIThread.Post(EnsureDemoLibraryBuilt);
         };
         Unloaded += (_, _) =>
         {
             UnsubscribeAll();
             ReleaseTileThumbnails();
+            ReleaseLibraryThumbnails();
+            libraryBuilt = false;
             tileThumbnailsReleased = true;
         };
 
@@ -435,12 +618,417 @@ public partial class AssetsWindow : EditorWindow
     }
 
     #endregion
+
+    #region demoLibrary
+
+    private Button CreateWindowTab(string tooltip, MaterialIconKind iconKind, AssetsTab tab)
+    {
+        Button button = new()
+        {
+            Classes = { "asset-window-tab" },
+            Content = new MaterialIcon
+            {
+                Kind = iconKind,
+                Width = 17,
+                Height = 17,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+        };
+        ToolTip.SetTip(button, tooltip);
+        AutomationProperties.SetName(button, tooltip + " page");
+        button.Click += (_, _) => SelectAssetsTab(tab);
+        return button;
+    }
+
+    private void SelectAssetsTab(AssetsTab tab, bool force = false)
+    {
+        if (activeTab == tab && !force) return;
+        activeTab = tab;
+        assetsPage.IsVisible = tab == AssetsTab.Assets;
+        libraryPage.IsVisible = tab == AssetsTab.DemoLibrary;
+        SetTabSelected(assetsTabButton, tab == AssetsTab.Assets);
+        SetTabSelected(demoTabButton, tab == AssetsTab.DemoLibrary);
+        if (tab == AssetsTab.DemoLibrary) EnsureDemoLibraryBuilt();
+    }
+
+    private static void SetTabSelected(Button button, bool selected)
+    {
+        if (selected) button.Classes.Add("selected");
+        else button.Classes.Remove("selected");
+
+        IBrush brush = selected ? Brushes.White : EditorColor.FromRGB(150, 150, 150);
+        button.Foreground = brush;
+        if (button.Content is MaterialIcon icon) icon.Foreground = brush;
+    }
+
+    /// <summary>
+    /// Loads the built-in library once per window. Cards are built even when a project is
+    /// not loaded; only the "add to project" action depends on one.
+    /// </summary>
+    private void EnsureDemoLibraryBuilt()
+    {
+        if (libraryBuilt) return;
+        libraryBuilt = true;
+
+        libraryEntries.Clear();
+        libraryEntries.AddRange(DemoLibraryCatalog.Load());
+        BuildLibraryCards();
+        ApplyLibraryFilter();
+        UpdateLibraryProjectState();
+    }
+
+    private void BuildLibraryCards()
+    {
+        ReleaseLibraryThumbnails();
+        libraryGrid.Children.Clear();
+        libraryCards.Clear();
+        libraryCardEntries.Clear();
+        libraryAddButtons.Clear();
+        selectedLibraryPath = null;
+        libraryThumbnailCancellation = new CancellationTokenSource();
+        CancellationToken token = libraryThumbnailCancellation.Token;
+
+        foreach (DemoLibraryEntry entry in libraryEntries)
+        {
+            Border card = BuildLibraryCard(entry, token);
+            libraryCards.Add(card);
+            libraryGrid.Children.Add(card);
+        }
+
+        if (libraryEntries.Count == 0)
+        {
+            libraryEmptyText.Text = $"No DSDF models were found in '{DemoLibraryCatalog.RootPath}'.";
+            libraryEmptyText.IsVisible = true;
+        }
+        else
+        {
+            libraryEmptyText.IsVisible = false;
+        }
+    }
+
+    private Border BuildLibraryCard(DemoLibraryEntry entry, CancellationToken token)
+    {
+        Border card = new()
+        {
+            Width = 123,
+            Height = 178,
+            Margin = new Thickness(5),
+            Background = LibraryCardBackground,
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(4),
+            BoxShadow = BoxShadows.Parse("0 6 16 0 #A0000000"),
+            Cursor = new Cursor(StandardCursorType.Hand),
+        };
+        ToolTip.SetTip(card, entry.Description);
+        AutomationProperties.SetName(card, "Demo model: " + entry.Name);
+
+        Grid layout = new()
+        {
+            RowDefinitions =
+            {
+                new RowDefinition(104, GridUnitType.Pixel),
+                new RowDefinition(1, GridUnitType.Star),
+                new RowDefinition(27, GridUnitType.Pixel),
+            },
+        };
+
+        Border thumbnailHost = new()
+        {
+            Margin = new Thickness(5, 5, 5, 0),
+            Background = EditorColor.FromRGB(14, 14, 14),
+            CornerRadius = new CornerRadius(4),
+            ClipToBounds = true,
+        };
+        Grid thumbnailLayer = new();
+        thumbnailHost.Child = thumbnailLayer;
+        Grid.SetRow(thumbnailHost, 0);
+        layout.Children.Add(thumbnailHost);
+
+        StackPanel text = new()
+        {
+            Margin = new Thickness(8, 3, 8, 0),
+            Spacing = 0,
+        };
+        text.Children.Add(new TextBlock
+        {
+            Text = entry.Name,
+            Classes = { "asset-library-name" },
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+        text.Children.Add(new TextBlock
+        {
+            Text = entry.CategoryLabel,
+            Classes = { "asset-library-category" },
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+        Grid.SetRow(text, 1);
+        layout.Children.Add(text);
+
+        Grid footer = new()
+        {
+            Margin = new Thickness(8, 0, 5, 3),
+        };
+        footer.Children.Add(new TextBlock
+        {
+            Text = entry.NodeCountLabel,
+            Classes = { "asset-library-meta" },
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        Button addButton = new()
+        {
+            Content = new TextBlock
+            {
+                Text = "Import",
+                Classes = { "asset-library-import-text" },
+            },
+            Classes = { "asset-library-add" },
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsEnabled = ProjectManager.IsCurrentLoaded,
+        };
+        ToolTip.SetTip(addButton, "Import this model into the project");
+        AutomationProperties.SetName(addButton, "Import demo: " + entry.Name);
+        addButton.Click += (_, _) => _ = AddDemoToProjectAsync(entry);
+        footer.Children.Add(addButton);
+        libraryAddButtons.Add(addButton);
+        Grid.SetRow(footer, 2);
+        layout.Children.Add(footer);
+
+        card.Child = layout;
+        card.Tapped += (_, e) =>
+        {
+            if (IsLibraryAddButtonSource(e.Source)) return;
+            SelectLibraryCard(entry);
+        };
+        card.DoubleTapped += (_, e) =>
+        {
+            if (IsLibraryAddButtonSource(e.Source)) return;
+            OpenDemoEntry(entry);
+        };
+        card.PointerEntered += (_, _) =>
+        {
+            if (!string.Equals(selectedLibraryPath, entry.FilePath, StringComparison.Ordinal))
+                card.Background = LibraryCardHover;
+        };
+        card.PointerExited += (_, _) =>
+        {
+            if (!string.Equals(selectedLibraryPath, entry.FilePath, StringComparison.Ordinal))
+                card.Background = LibraryCardBackground;
+        };
+
+        ContextMenu menu = EditorMenus.Create();
+        menu.Items.Add(EditorMenus.HeaderItem("Open in Geometry Editor", MaterialIconKind.GraphOutline,
+            () => OpenDemoEntry(entry)));
+        menu.Items.Add(EditorMenus.HeaderItem("Import to Project", MaterialIconKind.Plus,
+            () => _ = AddDemoToProjectAsync(entry)));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(EditorMenus.HeaderItem("Copy Path", MaterialIconKind.ContentCopy,
+            () => CopyToClipboard(entry.FilePath)));
+        menu.Items.Add(EditorMenus.HeaderItem("Show in Explorer", MaterialIconKind.FolderOpen,
+            () => Process.Start("explorer.exe", $"/select,\"{entry.FilePath}\"")));
+        card.ContextMenu = menu;
+
+        libraryCardEntries[card] = entry;
+        _ = LoadLibraryThumbnailAsync(thumbnailLayer, entry, token);
+        return card;
+    }
+
+    private void SelectLibraryCard(DemoLibraryEntry entry)
+    {
+        selectedLibraryPath = entry.FilePath;
+        foreach ((Border card, DemoLibraryEntry candidate) in libraryCardEntries)
+        {
+            bool selected = string.Equals(candidate.FilePath, entry.FilePath, StringComparison.Ordinal);
+            card.Background = selected ? LibraryCardSelected : LibraryCardBackground;
+        }
+    }
+
+    private async Task LoadLibraryThumbnailAsync(Grid thumbnailLayer, DemoLibraryEntry entry,
+        CancellationToken token)
+    {
+        Bitmap? bitmap;
+        try
+        {
+            bitmap = await DsdfThumbnailRenderer.RenderAsync(entry.FilePath, 124, 104, token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        if (bitmap == null) return;
+
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (token.IsCancellationRequested || !libraryBuilt)
+            {
+                bitmap.Dispose();
+                return;
+            }
+
+            // Keep the badge above the image by inserting at the back of the layer.
+            libraryThumbnails.Add(bitmap);
+            thumbnailLayer.Children.Insert(0, new Image
+            {
+                Source = bitmap,
+                Stretch = Stretch.UniformToFill,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+            });
+        });
+    }
+
+    private void ApplyLibraryFilter()
+    {
+        if (!libraryBuilt) return;
+        string filter = librarySearchField.Text?.Trim() ?? string.Empty;
+        int visible = 0;
+        foreach (Border card in libraryCards)
+        {
+            if (!libraryCardEntries.TryGetValue(card, out DemoLibraryEntry? entry)) continue;
+            bool match = filter.Length == 0 ||
+                         entry.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                         entry.Description.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                         entry.CategoryLabel.Contains(filter, StringComparison.OrdinalIgnoreCase);
+            card.IsVisible = match;
+            if (match) visible++;
+        }
+
+        libraryCountText.Text = $"{visible} model{(visible == 1 ? string.Empty : "s")}";
+        if (libraryEntries.Count > 0 && visible == 0)
+        {
+            libraryEmptyText.Text = $"No models match \"{filter}\".";
+            libraryEmptyText.IsVisible = true;
+        }
+        else
+        {
+            libraryEmptyText.IsVisible = false;
+        }
+    }
+
+    private void ReleaseLibraryThumbnails()
+    {
+        libraryThumbnailCancellation?.Cancel();
+        libraryThumbnailCancellation?.Dispose();
+        libraryThumbnailCancellation = null;
+        foreach (Bitmap bitmap in libraryThumbnails) bitmap.Dispose();
+        libraryThumbnails.Clear();
+    }
+
+    private void UpdateLibraryProjectState()
+    {
+        bool loaded = ProjectManager.IsCurrentLoaded;
+        importDsdfButton.IsEnabled = loaded;
+        foreach (Button button in libraryAddButtons) button.IsEnabled = loaded;
+    }
+
+    private void OpenDemoEntry(DemoLibraryEntry entry)
+    {
+        if (GeometryEditorLauncher.OpenDocument(entry.FilePath) is null)
+            Debug.Warning($"Demo Library: could not open '{entry.Name}'");
+    }
+
+    private async Task AddDemoToProjectAsync(DemoLibraryEntry entry)
+    {
+        DsdfAssetImportResult result = await DsdfAssetImport.ImportDemoAsync(entry);
+        if (!result.Success)
+        {
+            Debug.Warning($"Demo Library: could not add '{entry.Name}': {result.Error}");
+            return;
+        }
+
+        Debug.Info(result.Copied
+            ? $"Demo Library: added '{entry.Name}' to Assets/{DsdfAssetImport.DemoLibraryFolderName}"
+            : $"Demo Library: '{entry.Name}' is already in the project");
+        if (currentPath.Contains(AssetDatabase.AssetsPath, StringComparison.OrdinalIgnoreCase))
+            Dispatcher.UIThread.Post(() => LoadAssetsAtPathNew(currentPath));
+    }
+
+    private static bool IsLibraryAddButtonSource(object? source)
+    {
+        Control? current = source as Control;
+        while (current != null)
+        {
+            if (current is Button button && button.Classes.Contains("asset-library-add")) return true;
+            current = current.Parent as Control;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Opens the file picker and imports one or more DSDF models into the current folder.
+    /// Invalid files are reported and skipped; the asset database is refreshed for the
+    /// files that pass validation.
+    /// </summary>
+    private async Task ImportDsdfFilesAsync()
+    {
+        if (!ProjectManager.IsCurrentLoaded || string.IsNullOrEmpty(currentPath))
+        {
+            Debug.Warning("DSDF import: open a project and a folder before importing models.");
+            return;
+        }
+
+        IStorageProvider? provider = TopLevel.GetTopLevel(this)?.StorageProvider;
+        if (provider == null) return;
+        IReadOnlyList<IStorageFile> files = await provider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Import DSDF models",
+            AllowMultiple = true,
+            FileTypeFilter = [DsdfAssetImport.DsdfFileType],
+        });
+        if (files.Count == 0) return;
+
+        int imported = 0;
+        foreach (IStorageFile file in files)
+        {
+            string? source = TryGetLocalPath(file);
+            if (source == null)
+            {
+                Debug.Warning($"DSDF import: '{file.Name}' is not a local file.");
+                continue;
+            }
+
+            DsdfAssetImportResult result = await DsdfAssetImport.ImportFileAsync(source, currentPath);
+            if (!result.Success)
+            {
+                Debug.Warning($"DSDF import: '{file.Name}': {result.Error}");
+                continue;
+            }
+            imported++;
+        }
+
+        if (imported > 0)
+        {
+            Debug.Info($"DSDF import: {imported} model{(imported == 1 ? string.Empty : "s")} imported.");
+            Dispatcher.UIThread.Post(() => LoadAssetsAtPathNew(currentPath));
+        }
+    }
+
+    private static string? TryGetLocalPath(IStorageFile file)
+    {
+        try
+        {
+            Uri path = file.Path;
+            return path.IsFile ? path.LocalPath : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    #endregion
     #region contextMenu
 
     private void AttachBackgroundContextMenu()
     {
         ContextMenu menu = EditorMenus.Create();
         backgroundContextMenu = menu;
+        menu.Items.Add(EditorMenus.HeaderItem("Import .dsdf model…", MaterialIconKind.CubeOutline,
+            () => _ = ImportDsdfFilesAsync()));
+        menu.Items.Add(new Separator());
         menu.Items.Add(EditorMenus.HeaderItem("Show in Explorer", MaterialIconKind.FolderOpen, () =>
         {
             if (!string.IsNullOrEmpty(currentPath) && Directory.Exists(currentPath)) Process.Start("explorer.exe", currentPath);
@@ -793,6 +1381,7 @@ public partial class AssetsWindow : EditorWindow
 
         ShowEmptyState("No Project Loaded");
         SetAssetContextMenuEnabled(false);
+        UpdateLibraryProjectState();
     }
 
     /// <summary>
@@ -1526,7 +2115,7 @@ public partial class AssetsWindow : EditorWindow
         string? tintAssetId = null, string? identifier = null,
         Func<Task<Bitmap?>>? thumbnailLoader = null,
         string? badgeText = null, IBrush? badgeBrush = null,
-        Color? accentColor = null)
+        Color? accentColor = null, Action? onSlowRename = null)
     {
         Border border = CreateTileBorder();
 
@@ -1564,7 +2153,8 @@ public partial class AssetsWindow : EditorWindow
 
         StackPanel stack = new() { Classes = { "asset-tile-content" } };
         stack.Children.Add(icon);
-        stack.Children.Add(new TextBlock { Text = display, Classes = { "asset-tile-label" } });
+        TextBlock nameLabel = new() { Text = display, Classes = { "asset-tile-label" } };
+        stack.Children.Add(nameLabel);
         if (subtitle != null) stack.Children.Add(new TextBlock { Text = subtitle, Classes = { "asset-tile-subtitle" } });
 
         Grid contentGrid = new();
@@ -1582,7 +2172,16 @@ public partial class AssetsWindow : EditorWindow
         }
 
         border.Child = contentGrid;
-        border.Tapped += (_, _) => onTap();
+        border.Tapped += (_, e) =>
+        {
+            if (onSlowRename != null && IsDescendantOf(e.Source, nameLabel) &&
+                TryBeginSlowDoubleClickRename(id, onSlowRename))
+            {
+                e.Handled = true;
+                return;
+            }
+            onTap();
+        };
         border.DoubleTapped += (_, _) => ResetSlowDoubleClick();
         border.DoubleTapped += (_, _) => onDoubleTap();
         border.ContextMenu = contextMenu;
@@ -1663,14 +2262,10 @@ public partial class AssetsWindow : EditorWindow
                 Foreground = EditorColor.FromColor(ColorPalette.Mint),
             },
             folder.Name, null,
-            onTap: () =>
-            {
-                if (TryBeginSlowDoubleClickRename(folder.FullName,
-                    () => ShowInPlaceRename(border, folder.Name, folder.FullName, true))) return;
-                SelectItem(folder.FullName);
-            },
+            onTap: () => SelectItem(folder.FullName),
             () => Dispatcher.UIThread.Post(() => Setup(folder.FullName)),
-            BuildFolderContextMenu(folder, () => ShowInPlaceRename(border, folder.Name, folder.FullName, true)));
+            BuildFolderContextMenu(folder, () => ShowInPlaceRename(border, folder.Name, folder.FullName, true)),
+            onSlowRename: () => ShowInPlaceRename(border, folder.Name, folder.FullName, true));
 
         // Folder cards can be dragged out to Explorer (and other apps) as real folders.
         // They are not moved between folders inside the editor yet.
@@ -1685,16 +2280,17 @@ public partial class AssetsWindow : EditorWindow
         border = BuildTile(
             size => CreateFileIcon(file.Extension, size),
             Path.GetFileNameWithoutExtension(file.Name), file.Extension.ToUpperInvariant(),
-            onTap: () =>
+            onTap: () => SelectItem(file.FullName),
+            () =>
             {
-                if (TryBeginSlowDoubleClickRename(file.FullName,
-                    () => ShowInPlaceRename(border, Path.GetFileNameWithoutExtension(file.Name),
-                        file.FullName, false, file.Extension))) return;
-                SelectItem(file.FullName);
+                if (file.Extension.Equals(".dsdf", StringComparison.OrdinalIgnoreCase) &&
+                    GeometryEditorLauncher.OpenDocument(file.FullName) is not null) return;
+                EditorUI.OpenFile(file);
             },
-            () => EditorUI.OpenFile(file),
             BuildFileContextMenu(file, () => 
-            ShowInPlaceRename(border, Path.GetFileNameWithoutExtension(file.Name), file.FullName, false, file.Extension)));
+            ShowInPlaceRename(border, Path.GetFileNameWithoutExtension(file.Name), file.FullName, false, file.Extension)),
+            onSlowRename: () => ShowInPlaceRename(border, Path.GetFileNameWithoutExtension(file.Name),
+                file.FullName, false, file.Extension));
         assetsTileGrid.Children.Add(border);
     }
 
@@ -1705,6 +2301,10 @@ public partial class AssetsWindow : EditorWindow
         Func<Task<Bitmap?>>? thumbnailLoader = null;
         if (asset.Type == AssetType.Texture && File.Exists(fullPath))
             thumbnailLoader = () => LoadTexturePreviewAsync(fullPath);
+        else if (asset.Type == AssetType.SDF &&
+                 Path.GetExtension(asset.FileName).Equals(".dsdf", StringComparison.OrdinalIgnoreCase) &&
+                 File.Exists(fullPath))
+            thumbnailLoader = () => DsdfThumbnailRenderer.RenderAsync(fullPath, 128, 128);
 
         // Script assets get an accent border + corner badge showing their target
         string? badgeText = null;
@@ -1736,9 +2336,6 @@ public partial class AssetsWindow : EditorWindow
             Path.GetFileNameWithoutExtension(asset.FileName), GetAssetTypeDisplayName(asset.Type),
             onTap: () =>
             {
-                if (TryBeginSlowDoubleClickRename(asset.ID,
-                    () => ShowInPlaceRename(border, Path.GetFileNameWithoutExtension(asset.FileName),
-                        fullPath, false, Path.GetExtension(asset.FileName), asset.ID))) return;
                 Selection.SelectAsset(asset.ID);
                 SelectItem(asset.ID);
             },
@@ -1750,7 +2347,9 @@ public partial class AssetsWindow : EditorWindow
             thumbnailLoader: thumbnailLoader,
             badgeText: badgeText,
             badgeBrush: badgeBrush,
-            accentColor: accentColor);
+            accentColor: accentColor,
+            onSlowRename: () => ShowInPlaceRename(border, Path.GetFileNameWithoutExtension(asset.FileName),
+                fullPath, false, Path.GetExtension(asset.FileName), asset.ID));
 
         // Treat a press-and-drag on the card as the start of a drag. The platform drag
         // begins once the pointer clears the threshold, so ordinary clicks and
@@ -1770,6 +2369,15 @@ public partial class AssetsWindow : EditorWindow
             VisualStudioLauncher.OpenSolution(ProjectManager.CurrentProjectPath!, fullPath);
             return;
         }
+
+        if (asset.Type == AssetType.SDF &&
+            Path.GetExtension(asset.FileName).Equals(".dsdf", StringComparison.OrdinalIgnoreCase) &&
+            ProjectManager.IsCurrentLoaded)
+        {
+            string fullPath = Path.Combine(ProjectManager.CurrentProjectPath!, asset.RelativePath);
+            if (GeometryEditorLauncher.OpenDocument(fullPath) is not null) return;
+        }
+
         EditorUI.OpenAsset(asset);
     }
 
@@ -1958,6 +2566,12 @@ public partial class AssetsWindow : EditorWindow
             string fullPath = Path.Combine(ProjectManager.CurrentProjectPath!, item.AssetMetadata.RelativePath);
             VisualStudioLauncher.OpenSolution(ProjectManager.CurrentProjectPath!, fullPath);
         }
+        else if (item.AssetMetadata?.Type == AssetType.SDF &&
+                 Path.GetExtension(item.FullPath).Equals(".dsdf", StringComparison.OrdinalIgnoreCase) &&
+                 GeometryEditorLauncher.OpenDocument(item.FullPath) is not null)
+        {
+            // DSDF models open in the Geometry Editor instead of the shell.
+        }
         else EditorUI.OpenFile(new FileInfo(item.FullPath));
     }
 
@@ -1965,6 +2579,9 @@ public partial class AssetsWindow : EditorWindow
     {
         AssetRowItem? row = GetRowFromEvent(e);
         if (row == null || row.IsEditing) return;
+        // Rename only when the row's name text was hit; a second click on the row
+        // background/icon selects again instead of starting an inline editor.
+        if (e.Source is not TextBlock name || !name.Classes.Contains("asset-row-name")) return;
 
         string identifier = row.AssetId ?? row.FullPath;
         if (TryBeginSlowDoubleClickRename(identifier, () => row.IsEditing = true))
@@ -1972,10 +2589,11 @@ public partial class AssetsWindow : EditorWindow
     }
 
     /// <summary>
-    /// Windows Explorer-style slow double-click: clicking an already-selected item
-    /// again after the normal double-click window renames it instead of opening it.
-    /// Fast double-clicks remain unaffected because the second tap lands inside the
-    /// platform's double-tap time.
+    /// Windows Explorer-style slow double-click: clicking the name of an already-selected
+    /// item again after a deliberate pause renames it. The pause must be at least
+    /// <see cref="SlowDoubleClickMinMs"/> and at most <see cref="SlowDoubleClickMaxMs"/>,
+    /// which keeps ordinary double-clicks (folder navigation, opening assets) safe even
+    /// when the platform reports a slow double-click.
     /// </summary>
     private bool TryBeginSlowDoubleClickRename(string identifier, Action beginRename)
     {
@@ -1988,8 +2606,8 @@ public partial class AssetsWindow : EditorWindow
         lastTileTapTimestamp = now;
 
         double doubleTapMs = GetDoubleTapMilliseconds();
-        if (!wasSelected || !sameItem ||
-            elapsed <= doubleTapMs + 50 || elapsed > SlowDoubleClickMaxMs)
+        double minimum = System.Math.Max(SlowDoubleClickMinMs, doubleTapMs + 50);
+        if (!wasSelected || !sameItem || elapsed < minimum || elapsed > SlowDoubleClickMaxMs)
             return false;
 
         lastTileTapIdentifier = null;
@@ -1997,6 +2615,17 @@ public partial class AssetsWindow : EditorWindow
         // focus immediately to the tile/row that was just clicked.
         Dispatcher.UIThread.Post(beginRename, DispatcherPriority.ApplicationIdle);
         return true;
+    }
+
+    private static bool IsDescendantOf(object? source, Control ancestor)
+    {
+        Control? current = source as Control;
+        while (current != null)
+        {
+            if (ReferenceEquals(current, ancestor)) return true;
+            current = current.Parent as Control;
+        }
+        return false;
     }
 
     private void ResetSlowDoubleClick()
@@ -2058,11 +2687,18 @@ public partial class AssetsWindow : EditorWindow
     private ContextMenu BuildAssetContextMenu(AssetMetadata asset, Action requestRename)
     {
         string fullPath = Path.Combine(ProjectManager.CurrentProjectPath ?? "", asset.RelativePath);
+        bool isDsdf = asset.Type == AssetType.SDF &&
+                      Path.GetExtension(asset.FileName).Equals(".dsdf", StringComparison.OrdinalIgnoreCase);
         ContextMenu menu = EditorMenus.Create();
         menu.Items.Add(EditorMenus.HeaderItem("Open", MaterialIconKind.FileDocument, () => 
         {
             if (File.Exists(fullPath)) EditorUI.OpenFile(new FileInfo(fullPath));
         }));
+        if (isDsdf)
+        {
+            menu.Items.Add(EditorMenus.HeaderItem("Open in Geometry Editor", MaterialIconKind.GraphOutline,
+                () => GeometryEditorLauncher.OpenDocument(fullPath)));
+        }
         menu.Items.Add(EditorMenus.HeaderItem("Show in Explorer", MaterialIconKind.FolderOpen, () =>
         {
             string? dir = Path.GetDirectoryName(fullPath);
@@ -2321,6 +2957,7 @@ public partial class AssetsWindow : EditorWindow
     {
         SubscribeToFolderEventsIfNeeded();
         SyncAssetManagerSubscription();
+        UpdateLibraryProjectState();
         string assetsPath = Path.Combine(ProjectManager.CurrentProjectPath!, "Assets");
         if (Directory.Exists(assetsPath)) Dispatcher.UIThread.Post(() => LoadAssets(assetsPath));
     }

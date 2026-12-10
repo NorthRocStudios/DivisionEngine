@@ -437,6 +437,10 @@ namespace DivisionEngine.Dsdf
 
         private static float HexPrismDistance(float3 p, float radius, float halfHeight)
         {
+            // Exact Z-aligned hexagonal prism. The cross-section term is the 2D hexagon
+            // distance signed along the edge normal; subtracting the radius a second time
+            // (as the prototype evaluator does) makes every point on the centre plane
+            // negative, which turns the prism into a scene-filling blob.
             const float kx = -0.8660254f;
             const float ky = 0.5f;
             const float kz = 0.57735f;
@@ -447,9 +451,10 @@ namespace DivisionEngine.Dsdf
             py -= 2f * dot2 * ky;
             px -= Math.Clamp(px, -kz * radius, kz * radius);
             py -= radius;
-            float dx = Length3(px, py, 0f) - radius;
-            float dy = MathF.Abs(p.z) - halfHeight;
-            return MathF.Min(MathF.Max(dx, dy), 0f) + Length3(MathF.Max(dx, 0f), MathF.Max(dy, 0f), 0f);
+            float crossSection = Length3(px, py, 0f) * (py >= 0f ? 1f : -1f);
+            float height = MathF.Abs(p.z) - halfHeight;
+            return MathF.Min(MathF.Max(crossSection, height), 0f) +
+                   Length3(MathF.Max(crossSection, 0f), MathF.Max(height, 0f), 0f);
         }
 
         private static float LinkDistance(float3 p, float length, float r1, float r2)

@@ -172,6 +172,7 @@ namespace DivisionEngine.Editor.ViewModels
                 GraphName = string.IsNullOrWhiteSpace(result.Document.Metadata.Name)
                     ? System.IO.Path.GetFileNameWithoutExtension(path)
                     : result.Document.Metadata.Name;
+                Title = string.IsNullOrWhiteSpace(GraphName) ? "Geometry Editor" : GraphName;
                 camera = CameraForBounds(bounds);
                 IsDirty = false;
                 string noun = imported.Graph.Nodes.Count == 1 ? "node" : "nodes";
@@ -238,8 +239,8 @@ namespace DivisionEngine.Editor.ViewModels
         {
             camera.Yaw -= (float)deltaX * 0.01f;
             camera.Pitch = Math.Clamp(camera.Pitch + (float)deltaY * 0.01f, -1.45f, 1.45f);
-            StatusText = $"Preview orbit yaw {camera.Yaw * 180f / MathF.PI:0}Â° " +
-                         $"pitch {camera.Pitch * 180f / MathF.PI:0}Â°";
+            StatusText = $"Preview orbit yaw {camera.Yaw * 180f / MathF.PI:0}° " +
+                         $"pitch {camera.Pitch * 180f / MathF.PI:0}°";
             RequestPreviewCameraChanged();
         }
 
@@ -528,7 +529,7 @@ namespace DivisionEngine.Editor.ViewModels
 
             SetGraphModel(graph, markDirty: false, resetHistory: true);
             StatusText = "Right-click or press Space to add a geometry node. Import/export a .dsdf file from the toolbar.";
-            PreviewStatus = "Renderingâ€¦";
+            PreviewStatus = "Rendering…";
         }
 
         private static GeometryPreviewCamera CameraForBounds(DsdfBounds? bounds)

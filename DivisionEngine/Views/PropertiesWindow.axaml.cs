@@ -1161,6 +1161,9 @@ public partial class PropertiesWindow : EditorWindow
             CornerRadius = new CornerRadius(4, 4, 0, 0),
             Cursor = new Cursor(StandardCursorType.Hand),
         };
+        // Foldout groups sit flush with the panel edge, so their header must share the
+        // body's zero margin or the fields below appear to stick out sideways.
+        if (compact) headerBorder.Classes.Add("compact");
         DockPanel headerPanel = new();
         MaterialIcon? headerCompIcon = null;
         if (!compact)
@@ -1364,15 +1367,19 @@ public partial class PropertiesWindow : EditorWindow
         // Label on the left, editor in a star column so it takes whatever width is left.
         // A horizontal StackPanel here measured its children with infinite width, which is
         // why narrow Properties windows used to clip fields instead of shrinking them.
+        // Every field row uses the same columns: a fixed share for the label, one star
+        // for the editor, and a reserved gutter for the optional tooltip icon. Giving
+        // each row identical columns makes all editors start on the same x and share the
+        // same width, even when labels or tooltips differ.
         Grid fieldPanel = new()
         {
             MinHeight = 20,
-            Margin = new Thickness(0, topMargin, 0, 0),
+            Margin = new Thickness(0, topMargin, 2, 0),
             ColumnDefinitions =
             {
-                new ColumnDefinition(GridLength.Auto),
+                new ColumnDefinition(new GridLength(100, GridUnitType.Pixel)),
                 new ColumnDefinition(new GridLength(1, GridUnitType.Star)),
-                new ColumnDefinition(GridLength.Auto),
+                new ColumnDefinition(new GridLength(16, GridUnitType.Pixel)),
             },
         };
         StackPanel superFieldPanel = new() { Orientation = Orientation.Vertical, MinHeight = 20, Margin = new Thickness(0, topMargin, 0, 0) };
@@ -1587,6 +1594,13 @@ public partial class PropertiesWindow : EditorWindow
             ApplyTooltip(nameLabel, field);
             Grid.SetColumn(tooltipIcon, 2);
             fieldPanel.Children.Add(tooltipIcon);
+        }
+        else
+        {
+            // Keep the editor column identical across rows that do and do not have a
+            // tooltip, otherwise those rows' editors end at different widths.
+            fieldPanel.Children.Add(new Border { Width = 16, Height = 1 });
+            Grid.SetColumn(fieldPanel.Children[^1], 2);
         }
 
         return headerAttr != null ? superFieldPanel : fieldPanel;

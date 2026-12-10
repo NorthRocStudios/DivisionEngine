@@ -144,6 +144,16 @@ internal static class CliCommandCatalog
             ],
             CustomPostProcessTest.Run),
         new(
+            "demotest",
+            "demotest [--out <dir>] [--size N]",
+            "Built-in DSDF Demo Library checks: validation, graph round-trip and thumbnails.",
+            [
+                "Options: --out <dir>  (default artifacts/dsdf-demo)",
+                "         --size N     thumbnail edge in pixels (default 256)",
+                "Writes one PNG per model and exits 1 on failure.",
+            ],
+            DemoLibraryTest.Run),
+        new(
             "denoisetest",
             "denoisetest [options]",
             "Compare the unified denoiser against a converged reference.",

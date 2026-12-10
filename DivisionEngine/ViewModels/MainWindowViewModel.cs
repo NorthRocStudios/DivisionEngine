@@ -357,6 +357,12 @@ namespace DivisionEngine.Editor.ViewModels
             }
         }
 
+        /// <summary>
+        /// Opens a project directly, without the folder picker. Used by the
+        /// <c>--project</c> startup option and the interactive UI tests.
+        /// </summary>
+        public Task LoadProjectFromPathAsync(string projectPath) => OpenProjectAtPath(projectPath);
+
         private async Task OpenProjectAtPath(string projectPath)
         {
             if (ProjectManager.IsDivisionProject(projectPath)) // Check if this is a valid project directory
