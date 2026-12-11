@@ -6,12 +6,14 @@
 // for full license terms.
 //
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using DivisionEngine.Components;
+using DivisionEngine.Editor.Editing;
 using DivisionEngine.Editor.Undo;
 using Material.Icons;
 using Material.Icons.Avalonia;
@@ -47,9 +49,11 @@ public partial class WorldWindow : EditorWindow
         private readonly uint entityId;
         private readonly TextBlock idText;
         private readonly TextBlock nameText;
-        private readonly StackPanel panel;
+        private readonly Grid panel;
         private readonly ContextMenu contextMenu;
         private readonly TextBox renameTextBox;
+        private readonly Button enabledButton;
+        private readonly MaterialIcon enabledIcon;
         private bool isRenaming = false;
         private bool isSelected = false;
         private bool isPointerOver = false;
@@ -74,11 +78,17 @@ public partial class WorldWindow : EditorWindow
             // it is assigned by UpdateBackground/StartRename/CancelRename instead of styled.
             Background = EditorColor.FromRGB(17, 17, 17);
 
-            // Create content panel
-            panel = new StackPanel
+            // Create content panel: a fixed id gutter, the name, and - only for entities that
+            // own an Enabled component - the eye toggle pinned to the row's right edge.
+            panel = new Grid
             {
-                Orientation = Orientation.Horizontal,
                 Classes = { "world-row-content" },
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition(GridLength.Auto),
+                    new ColumnDefinition(GridLength.Star),
+                    new ColumnDefinition(GridLength.Auto),
+                },
                 IsHitTestVisible = true,
             };
             idText = new TextBlock
@@ -101,6 +111,32 @@ public partial class WorldWindow : EditorWindow
                 // focused for its whole life, so this one colour stays local.
                 Foreground = EditorColor.FromRGB(220, 220, 220),
             };
+            enabledIcon = new MaterialIcon
+            {
+                Kind = MaterialIconKind.EyeOutline,
+                Classes = { "world-row-toggle-icon" },
+            };
+            enabledButton = new Button
+            {
+                Content = enabledIcon,
+                Classes = { "world-row-toggle" },
+                IsVisible = false,
+            };
+            AutomationProperties.SetName(enabledButton, "Toggle object enabled state");
+            // Clicking the eye must not also select the row: rows select on PointerPressed, and
+            // a handled press stops bubbling here.
+            enabledButton.PointerPressed += (s, e) => e.Handled = true;
+            enabledButton.Click += (s, e) => ToggleEnabled();
+
+            Grid.SetColumn(idText, 0);
+            Grid.SetColumn(nameText, 1);
+            Grid.SetColumn(renameTextBox, 1);
+            Grid.SetColumn(enabledButton, 2);
+            panel.Children.Add(idText);
+            panel.Children.Add(nameText);
+            panel.Children.Add(renameTextBox);
+            panel.Children.Add(enabledButton);
+            Child = panel;
 
             // Handle rename textbox events
             renameTextBox.KeyDown += (s, e) =>
@@ -109,11 +145,6 @@ public partial class WorldWindow : EditorWindow
                 else if (e.Key == Avalonia.Input.Key.Escape) CancelRename();
             };
             renameTextBox.LostFocus += (s, e) => FinishRename();
-
-            panel.Children.Add(idText);
-            panel.Children.Add(nameText);
-            panel.Children.Add(renameTextBox);
-            Child = panel;
 
             contextMenu = CreateContextMenu(entityId); // Build context menu
             UpdateDisplay(world); // Update world display
@@ -274,7 +305,7 @@ public partial class WorldWindow : EditorWindow
         }
 
         /// <summary>
-        /// Updates the display name during the world window tick.
+        /// Updates the display name and the Enabled state during the world window tick.
         /// </summary>
         /// <param name="world">World to update names from</param>
         public void UpdateDisplay(World? world)
@@ -289,6 +320,58 @@ public partial class WorldWindow : EditorWindow
             }
             else displayName = $"Entity_{entityId}";
             nameText.Text = displayName;
+
+            UpdateEnabledState(world);
+        }
+
+        /// <summary>
+        /// Mirrors the entity's Enabled state on the row. The eye only exists for entities that
+        /// own an <see cref="Enabled"/> component, and a switched-off row dims its name so the
+        /// state reads even when the icon is not being looked at.
+        /// </summary>
+        /// <param name="world">World to read the state from</param>
+        private void UpdateEnabledState(World? world)
+        {
+            bool hasEnabled = EnabledToggle.CanToggle(world, entityId);
+            enabledButton.IsVisible = hasEnabled;
+
+            if (!hasEnabled)
+            {
+                SetClass(nameText, "off", false);
+                return;
+            }
+
+            bool enabled = EnabledToggle.IsEnabled(world, entityId);
+            enabledIcon.Kind = enabled ? MaterialIconKind.EyeOutline : MaterialIconKind.EyeOffOutline;
+            SetClass(enabledIcon, "on", enabled);
+            SetClass(nameText, "off", !enabled);
+            ToolTip.SetTip(enabledButton, enabled ? "Turn this object off" : "Turn this object on");
+        }
+
+        /// <summary>
+        /// Switches the entity on or off from the row's eye button. Deliberately leaves the
+        /// selection alone: the click is a state shortcut, not a selection.
+        /// </summary>
+        private void ToggleEnabled()
+        {
+            World? world = WorldManager.CurrentWorld;
+            if (world == null || !EnabledToggle.CanToggle(world, entityId)) return;
+
+            EnabledToggle.Set(entityId, !EnabledToggle.IsEnabled(world, entityId));
+
+            // The change is broadcast to every window; refresh this row immediately so the eye
+            // flips under the pointer instead of on the next tick.
+            UpdateDisplay(world);
+        }
+
+        /// <summary>Adds or removes a style class. Avalonia has no boolean class setter.</summary>
+        private static void SetClass(StyledElement element, string name, bool present)
+        {
+            if (present)
+            {
+                if (!element.Classes.Contains(name)) element.Classes.Add(name);
+            }
+            else element.Classes.Remove(name);
         }
 
         /// <summary>
@@ -395,7 +478,12 @@ public partial class WorldWindow : EditorWindow
         this.FindControl<Border>("MainBorder")!.Child = mainGrid;
 
         Selection.OnSelectionChanged += OnSelectionChanged;
-        Unloaded += (s, e) => Selection.OnSelectionChanged -= OnSelectionChanged;
+        EnabledToggle.Changed += OnEntityEnabledChanged;
+        Unloaded += (s, e) =>
+        {
+            Selection.OnSelectionChanged -= OnSelectionChanged;
+            EnabledToggle.Changed -= OnEntityEnabledChanged;
+        };
 
         worldWinUpdater = new DispatcherTimer
         {
@@ -406,6 +494,17 @@ public partial class WorldWindow : EditorWindow
     }
 
     private void OnSelectionChanged(object? selection) => UpdateEntityHighlight();
+
+    /// <summary>
+    /// Keeps a row's eye in step when the state is changed from another window (the
+    /// properties header checkbox, or the component's own field row).
+    /// </summary>
+    /// <param name="entityId">Entity whose enabled state changed.</param>
+    private void OnEntityEnabledChanged(uint entityId)
+    {
+        if (entityControls.TryGetValue(entityId, out EntityItemControl? control))
+            control.UpdateDisplay(WorldManager.CurrentWorld);
+    }
 
     private void UpdateEntityHighlight()
     {
@@ -532,7 +631,13 @@ public partial class WorldWindow : EditorWindow
     /// <summary>
     /// Called when the world window updates.
     /// </summary>
-    private void WorldWinUpdater_Tick(object? sender, EventArgs e)
+    private void WorldWinUpdater_Tick(object? sender, EventArgs e) => RefreshEntityList();
+
+    /// <summary>
+    /// Rebuilds the entity list in place. The window's timer drives it every tick; the headless
+    /// CLI checks call it directly because they run without a dispatcher loop.
+    /// </summary>
+    internal void RefreshEntityList()
     {
         if (WorldManager.CurrentWorld == null) return;
         World w = WorldManager.CurrentWorld;

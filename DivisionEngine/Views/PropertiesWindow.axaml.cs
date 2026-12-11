@@ -11,6 +11,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -72,12 +73,17 @@ public partial class PropertiesWindow : EditorWindow
     private readonly StackPanel statsPanel, environmentPanel, renderingPanel;
     private readonly DockPanel header;
     private readonly TextBlock headerText;
+    private readonly CheckBox enabledToggle;
     private readonly Button addComponentButton;
     private readonly Button lockButton;
     private readonly MaterialIcon lockIcon;
 
     private PropertiesWindowViewModel? viewModel;
     private bool eventsSubscribed;
+
+    // Guards the header checkbox while its value is being pushed from the world, so mirroring
+    // the value cannot loop back into EnabledToggle.Set.
+    private bool suppressEnabledToggle;
 
     private object? currentSelection;
 
@@ -122,8 +128,18 @@ public partial class PropertiesWindow : EditorWindow
 
         // Header: the selected object's name on the left, the Unity-style inspector lock
         // on the right. A locked window ignores selection changes until it is unlocked.
+        // Entities that own an Enabled component also get a checkbox left of the name, the
+        // same shortcut the world window's eye gives.
         Border separator = new() { Classes = { "props-separator" } };
         header = new DockPanel { Classes = { "props-header" }, LastChildFill = false };
+        enabledToggle = new CheckBox
+        {
+            Classes = { "props-header-toggle" },
+            IsVisible = false,
+        };
+        AutomationProperties.SetName(enabledToggle, "Enabled");
+        ToolTip.SetTip(enabledToggle, "Turn this object on or off");
+        enabledToggle.IsCheckedChanged += OnEnabledToggleChanged;
         headerText = new TextBlock { Text = "No Selection", Classes = { "props-header-title" } };
         lockIcon = new MaterialIcon
         {
@@ -144,8 +160,10 @@ public partial class PropertiesWindow : EditorWindow
         AutomationProperties.SetName(lockButton, "Lock properties inspector");
         ToolTip.SetTip(lockButton, "Lock this Properties window to the current selection");
         lockButton.Click += (_, _) => ToggleLock();
+        DockPanel.SetDock(enabledToggle, Dock.Left);
         DockPanel.SetDock(headerText, Dock.Left);
         DockPanel.SetDock(lockButton, Dock.Right);
+        header.Children.Add(enabledToggle);
         header.Children.Add(headerText);
         header.Children.Add(lockButton);
 
@@ -256,6 +274,7 @@ public partial class PropertiesWindow : EditorWindow
         eventsSubscribed = true;
 
         Selection.OnSelectionChanged += OnSelectedObject;
+        EnabledToggle.Changed += OnEntityEnabledChanged;
         CustomPostProcessRegistry.Changed += OnCustomPostProcessRegistryChanged;
         CustomPostProcessRegistry.ShaderErrorChanged += OnCustomPostProcessRegistryChanged;
         ComponentEditorRegistry.Changed += OnComponentEditorRegistryChanged;
@@ -270,6 +289,7 @@ public partial class PropertiesWindow : EditorWindow
         eventsSubscribed = false;
 
         Selection.OnSelectionChanged -= OnSelectedObject;
+        EnabledToggle.Changed -= OnEntityEnabledChanged;
         CustomPostProcessRegistry.Changed -= OnCustomPostProcessRegistryChanged;
         CustomPostProcessRegistry.ShaderErrorChanged -= OnCustomPostProcessRegistryChanged;
         ComponentEditorRegistry.Changed -= OnComponentEditorRegistryChanged;
@@ -525,6 +545,7 @@ public partial class PropertiesWindow : EditorWindow
         addComponentButton.IsEnabled = false;
         headerText.Text = missingEntityId.HasValue ? "Missing Entity" : "Missing Asset";
         viewModel?.SetLockTargetName(missingEntityId.HasValue ? "Missing Entity" : "Missing Asset");
+        UpdateEnabledToggle(null);
 
         StackPanel fields = new() { Margin = new Thickness(8, 4, 4, 8), Spacing = 6 };
         fields.Children.Add(new TextBlock
@@ -577,6 +598,65 @@ public partial class PropertiesWindow : EditorWindow
             : "Lock this Properties window to the current selection");
 
         lockButton.IsEnabled = locked || currentSelection is uint or string;
+    }
+
+    #endregion
+    #region enabledToggle
+
+    /// <summary>
+    /// Shows the header's Enabled checkbox only while the window displays an entity that owns
+    /// an <see cref="Enabled"/> component, and mirrors the live value onto it.
+    /// </summary>
+    /// <param name="entityId">Displayed entity, or null when the window shows anything else.</param>
+    private void UpdateEnabledToggle(uint? entityId)
+    {
+        bool show = entityId.HasValue &&
+            EnabledToggle.CanToggle(WorldManager.CurrentWorld, entityId.Value);
+        enabledToggle.IsVisible = show;
+        if (!show) return;
+
+        // Pushing the value must not look like a user click.
+        suppressEnabledToggle = true;
+        try
+        {
+            enabledToggle.IsChecked = EnabledToggle.IsEnabled(WorldManager.CurrentWorld, entityId.Value);
+        }
+        finally
+        {
+            suppressEnabledToggle = false;
+        }
+    }
+
+    /// <summary>
+    /// Applies the header checkbox. The field row inside the Enabled card shows the same value,
+    /// so it is rebuilt from the world after the change.
+    /// </summary>
+    private void OnEnabledToggleChanged(object? sender, RoutedEventArgs e)
+    {
+        if (suppressEnabledToggle) return;
+        if (currentSelection is not uint entityId) return;
+
+        EnabledToggle.Set(entityId, enabledToggle.IsChecked == true);
+    }
+
+    /// <summary>
+    /// Catches up with a state change made elsewhere: another window's shortcut, or a direct
+    /// edit of the component's field row. Posted so a card rebuild can never happen inside the
+    /// event that is currently being dispatched.
+    /// </summary>
+    /// <param name="entityId">Entity whose enabled state changed.</param>
+    private void OnEntityEnabledChanged(uint entityId)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!IsLoaded) return;
+
+            if (currentSelection is uint current && current == entityId) UpdateEnabledToggle(entityId);
+
+            // Only the card that is actually on screen in this window is affected; the call is
+            // a no-op everywhere else.
+            RefreshComponent(entityId, typeof(Enabled));
+        }, DispatcherPriority.Background);
     }
 
     #endregion
@@ -824,6 +904,7 @@ public partial class PropertiesWindow : EditorWindow
         headerText.Text = displayName;
         currentSelection = entityId;
         if (IsLocked) viewModel?.SetLockTargetName(displayName);
+        UpdateEnabledToggle(entityId);
 
         // Custom post-process components are drawn inside the PostProcessing card as
         // one ordered effect list, so suppress their standalone cards. If the entity
@@ -890,6 +971,7 @@ public partial class PropertiesWindow : EditorWindow
         string assetName = Path.GetFileNameWithoutExtension(metadata.FileName);
         headerText.Text = $"{assetName} (Asset)";
         if (IsLocked) viewModel?.SetLockTargetName(assetName);
+        UpdateEnabledToggle(null);
 
         StackPanel assetPanel = new() { Margin = new Thickness(8, 4, 4, 8) };
 
@@ -1180,6 +1262,7 @@ public partial class PropertiesWindow : EditorWindow
         scrollViewer.IsVisible = false;
         worldTabs.IsVisible = true;
         headerText.Text = curWorld?.Name ?? "World";
+        UpdateEnabledToggle(null);
         UpdateLockChrome();
 
         statsPanel.Children.Clear();
@@ -1858,7 +1941,15 @@ public partial class PropertiesWindow : EditorWindow
         else if (fieldValue != null && fieldType == typeof(bool)) // Toggle fields
         {
             CheckBox checkBox = new() { Classes = { "field-editor" }, IsChecked = (bool)fieldValue, IsDefault = false };
-            checkBox.IsCheckedChanged += (_, _) => { ApplyFieldEdit(entityId, component, field, checkBox.IsChecked); };
+            checkBox.IsCheckedChanged += (_, _) =>
+            {
+                ApplyFieldEdit(entityId, component, field, checkBox.IsChecked);
+
+                // The Enabled field is mirrored by the windows' own shortcuts (the properties
+                // header checkbox and the world window's eye), so tell them about the edit.
+                if (component is Enabled && field.Name == nameof(Enabled.isEnabled))
+                    EnabledToggle.NotifyEdited(entityId);
+            };
             editorControl = checkBox;
         }
         else if (fieldValue != null && fieldType == typeof(float2)) // 2D vector fields

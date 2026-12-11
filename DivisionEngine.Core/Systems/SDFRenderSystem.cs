@@ -66,8 +66,12 @@ namespace DivisionEngine.Systems
             worldData.time = (float)TimeSystem.Time;
 
             // Gather camera data
+            bool sceneCameraFound = false;
             foreach (var (cameraId, transform, camera) in W.QueryData<Transform, Camera>())
             {
+                // A switched-off entity contributes nothing to the frame, camera included.
+                if (!W.IsEntityEnabled(cameraId)) continue;
+
                 // Camera transform
                 if (camera.isActive)
                 {
@@ -79,6 +83,8 @@ namespace DivisionEngine.Systems
 
                 if (cameraId != EditorCamera.EditorCameraId)
                 {
+                    sceneCameraFound = true;
+
                     // Camera distances
                     worldData.nearPlane = camera.nearClip;
                     worldData.farPlane = camera.farClip;
@@ -90,9 +96,38 @@ namespace DivisionEngine.Systems
                 }
             }
 
+            // A scene camera that does not exist (deleted or switched off) must not leave the
+            // zero clip planes and screen distance behind: the shader divides by the screen
+            // distance and normalizes depth by the clip range, so the viewport would collapse.
+            // The editor camera's own view settings are the sensible stand-in, exactly what an
+            // otherwise camera-less scene renders with.
+            if (!sceneCameraFound)
+            {
+                Camera? fallbackCamera = null;
+                foreach ((uint id, Camera candidate) in W.QueryData<Camera>())
+                {
+                    if (id != EditorCamera.EditorCameraId && !W.HasComponent<EditorCamera>(id)) continue;
+                    if (!W.IsEntityEnabled(id)) continue;
+
+                    fallbackCamera = candidate;
+                    break;
+                }
+
+                if (fallbackCamera != null)
+                {
+                    worldData.nearPlane = fallbackCamera.nearClip;
+                    worldData.farPlane = fallbackCamera.farClip;
+                    worldData.camScreenDist = CameraSystem.FovToScreenDistance(fallbackCamera);
+                    worldData.maxRaySteps = fallbackCamera.maxRaySteps;
+                    worldData.maxShadowRaySteps = fallbackCamera.maxShadowRaySteps;
+                }
+            }
+
             // Gather post-process data
             foreach (var (cameraId, postProcess) in W.QueryData<PostProcessing>())
             {
+                if (!W.IsEntityEnabled(cameraId)) continue;
+
                 if (cameraId != EditorCamera.EditorCameraId)
                 {
                     worldData.enableAces = postProcess.enableAcesTonemapper ? 1 : 0;
@@ -100,8 +135,10 @@ namespace DivisionEngine.Systems
             }
 
             // Gather fog data
-            foreach (var (_, fog) in W.QueryData<VolumetricFog>())
+            foreach (var (id, fog) in W.QueryData<VolumetricFog>())
             {
+                if (!W.IsEntityEnabled(id)) continue;
+
                 worldData.fogDensity = fog.density;
                 worldData.fogColor = fog.color;
                 worldData.fogAbsorption = fog.absorption;
@@ -111,8 +148,10 @@ namespace DivisionEngine.Systems
             }
 
             // Gather environment data
-            foreach (var (_, environment) in W.QueryData<Environment>())
+            foreach (var (id, environment) in W.QueryData<Environment>())
             {
+                if (!W.IsEntityEnabled(id)) continue;
+
                 worldData.skyColor = environment.skyColor;
                 worldData.bottomSkyColor = environment.bottomSkyColor;
                 worldData.middleSkyColor = environment.middleSkyColor;
@@ -152,6 +191,9 @@ namespace DivisionEngine.Systems
             // Gather and transform all lights
             foreach (var (id, transform) in W.QueryData<Transform>())
             {
+                // A switched-off entity's lights are off.
+                if (!W.IsEntityEnabled(id)) continue;
+
                 // Setup
                 SDFLightDTO curLight = new SDFLightDTO
                 {
@@ -223,6 +265,9 @@ namespace DivisionEngine.Systems
             // Gather and transform all SDFs and effects
             foreach (var (id, transform) in W.QueryData<Transform>())
             {
+                // A switched-off entity is invisible until it is enabled again.
+                if (!W.IsEntityEnabled(id)) continue;
+
                 // Setup
                 SDFObjectDTO curSDF = new SDFObjectDTO
                 {

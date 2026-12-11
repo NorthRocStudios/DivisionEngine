@@ -3,8 +3,9 @@
 
   The World window builds its entity list imperatively, so the looks live here and
   WorldWindow.axaml.cs keeps only structure, content and the colours that depend on
-  state: a row's background is swapped for hover, selection and rename, and the
-  entity menu's Delete entry is red because it destroys an entity.
+  state: a row's background is swapped for hover, selection and rename, the Enabled
+  eye flips between its open and closed glyph, and the entity menu's Delete entry is
+  red because it destroys an entity.
 
   Entity rows are a Border subclass (EntityItemControl), so that class reports Border
   as its style key: a type selector only matches the concrete key, and this keeps the
@@ -30,9 +31,10 @@
     <Setter Property="CornerRadius" Value="0"/>
   </Style>
 
-  <!-- Row content: entity id, name and the in-place rename box. -->
-  <Style Selector="StackPanel.world-row-content">
-    <Setter Property="Spacing" Value="2"/>
+  <!-- Row content: entity id, name and the in-place rename box, plus the eye toggle on
+       rows whose entity owns an Enabled component. -->
+  <Style Selector="Grid.world-row-content">
+    <Setter Property="ColumnSpacing" Value="2"/>
   </Style>
 
   <!-- Entity id column. Its MinWidth is the fixed id gutter and stays in the builder. -->
@@ -47,6 +49,37 @@
     <Setter Property="Foreground" Value="{DynamicResource Div.Text.Secondary}"/>
     <Setter Property="VerticalAlignment" Value="Center"/>
     <Setter Property="Margin" Value="2,0,0,0"/>
+  </Style>
+
+  <!-- A switched-off row dims its name; the row background stays with the state in code. -->
+  <Style Selector="TextBlock.world-row-name.off">
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+  </Style>
+
+  <!-- Enabled eye: a flat icon button at the right edge of the row. Its visibility is per
+       row (only entities that own an Enabled component show it) and stays in the builder. -->
+  <Style Selector="Button.world-row-toggle">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Padding" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Sm}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="Button.world-row-toggle:pointerover">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlHover}"/>
+  </Style>
+  <Style Selector="Button.world-row-toggle:pressed">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlPressed}"/>
+  </Style>
+  <!-- Open eye on an enabled row, muted closed eye on a switched-off one. -->
+  <Style Selector="materialIcons|MaterialIcon.world-row-toggle-icon">
+    <Setter Property="Width" Value="14"/>
+    <Setter Property="Height" Value="14"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.world-row-toggle-icon.on">
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Secondary}"/>
   </Style>
 
   <!-- In-place rename box: the row's own surface, no outline. Its visibility, MinWidth

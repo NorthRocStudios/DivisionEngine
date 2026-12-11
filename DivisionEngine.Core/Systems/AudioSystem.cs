@@ -76,6 +76,9 @@ namespace DivisionEngine.Systems
         {
             if (!W.HasComponent<AudioSource>(entityId) || !W.HasComponent<Transform>(entityId)) return;
 
+            // A switched-off entity stays silent, exactly as it stays invisible.
+            if (!W.IsEntityEnabled(entityId)) return;
+
             AudioSource source = W.GetComponent<AudioSource>(entityId)!;
             Transform transform = W.GetComponent<Transform>(entityId)!;
 
@@ -127,10 +130,11 @@ namespace DivisionEngine.Systems
         {
             Transform? listenerTransform = null;
 
-            // 1) An explicit AudioListener component always wins.
+            // 1) An explicit AudioListener component always wins. A switched-off listener
+            //    is skipped for the same reason a switched-off entity is not rendered.
             foreach ((uint id, Transform transform) in W.QueryData<Transform>())
             {
-                if (W.HasComponent<AudioListener>(id))
+                if (W.HasComponent<AudioListener>(id) && W.IsEntityEnabled(id))
                 {
                     listenerTransform = transform;
                     break;
@@ -147,6 +151,7 @@ namespace DivisionEngine.Systems
                 {
                     if (!camera.isActive) continue;
                     if (id == EditorCamera.EditorCameraId || W.HasComponent<EditorCamera>(id)) continue;
+                    if (!W.IsEntityEnabled(id)) continue;
 
                     // Prefer the camera gameplay controls if there are several.
                     if (W.HasComponent<Player>(id))
@@ -180,6 +185,8 @@ namespace DivisionEngine.Systems
             AudioListener? listener = null;
             foreach ((uint id, _) in W.QueryData<AudioListener>())
             {
+                if (!W.IsEntityEnabled(id)) continue;
+
                 listener = W.GetComponent<AudioListener>(id);
                 break;
             }
@@ -199,6 +206,15 @@ namespace DivisionEngine.Systems
         {
             foreach ((uint id, Transform transform, AudioSource source) in W.QueryData<Transform, AudioSource>())
             {
+                // A switched-off entity is silent. Its voice is released and its play-on-awake
+                // latch is cleared, so switching it back on starts the sound again.
+                if (!W.IsEntityEnabled(id))
+                {
+                    Stop(id);
+                    started.Remove(id);
+                    continue;
+                }
+
                 if (!string.IsNullOrEmpty(source.clip.ID) && source.clip.LoadedAsset == null)
                 {
                     RequestClipLoad(source.clip.ID);

@@ -62,6 +62,19 @@
     <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
 
+  <!-- Enabled shortcut, left of the header name. It only appears for entities that own an
+       Enabled component (visibility stays with the builder); this is the compact header
+       variant of the standard field-editor checkbox. -->
+  <Style Selector="CheckBox.props-header-toggle">
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="MinWidth" Value="0"/>
+    <Setter Property="Margin" Value="8,0,0,0"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+
   <!-- Inspector lock: the button itself uses the shared small toolbar-button look
        (Button.editor-tool-button.icon); only its pinned-state colour is set in code. -->
 

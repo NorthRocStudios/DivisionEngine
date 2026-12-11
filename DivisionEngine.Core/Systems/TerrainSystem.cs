@@ -206,9 +206,15 @@ namespace DivisionEngine.Systems
 
         private void RenderLocked()
         {
+            // A switched-off terrain is treated as absent: its heightmap is released instead of
+            // streamed, and re-enabling it bakes it again like a freshly added terrain.
             List<(uint Id, SDFTerrain Terrain, Transform? Transform)> terrains = [];
             foreach ((uint id, SDFTerrain terrain) in W.QueryData<SDFTerrain>())
+            {
+                if (!W.IsEntityEnabled(id)) continue;
+
                 terrains.Add((id, terrain, W.GetComponent<Transform>(id)));
+            }
 
             float3 cameraPosition = GetCameraPosition();
             float2 cameraXZ = new float2(cameraPosition.x, cameraPosition.z);

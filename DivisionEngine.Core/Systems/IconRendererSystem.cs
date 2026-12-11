@@ -47,6 +47,10 @@ namespace DivisionEngine.Systems
 
             foreach (var entityId in W.Query<Transform>())
             {
+                // Icons are editor overlays for things in the scene, so a switched-off entity
+                // loses its icon with everything else.
+                if (!W.IsEntityEnabled(entityId)) continue;
+
                 var transform = W.GetComponent<Transform>(entityId);
                 if (transform == null) continue;
 

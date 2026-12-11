@@ -880,6 +880,26 @@ namespace DivisionEngine
         }
 
         /// <summary>
+        /// Whether an entity is switched on. An entity without an <see cref="Enabled"/>
+        /// component is enabled, so the component is opt-in and every world authored before
+        /// it existed keeps behaving as it did.
+        /// </summary>
+        /// <param name="entityId">Entity to check</param>
+        /// <returns>False only when the entity owns an <see cref="Enabled"/> component whose
+        /// <see cref="Enabled.isEnabled"/> is false.</returns>
+        public bool IsEntityEnabled(uint entityId)
+        {
+            // One lock for the whole test: the render thread asks this per entity per frame
+            // while the editor thread toggles the value.
+            lock (gate)
+            {
+                return !components.TryGetValue(typeof(Enabled), out Dictionary<uint, IComponent>? store)
+                    || !store.TryGetValue(entityId, out IComponent? component)
+                    || ((Enabled)component).isEnabled;
+            }
+        }
+
+        /// <summary>
         /// Adds a component to the world from ComponentData serialized data.
         /// </summary>
         /// <param name="entityId">Entity to add component to</param>

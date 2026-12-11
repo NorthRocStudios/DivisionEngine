@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -187,6 +187,16 @@ namespace DivisionEngine
         /// <returns>Whether the entity of <paramref name="entityId"/> has a certain component type</returns>
         public static bool HasComponent(uint entityId, Type type) =>
             WorldManager.CurrentWorld!.HasComponent(entityId, type);
+
+        /// <summary>
+        /// Whether an entity is switched on. An entity without a
+        /// <see cref="Components.Enabled"/> component is enabled.
+        /// </summary>
+        /// <param name="entityId">Entity to check</param>
+        /// <returns>False only when the entity owns a disabled
+        /// <see cref="Components.Enabled"/> component.</returns>
+        public static bool IsEntityEnabled(uint entityId) =>
+            WorldManager.CurrentWorld!.IsEntityEnabled(entityId);
 
         /// <summary>
         /// Adds a component to the world from ComponentData serialized data.

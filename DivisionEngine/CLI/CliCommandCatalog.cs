@@ -165,6 +165,17 @@ internal static class CliCommandCatalog
             ],
             DenoiseTest.Run),
         new(
+            "enabledtest",
+            "enabledtest [--ui] [--render] [--out <dir>]",
+            "Enabled component checks: renderer, lights, camera, audio, undo and the editor toggles.",
+            [
+                "Options: --ui          also drive and screenshot the real editor chrome",
+                "         --render      run the GPU check that a disabled object is not drawn",
+                "         --out <dir>   artifact directory (default artifacts/enabled)",
+                "Exits 1 on failure.",
+            ],
+            EnabledTest.Run),
+        new(
             "geometrytest",
             "geometrytest",
             "DSDF format, operator coverage and Geometry Editor round-trip checks.",
