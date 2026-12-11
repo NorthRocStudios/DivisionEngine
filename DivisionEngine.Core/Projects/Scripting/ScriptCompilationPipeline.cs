@@ -215,10 +215,6 @@ namespace DivisionEngine.Projects.Scripting
                     return result;
                 }
 
-                // This pass owns the dirty flag: changes that arrive while it runs set it
-                // again and are picked up by a follow-up pass.
-                lock (gate) isDirty = false;
-
                 ScriptManifest manifest = currentManifest;
 
                 ReportProgress(0.12f, "Compiling scripts");
@@ -325,6 +321,13 @@ namespace DivisionEngine.Projects.Scripting
             await refreshGate.WaitAsync();
             try
             {
+                // This pass owns the dirty flag from the moment it starts. A script created
+                // while the manifest is being built must set the flag again and earn a
+                // follow-up pass; clearing it after the manifest was built used to swallow
+                // exactly that change, so the new script did not compile until the project
+                // was reopened.
+                lock (gate) isDirty = false;
+
                 long passId = Interlocked.Increment(ref nextPassId);
                 Interlocked.Exchange(ref activePassId, passId);
 
@@ -388,6 +391,22 @@ namespace DivisionEngine.Projects.Scripting
             }
 
             currentLoadContext = newContext;
+
+            // Drop component instances whose script types no longer exist. This has to
+            // happen before ScriptsLoaded: subscribers rebuild the inspector from the
+            // live world, and a deleted component must already be gone when they do.
+            // With ReloadWorldOnRecompile enabled the world is replaced from a snapshot
+            // right after this; the stale-type filter in World.ResolveComponentType
+            // handles that path. This prune is what removes the component when world
+            // reload is disabled (or when no snapshot is replayed).
+            try
+            {
+                WorldManager.CurrentWorld?.RemoveComponentsFromDeletedScripts();
+            }
+            catch (Exception ex)
+            {
+                Debug.Warning("Script Pipeline: pruning components from deleted scripts failed", ex);
+            }
 
             // New assemblies are now loaded - anything that wants to reference
             // them next compile needs a fresh reference cache

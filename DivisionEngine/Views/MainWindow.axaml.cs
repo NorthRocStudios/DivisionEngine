@@ -5,9 +5,7 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
-using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;

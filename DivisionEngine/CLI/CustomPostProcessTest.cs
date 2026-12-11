@@ -389,7 +389,7 @@ namespace DivisionEngine.Editor
             world.AddComponent(camera, new PostProcessing());
 
             uint environment = world.CreateEntity("Environment");
-            world.AddComponent(environment, new DivisionEngine.Components.Environment
+            world.AddComponent(environment, new Components.Environment
             {
                 skyType = Components.Environment.SkyType.Gradient,
                 skyIntensity = 1f,

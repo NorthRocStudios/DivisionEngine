@@ -6,7 +6,6 @@
 // for full license terms.
 //
 using DivisionEngine.Dsdf;
-using DivisionEngine.Editor.ViewModels;
 using DivisionEngine.Nodes;
 using DivisionEngine.Nodes.Geometry;
 using SkiaSharp;

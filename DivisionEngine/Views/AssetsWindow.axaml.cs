@@ -20,7 +20,6 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
-using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using DivisionEngine.MathLib;
@@ -29,6 +28,7 @@ using DivisionEngine.Projects;
 using DivisionEngine.Projects.Assets;
 using Material.Icons;
 using Material.Icons.Avalonia;
+using Microsoft.CodeAnalysis.CSharp;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -84,6 +84,7 @@ public partial class AssetsWindow : EditorWindow
     private readonly TextBox directoryField;
     private readonly TextBlock itemCountText;
     private readonly Button upDirButton;
+    private readonly Button projectAssetsButton;
     private readonly Button viewButton;
     private readonly Button importDsdfButton;
     private readonly ComboBox filterDropdown;
@@ -285,6 +286,21 @@ public partial class AssetsWindow : EditorWindow
             Classes = { "editor-tool-button", "icon" },
             Margin = new Thickness(8, 2, 2, 2),
         };
+        projectAssetsButton = new Button
+        {
+            Content = new MaterialIcon
+            {
+                Kind = MaterialIconKind.FolderOpen,
+                Width = 18,
+                Height = 18,
+                Classes = { "asset-tool-icon" },
+            },
+            Classes = { "editor-tool-button", "icon" },
+            Margin = new Thickness(2, 2, 2, 2),
+            IsEnabled = ProjectManager.IsCurrentLoaded,
+        };
+        ToolTip.SetTip(projectAssetsButton, "Go to the project Assets folder");
+        AutomationProperties.SetName(projectAssetsButton, "Go to project Assets folder");
         viewButtonIcon = new MaterialIcon
         {
             Kind = MaterialIconKind.FormatListBulleted,
@@ -336,9 +352,11 @@ public partial class AssetsWindow : EditorWindow
 
         directoryField.TextChanged += DirectoryField_TextChanged;
         upDirButton.Click += (s, e) => NavigateUpOneLevel();
+        projectAssetsButton.Click += (s, e) => NavigateToProjectAssets();
         viewButton.Click += (s, e) => ToggleViewState();
         importDsdfButton.Click += (s, e) => _ = ImportDsdfFilesAsync();
         header.Children.Add(upDirButton);
+        header.Children.Add(projectAssetsButton);
         header.Children.Add(viewButton);
         header.Children.Add(importDsdfButton);
         header.Children.Add(filterDropdown);
@@ -1039,19 +1057,19 @@ public partial class AssetsWindow : EditorWindow
         menu.Items.Add(EditorMenus.HeaderItem("New Folder", MaterialIconKind.FolderPlus, () => CreateNewAsset(true)));
         menu.Items.Add(new Separator());
         menu.Items.Add(EditorMenus.HeaderItem("New Component", MaterialIconKind.CodeBraces, () =>
-            CreateNewAsset(false, "cs", ComponentTemplate, "NewComponent")));
+            CreateNewAsset(false, "cs", ComponentTemplate, "NewComponent", "NewComponent")));
         menu.Items.Add(EditorMenus.HeaderItem("New System", MaterialIconKind.Cog, () =>
-            CreateNewAsset(false, "cs", SystemTemplate, "NewSystem")));
+            CreateNewAsset(false, "cs", SystemTemplate, "NewSystem", "NewSystem")));
         menu.Items.Add(EditorMenus.HeaderItem("New Singleton", MaterialIconKind.Numeric1Circle, () =>
-            CreateNewAsset(false, "cs", SingletonTemplate, "NewSingleton")));
+            CreateNewAsset(false, "cs", SingletonTemplate, "NewSingleton", "NewSingleton")));
         menu.Items.Add(EditorMenus.HeaderItem("New Script", MaterialIconKind.FileCode, () =>
             CreateNewAsset(false, "cs", BlankTemplate, "NewScript")));
         menu.Items.Add(EditorMenus.HeaderItem("New Compute Shader", MaterialIconKind.Chip, () =>
-            CreateNewAsset(false, "cs", ComputeShaderTemplate, "NewShader")));
+            CreateNewAsset(false, "cs", ComputeShaderTemplate, "NewShader", "NewShader")));
         menu.Items.Add(EditorMenus.HeaderItem("New Post Process Shader", MaterialIconKind.Image, () =>
-            CreateNewAsset(false, "cs", PostProcessShaderTemplate, "NewPostProcessShader")));
+            CreateNewAsset(false, "cs", PostProcessShaderTemplate, "NewPostProcessShader", "NewPostProcessShader")));
         menu.Items.Add(EditorMenus.HeaderItem("New Post Process Effect", MaterialIconKind.Image, () =>
-            CreateNewAsset(false, "cs", PostProcessEffectTemplate, "NewPostProcessEffect")));
+            CreateNewAsset(false, "cs", PostProcessEffectTemplate, "NewPostProcessEffect", "NewPostProcessEffect")));
         menu.Items.Add(new Separator());
         menu.Items.Add(EditorMenus.HeaderItem("New Text File", MaterialIconKind.FileDocument, () => CreateNewAsset(false, "txt", "")));
         menu.Items.Add(EditorMenus.HeaderItem("New JSON File", MaterialIconKind.CodeJson, () => CreateNewAsset(false, "json", "{\n    \n}")));
@@ -1062,7 +1080,12 @@ public partial class AssetsWindow : EditorWindow
         tableView.ContextMenu = menu;
     }
 
-    private void CreateNewAsset(bool isFolder, string extension = "", string defaultContent = "", string? defaultName = null)
+    private void CreateNewAsset(
+        bool isFolder,
+        string extension = "",
+        string defaultContent = "",
+        string? defaultName = null,
+        string? classNameToken = null)
     {
         // Creating assets without a project has no valid destination folder and
         // used to throw from the file watcher - refuse instead.
@@ -1105,7 +1128,11 @@ public partial class AssetsWindow : EditorWindow
             if (!cancel)
             {
                 string newName = SanitizeFileName(nameBox.Text ?? string.Empty);
-                if (!string.IsNullOrEmpty(newName)) Task.Run(() => CreateFileOrFolderAsync(newName, isFolder, extension, defaultContent, targetPath));
+                if (!string.IsNullOrEmpty(newName))
+                {
+                    Task.Run(() => CreateFileOrFolderAsync(
+                        newName, isFolder, extension, defaultContent, targetPath, classNameToken));
+                }
             }
             assetsTileGrid.Children.Remove(tempItem);
         }
@@ -1120,7 +1147,13 @@ public partial class AssetsWindow : EditorWindow
         UpdateTileColumns();
     }
 
-    private static async void CreateFileOrFolderAsync(string name, bool isFolder, string extension, string defaultContent, string targetPath)
+    private static async void CreateFileOrFolderAsync(
+        string name,
+        bool isFolder,
+        string extension,
+        string defaultContent,
+        string targetPath,
+        string? classNameToken = null)
     {
         try
         {
@@ -1156,7 +1189,16 @@ public partial class AssetsWindow : EditorWindow
                     return;
                 }
 
-                await File.WriteAllTextAsync(filePath, defaultContent);
+                string content = defaultContent;
+                if (classNameToken != null)
+                {
+                    string className = BuildClassName(
+                        Path.GetFileNameWithoutExtension(fileName), classNameToken);
+                    content = content.Replace(classNameToken, className, StringComparison.Ordinal);
+                    Debug.Info($"Created script type '{className}' from '{fileName}'");
+                }
+
+                await File.WriteAllTextAsync(filePath, content);
             }
             Debug.Info($"Created {(isFolder ? "folder" : "file")}: {name}");
 
@@ -1170,6 +1212,38 @@ public partial class AssetsWindow : EditorWindow
         {
             Debug.Error($"Failed to create {(isFolder ? "folder" : "file")}: {name}", ex);
         }
+    }
+
+    /// <summary>
+    /// Converts the script file name into a valid C# type identifier. Characters that
+    /// cannot appear in an identifier (spaces, punctuation) become underscores, a
+    /// leading digit is prefixed with an underscore, and a keyword is escaped so the
+    /// generated template always compiles.
+    /// </summary>
+    private static string BuildClassName(string rawName, string fallback)
+    {
+        string trimmed = rawName.Trim();
+        System.Text.StringBuilder builder = new(trimmed.Length);
+        foreach (char character in trimmed)
+        {
+            builder.Append(char.IsLetterOrDigit(character) || character == '_'
+                ? character
+                : '_');
+        }
+
+        string identifier = builder.ToString();
+        if (identifier.Length == 0) return fallback;
+
+        if (!char.IsLetter(identifier[0]) && identifier[0] != '_')
+            identifier = "_" + identifier;
+
+        if (SyntaxFacts.GetKeywordKind(identifier) != SyntaxKind.None ||
+            SyntaxFacts.GetContextualKeywordKind(identifier) != SyntaxKind.None)
+        {
+            identifier = "_" + identifier;
+        }
+
+        return identifier;
     }
 
     #endregion
@@ -1354,6 +1428,7 @@ public partial class AssetsWindow : EditorWindow
             return false;
         }
         SetAssetContextMenuEnabled(true);
+        projectAssetsButton.IsEnabled = true;
         currentPath = path;
         if (path == directoryField.Text) Dispatcher.UIThread.Post(() => LoadAssetsAtPathNew(path));
         else directoryField.Text = path;
@@ -1383,6 +1458,7 @@ public partial class AssetsWindow : EditorWindow
 
         ShowEmptyState("No Project Loaded");
         SetAssetContextMenuEnabled(false);
+        projectAssetsButton.IsEnabled = false;
         UpdateLibraryProjectState();
     }
 
@@ -1395,6 +1471,18 @@ public partial class AssetsWindow : EditorWindow
         if (backgroundContextMenu == null) return;
         scrollViewer.ContextMenu = enabled ? backgroundContextMenu : null;
         tableView.ContextMenu = enabled ? backgroundContextMenu : null;
+    }
+
+    /// <summary>
+    /// Jumps back to the current project's Assets folder from anywhere in the tree.
+    /// The button is disabled while no project is loaded.
+    /// </summary>
+    private void NavigateToProjectAssets()
+    {
+        string? assetsPath = GetDefaultAssetsPath();
+        if (assetsPath == null) return;
+
+        Setup(assetsPath);
     }
 
     private bool NavigateUpOneLevel()

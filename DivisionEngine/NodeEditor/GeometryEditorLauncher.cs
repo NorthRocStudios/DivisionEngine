@@ -7,7 +7,6 @@
 //
 using DivisionEngine.Editor.ViewModels;
 using DivisionEngine.Editor.Windowing;
-using System;
 using System.IO;
 
 namespace DivisionEngine.Editor;

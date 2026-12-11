@@ -89,11 +89,11 @@ namespace DivisionEngine.Editor.Windowing
 
             Grid root = new()
             {
-                RowDefinitions = new RowDefinitions
-                {
+                RowDefinitions =
+                [
                     new RowDefinition(new GridLength(HeaderHeight)),
                     new RowDefinition(GridLength.Star),
-                },
+                ],
             };
 
             header = new Border
@@ -104,11 +104,11 @@ namespace DivisionEngine.Editor.Windowing
 
             Grid headerLayout = new()
             {
-                ColumnDefinitions = new ColumnDefinitions
-                {
+                ColumnDefinitions =
+                [
                     new ColumnDefinition(GridLength.Star),
                     new ColumnDefinition(GridLength.Auto),
-                },
+                ],
             };
 
             tabStrip = new StackPanel
@@ -366,15 +366,15 @@ namespace DivisionEngine.Editor.Windowing
                 Margin = new Thickness(0, 0, 6, 0),
             };
             icon.Bind(MaterialIcon.KindProperty, new Binding(nameof(EditorWindowViewModel.Icon)) { Source = tab });
-            icon.Transitions = new Transitions
-            {
+            icon.Transitions =
+            [
                 new BrushTransition
                 {
                     Property = ForegroundProperty,
                     Duration = TimeSpan.FromMilliseconds(180),
                     Easing = new CubicEaseOut(),
                 },
-            };
+            ];
 
             TextBlock title = new()
             {
@@ -383,15 +383,15 @@ namespace DivisionEngine.Editor.Windowing
                 VerticalAlignment = VerticalAlignment.Center,
             };
             title.Bind(TextBlock.TextProperty, new Binding(nameof(EditorWindowViewModel.Title)) { Source = tab });
-            title.Transitions = new Transitions
-            {
+            title.Transitions =
+            [
                 new BrushTransition
                 {
                     Property = TextBlock.ForegroundProperty,
                     Duration = TimeSpan.FromMilliseconds(180),
                     Easing = new CubicEaseOut(),
                 },
-            };
+            ];
 
             StackPanel label = new()
             {
@@ -428,15 +428,15 @@ namespace DivisionEngine.Editor.Windowing
                 Opacity = 0,
                 IsHitTestVisible = false,
             };
-            sheen.Transitions = new Transitions
-            {
+            sheen.Transitions =
+            [
                 new DoubleTransition
                 {
                     Property = OpacityProperty,
                     Duration = TimeSpan.FromMilliseconds(240),
                     Easing = new CubicEaseOut(),
                 },
-            };
+            ];
 
             Grid layout = new();
             layout.Children.Add(sheen);
@@ -453,15 +453,15 @@ namespace DivisionEngine.Editor.Windowing
                 Child = layout,
                 Cursor = new Cursor(StandardCursorType.Hand),
             };
-            container.Transitions = new Transitions
-            {
+            container.Transitions =
+            [
                 new BrushTransition
                 {
                     Property = Border.BackgroundProperty,
                     Duration = TimeSpan.FromMilliseconds(190),
                     Easing = new CubicEaseOut(),
                 },
-            };
+            ];
 
             // Hover is deliberately restrained: the tab surface lightens a little so the
             // strip stays calm under the pointer, selected or not.
@@ -529,7 +529,7 @@ namespace DivisionEngine.Editor.Windowing
             double top = stripOrigin.Value.Y + bounds.Y;
 
             if (ghost.Parent is Panel parent) parent.Children.Remove(ghost);
-            ghost.Transitions = new Transitions();
+            ghost.Transitions = [];
             ghost.Width = bounds.Width;
             ghost.Height = bounds.Height;
             ghost.ClipToBounds = true;

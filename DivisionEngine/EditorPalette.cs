@@ -6,10 +6,8 @@
 // for full license terms.
 //
 using Avalonia;
-using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Styling;
-using System;
 
 namespace DivisionEngine.Editor
 {

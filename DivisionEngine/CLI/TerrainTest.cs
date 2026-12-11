@@ -717,9 +717,9 @@ namespace DivisionEngine.Editor
                     grassHeightCurve = TerrainCurves.Power(0.45f),
                 };
 
-                System.Collections.Generic.Dictionary<string, string> terrainProperties =
+                Dictionary<string, string> terrainProperties =
                     Serialization.Serialize.Component(authored);
-                System.Collections.Generic.Dictionary<string, string> materialProperties =
+                Dictionary<string, string> materialProperties =
                     Serialization.Serialize.Component(authoredMaterial);
 
                 SDFTerrain loaded = new SDFTerrain();

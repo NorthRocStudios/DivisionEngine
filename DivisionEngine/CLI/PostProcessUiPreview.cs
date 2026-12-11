@@ -171,7 +171,7 @@ namespace DivisionEngine.Editor
                 string topPath = Path.Combine(outputDirectory, "inspector-top.png");
                 RenderControl(host, topPath);
 
-                viewer.Offset = new Avalonia.Vector(0, Math.Max(0, viewer.Extent.Height - viewer.Viewport.Height));
+                viewer.Offset = new Vector(0, Math.Max(0, viewer.Extent.Height - viewer.Viewport.Height));
                 viewer.UpdateLayout();
                 Dispatcher.UIThread.RunJobs();
 
@@ -186,7 +186,7 @@ namespace DivisionEngine.Editor
                 chromatic.SetExpanded(true);
                 viewer.UpdateLayout();
                 Dispatcher.UIThread.RunJobs();
-                viewer.Offset = new Avalonia.Vector(0, Math.Max(0, viewer.Extent.Height - viewer.Viewport.Height));
+                viewer.Offset = new Vector(0, Math.Max(0, viewer.Extent.Height - viewer.Viewport.Height));
                 viewer.UpdateLayout();
                 Dispatcher.UIThread.RunJobs();
 
@@ -489,7 +489,7 @@ namespace DivisionEngine.Editor
             if (pixelSize.Width <= 0 || pixelSize.Height <= 0)
                 throw new InvalidOperationException("inspector laid out to an empty size");
 
-            using RenderTargetBitmap bitmap = new(pixelSize, new Avalonia.Vector(96, 96));
+            using RenderTargetBitmap bitmap = new(pixelSize, new Vector(96, 96));
             bitmap.Render(control);
             using FileStream stream = File.Create(path);
             bitmap.Save(stream, PngBitmapEncoderOptions.Default);

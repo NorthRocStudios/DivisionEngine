@@ -5,8 +5,6 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
-using System;
-
 namespace DivisionEngine.Nodes
 {
     /// <summary>

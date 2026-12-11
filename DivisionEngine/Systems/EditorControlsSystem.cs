@@ -18,7 +18,7 @@ namespace DivisionEngine.Editor.Systems
     /// </summary>
     internal class EditorControlsSystem : SystemBase
     {
-        private readonly Dictionary<KeyCode, bool> previousKeyStates = new();
+        private readonly Dictionary<KeyCode, bool> previousKeyStates = [];
 
         public override void EditorUpdate()
         {

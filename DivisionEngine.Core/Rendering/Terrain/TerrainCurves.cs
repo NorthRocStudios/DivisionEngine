@@ -92,7 +92,7 @@ namespace DivisionEngine.Rendering.Terrain
         public static int Signature(Curve? curve)
         {
             Bake(curve, out float4 c0, out float4 c1, out float4 c2, out float4 c3, out int enabled);
-            var hash = new System.HashCode();
+            var hash = new HashCode();
             hash.Add(enabled);
             Hash4(ref hash, c0);
             Hash4(ref hash, c1);
@@ -101,7 +101,7 @@ namespace DivisionEngine.Rendering.Terrain
             return hash.ToHashCode();
         }
 
-        private static void Hash4(ref System.HashCode hash, float4 value)
+        private static void Hash4(ref HashCode hash, float4 value)
         {
             hash.Add(value.x);
             hash.Add(value.y);

@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -7,7 +7,7 @@
 //
 using System;
 using System.Collections.Generic;
-using System.Reflection;
+using DivisionEngine.Projects.Scripting;
 
 namespace DivisionEngine.Editor.Systems
 {
@@ -75,13 +75,7 @@ namespace DivisionEngine.Editor.Systems
         {
             if (entityId != lastSelectedEntity || string.IsNullOrEmpty(componentType)) return;
 
-            Type? compType = null;
-            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                compType = assembly.GetType(componentType);
-                if (compType != null) break;
-            }
-
+            Type? compType = ScriptAssemblyScope.ResolveType(componentType);
             if (compType == null) return;
             componentsToRefresh.Add(compType);
             needsRefresh = true;

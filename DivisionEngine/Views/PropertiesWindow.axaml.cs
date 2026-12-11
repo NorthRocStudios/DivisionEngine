@@ -8,6 +8,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
@@ -182,6 +183,7 @@ public partial class PropertiesWindow : EditorWindow
         {
             Content = buttonContent,
             Classes = { "props-add-component" },
+            IsVisible = false,
         };
         addComponentButton.Click += (_, _) =>
         {
@@ -305,7 +307,7 @@ public partial class PropertiesWindow : EditorWindow
     /// </summary>
     private void InitializeForCurrentState()
     {
-        if (viewModel == null) viewModel = DataContext as PropertiesWindowViewModel;
+        viewModel ??= DataContext as PropertiesWindowViewModel;
 
         if (IsLocked)
         {
@@ -542,7 +544,7 @@ public partial class PropertiesWindow : EditorWindow
         currentSelection = missingEntityId.HasValue
             ? missingEntityId.Value
             : viewModel?.LockedAssetId;
-        addComponentButton.IsEnabled = false;
+        SetAddComponentAvailable(false);
         headerText.Text = missingEntityId.HasValue ? "Missing Entity" : "Missing Asset";
         viewModel?.SetLockTargetName(missingEntityId.HasValue ? "Missing Entity" : "Missing Asset");
         UpdateEnabledToggle(null);
@@ -619,12 +621,23 @@ public partial class PropertiesWindow : EditorWindow
         suppressEnabledToggle = true;
         try
         {
-            enabledToggle.IsChecked = EnabledToggle.IsEnabled(WorldManager.CurrentWorld, entityId.Value);
+            enabledToggle.IsChecked = EnabledToggle.IsEnabled(WorldManager.CurrentWorld, entityId!.Value);
         }
         finally
         {
             suppressEnabledToggle = false;
         }
+    }
+
+    /// <summary>
+    /// Shows the Add Component command only while this window displays a live entity.
+    /// Asset inspectors, the world overview and missing locked targets have nothing to
+    /// add a component to, so the button is hidden rather than left disabled.
+    /// </summary>
+    private void SetAddComponentAvailable(bool available)
+    {
+        addComponentButton.IsVisible = available;
+        addComponentButton.IsEnabled = available;
     }
 
     /// <summary>
@@ -764,41 +777,12 @@ public partial class PropertiesWindow : EditorWindow
         return formatted.Replace("SDF", "SDF ");
     }
 
-    private static List<Type> GetComponentTypes()
-    {
-        List<Type> componentTypes = [];
-        HashSet<string> seen = new(StringComparer.Ordinal);
-
-        foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
-        {
-            if (assembly.IsDynamic) continue;
-
-            Type[] types;
-            try { types = assembly.GetTypes(); }
-            catch (ReflectionTypeLoadException ex)
-            {
-                types = [.. ex.Types.Where(t => t != null).Cast<Type>()];
-                Debug.Warning($"Could not load some component types from {assembly.FullName}");
-            }
-            catch (Exception ex)
-            {
-                Debug.Warning($"Error loading component types from {assembly.FullName}", ex);
-                continue;
-            }
-
-            foreach (Type t in types)
-            {
-                if (!typeof(IComponent).IsAssignableFrom(t)) continue;
-                if (t.IsAbstract || t.IsInterface || t == typeof(IComponent)) continue;
-
-                string? fullName = t.FullName;
-                if (fullName == null || !seen.Add(fullName)) continue;
-
-                componentTypes.Add(t);
-            }
-        }
-        return componentTypes;
-    }
+    /// <summary>
+    /// Every component type the Add Component menu can offer. Resolution lives in
+    /// <see cref="ScriptAssemblyScope"/> so stale script assemblies from a previous
+    /// compile cannot supply a deleted type or shadow a recompiled one.
+    /// </summary>
+    private static List<Type> GetComponentTypes() => ScriptAssemblyScope.GetComponentTypes();
 
     #endregion
     #region routing
@@ -890,7 +874,7 @@ public partial class PropertiesWindow : EditorWindow
         StopRenderInfoRefresh();
         worldTabs.IsVisible = false;
         scrollViewer.IsVisible = true;
-        addComponentButton.IsEnabled = true;
+        SetAddComponentAvailable(true);
 
         if (!IsLocked) PropertiesRefreshSystem.OnEntitySelected(entityId);
         // Drop the previous panel's preview images (native Skia memory) before the cards
@@ -911,7 +895,7 @@ public partial class PropertiesWindow : EditorWindow
         // has no PostProcessing component (or its custom editor failed to load), they
         // stay visible as ordinary components and the renderer still ignores them.
         bool mergeCustomPostEffects =
-            W.HasComponent(entityId, typeof(PostProcessing)) &&
+            W.HasComponent<PostProcessing>(entityId) &&
             ComponentEditorRegistry.TryGet(typeof(PostProcessing), out _);
 
         foreach (IComponent component in W.GetAllComponents(entityId))
@@ -943,7 +927,7 @@ public partial class PropertiesWindow : EditorWindow
         StopRenderInfoRefresh();
         worldTabs.IsVisible = false;
         scrollViewer.IsVisible = true;
-        addComponentButton.IsEnabled = true;
+        SetAddComponentAvailable(false);
 
         ReleasePreviewBitmaps();
         propertiesPanel.Children.Clear();
@@ -1257,7 +1241,7 @@ public partial class PropertiesWindow : EditorWindow
         currentSelection = null;
         componentFieldPanels.Clear();
         StopRenderInfoRefresh();
-        addComponentButton.IsEnabled = true;
+        SetAddComponentAvailable(false);
 
         scrollViewer.IsVisible = false;
         worldTabs.IsVisible = true;
@@ -1324,7 +1308,7 @@ public partial class PropertiesWindow : EditorWindow
         return string.IsNullOrEmpty(name) ? $"{componentLabel} - Entity_{entityId}" : $"{componentLabel} - {name}";
     }
 
-    private StackPanel BuildRenderInfoCard()
+    private CardPanel BuildRenderInfoCard()
     {
         StackPanel fields = new() { Margin = new Thickness(8, 4, 4, 8), Spacing = 2 };
         renderInfoTextureText = new TextBlock { Classes = { "props-info-text" } };
@@ -2047,7 +2031,7 @@ public partial class PropertiesWindow : EditorWindow
     /// curve editor in a popup. The field row stays the same height as every other
     /// inspector field; authorship happens in the popup.
     /// </summary>
-    private static Control CreateCurvePreviewField(FieldInfo field, IComponent component, uint entityId)
+    private static CurveFieldPreview CreateCurvePreviewField(FieldInfo field, IComponent component, uint entityId)
     {
         CurveFieldPreview curveField = new(field.GetValue(component) as Curve)
         {
@@ -2093,7 +2077,7 @@ public partial class PropertiesWindow : EditorWindow
     #endregion
     #region enumEditor
 
-    private static Control CreateEnumEditor(FieldInfo field, IComponent component, Type enumType, object? currentValue, uint entityId)
+    private static ComboBox CreateEnumEditor(FieldInfo field, IComponent component, Type enumType, object? currentValue, uint entityId)
     {
         List<EnumItem> items = [];
         int selectedIndex = 0, index = 0;
@@ -2244,7 +2228,7 @@ public partial class PropertiesWindow : EditorWindow
     #endregion
     #region colorRotationEditors
 
-    private static Control? CreateColorFieldEditor(FieldInfo field, IComponent component, ColorAttribute colorAttr, uint entityId)
+    private static ColorPicker? CreateColorFieldEditor(FieldInfo field, IComponent component, ColorAttribute colorAttr, uint entityId)
     {
         if (field.GetValue(component) is not float4 colorValue) return null;
 
@@ -2264,7 +2248,7 @@ public partial class PropertiesWindow : EditorWindow
         return colorPicker;
     }
 
-    private static Control? CreateColorFieldEditorF3(FieldInfo field, IComponent component, uint entityId)
+    private static ColorPicker? CreateColorFieldEditorF3(FieldInfo field, IComponent component, uint entityId)
     {
         if (field.GetValue(component) is not float3 colorValue) return null;
 
@@ -2284,7 +2268,7 @@ public partial class PropertiesWindow : EditorWindow
         return colorPicker;
     }
 
-    private static Control? CreateRotationFieldEditor(FieldInfo field, IComponent component, RotationAttribute rotAttr, uint entityId)
+    private static Grid? CreateRotationFieldEditor(FieldInfo field, IComponent component, RotationAttribute rotAttr, uint entityId)
     {
         if (field.GetValue(component) is not float4 quatValue) return null;
 
@@ -2555,12 +2539,6 @@ public partial class PropertiesWindow : EditorWindow
         }
     }
 
-    private static void SaveAssetMetadata(AssetMetadata metadata)
-    {
-        // Replace with individual save in the future
-        AssetDatabase.SaveAll();
-    }
-
     #endregion
     #region assetDisplay
 
@@ -2730,7 +2708,7 @@ public partial class PropertiesWindow : EditorWindow
 
         void ReimportTexture()
         {
-            SaveAssetMetadata(metadata);
+            AssetDatabase.SaveAll();
             ProjectManager.AssetManager?.InvalidateAsset(metadata.ID);
             TextureSystem.MarkDirty();
         }
@@ -2851,11 +2829,32 @@ public partial class PropertiesWindow : EditorWindow
     }
 
     /// <summary>
+    /// Opens the full source of a script asset in a resizable, syntax-coloured window.
+    /// The popup is owned by the editor window (not modal) so the inspector stays usable.
+    /// </summary>
+    private void OpenSourcePreviewWindow(ScriptAsset script, AssetMetadata metadata)
+    {
+        if (string.IsNullOrEmpty(script.SourceCode)) return;
+
+        try
+        {
+            Window? owner = TopLevel.GetTopLevel(this) as Window;
+            SourcePreviewWindow preview = new(script.SourceCode, metadata.FileName, owner);
+            if (owner != null) preview.Show(owner);
+            else preview.Show();
+        }
+        catch (Exception ex)
+        {
+            Debug.Error($"Failed to open source preview: {ex.Message}", ex);
+        }
+    }
+
+    /// <summary>
     /// Adds a compilation-info panel to a selected script asset: which assembly it
     /// belongs to, whether it's currently part of the compiled manifest, any
     /// diagnostics reported for it by the last compile pass, and a source preview.
     /// </summary>
-    private static void AddScriptCompilationPanel(
+    private void AddScriptCompilationPanel(
         StackPanel panel, AssetMetadata metadata, ScriptAsset? script)
     {
         panel.Children.Add(new TextBlock
@@ -2994,15 +2993,22 @@ public partial class PropertiesWindow : EditorWindow
             string[] lines = script.SourceCode.Replace("\r\n", "\n").Split('\n');
             int shown = math.min(lines.Length, MaxLines);
             string preview = string.Join('\n', lines.Take(shown));
+
+            List<Inline> previewInlines = ScriptSyntaxHighlighter.CreateInlines(preview);
             if (lines.Length > MaxLines)
-                preview += $"\n\n... ({lines.Length - MaxLines} more lines)";
+            {
+                previewInlines.Add(new Run($"\n\n... ({lines.Length - MaxLines} more lines)")
+                {
+                    Foreground = ScriptSyntaxHighlighter.CommentBrush,
+                });
+            }
 
             SelectableTextBlock sourceText = new()
             {
-                Text = preview,
                 Classes = { "props-mono-text" },
-                Foreground = EditorColor.FromRGB(200, 200, 200),
+                Foreground = ScriptSyntaxHighlighter.DefaultBrush,
             };
+            foreach (Inline inline in previewInlines) sourceText.Inlines?.Add(inline);
 
             ScrollViewer sourceScroll = new()
             {
@@ -3012,6 +3018,25 @@ public partial class PropertiesWindow : EditorWindow
                 MaxHeight = 320,
             };
 
+            Button expandButton = new()
+            {
+                Content = new MaterialIcon
+                {
+                    Kind = MaterialIconKind.OpenInNew,
+                    Width = 14,
+                    Height = 14,
+                    VerticalAlignment = VerticalAlignment.Center,
+                },
+                Classes = { "editor-tool-button", "icon" },
+                Background = Brushes.Transparent,
+                Padding = new Thickness(2),
+                Margin = new Thickness(0, 0, 2, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            ToolTip.SetTip(expandButton, "Open the full source in a larger window");
+            AutomationProperties.SetName(expandButton, "Open source in a larger window");
+            expandButton.Click += (_, _) => OpenSourcePreviewWindow(script, metadata);
+
             // Keyed on the script's ID so each script remembers its own expanded
             // state across selection changes
             string stateKey = $"SourcePreview_{metadata.ID}";
@@ -3019,8 +3044,8 @@ public partial class PropertiesWindow : EditorWindow
                 "Source Preview",
                 sourceScroll,
                 stateKey,
-                icon: MaterialIconKind.CodeBraces,
-                defaultExpanded: false));
+                defaultExpanded: false,
+                headerAction: expandButton));
         }
 
         // Actions
@@ -3048,17 +3073,18 @@ public partial class PropertiesWindow : EditorWindow
     }
 
     /// <summary>
-    /// Wraps content in a collapsible section: a header row with a chevron and
-    /// title that toggles the content's visibility. State is persisted in the
-    /// same static dictionary used by <see cref="BuildCard"/>, keyed on
-    /// <paramref name="stateKey"/> so it survives panel rebuilds.
+    /// Wraps content in a collapsible section: a header row with a chevron and title
+    /// that toggles the content's visibility. An optional action control is placed at
+    /// the right edge of the header. State is persisted in the same static dictionary
+    /// used by <see cref="BuildCard"/>, keyed on <paramref name="stateKey"/> so it
+    /// survives panel rebuilds.
     /// </summary>
     private static StackPanel BuildCollapsibleSection(
         string title,
         Control content,
         string stateKey,
-        MaterialIconKind icon = MaterialIconKind.CodeBraces,
-        bool defaultExpanded = false)
+        bool defaultExpanded = false,
+        Control? headerAction = null)
     {
         bool expanded;
         lock (stateLock)
@@ -3081,12 +3107,6 @@ public partial class PropertiesWindow : EditorWindow
             Classes = { "props-section-icon" },
             Margin = new Thickness(0, 0, 4, 0),
         };
-        MaterialIcon sectionIcon = new()
-        {
-            Kind = icon,
-            Classes = { "props-section-icon" },
-            Margin = new Thickness(0, 0, 6, 0),
-        };
         TextBlock titleText = new()
         {
             Text = title,
@@ -3095,8 +3115,25 @@ public partial class PropertiesWindow : EditorWindow
         headerBorder.Child = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Children = { chevron, sectionIcon, titleText },
+            Children = { chevron, titleText },
         };
+
+        // The action lives beside (not inside) the clickable header, so pressing it
+        // does not also collapse or expand the section.
+        Grid headerHost = new();
+        headerHost.Children.Add(headerBorder);
+        if (headerAction != null)
+        {
+            headerHost.Children.Add(new Border
+            {
+                Background = Brushes.Transparent,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 4, 0),
+                Child = headerAction,
+            });
+        }
+
         Border contentBorder = new()
         {
             Classes = { "props-section-body" },
@@ -3114,7 +3151,7 @@ public partial class PropertiesWindow : EditorWindow
 
             lock (stateLock) cardExpandedState[stateKey] = expanded;
         };
-        return new StackPanel { Children = { headerBorder, contentBorder } };
+        return new StackPanel { Children = { headerHost, contentBorder } };
     }
 
     #endregion

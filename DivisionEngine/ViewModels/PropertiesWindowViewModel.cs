@@ -7,7 +7,6 @@
 //
 using Material.Icons;
 using ReactiveUI;
-using System;
 
 namespace DivisionEngine.Editor.ViewModels
 {

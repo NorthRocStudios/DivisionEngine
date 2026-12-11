@@ -5,7 +5,6 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
-using DivisionEngine.Components;
 using DivisionEngine.Components.SDFs;
 using DivisionEngine.Editor.Systems;
 using System;

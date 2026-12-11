@@ -42,14 +42,14 @@ namespace DivisionEngine.Editor.Windowing
         {
             IsHitTestVisible = false;
             Opacity = 0;
-            Transitions = new Transitions
-            {
+            Transitions =
+            [
                 new DoubleTransition
                 {
                     Property = OpacityProperty,
                     Duration = TimeSpan.FromMilliseconds(90),
                 },
-            };
+            ];
 
             outline = CreateZone();
             leftZone = CreateZone();

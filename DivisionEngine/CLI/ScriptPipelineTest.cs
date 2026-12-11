@@ -8,8 +8,10 @@
 using DivisionEngine.Components;
 using DivisionEngine.Components.Lights;
 using DivisionEngine.Projects;
+using DivisionEngine.Projects.Assets;
 using DivisionEngine.Projects.Scripting;
 using DivisionEngine.Serialization;
+using DivisionEngine.Settings;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -33,6 +35,38 @@ namespace DivisionEngine.Editor
         private const string ComponentName = "PipelineTestComponent";
         private const string SystemName = "SunRotationSystem";
         private const string EditorSystemName = "EditorProbeSystem";
+
+        /// <summary>
+        /// A second version of <see cref="ComponentName"/> used to verify that a script
+        /// recreated under the same type name exposes the new type, not the stale copy
+        /// left behind by the previous compile.
+        /// </summary>
+        private static readonly string RecreatedComponentSource = $$"""
+            using DivisionEngine;
+            using DivisionEngine.Components.FieldAttributes;
+
+            public class {{ComponentName}} : IComponent
+            {
+                [Range(0f, 1f)] public float demoValue = 0.5f;
+                public int revision = 2;
+
+                public IComponent Clone() => new {{ComponentName}}
+                {
+                    demoValue = demoValue,
+                    revision = revision,
+                };
+            }
+            """;
+
+        private const string ManifestRaceSystemSource = """
+            using DivisionEngine;
+
+            public class ManifestRaceSystem : SystemBase
+            {
+                public static int UpdateCalls;
+                public override void Update() => UpdateCalls++;
+            }
+            """;
 
         private static int passed;
         private static int failed;
@@ -270,6 +304,207 @@ namespace DivisionEngine.Editor
             Check("system load diagnostics are clean",
                 WorldManager.CurrentWorld!.SystemLoadErrors.Count == 0,
                 string.Join(" | ", WorldManager.CurrentWorld!.SystemLoadErrors));
+
+            CheckDeletedComponentLifecycle(projectDirectory);
+            CheckManifestBuildChangeIsNotLost(projectDirectory);
+        }
+
+        /// <summary>
+        /// A script file created while the manifest is being built must not be swallowed
+        /// by the dirty-flag bookkeeping of the pass that is starting. The manifest has
+        /// already scanned the folder at that point, so the change has to earn a
+        /// follow-up pass; otherwise the script stays uncompiled until the next asset
+        /// change or a project reopen.
+        /// </summary>
+        private static void CheckManifestBuildChangeIsNotLost(string projectDirectory)
+        {
+            string path = Path.Combine(projectDirectory, "Assets", "ManifestRaceSystem.cs");
+            bool wroteScript = false;
+
+            void OnManifestBuilt(ScriptManifest manifest)
+            {
+                if (wroteScript) return;
+                wroteScript = true;
+
+                File.WriteAllText(path, ManifestRaceSystemSource);
+
+                // Register the file through the same path the assets window uses. The
+                // watcher is stopped for this check so the only dirty signal is this
+                // one, letting the test prove the compile pass tracks it correctly
+                // instead of relying on a delayed watcher event to re-dirty the pass.
+                AssetDatabase.RefreshFolder(Path.Combine(projectDirectory, "Assets"));
+            }
+
+            // The file watcher would re-dirty the pipeline from a delayed Created
+            // event and hide a lost-change bug, so drive the change deterministically.
+            AssetDatabase.StopFileWatcher();
+
+            ScriptCompilationPipeline.ManifestBuilt += OnManifestBuilt;
+            try
+            {
+                ScriptCompileResult? firstPass = WaitForCompile(
+                    () => _ = ScriptCompilationPipeline.RefreshAndCompileAsync(),
+                    out string? firstError);
+                Check("manifest-build script change compiles the first pass",
+                    firstPass?.Success == true,
+                    firstError ?? FormatDiagnostics(firstPass));
+
+                bool registered = WaitUntil(
+                    () => WorldManager.CurrentWorld?.systems.Any(
+                        system => system.GetType().Name == "ManifestRaceSystem") == true,
+                    TimeSpan.FromSeconds(15));
+
+                Check("script created during manifest build earns a follow-up compile",
+                    registered,
+                    "ManifestRaceSystem was never registered");
+            }
+            finally
+            {
+                ScriptCompilationPipeline.ManifestBuilt -= OnManifestBuilt;
+                AssetDatabase.StartFileWatcher();
+            }
+        }
+
+        private static bool WaitUntil(Func<bool> predicate, TimeSpan timeout)
+        {
+            DateTime deadline = DateTime.UtcNow + timeout;
+            while (DateTime.UtcNow < deadline)
+            {
+                if (predicate()) return true;
+                Thread.Sleep(100);
+            }
+
+            return predicate();
+        }
+
+        /// <summary>
+        /// Deleting a script asset must unload the component types it defined, both
+        /// from the live world and from the editor's component discovery. Recreating a
+        /// script with the same type name must expose the new type rather than letting
+        /// the still-loaded stale copy shadow it. This covers the two failures reported
+        /// in issue #339.
+        /// </summary>
+        private static void CheckDeletedComponentLifecycle(string projectDirectory)
+        {
+            string assetsDirectory = Path.Combine(projectDirectory, "Assets");
+            string componentPath = Path.Combine(assetsDirectory, $"{ComponentName}.cs");
+
+            ScriptLoadContext? originalContext = ScriptCompilationPipeline.CurrentLoadContext;
+            Type? staleType = originalContext?
+                .GetAssembly($"{ProjectName}.Player")?
+                .GetType(ComponentName);
+            Check("deletion probe component type is loaded", staleType != null,
+                $"{ComponentName} type not found");
+            if (staleType == null) return;
+
+            World world = WorldManager.CurrentWorld!;
+            uint entityId = world.CreateEntity("DeletedComponentProbe");
+            AddComponentFromType(world, entityId, staleType);
+            Check("deletion probe component was added", world.HasComponent(entityId, staleType),
+                "component was not added to the probe entity");
+
+            ScriptCompileResult? deleteResult = WaitForAutoCompile(() =>
+            {
+                if (File.Exists(componentPath)) File.Delete(componentPath);
+            }, out string? deleteError);
+            Check("deleting a component script recompiles", deleteResult?.Success == true,
+                deleteError ?? FormatDiagnostics(deleteResult));
+
+            Check("component script assembly became stale after deletion",
+                ScriptAssemblyScope.IsStaleCollectible(staleType.Assembly),
+                "the old script assembly is still considered current");
+
+            World afterDelete = WorldManager.CurrentWorld!;
+            Check("deleted component is removed from the world",
+                !afterDelete.components.Keys.Any(type => type.FullName == ComponentName),
+                "a component of the deleted script type is still attached");
+            Check("deleted component type no longer resolves",
+                !ScriptAssemblyScope.TryResolveComponentType(
+                    ComponentName, $"{ProjectName}.Player", out _),
+                "the stale script assembly still resolves the deleted type");
+            Check("deleted component is not offered by Add Component",
+                !ScriptAssemblyScope.GetComponentTypes()
+                    .Any(type => type.FullName == ComponentName),
+                "the stale script type is still in the component list");
+
+            ScriptCompileResult? recreateResult = WaitForAutoCompile(() =>
+            {
+                File.WriteAllText(componentPath, RecreatedComponentSource);
+            }, out string? recreateError);
+            Check("recreated component script compiles", recreateResult?.Success == true,
+                recreateError ?? FormatDiagnostics(recreateResult));
+
+            Type? currentType = ScriptCompilationPipeline.CurrentLoadContext?
+                .GetAssembly($"{ProjectName}.Player")?
+                .GetType(ComponentName);
+            Check("recreated component type is loaded in the current assembly",
+                currentType != null, $"{ComponentName} type not found after recreate");
+
+            if (currentType != null)
+            {
+                Check("stale component type does not shadow the recreated one",
+                    ReferenceEquals(
+                        ScriptAssemblyScope.ResolveType(ComponentName, $"{ProjectName}.Player"),
+                        currentType),
+                    "resolution returned the superseded script type");
+
+                List<Type> offeredTypes = ScriptAssemblyScope.GetComponentTypes();
+                Check("Add Component offers the recreated component type",
+                    offeredTypes.Any(type => ReferenceEquals(type, currentType)),
+                    "the current component type is missing from the list");
+                Check("Add Component does not offer the stale component copy",
+                    !offeredTypes.Any(type =>
+                        type.FullName == ComponentName &&
+                        ScriptAssemblyScope.IsStaleCollectible(type.Assembly)),
+                    "a superseded script type is still in the component list");
+
+                World afterRecreate = WorldManager.CurrentWorld!;
+                uint recreatedEntity = afterRecreate.CreateEntity("RecreatedComponentProbe");
+                AddComponentFromType(afterRecreate, recreatedEntity, currentType);
+                IComponent? liveComponent = afterRecreate.GetComponent(recreatedEntity, currentType);
+                Check("recreated component attaches as the current type",
+                    liveComponent != null &&
+                    ReferenceEquals(liveComponent.GetType(), currentType),
+                    "the component was not created from the recreated type");
+            }
+
+            // A project can disable world reload to preserve scene state while
+            // iterating. Deleting a script must still remove its components in that
+            // mode: the type no longer exists, so keeping the instance would render a
+            // dead component forever.
+            bool originalReloadSetting = EngineSettings.Instance.ReloadWorldOnRecompile;
+            try
+            {
+                EngineSettings.Instance.ReloadWorldOnRecompile = false;
+
+                World beforeNoReloadDelete = WorldManager.CurrentWorld!;
+                ScriptCompileResult? noReloadDelete = WaitForAutoCompile(() =>
+                {
+                    if (File.Exists(componentPath)) File.Delete(componentPath);
+                }, out string? noReloadDeleteError);
+                Check("deleting a component script recompiles with world reload disabled",
+                    noReloadDelete?.Success == true,
+                    noReloadDeleteError ?? FormatDiagnostics(noReloadDelete));
+
+                World afterNoReloadDelete = WorldManager.CurrentWorld!;
+                Check("world is preserved when reload is disabled",
+                    ReferenceEquals(beforeNoReloadDelete, afterNoReloadDelete),
+                    "the world instance was replaced");
+                Check("deleted component is pruned even with world reload disabled",
+                    !afterNoReloadDelete.components.Keys.Any(
+                        type => type.FullName == ComponentName),
+                    "the deleted component is still attached to the preserved world");
+            }
+            finally
+            {
+                EngineSettings.Instance.ReloadWorldOnRecompile = originalReloadSetting;
+            }
+        }
+
+        private static void AddComponentFromType(World world, uint entityId, Type componentType)
+        {
+            if (Activator.CreateInstance(componentType) is not IComponent component) return;
+            world.AddComponentFromData(entityId, new ComponentData(component));
         }
 
         private static void PrepareProject(string projectDirectory, int sunVersion)

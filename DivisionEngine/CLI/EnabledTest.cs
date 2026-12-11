@@ -705,10 +705,33 @@ namespace DivisionEngine.Editor
                 };
                 host.Show();
                 Pump();
+                LayOut(properties, 420, 660);
+
+                Button? addComponentButton = FindDescendants<Button>(properties)
+                    .FirstOrDefault(button => button.Classes.Contains("props-add-component"));
+                if (addComponentButton == null) return Fail("properties window has no Add Component button");
+                if (addComponentButton.IsVisible)
+                    return Fail("Add Component is visible with the world overview (no selection)");
 
                 Selection.SelectEntity(toggled);
                 Pump();
                 LayOut(properties, 420, 660);
+
+                if (!addComponentButton.IsVisible)
+                    return Fail("Add Component is hidden for a selected entity");
+
+                // Asset inspectors have nothing to add a component to.
+                Selection.SelectAsset("missing-asset");
+                Pump();
+                LayOut(properties, 420, 660);
+                if (addComponentButton.IsVisible)
+                    return Fail("Add Component is visible for an asset selection");
+
+                Selection.SelectEntity(toggled);
+                Pump();
+                LayOut(properties, 420, 660);
+                if (!addComponentButton.IsVisible)
+                    return Fail("Add Component did not come back after selecting an entity");
 
                 CheckBox? headerToggle = FindDescendants<CheckBox>(properties)
                     .FirstOrDefault(box => box.Classes.Contains("props-header-toggle"));

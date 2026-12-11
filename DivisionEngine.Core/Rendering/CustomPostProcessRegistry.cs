@@ -459,6 +459,11 @@ namespace DivisionEngine.Rendering
             {
                 if (assembly.IsDynamic) continue;
 
+                // A superseded script assembly still shows up in the AppDomain until
+                // the collectible load context is finalized. Its effects and shaders
+                // are no longer compiled into the project, so never register them.
+                if (ScriptAssemblyScope.IsStaleCollectible(assembly)) continue;
+
                 string assemblyName = assembly.GetName().Name ?? string.Empty;
                 bool isScriptAssembly = currentScriptAssemblies.Contains(assembly);
 

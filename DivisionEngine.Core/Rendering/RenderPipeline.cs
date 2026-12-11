@@ -1180,7 +1180,7 @@ namespace DivisionEngine.Rendering
             }
 
             Debug.Info($"Renderer: compiling '{shaderType.Name}'");
-            System.Diagnostics.Stopwatch compileTimer = Stopwatch.StartNew();
+            Stopwatch compileTimer = Stopwatch.StartNew();
 
             try
             {
@@ -1678,7 +1678,7 @@ namespace DivisionEngine.Rendering
             if (TerrainSystem.AllTerrainMetadata.Length > 0)
                 terrainMetadataBuffer.SetData(context, TerrainSystem.AllTerrainMetadata);
             if (TerrainSystem.AllTerrainChunkInfo.Length > 0)
-                context.UpdateSubresource<int4>(TerrainSystem.AllTerrainChunkInfo, terrainChunkInfoBuffer.Resource, 0, 0, 0, null);
+                context.UpdateSubresource(TerrainSystem.AllTerrainChunkInfo, terrainChunkInfoBuffer.Resource, 0, 0, 0, null);
 
             terrainUploadScratch.Clear();
             TerrainSystem.ConsumeTerrainUploads(terrainUploadScratch);
@@ -1691,7 +1691,7 @@ namespace DivisionEngine.Rendering
                 int byteOffset = offset * 16;
                 int byteCount = count * 16;
                 Box box = new Box(byteOffset, 0, 0, byteOffset + byteCount, 1, 1);
-                context.UpdateSubresource<float4>(
+                context.UpdateSubresource(
                     new ReadOnlySpan<float4>(TerrainSystem.AllTerrainData, offset, count),
                     terrainHeightBuffer.Resource, 0, 0, 0, box);
             }
@@ -1907,7 +1907,7 @@ namespace DivisionEngine.Rendering
                     if (kernelBuffer == null || ObjectIDs == null)
                     {
                         kernelBuffer?.Dispose();
-                        kernelBuffer = Context!.CreateBuffer<float>([1.0f / 16.0f, 1.0f / 4.0f, 3.0f / 8.0f, 1.0f / 4.0f, 1.0f / 16.0f]);
+                        kernelBuffer = Context!.CreateBuffer([1.0f / 16.0f, 1.0f / 4.0f, 3.0f / 8.0f, 1.0f / 4.0f, 1.0f / 16.0f]);
                     }
 
                     // Build and copy buffers
@@ -1930,7 +1930,7 @@ namespace DivisionEngine.Rendering
                     if (rebuildTextureBuffer && TextureSystem.AllTextureData != null && TextureSystem.AllTextureMetadata != null)
                     {
                         textureBuffer?.Dispose();
-                        textureBuffer = Context?.CreateBuffer<uint>(TextureSystem.AllTextureData);
+                        textureBuffer = Context?.CreateBuffer(TextureSystem.AllTextureData);
                         if (textureBuffer == null) return;
 
                         textureMetaBuffer?.Dispose();
@@ -1949,9 +1949,9 @@ namespace DivisionEngine.Rendering
                         TerrainDTO[] metas = TerrainSystem.AllTerrainMetadata is { Length: > 0 } m ? m : new TerrainDTO[1];
 
                         terrainHeightBuffer?.Dispose();
-                        terrainHeightBuffer = Context?.CreateBuffer<float4>(heights);
+                        terrainHeightBuffer = Context?.CreateBuffer(heights);
                         terrainChunkInfoBuffer?.Dispose();
-                        terrainChunkInfoBuffer = Context?.CreateBuffer<int4>(chunkInfo);
+                        terrainChunkInfoBuffer = Context?.CreateBuffer(chunkInfo);
                         terrainMetadataBuffer?.Dispose();
                         terrainMetadataBuffer = Context?.CreateStructuredBuffer(metas);
                         rebuildTerrainBuffer = false;
@@ -1984,11 +1984,11 @@ namespace DivisionEngine.Rendering
                     // The voxel path needs non-empty bindings even for scenes without
                     // textures or terrain. The exact path has always relied on these
                     // dummy buffers being created during the terrain rebuild.
-                    if (textureBuffer == null) textureBuffer = Context!.CreateBuffer<uint>(new uint[1]);
-                    if (textureMetaBuffer == null) textureMetaBuffer = Context!.CreateStructuredBuffer(new TextureMetadata[1]);
-                    if (terrainHeightBuffer == null) terrainHeightBuffer = Context!.CreateBuffer<float4>(new float4[1]);
-                    if (terrainChunkInfoBuffer == null) terrainChunkInfoBuffer = Context!.CreateBuffer<int4>(new int4[1]);
-                    if (terrainMetadataBuffer == null) terrainMetadataBuffer = Context!.CreateStructuredBuffer(new TerrainDTO[1]);
+                    textureBuffer ??= Context!.CreateBuffer(new uint[1]);
+                    textureMetaBuffer ??= Context!.CreateStructuredBuffer(new TextureMetadata[1]);
+                    terrainHeightBuffer ??= Context!.CreateBuffer(new float4[1]);
+                    terrainChunkInfoBuffer ??= Context!.CreateBuffer(new int4[1]);
+                    terrainMetadataBuffer ??= Context!.CreateStructuredBuffer(new TerrainDTO[1]);
 
                     bool voxelFrame = VoxelRenderingEnabled;
                     if (voxelFrame)

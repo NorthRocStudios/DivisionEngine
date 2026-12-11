@@ -18,7 +18,6 @@ using DivisionEngine.Editor.Systems;
 using DivisionEngine.Editor.ViewModels;
 using DivisionEngine.Editor.Windowing;
 using DivisionEngine.MathLib;
-using DivisionEngine.MathUtilities;
 using DivisionEngine.Projects;
 using DivisionEngine.Projects.Scripting;
 using Material.Icons;
@@ -575,7 +574,7 @@ public partial class ConsoleWindow : EditorWindow
         ReloadLogs();
     }
 
-    private async void CommandRecompile()
+    private static async void CommandRecompile()
     {
         Debug.Info("Recompiling project scripts...");
         try
@@ -733,7 +732,7 @@ public partial class ConsoleWindow : EditorWindow
         Dispatcher.UIThread.Post(() => main.Layout.CloseTab(tab));
     }
 
-    private void CommandCancel(string[] args)
+    private static void CommandCancel(string[] args)
     {
         if (!CliProcessRunner.Shared.IsRunning)
         {
@@ -745,7 +744,7 @@ public partial class ConsoleWindow : EditorWindow
         else Debug.Warning("The running command could not be stopped.");
     }
 
-    private void CommandCd(string[] args)
+    private static void CommandCd(string[] args)
     {
         if (args.Length == 0)
         {
@@ -779,7 +778,7 @@ public partial class ConsoleWindow : EditorWindow
 
     private static void CommandPwd() => Debug.Info(WorkingDirectory);
 
-    private void CommandPlay(string[] args)
+    private static void CommandPlay(string[] args)
     {
         if (args.Length == 0)
         {
@@ -819,7 +818,7 @@ public partial class ConsoleWindow : EditorWindow
         }
     }
 
-    private void CommandSave()
+    private static void CommandSave()
     {
         if (!ProjectManager.IsCurrentLoaded)
         {
@@ -833,7 +832,7 @@ public partial class ConsoleWindow : EditorWindow
             Debug.Error("The project could not be saved.");
     }
 
-    private void CommandReloadShaders()
+    private static void CommandReloadShaders()
     {
         if (ShaderReload.IsRunning)
         {
@@ -892,7 +891,7 @@ public partial class ConsoleWindow : EditorWindow
         int shown = 0;
         foreach (uint id in entities)
         {
-            DivisionEngine.Components.Name? name = world.GetComponent<DivisionEngine.Components.Name>(id);
+            Components.Name? name = world.GetComponent<Components.Name>(id);
             string label = name?.name ?? string.Empty;
             bool matches = filter.Length == 0 ||
                            id.ToString().Contains(filter, StringComparison.OrdinalIgnoreCase) ||
@@ -914,7 +913,7 @@ public partial class ConsoleWindow : EditorWindow
             : $"{matched} {noun} matched" + (matched > shown ? $"; showing the first {shown}." : "."));
     }
 
-    private async void CommandLayout(string[] args)
+    private static async void CommandLayout(string[] args)
     {
         if (args.Length == 0)
         {

@@ -93,6 +93,11 @@ namespace DivisionEngine.Editor.Editing
             {
                 if (assembly.IsDynamic) continue;
 
+                // An editor class from a superseded script assembly must not be
+                // registered: its component type is stale too, and keeping the editor
+                // alive would pin that assembly for the rest of the session.
+                if (ScriptAssemblyScope.IsStaleCollectible(assembly)) continue;
+
                 string assemblyName = assembly.GetName().Name ?? string.Empty;
                 bool isScriptAssembly = currentScriptAssemblies.Contains(assembly);
                 if (!isScriptAssembly && !assemblyName.StartsWith("DivisionEngine", StringComparison.Ordinal))

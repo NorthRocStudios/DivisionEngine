@@ -23,7 +23,7 @@ namespace DivisionEngine.Rendering
     ///   </item>
     ///   <item>
     ///     On an ECS component class that derives from
-    ///     <see cref="DivisionEngine.Components.SDFs.Effects.CustomPostProcessComponent"/>,
+    ///     <see cref="Components.SDFs.Effects.CustomPostProcessComponent"/>,
     ///     passing the shader type links the component's fields to the shader's
     ///     uniforms.
     ///   </item>

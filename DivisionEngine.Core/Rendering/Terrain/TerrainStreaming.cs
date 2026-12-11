@@ -64,7 +64,7 @@ namespace DivisionEngine.Rendering.Terrain
         /// </summary>
         public static int CollectDesiredChunks(
             float2 cameraXZ, float2 anchor, float chunkSize, int levels, int gridSize,
-            System.Collections.Generic.List<TerrainChunkKey> destination)
+            List<TerrainChunkKey> destination)
         {
             destination.Clear();
 

@@ -11,7 +11,6 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
-using Avalonia.Media;
 using Avalonia.Threading;
 using DivisionEngine.Editor.Controls;
 using DivisionEngine.Editor.Settings;

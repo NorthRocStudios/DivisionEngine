@@ -56,7 +56,7 @@ namespace DivisionEngine
         // recompiled script assembly gets a fresh AppStart even though deterministic
         // builds can emit the same MVID for identical source.
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Assembly, HashSet<string>>
-            appStartedSystemTypes = new();
+            appStartedSystemTypes = [];
         private static readonly Lock appStartGate = new();
 
         /// <summary>
@@ -394,6 +394,42 @@ namespace DivisionEngine
             Debug.Info($"World: registered {newSystems.Count} new system(s)");
         }
 
+        /// <summary>
+        /// Removes components whose type came from a script assembly that has been
+        /// replaced by a recompile and whose type no longer exists in the current
+        /// script assemblies. This is the counterpart of the stale-assembly filter in
+        /// <see cref="ResolveComponentType"/> for the case where the world is reloaded
+        /// from data: a deleted script must not leave dead component instances attached
+        /// to entities.
+        /// </summary>
+        /// <returns>Number of component instances removed.</returns>
+        public int RemoveComponentsFromDeletedScripts()
+        {
+            if (ScriptCompilationPipeline.CurrentLoadContext == null) return 0;
+
+            HashSet<string> liveTypeNames = ScriptAssemblyScope.GetCurrentScriptTypeNames();
+            int removed = 0;
+
+            lock (gate)
+            {
+                foreach (Type componentType in components.Keys.ToList())
+                {
+                    if (!ScriptAssemblyScope.IsStaleCollectible(componentType.Assembly)) continue;
+
+                    string? fullName = componentType.FullName;
+                    if (fullName == null || liveTypeNames.Contains(fullName)) continue;
+
+                    if (!components.Remove(componentType, out Dictionary<uint, IComponent>? instances))
+                        continue;
+
+                    removed += instances.Count;
+                    Debug.Info($"World: removed {instances.Count} component(s) of deleted script type '{fullName}'");
+                }
+            }
+
+            return removed;
+        }
+
         private bool TryCreateSystem(Type type, string fullName, out SystemBase? system)
         {
             system = null;
@@ -501,39 +537,13 @@ namespace DivisionEngine
             Debug.Warning($"World: {message}");
         }
 
-        private static IEnumerable<Assembly> EnumerateSystemAssemblies()
-        {
-            HashSet<Assembly> seen = [];
-            ScriptLoadContext? currentContext = ScriptCompilationPipeline.CurrentLoadContext;
-
-            // Current script assembly first, so a recompiled type always wins over the
-            // stale type from a collectible context that has not been finalized yet.
-            if (currentContext != null)
-            {
-                foreach (Assembly assembly in currentContext.LoadedAssemblies)
-                    if (seen.Add(assembly)) yield return assembly;
-            }
-
-            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                if (assembly.IsDynamic || seen.Contains(assembly)) continue;
-
-                try
-                {
-                    AssemblyLoadContext? context = AssemblyLoadContext.GetLoadContext(assembly);
-                    if (context is { IsCollectible: true } && !ReferenceEquals(context, currentContext))
-                        continue;
-                }
-                catch
-                {
-                    // Some dynamic/reflection-only assemblies cannot report a context.
-                    continue;
-                }
-
-                seen.Add(assembly);
-                yield return assembly;
-            }
-        }
+        /// <summary>
+        /// Every assembly that may provide live systems. Current script assemblies come
+        /// first so a recompiled type always beats a stale copy, and collectible script
+        /// assemblies from a previous compile are skipped.
+        /// </summary>
+        private static IEnumerable<Assembly> EnumerateSystemAssemblies() =>
+            ScriptAssemblyScope.EnumerateLiveAssemblies();
 
         private static IEnumerable<Type> GetLoadableTypes(Assembly assembly)
         {
@@ -911,7 +921,12 @@ namespace DivisionEngine
                 Type? componentType = ResolveComponentType(componentData);
                 if (componentType == null || !typeof(IComponent).IsAssignableFrom(componentType))
                 {
-                    Debug.Error($"Component type not found: {componentData.TypeName}");
+                    // Expected after a script asset is deleted: the world snapshot still
+                    // mentions the component, but its type no longer exists, so the
+                    // component is intentionally dropped instead of being reattached to
+                    // a stale copy of the script assembly.
+                    Debug.Warning(
+                        $"Component type not found: {componentData.TypeName} - the component was dropped.");
                     return;
                 }
 
@@ -934,76 +949,18 @@ namespace DivisionEngine
         }
 
         /// <summary>
-        /// Resolves a component type from serialized data, in order of preference:
-        /// <list type="number">
-        ///   <item>Direct Type.GetType - works for engine and framework types whose
-        ///         assembly the default context can resolve.</item>
-        ///   <item>Current script load context - where user-compiled components live.
-        ///         Searched before the general AppDomain scan because the collectible
-        ///         context is invisible to Type.GetType.</item>
-        ///   <item>Every non-dynamic assembly in the AppDomain - wrapped per-assembly
-        ///         so a single bad assembly can't abort the search.</item>
-        /// </list>
+        /// Resolves a component type from serialized data. Resolution is limited to
+        /// assemblies that are still live: the current script load context is searched
+        /// before the general AppDomain scan, and collectible script assemblies left
+        /// over from a previous compile are ignored. Without that filter a component
+        /// whose script asset was deleted would resolve against the stale assembly and
+        /// survive the world reload that follows a recompile.
         /// </summary>
-        private static Type? ResolveComponentType(ComponentData componentData)
-        {
-            string qualifiedName = string.IsNullOrEmpty(componentData.AssemblyName)
-                ? componentData.TypeName
-                : $"{componentData.TypeName}, {componentData.AssemblyName}";
-
-            Type? direct = Type.GetType(qualifiedName, throwOnError: false);
-            if (direct != null && typeof(IComponent).IsAssignableFrom(direct)) return direct;
-
-            ScriptLoadContext? scriptContext = ScriptCompilationPipeline.CurrentLoadContext;
-            if (scriptContext != null)
-            {
-                foreach (Assembly asm in scriptContext.LoadedAssemblies)
-                {
-                    Type? t = TryGetType(asm, componentData.TypeName);
-                    if (t != null && typeof(IComponent).IsAssignableFrom(t)) return t;
-                }
-            }
-
-            foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                if (asm.IsDynamic) continue;
-                Type? t = TryGetType(asm, componentData.TypeName);
-                if (t != null && typeof(IComponent).IsAssignableFrom(t)) return t;
-            }
-
-            return null;
-        }
-
-        /// <summary>
-        /// Looks up a type in an assembly by full or simple name. Wrapped in
-        /// try/catch because <see cref="Assembly.GetTypes"/> can throw
-        /// <see cref="ReflectionTypeLoadException"/> for assemblies with
-        /// unresolvable dependencies - a common situation when an old script
-        /// assembly is still loaded and holding a stale reference.
-        /// </summary>
-        private static Type? TryGetType(Assembly asm, string name)
-        {
-            try
-            {
-                // Cheap path - no need to enumerate all types.
-                Type? direct = asm.GetType(name, throwOnError: false);
-                if (direct != null) return direct;
-
-                foreach (Type t in asm.GetTypes())
-                    if (t.Name == name || t.FullName == name) return t;
-            }
-            catch (ReflectionTypeLoadException ex)
-            {
-                // Partial load - check whatever types resolved.
-                foreach (Type? t in ex.Types)
-                    if (t != null && (t.Name == name || t.FullName == name)) return t;
-            }
-            catch
-            {
-                // Some assemblies refuse to enumerate at all. Skip them.
-            }
-            return null;
-        }
+        private static Type? ResolveComponentType(ComponentData componentData) =>
+            ScriptAssemblyScope.TryResolveComponentType(
+                componentData.TypeName, componentData.AssemblyName, out Type? componentType)
+                ? componentType
+                : null;
 
         #endregion
         #region queries

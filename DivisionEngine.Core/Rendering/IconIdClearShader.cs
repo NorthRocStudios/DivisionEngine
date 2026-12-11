@@ -6,7 +6,6 @@
 // for full license terms.
 //
 using DivisionEngine.Graphics;
-using DivisionEngine.MathLib;
 
 namespace DivisionEngine.Rendering
 {

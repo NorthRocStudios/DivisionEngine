@@ -17,7 +17,7 @@ namespace DivisionEngine.Systems
     /// <summary>
     /// Drives the audio engine from the ECS: positions 3D sources, streams their
     /// voices, keeps the listener in sync and handles the play-on-awake lifetime
-    /// of <see cref="Components.Audio.AudioSource"/> entities.
+    /// of <see cref="AudioSource"/> entities.
     /// </summary>
     public class AudioSystem : SystemBase
     {
