@@ -13,6 +13,7 @@ using Avalonia.Threading;
 using DivisionEngine.Components;
 using DivisionEngine.Editor.Editing;
 using DivisionEngine.Editor.Undo;
+using DivisionEngine.Projects;
 using Material.Icons;
 using Material.Icons.Avalonia;
 using System;
@@ -22,11 +23,16 @@ using System.Linq;
 namespace DivisionEngine.Editor;
 
 /// <summary>
-/// Window for displaying an entity hierarchy view of the ECS world.
+/// Window for displaying the loaded worlds and the entities inside each one.
 /// </summary>
 public partial class WorldWindow : EditorWindow
 {
-    private readonly StackPanel entitiesPanel;
+    // How often each world is compared with its file. Serializing a world is not free and
+    // the answer only changes when something edits it, so this runs far less often than the
+    // entity refresh.
+    private const int SaveStateTickInterval = 25; // 25 x 20 ms = 500 ms
+
+    private readonly StackPanel worldsPanel;
     private readonly ScrollViewer scrollViewer;
     private readonly TextBlock entitiesHeader;
     private readonly TextBox headerSearchBox;
@@ -34,10 +40,10 @@ public partial class WorldWindow : EditorWindow
     private readonly Grid mainGrid;
 
     private readonly DispatcherTimer worldWinUpdater;
-    private readonly Dictionary<uint, EntityItemControl> entityControls;
+    private readonly Dictionary<World, WorldItemControl> worldControls;
 
-    private readonly HashSet<uint> curEntities;
     private string searchFilter = string.Empty;
+    private int saveStateTicks;
 
     /// <summary>
     /// Represents an item in the entity display list used by this window's stack panel, internal only.
@@ -45,6 +51,7 @@ public partial class WorldWindow : EditorWindow
     private class EntityItemControl : Border
     {
         private readonly uint entityId;
+        private readonly World world;
         private readonly TextBlock idText;
         private readonly TextBlock nameText;
         private readonly Grid panel;
@@ -66,15 +73,18 @@ public partial class WorldWindow : EditorWindow
         /// </summary>
         protected override Type StyleKeyOverride => typeof(Border);
 
-        public EntityItemControl(uint entityId, World? world)
+        public EntityItemControl(uint entityId, World world)
         {
             this.entityId = entityId;
+            this.world = world;
 
             // Set up visual appearance
             Classes.Add("world-row");
             // The surface carries the row's state (normal, hover, selected, renaming), so
             // it is assigned by UpdateBackground/StartRename/CancelRename instead of styled.
-            Background = EditorColor.FromRGB(17, 17, 17);
+            // Entity rows are darker than the world header above them, like an engine
+            // hierarchy that nests items under a scene row.
+            Background = EditorColor.FromRGB(10, 10, 10);
 
             // Create content panel: a fixed id gutter, the name, and - only for entities that
             // own an Enabled component - the eye toggle pinned to the row's right edge.
@@ -145,7 +155,7 @@ public partial class WorldWindow : EditorWindow
             renameTextBox.LostFocus += (s, e) => FinishRename();
 
             contextMenu = CreateContextMenu(entityId); // Build context menu
-            UpdateDisplay(world); // Update world display
+            UpdateDisplay(); // Update world display
 
             // Add handlers
             PointerPressed += (s, e) => 
@@ -207,9 +217,8 @@ public partial class WorldWindow : EditorWindow
             };
             duplicateItem.Click += (s, e) =>
             {
-                World? w = WorldManager.CurrentWorld;
-                if (w != null && w.EntityExists(entityId))
-                    UndoManager.Execute(new DuplicateEntityCommand(entityId, w));
+                if (world.EntityExists(entityId))
+                    UndoManager.Execute(new DuplicateEntityCommand(entityId, world));
             };
             menuItems.Add(duplicateItem);
 
@@ -223,9 +232,8 @@ public partial class WorldWindow : EditorWindow
             };
             deleteItem.Click += (s, e) =>
             {
-                World? w = WorldManager.CurrentWorld;
-                if (w != null && w.EntityExists(entityId))
-                    UndoManager.Execute(new RemoveEntityCommand(entityId, w));
+                if (world.EntityExists(entityId))
+                    UndoManager.Execute(new RemoveEntityCommand(entityId, world));
             };
             menuItems.Add(deleteItem);
             menu.ItemsSource = menuItems;
@@ -244,9 +252,9 @@ public partial class WorldWindow : EditorWindow
             if (isSelected)
                 Background = EditorColor.FromRGB(40, 60, 100); // highlight color
             else if (isPointerOver)
-                Background = EditorColor.FromRGB(32, 32, 32);
+                Background = EditorColor.FromRGB(24, 24, 24);
             else
-                Background = EditorColor.FromRGB(17, 17, 17);
+                Background = EditorColor.FromRGB(10, 10, 10);
         }
 
         /// <summary>
@@ -261,7 +269,7 @@ public partial class WorldWindow : EditorWindow
             renameTextBox.Text = nameText.Text?.Replace($"Entity_{entityId}", "");
             renameTextBox.Focus();
             renameTextBox.SelectAll();
-            Background = EditorColor.FromRGB(68, 68, 68);
+            Background = EditorColor.FromRGB(56, 56, 56);
         }
 
         /// <summary>
@@ -274,18 +282,15 @@ public partial class WorldWindow : EditorWindow
             if (string.IsNullOrWhiteSpace(newName)) newName = $"Entity_{entityId}";
 
             // Update the entity name in the world
-            if (WorldManager.CurrentWorld != null)
+            if (world.HasComponent<Name>(entityId))
             {
-                if (W.HasComponent<Name>(entityId))
-                {
-                    Name? nameComp = W.GetComponent<Name>(entityId);
-                    nameComp!.name = newName;
-                }
-                else W.AddComponent(entityId, new Name(newName));
+                Name? nameComp = world.GetComponent<Name>(entityId);
+                nameComp!.name = newName;
             }
+            else world.AddComponent(entityId, new Name(newName));
 
             CancelRename();
-            UpdateDisplay(WorldManager.CurrentWorld);
+            UpdateDisplay();
         }
 
         /// <summary>
@@ -297,21 +302,18 @@ public partial class WorldWindow : EditorWindow
             isRenaming = false;
             nameText.IsVisible = true;
             renameTextBox.IsVisible = false;
-            Background = EditorColor.FromRGB(30, 30, 30);
-            BorderBrush = EditorColor.FromRGB(30, 30, 30);
-            BorderThickness = new Thickness(0);
+            Background = EditorColor.FromRGB(10, 10, 10);
         }
 
         /// <summary>
         /// Updates the display name and the Enabled state during the world window tick.
         /// </summary>
-        /// <param name="world">World to update names from</param>
-        public void UpdateDisplay(World? world)
+        public void UpdateDisplay()
         {
             if (isRenaming) return;
 
             string displayName;
-            if (world != null && world.HasComponent<Name>(entityId))
+            if (world.HasComponent<Name>(entityId))
             {
                 Name nameComp = world.GetComponent<Name>(entityId)!;
                 displayName = string.IsNullOrWhiteSpace(nameComp.name) ? $"Entity_{entityId}" : nameComp.name;
@@ -319,7 +321,7 @@ public partial class WorldWindow : EditorWindow
             else displayName = $"Entity_{entityId}";
             nameText.Text = displayName;
 
-            UpdateEnabledState(world);
+            UpdateEnabledState();
         }
 
         /// <summary>
@@ -327,8 +329,7 @@ public partial class WorldWindow : EditorWindow
         /// own an <see cref="Enabled"/> component, and a switched-off row dims its name so the
         /// state reads even when the icon is not being looked at.
         /// </summary>
-        /// <param name="world">World to read the state from</param>
-        private void UpdateEnabledState(World? world)
+        private void UpdateEnabledState()
         {
             bool hasEnabled = EnabledToggle.CanToggle(world, entityId);
             enabledButton.IsVisible = hasEnabled;
@@ -352,14 +353,13 @@ public partial class WorldWindow : EditorWindow
         /// </summary>
         private void ToggleEnabled()
         {
-            World? world = WorldManager.CurrentWorld;
-            if (world == null || !EnabledToggle.CanToggle(world, entityId)) return;
+            if (!EnabledToggle.CanToggle(world, entityId)) return;
 
             EnabledToggle.Set(entityId, !EnabledToggle.IsEnabled(world, entityId));
 
             // The change is broadcast to every window; refresh this row immediately so the eye
             // flips under the pointer instead of on the next tick.
-            UpdateDisplay(world);
+            UpdateDisplay();
         }
 
         /// <summary>Adds or removes a style class. Avalonia has no boolean class setter.</summary>
@@ -388,13 +388,185 @@ public partial class WorldWindow : EditorWindow
     }
 
     /// <summary>
+    /// One world in the window's list: a header row with the world name and save state, and
+    /// the world's entities underneath it.
+    /// </summary>
+    private class WorldItemControl : Border
+    {
+        private readonly World world;
+        private readonly Border header;
+        private readonly TextBlock nameText;
+        private readonly Button expandButton;
+        private readonly MaterialIcon chevronIcon;
+        private readonly MaterialIcon dirtyIcon;
+        private readonly StackPanel entityPanel;
+        private readonly Dictionary<uint, EntityItemControl> entityControls;
+        private readonly HashSet<uint> knownEntities;
+
+        private bool isExpanded = true;
+
+        public World World => world;
+        public IEnumerable<EntityItemControl> Entities => entityControls.Values;
+        public int TotalEntities => entityControls.Count;
+        public int VisibleEntities => entityControls.Values.Count(control => control.IsVisible);
+
+        /// <summary>
+        /// Rows are Borders with extra behaviour, so the type selector matches Border.
+        /// </summary>
+        protected override Type StyleKeyOverride => typeof(Border);
+
+        public WorldItemControl(World world)
+        {
+            this.world = world;
+            Classes.Add("world-section");
+            entityControls = [];
+            knownEntities = [];
+
+            chevronIcon = new MaterialIcon
+            {
+                Kind = MaterialIconKind.ChevronDown,
+                Classes = { "world-section-chevron" },
+            };
+            expandButton = new Button
+            {
+                Content = chevronIcon,
+                Classes = { "world-section-toggle" },
+            };
+            // Expanding must not clear the selection through the window background handler.
+            expandButton.PointerPressed += (s, e) => e.Handled = true;
+            expandButton.Click += (s, e) => SetExpanded(!isExpanded);
+
+            Grid headerContent = new()
+            {
+                Classes = { "world-section-header-content" },
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition(GridLength.Auto),
+                    new ColumnDefinition(GridLength.Auto),
+                    new ColumnDefinition(GridLength.Star),
+                    new ColumnDefinition(GridLength.Auto),
+                },
+            };
+            MaterialIcon worldIcon = new()
+            {
+                Kind = MaterialIconKind.WorldWideWeb,
+                Classes = { "world-section-icon" },
+            };
+            nameText = new TextBlock
+            {
+                Classes = { "world-section-name" },
+            };
+            dirtyIcon = new MaterialIcon
+            {
+                Kind = MaterialIconKind.Circle,
+                Classes = { "world-dirty" },
+                IsVisible = false,
+            };
+            ToolTip.SetTip(dirtyIcon, "Unsaved changes");
+
+            Grid.SetColumn(expandButton, 0);
+            Grid.SetColumn(worldIcon, 1);
+            Grid.SetColumn(nameText, 2);
+            Grid.SetColumn(dirtyIcon, 3);
+            headerContent.Children.Add(expandButton);
+            headerContent.Children.Add(worldIcon);
+            headerContent.Children.Add(nameText);
+            headerContent.Children.Add(dirtyIcon);
+
+            header = new Border
+            {
+                Classes = { "world-section-header" },
+                Child = headerContent,
+            };
+
+            entityPanel = new StackPanel
+            {
+                Classes = { "world-section-entities" },
+            };
+
+            StackPanel section = new();
+            section.Children.Add(header);
+            section.Children.Add(entityPanel);
+            Child = section;
+
+            UpdateSaveState(WorldStore.HasUnsavedChanges(world));
+            SetExpanded(true);
+        }
+
+        /// <summary>Shows or hides the entities below the world header.</summary>
+        public void SetExpanded(bool expanded)
+        {
+            isExpanded = expanded;
+            entityPanel.IsVisible = expanded;
+            chevronIcon.Kind = expanded ? MaterialIconKind.ChevronDown : MaterialIconKind.ChevronRight;
+            AutomationProperties.SetName(expandButton,
+                expanded ? $"Collapse world {world.Name}" : $"Expand world {world.Name}");
+            ToolTip.SetTip(expandButton, expanded ? "Collapse world" : "Expand world");
+        }
+
+        /// <summary>
+        /// Mirrors the world's saved state in the header: the name, the unsaved dot, and a
+        /// tooltip naming the file the world is stored in.
+        /// </summary>
+        public void UpdateSaveState(bool needsSave)
+        {
+            nameText.Text = world.Name;
+            dirtyIcon.IsVisible = needsSave;
+
+            string path = world.File?.RelativePath ?? "Not saved yet";
+            ToolTip.SetTip(header, needsSave ? $"{path}\nUnsaved changes" : path);
+        }
+
+        /// <summary>
+        /// Rebuilds the entity rows for this world in place and applies the search filter.
+        /// </summary>
+        public void RefreshEntities(string filter)
+        {
+            HashSet<uint> current = [.. world.GetEntityIds()
+                .Where(id => id != EditorCamera.EditorCameraId && !world.HasComponent<EditorCamera>(id))];
+
+            foreach (uint entityId in knownEntities.ToList()) // Remove entities that no longer exist
+            {
+                if (current.Contains(entityId)) continue;
+                if (entityControls.Remove(entityId, out EntityItemControl? control))
+                    entityPanel.Children.Remove(control);
+            }
+
+            foreach (uint entityId in current) // Add new entities
+            {
+                if (entityControls.ContainsKey(entityId)) continue;
+
+                EntityItemControl control = new(entityId, world);
+                entityControls[entityId] = control;
+                entityPanel.Children.Add(control);
+            }
+
+            foreach (EntityItemControl control in entityControls.Values) control.UpdateDisplay();
+
+            knownEntities.Clear();
+            knownEntities.UnionWith(current);
+            ApplyFilter(filter);
+        }
+
+        /// <summary>Applies the header search box to this world's entity rows.</summary>
+        public void ApplyFilter(string filter)
+        {
+            foreach (EntityItemControl control in entityControls.Values)
+                control.IsVisible = control.IsVisibleWithFilter(filter);
+        }
+
+        /// <summary>Finds the row for an entity in this world.</summary>
+        public bool TryGetEntity(uint entityId, out EntityItemControl? control) =>
+            entityControls.TryGetValue(entityId, out control);
+    }
+
+    /// <summary>
     /// Creates a new instance of the world window.
     /// </summary>
     public WorldWindow()
     {
         InitializeComponent();
-        curEntities = [];
-        entityControls = [];
+        worldControls = [];
 
         header = new StackPanel
         {
@@ -425,7 +597,7 @@ public partial class WorldWindow : EditorWindow
         header.Children.Add(entitiesHeader);
         header.Children.Add(headerSearchBox);
 
-        entitiesPanel = new StackPanel
+        worldsPanel = new StackPanel
         {
             Classes = { "world-list" },
         };
@@ -435,7 +607,7 @@ public partial class WorldWindow : EditorWindow
         };
         scrollViewer = new ScrollViewer
         {
-            Content = entitiesPanel,
+            Content = worldsPanel,
             Classes = { "world-scroll" },
         };
 
@@ -500,20 +672,23 @@ public partial class WorldWindow : EditorWindow
     /// <param name="entityId">Entity whose enabled state changed.</param>
     private void OnEntityEnabledChanged(uint entityId)
     {
-        if (entityControls.TryGetValue(entityId, out EntityItemControl? control))
-            control.UpdateDisplay(WorldManager.CurrentWorld);
+        foreach (WorldItemControl worldControl in worldControls.Values)
+        {
+            if (worldControl.TryGetEntity(entityId, out EntityItemControl? control) && control != null)
+                control.UpdateDisplay();
+        }
     }
 
     private void UpdateEntityHighlight()
     {
-        if (Selection.SelectedType == SelectionType.Entity)
+        uint selectedId = Selection.SelectedType == SelectionType.Entity
+            ? Selection.Entity
+            : uint.MaxValue;
+
+        foreach (WorldItemControl worldControl in worldControls.Values)
         {
-            uint selectedId = Selection.Entity;
-            foreach (var kv in entityControls) kv.Value.SetSelected(kv.Key == selectedId);
-        }
-        else
-        {
-            foreach (var kv in entityControls) kv.Value.SetSelected(kv.Key == uint.MaxValue);
+            foreach (EntityItemControl control in worldControl.Entities)
+                control.SetSelected(control.EntityId == selectedId);
         }
     }
 
@@ -610,83 +785,89 @@ public partial class WorldWindow : EditorWindow
     /// </summary>
     private void ApplySearchFilter()
     {
-        if (string.IsNullOrWhiteSpace(searchFilter))
-        {
-            foreach (EntityItemControl control in entityControls.Values)
-                control.IsVisible = true;
-        }
-        else
-        {
-            foreach (EntityItemControl control in entityControls.Values)
-                control.IsVisible = control.IsVisibleWithFilter(searchFilter);
-        }
+        foreach (WorldItemControl worldControl in worldControls.Values)
+            worldControl.ApplyFilter(searchFilter);
 
-        // Update entity count display
-        int visibleCount = entityControls.Values.Count(c => c.IsVisible);
-        entitiesHeader.Text = $"{visibleCount} / {entityControls.Count}";
+        UpdateEntityCount();
     }
 
     /// <summary>
     /// Called when the world window updates.
     /// </summary>
-    private void WorldWinUpdater_Tick(object? sender, EventArgs e) => RefreshEntityList();
-
-    /// <summary>
-    /// Rebuilds the entity list in place. The window's timer drives it every tick; the headless
-    /// CLI checks call it directly because they run without a dispatcher loop.
-    /// </summary>
-    internal void RefreshEntityList()
+    private void WorldWinUpdater_Tick(object? sender, EventArgs e)
     {
-        if (WorldManager.CurrentWorld == null) return;
-        World w = WorldManager.CurrentWorld;
+        RefreshWorlds();
+        if (++saveStateTicks < SaveStateTickInterval) return;
 
-        // Update existing entity displays
-        foreach (uint entityId in curEntities.ToList())
-            if (entityControls.TryGetValue(entityId, out EntityItemControl? control))
-                control.UpdateDisplay(w);
-
-        UpdateListEntries();
+        saveStateTicks = 0;
+        RefreshSaveStates();
     }
 
     /// <summary>
-    /// Called when the entity list must be updated in-place.
+    /// Rebuilds the window in place: world rows, their entity rows, the selection highlight
+    /// and the save-state dots. The window's timer drives it every tick; the headless CLI
+    /// checks call it directly because they run without a dispatcher loop.
     /// </summary>
-    private void UpdateListEntries()
+    internal void RefreshEntityList()
     {
-        if (WorldManager.CurrentWorld == null) return;
-        HashSet<uint> newEntities = [.. WorldManager.CurrentWorld.entities
-            .Where(id => id != EditorCamera.EditorCameraId)];
+        RefreshWorlds();
+        RefreshSaveStates();
+    }
 
-        foreach (uint entityId in curEntities.ToList()) // Remove entities that no longer exist
+    private void RefreshWorlds()
+    {
+        SyncWorlds();
+
+        foreach (WorldItemControl worldControl in worldControls.Values)
+            worldControl.RefreshEntities(searchFilter);
+
+        UpdateEntityCount();
+        UpdateEntityHighlight();
+    }
+
+    /// <summary>
+    /// Keeps the window's world sections in step with the worlds that are loaded. Only live
+    /// worlds are listed: the editor has one current world today, and stacked worlds will
+    /// join it here when WorldManager gains them.
+    /// </summary>
+    private void SyncWorlds()
+    {
+        List<World> live = [];
+        if (WorldManager.CurrentWorld != null) live.Add(WorldManager.CurrentWorld);
+
+        foreach (World world in worldControls.Keys.ToList())
         {
-            if (!newEntities.Contains(entityId))
-            {
-                if (entityControls.TryGetValue(entityId, out EntityItemControl? control))
-                {
-                    entitiesPanel.Children.Remove(control);
-                    entityControls.Remove(entityId);
-                }
-            }
+            if (live.Contains(world)) continue;
+            worldsPanel.Children.Remove(worldControls[world]);
+            worldControls.Remove(world);
         }
 
-        foreach (uint entityId in newEntities) // Add new entities
+        foreach (World world in live)
         {
-            if (!curEntities.Contains(entityId))
-            {
-                EntityItemControl control = new EntityItemControl(entityId, WorldManager.CurrentWorld);
-                entityControls[entityId] = control;
-                entitiesPanel.Children.Add(control);
-            }
+            if (worldControls.ContainsKey(world)) continue;
+
+            WorldItemControl control = new(world);
+            worldControls[world] = control;
+            worldsPanel.Children.Add(control);
+        }
+    }
+
+    private void RefreshSaveStates()
+    {
+        foreach (WorldItemControl worldControl in worldControls.Values)
+            worldControl.UpdateSaveState(WorldStore.HasUnsavedChanges(worldControl.World));
+    }
+
+    private void UpdateEntityCount()
+    {
+        int total = 0;
+        int visible = 0;
+        foreach (WorldItemControl worldControl in worldControls.Values)
+        {
+            total += worldControl.TotalEntities;
+            visible += worldControl.VisibleEntities;
         }
 
-        // Update current entities set
-        curEntities.Clear();
-        curEntities.UnionWith(newEntities);
-        ApplySearchFilter(); // Apply search filter after updating entities
-        UpdateEntityHighlight(); // Update selection highlighting
-
-        // Update entity count display
-        int visibleCount = entityControls.Values.Count(c => c.IsVisible);
-        entitiesHeader.Text = $"{visibleCount} / {entityControls.Count}";
+        entitiesHeader.Text = $"{visible} / {total}";
     }
 }

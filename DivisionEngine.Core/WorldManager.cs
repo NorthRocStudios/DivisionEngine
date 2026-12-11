@@ -172,6 +172,39 @@ namespace DivisionEngine
         }
 
         /// <summary>
+        /// Makes sure there is a world to edit, creating and starting the default world
+        /// when none is loaded. The editor calls this at startup and whenever a project is
+        /// closed without a world to replace it.
+        /// </summary>
+        /// <returns>The current world</returns>
+        public static World EnsureDefaultWorld()
+        {
+            if (CurrentWorld != null) return CurrentWorld;
+
+            World world = CreateDefaultWorld(makeCurrent: true);
+            world.CallAppStart();
+            world.CallAwake();
+            return world;
+        }
+
+        /// <summary>
+        /// Renames a world and re-keys the registry so lookups by name keep working.
+        /// </summary>
+        /// <param name="world">World to rename</param>
+        /// <param name="newName">New world name</param>
+        public static void RenameWorld(World world, string newName)
+        {
+            if (string.IsNullOrWhiteSpace(newName) ||
+                string.Equals(world.Name, newName, StringComparison.Ordinal)) return;
+
+            foreach (var entry in worlds.Where(pair => ReferenceEquals(pair.Value, world)).ToList())
+                worlds.Remove(entry.Key);
+
+            world.Name = newName;
+            worlds[newName] = world;
+        }
+
+        /// <summary>
         /// Checks if a world exists in the world manager.
         /// </summary>
         /// <param name="name">Name to check for</param>

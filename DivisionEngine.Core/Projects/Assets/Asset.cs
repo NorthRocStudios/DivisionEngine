@@ -12,9 +12,13 @@ namespace DivisionEngine.Projects.Assets
     /// <summary>
     /// Type of an asset.
     /// </summary>
+    /// <remarks>
+    /// Values are persisted in <c>.divmeta</c> files, so new entries are appended and
+    /// existing ones never renumbered.
+    /// </remarks>
     public enum AssetType
     {
-        None, Texture, Script, SDF, Material, Audio, Font, Shader,
+        None, Texture, Script, SDF, Material, Audio, Font, Shader, World,
     }
 
     /// <summary>

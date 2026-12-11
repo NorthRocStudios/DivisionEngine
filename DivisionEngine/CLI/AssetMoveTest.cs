@@ -41,6 +41,10 @@ namespace DivisionEngine.Editor
         private static string materialId = string.Empty;
         private static string movedCollisionId = string.Empty;
 
+        // Autosave on project close would write a world asset into the test project and
+        // change the asset inventory this suite checks.
+        private static bool previousAutoSave = true;
+
         /// <summary>Runs every asset-move check. Exits 1 when any check fails.</summary>
         public static bool Run(string[] args)
         {
@@ -146,6 +150,9 @@ namespace DivisionEngine.Editor
                 File.WriteAllText(Path.Combine(materialsDirectory, "thing.mat"),
                     "{\n  \"roughness\": 0.5\n}\n");
 
+                previousAutoSave = DivisionEngine.Editor.Settings.EditorSettings.Instance.AutoSave;
+                DivisionEngine.Editor.Settings.EditorSettings.Instance.AutoSave = false;
+
                 if (!ProjectManager.LoadProject(projectDirectory))
                 {
                     Console.Error.WriteLine($"assettest: ProjectManager.LoadProject failed for '{projectDirectory}'.");
@@ -205,6 +212,8 @@ namespace DivisionEngine.Editor
             {
                 Console.Error.WriteLine($"assettest: project cleanup failed: {ex.Message}");
             }
+
+            DivisionEngine.Editor.Settings.EditorSettings.Instance.AutoSave = previousAutoSave;
 
             if (testRoot.Length == 0) return;
 

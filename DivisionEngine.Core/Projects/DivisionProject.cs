@@ -16,6 +16,12 @@ namespace DivisionEngine.Projects
         public string Version { get; set; }
         public DateTime LastSaved { get; set; }
 
+        /// <summary>
+        /// Path, relative to the project folder, of the world the editor had open when
+        /// the project was saved. Null for projects written before worlds became assets.
+        /// </summary>
+        public string? ActiveWorld { get; set; }
+
         private EditorLayoutData? editorLayout;
 
         public EditorLayoutData EditorLayout

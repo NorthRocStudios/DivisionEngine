@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -50,7 +50,16 @@ namespace DivisionEngine.Serialization
             Name = world.Name;
             NextEntityId = world.NextEntityId;
             Entities = [];
-            foreach (uint entity in world.entities) Entities.Add(new EntityData(entity, world));
+            foreach (uint entity in world.entities)
+            {
+                // The editor camera is viewport state, not part of the world: cloning and
+                // restoring already exclude it, and saving it would make moving the view
+                // look like an edit to the world file.
+                if (entity == Components.EditorCamera.EditorCameraId ||
+                    world.HasComponent<Components.EditorCamera>(entity)) continue;
+
+                Entities.Add(new EntityData(entity, world));
+            }
         }
     }
 }

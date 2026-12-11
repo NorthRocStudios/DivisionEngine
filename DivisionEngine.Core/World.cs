@@ -6,6 +6,7 @@
 // for full license terms.
 //
 using DivisionEngine.Components;
+using DivisionEngine.Projects;
 using DivisionEngine.Projects.Scripting;
 using DivisionEngine.Serialization;
 using System.Diagnostics;
@@ -33,6 +34,12 @@ namespace DivisionEngine
         /// Next ID used to register a new entity.
         /// </summary>
         public uint NextEntityId { get; set; }
+
+        /// <summary>
+        /// The project asset file this world is stored in, or null when the world has
+        /// never been saved. Editor persistence state, not ECS data.
+        /// </summary>
+        public WorldFile? File { get; set; }
 
         /// <summary>
         /// All componenents in the world organized by component type => entity => component data.
@@ -1147,7 +1154,8 @@ namespace DivisionEngine
             // instead of destroying it in the live world - Clone() must not mutate this world.
             World newWorld = new World($"{Name}_Copy")
             {
-                NextEntityId = NextEntityId
+                NextEntityId = NextEntityId,
+                File = File?.Clone(),
             };
 
             // Copy all entities, keeping their original IDs. Restoring a snapshot then cannot

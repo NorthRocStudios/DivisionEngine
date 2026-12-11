@@ -342,6 +342,7 @@ public partial class AssetsWindow : EditorWindow
         filterDropdown.Items.Add(new ComboBoxItem { Content = "Scripts", Tag = AssetType.Script });
         filterDropdown.Items.Add(new ComboBoxItem { Content = "Audio", Tag = AssetType.Audio });
         filterDropdown.Items.Add(new ComboBoxItem { Content = "Fonts", Tag = AssetType.Font });
+        filterDropdown.Items.Add(new ComboBoxItem { Content = "Worlds", Tag = AssetType.World });
         filterDropdown.SelectionChanged += (s, e) =>
         {
             if (s is not ComboBox combo || combo.SelectedItem is not ComboBoxItem item) return;
@@ -3008,6 +3009,7 @@ public partial class AssetsWindow : EditorWindow
         AssetType.Script => "Script",
         AssetType.Audio => "Audio",
         AssetType.Font => "Font",
+        AssetType.World => "World",
         _ => "Asset",
     };
 

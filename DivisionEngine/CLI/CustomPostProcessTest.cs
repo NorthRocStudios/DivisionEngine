@@ -353,13 +353,15 @@ namespace DivisionEngine.Editor
             World world = CreateDeterministicScene();
 
             // Write the project exactly like a project saved by the editor: a .divp and
-            // the current world's .wld. The script assets are written before loading so
-            // the same asset scan and Roslyn compile path the editor uses is exercised.
+            // the current world as an asset under Assets/Worlds. The script assets are
+            // written before loading so the same asset scan and Roslyn compile path the
+            // editor uses is exercised.
+            Directory.CreateDirectory(Path.Combine(projectDirectory, "Assets", "Worlds"));
             File.WriteAllText(
                 Path.Combine(projectDirectory, $"{ProjectName}.divp"),
                 Serialize.Default(new DivisionProject(ProjectName)));
             File.WriteAllText(
-                Path.Combine(projectDirectory, "default.wld"),
+                Path.Combine(projectDirectory, "Assets", "Worlds", "default.wld"),
                 Serialize.Default(WorldData.Current));
 
             WriteScripts(projectDirectory, ShaderSource);

@@ -1,0 +1,589 @@
+//
+// Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
+//
+// This file is part of Division Engine and is subject to the terms
+// of the MIT License. See the LICENSE file in the project root
+// for full license terms.
+//
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using DivisionEngine.Components;
+using DivisionEngine.Projects;
+using DivisionEngine.Projects.Assets;
+using DivisionEngine.Projects.Scripting;
+using DivisionEngine.Serialization;
+using Material.Icons.Avalonia;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using Environment = System.Environment;
+using Transform = DivisionEngine.Components.Transform;
+
+namespace DivisionEngine.Editor
+{
+    /// <summary>
+    /// Headless checks for worlds as project assets: where world files live, when they need
+    /// saving, how existing projects migrate, and how the World window presents them.
+    /// Invoked as <c>DivisionEngine.Editor.exe --cli worldtest [--ui]</c>.
+    /// </summary>
+    internal static class WorldTest
+    {
+        private static int passed;
+        private static int failed;
+        private static int skipped;
+
+        private static string testRoot = string.Empty;
+        private static string projectDirectory = string.Empty;
+        private static string artifactDirectory = string.Empty;
+        private static bool renderWindow;
+
+        /// <summary>Runs every world-asset check. Exits 1 when any check fails.</summary>
+        public static bool Run(string[] args)
+        {
+            Console.WriteLine("divisioncli worldtest: world assets and World window checks");
+
+            passed = 0;
+            failed = 0;
+            skipped = 0;
+
+            renderWindow = HasFlag(args, "--ui");
+            artifactDirectory = GetString(args, "--out",
+                Path.Combine(Environment.CurrentDirectory, "artifacts", "worlds"));
+
+            // These two run before a project is opened: they are the editor's project-less
+            // starting state.
+            Check("a world exists when no project is loaded", DefaultWorldExists);
+            Check("a world without a file needs saving", UnsavedWorldIsDirty);
+
+            if (!Setup())
+            {
+                DivisionCLI.SetExitCode(1);
+                return true;
+            }
+
+            try
+            {
+                Check("saving a project stores its world under Assets/Worlds", SavingWritesWorldAsset);
+                Check("a saved world reports no unsaved changes", SavedWorldIsClean);
+                Check("editing a world marks it as needing a save", EditingMarksWorldDirty);
+                Check("the editor camera is not persisted and does not dirty the world", EditorCameraIsTransient);
+                Check("reopening a project restores its active world", ReopeningRestoresWorld);
+                Check("legacy worlds next to the project file migrate into Assets", LegacyWorldMigrates);
+                Check("moving a world asset keeps the open world attached", WorldAssetRenameFollows);
+
+                if (renderWindow)
+                    Check("the world window lists the world, its entities and its save state", WorldWindowChrome);
+                else
+                    Skip("the world window lists the world, its entities and its save state",
+                        "pass --ui to render the window offscreen");
+
+                Check("creating a project saves its default world as an asset", NewProjectSavesDefaultWorld);
+            }
+            finally
+            {
+                Teardown();
+            }
+
+            Console.WriteLine();
+            Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed},\"skipped\":{skipped}}}");
+            Console.WriteLine(failed == 0 ? "worldtest: PASS" : "worldtest: FAIL");
+
+            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            return true;
+        }
+
+        #region checks
+
+        private static bool DefaultWorldExists()
+        {
+            WorldManager.ClearAllWorlds();
+            World world = WorldManager.EnsureDefaultWorld();
+            bool sameWorld = ReferenceEquals(world, WorldManager.EnsureDefaultWorld());
+            return ProjectManager.IsCurrentLoaded == false
+                && sameWorld
+                && world.Name == WorldStore.DefaultWorldName
+                && world.File == null;
+        }
+
+        private static bool UnsavedWorldIsDirty() =>
+            WorldStore.HasUnsavedChanges(WorldManager.CurrentWorld!);
+
+        private static bool SavingWritesWorldAsset()
+        {
+            bool saved = ProjectManager.SaveCurrentProject();
+            World world = WorldManager.CurrentWorld!;
+
+            string expectedRelative = Path.Combine("Assets", "Worlds", "default.wld");
+            string expectedFull = Path.Combine(projectDirectory, expectedRelative);
+            AssetMetadata? metadata = AssetDatabase.GetAssetMetadataByPath(expectedRelative);
+
+            return saved
+                && File.Exists(expectedFull)
+                && !File.Exists(Path.Combine(projectDirectory, "default.wld"))
+                && metadata?.Type == AssetType.World
+                && !string.IsNullOrEmpty(metadata.ID)
+                && world.File?.RelativePath == expectedRelative
+                && world.File?.AssetId == metadata.ID
+                && ProjectManager.CurrentProjectData?.ActiveWorld == expectedRelative;
+        }
+
+        private static bool SavedWorldIsClean() =>
+            !WorldStore.HasUnsavedChanges(WorldManager.CurrentWorld!);
+
+        private static bool EditingMarksWorldDirty()
+        {
+            World world = WorldManager.CurrentWorld!;
+            world.CreateEntity("Edited");
+
+            bool dirty = WorldStore.HasUnsavedChanges(world);
+            bool saved = ProjectManager.SaveCurrentProject();
+
+            return dirty && saved && !WorldStore.HasUnsavedChanges(world);
+        }
+
+        private static bool EditorCameraIsTransient()
+        {
+            World world = WorldManager.CurrentWorld!;
+            bool cleanBefore = !WorldStore.HasUnsavedChanges(world);
+
+            // The editor camera system adds its entity straight to the world's entity set,
+            // deliberately not through AddEntityWithId: it must not move NextEntityId.
+            world.entities.Add(EditorCamera.EditorCameraId);
+            world.AddComponent(EditorCamera.EditorCameraId, new Transform { position = new float3(1f, 2f, 3f) });
+            world.AddComponent(EditorCamera.EditorCameraId, new Camera());
+            world.AddComponent(EditorCamera.EditorCameraId, new EditorCamera());
+
+            bool cleanAfterAdd = !WorldStore.HasUnsavedChanges(world);
+
+            world.GetComponent<Transform>(EditorCamera.EditorCameraId)!.position = new float3(9f, 9f, 9f);
+            bool cleanAfterMove = !WorldStore.HasUnsavedChanges(world);
+
+            // Force a write even though the world is clean, then inspect what was written.
+            bool saved = WorldStore.Save(world);
+            string fullPath = Path.Combine(projectDirectory, world.File!.RelativePath);
+            WorldData? data = Deserialize.Default<WorldData>(File.ReadAllText(fullPath));
+
+            bool noCameraEntity = data != null && data.Entities.All(entity => entity.Id != EditorCamera.EditorCameraId);
+            bool noCameraComponent = data != null && data.Entities
+                .SelectMany(entity => entity.Components)
+                .All(component => component.TypeName != typeof(EditorCamera).FullName);
+
+            return cleanBefore && cleanAfterAdd && cleanAfterMove && saved && noCameraEntity && noCameraComponent;
+        }
+
+        private static bool ReopeningRestoresWorld()
+        {
+            World before = WorldManager.CurrentWorld!;
+            uint marker = before.CreateEntity("Reloaded");
+
+            string expectedPath = before.File!.RelativePath;
+            if (!ProjectManager.SaveCurrentProject()) return false;
+            if (!ProjectManager.LoadProject(projectDirectory)) return false;
+            if (!WaitForScriptsToLoad()) return false;
+            AssetDatabase.StopFileWatcher();
+
+            World? world = WorldManager.CurrentWorld;
+            return world != null
+                && !ReferenceEquals(world, before)
+                && world.File?.RelativePath == expectedPath
+                && !string.IsNullOrEmpty(world.File?.AssetId)
+                && world.EntityExists(marker)
+                && world.GetComponent<Name>(marker)?.name == "Reloaded"
+                && !WorldStore.HasUnsavedChanges(world);
+        }
+
+        private static bool LegacyWorldMigrates()
+        {
+            // Build a project the way older builds wrote it: one world next to the .divp.
+            string legacyDirectory = Path.Combine(testRoot, "LegacyProject");
+            Directory.CreateDirectory(Path.Combine(legacyDirectory, "Assets"));
+            File.WriteAllText(Path.Combine(legacyDirectory, "LegacyProject.divp"),
+                Serialize.Default(new DivisionProject("LegacyProject")));
+
+            World legacy = new("default");
+            uint marker = legacy.CreateEntity("FromLegacy");
+            File.WriteAllText(Path.Combine(legacyDirectory, "default.wld"),
+                Serialize.Default(new WorldData(legacy)));
+
+            if (!ProjectManager.LoadProject(legacyDirectory)) return false;
+            if (!WaitForScriptsToLoad()) return false;
+            AssetDatabase.StopFileWatcher();
+
+            string expectedRelative = Path.Combine("Assets", "Worlds", "default.wld");
+            string expectedFull = Path.Combine(legacyDirectory, expectedRelative);
+            AssetMetadata? metadata = AssetDatabase.GetAssetMetadataByPath(expectedRelative);
+            World? world = WorldManager.CurrentWorld;
+
+            return world != null
+                && File.Exists(expectedFull)
+                && !File.Exists(Path.Combine(legacyDirectory, "default.wld"))
+                && metadata?.Type == AssetType.World
+                && world.EntityExists(marker)
+                && world.GetComponent<Name>(marker)?.name == "FromLegacy"
+                && !WorldStore.HasUnsavedChanges(world);
+        }
+
+        private static bool WorldAssetRenameFollows()
+        {
+            World world = WorldManager.CurrentWorld!;
+            string oldRelative = world.File!.RelativePath;
+            string assetId = world.File.AssetId!;
+
+            AssetRenameResult rename = AssetDatabase.RenameAsset(assetId, "renamed.wld");
+            if (!rename.Success) return false;
+
+            string newRelative = Path.Combine("Assets", "Worlds", "renamed.wld");
+            bool pathFollowed = world.File.RelativePath == newRelative;
+            bool nameFollowed = world.Name == "renamed";
+            bool registryFollowed = ReferenceEquals(WorldManager.GetWorld("renamed"), world);
+            bool stillClean = !WorldStore.HasUnsavedChanges(world);
+
+            // Saving only has to write the project here: the world file itself did not change.
+            bool saved = ProjectManager.SaveCurrentProject();
+            string projectPath = ProjectManager.CurrentProjectPath!;
+
+            bool result = pathFollowed
+                && nameFollowed
+                && registryFollowed
+                && stillClean
+                && saved
+                && File.Exists(Path.Combine(projectPath, newRelative))
+                && !File.Exists(Path.Combine(projectPath, oldRelative))
+                && ProjectManager.CurrentProjectData?.ActiveWorld == newRelative;
+
+            if (!result)
+            {
+                Console.WriteLine($"        path={pathFollowed} name={nameFollowed} registry={registryFollowed} " +
+                    $"clean={stillClean} saved={saved} " +
+                    $"newFile={File.Exists(Path.Combine(projectPath, newRelative))} " +
+                    $"oldGone={!File.Exists(Path.Combine(projectPath, oldRelative))} " +
+                    $"active={ProjectManager.CurrentProjectData?.ActiveWorld}");
+            }
+
+            return result;
+        }
+
+        private static bool NewProjectSavesDefaultWorld()
+        {
+            if (ProjectManager.IsCurrentLoaded) ProjectManager.CloseProject();
+            WorldManager.ClearAllWorlds();
+            World world = WorldManager.EnsureDefaultWorld();
+
+            string freshDirectory = Path.Combine(testRoot, "FreshProject");
+            bool saved = ProjectManager.SaveNewProject("FreshProject", freshDirectory);
+            if (!saved) return false;
+            AssetDatabase.StopFileWatcher();
+
+            string relative = Path.Combine("Assets", "Worlds", "default.wld");
+            AssetMetadata? metadata = AssetDatabase.GetAssetMetadataByPath(relative);
+            World? current = WorldManager.CurrentWorld;
+
+            return ReferenceEquals(current, world)
+                && File.Exists(Path.Combine(freshDirectory, relative))
+                && !File.Exists(Path.Combine(freshDirectory, "default.wld"))
+                && current.File?.RelativePath == relative
+                && current.File?.AssetId == metadata?.ID
+                && ProjectManager.CurrentProjectData?.ActiveWorld == relative
+                && !WorldStore.HasUnsavedChanges(current);
+        }
+
+        private static bool WorldWindowChrome()
+        {
+            Window? host = null;
+            try
+            {
+                EditorProgram.BuildAvaloniaApp().SetupWithoutStarting();
+                Directory.CreateDirectory(artifactDirectory);
+
+                World world = WorldManager.CurrentWorld!;
+                uint probe = world.CreateEntity("WindowProbe");
+                world.AddComponent(probe, new Transform { position = new float3(0f, 2f, 0f) });
+
+                WorldWindow window = new();
+                host = new Window
+                {
+                    Width = 380,
+                    Height = 560,
+                    Content = window,
+                    Background = new SolidColorBrush(Color.FromRgb(34, 34, 34)),
+                    ShowInTaskbar = false,
+                    ShowActivated = false,
+                    WindowDecorations = WindowDecorations.None,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Position = new PixelPoint(-20000, -20000),
+                };
+                host.Show();
+                Pump();
+                LayOut(window, 380, 560);
+                window.RefreshEntityList();
+                Pump();
+                LayOut(window, 380, 560);
+
+                List<Border> sections = FindDescendants<Border>(window)
+                    .Where(border => border.Classes.Contains("world-section"))
+                    .ToList();
+                if (sections.Count != 1) return Fail($"{sections.Count} world sections, expected 1");
+
+                TextBlock? name = FindDescendants<TextBlock>(window)
+                    .FirstOrDefault(block => block.Classes.Contains("world-section-name"));
+                if (name?.Text != world.Name)
+                    return Fail($"world section shows '{name?.Text}' instead of '{world.Name}'");
+
+                List<Border> rows = FindDescendants<Border>(window)
+                    .Where(border => border.Classes.Contains("world-row"))
+                    .ToList();
+                if (rows.Count == 0) return Fail("the world section has no entity rows");
+                if (rows.Any(row => !HasAncestorClass(row, "world-section")))
+                    return Fail("an entity row is outside the world section");
+
+                MaterialIcon? dirtyDot = FindDescendants<MaterialIcon>(window)
+                    .FirstOrDefault(icon => icon.Classes.Contains("world-dirty"));
+                if (dirtyDot == null) return Fail("the world header has no save-state dot");
+                if (!dirtyDot.IsVisible) return Fail("the save-state dot is hidden on a world with unsaved changes");
+
+                RenderControl(window, 380, 560, Path.Combine(artifactDirectory, "world-window.png"));
+                Console.WriteLine($"        world window screenshot -> {Path.Combine(artifactDirectory, "world-window.png")}");
+
+                // A saved world loses the dot; the window has to refresh it in place.
+                if (!ProjectManager.SaveCurrentProject()) return Fail("could not save the test world");
+                window.RefreshEntityList();
+                Pump();
+                if (dirtyDot.IsVisible) return Fail("the save-state dot did not clear after saving");
+
+                // The header chevron collapses the world and its entities.
+                Button? toggle = FindDescendants<Button>(window)
+                    .FirstOrDefault(button => button.Classes.Contains("world-section-toggle"));
+                if (toggle == null) return Fail("the world header has no collapse button");
+                if (!rows[0].IsEffectivelyVisible) return Fail("entity rows start collapsed");
+
+                toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Pump();
+                LayOut(window, 380, 560);
+                if (rows[0].IsEffectivelyVisible) return Fail("collapsing the world did not hide its entities");
+
+                toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Pump();
+                LayOut(window, 380, 560);
+                if (!rows[0].IsEffectivelyVisible) return Fail("expanding the world did not restore its entities");
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                return Fail($"{ex.GetType().Name}: {ex.Message}");
+            }
+            finally
+            {
+                host?.Close();
+            }
+        }
+
+        #endregion
+
+        #region setup
+
+        private static bool Setup()
+        {
+            try
+            {
+                testRoot = Path.Combine(Path.GetTempPath(), $"DivisionEngineWorldTest_{Guid.NewGuid():N}");
+                projectDirectory = Path.Combine(testRoot, "WorldTest");
+                Directory.CreateDirectory(Path.Combine(projectDirectory, "Assets"));
+                File.WriteAllText(Path.Combine(projectDirectory, "WorldTest.divp"),
+                    Serialize.Default(new DivisionProject("WorldTest")));
+
+                // The editor installs the compiler during App startup; CLI commands bypass
+                // that path. Without it a world load waits forever for script assemblies
+                // and refuses to save.
+                ScriptCompilationPipeline.SetCompiler(new RoslynScriptCompiler());
+
+                // The CLI does not run the editor startup; DefaultWorldExists already made
+                // sure a project-less world exists, and the project opens around it.
+                if (WorldManager.CurrentWorld == null) WorldManager.EnsureDefaultWorld();
+
+                if (!ProjectManager.LoadProject(projectDirectory))
+                {
+                    Console.Error.WriteLine($"worldtest: could not load the test project '{projectDirectory}'.");
+                    return false;
+                }
+
+                if (!WaitForScriptsToLoad()) return false;
+
+                // Every refresh this test needs is explicit; keep the watcher out of it.
+                AssetDatabase.StopFileWatcher();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"worldtest: setup threw: {ex}");
+                return false;
+            }
+        }
+
+        private static void Teardown()
+        {
+            try
+            {
+                if (ProjectManager.IsCurrentLoaded) ProjectManager.CloseProject();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"worldtest: project cleanup failed: {ex.Message}");
+            }
+
+            if (testRoot.Length == 0) return;
+
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    if (Directory.Exists(testRoot)) Directory.Delete(testRoot, recursive: true);
+                    return;
+                }
+                catch (Exception ex) when (attempt < 2)
+                {
+                    Console.Error.WriteLine($"worldtest: could not delete the temp project yet ({ex.Message}); retrying.");
+                    Thread.Sleep(250);
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"worldtest: could not delete '{testRoot}': {ex.Message}");
+                }
+            }
+        }
+
+        #endregion
+
+        #region helpers
+
+        private static void Check(string name, Func<bool> check)
+        {
+            try
+            {
+                if (check())
+                {
+                    passed++;
+                    Console.WriteLine($"  PASS  {name}");
+                }
+                else
+                {
+                    failed++;
+                    Console.WriteLine($"  FAIL  {name}");
+                }
+            }
+            catch (Exception ex)
+            {
+                failed++;
+                Console.WriteLine($"  FAIL  {name} ({ex.GetType().Name}: {ex.Message})");
+            }
+        }
+
+        private static void Skip(string name, string reason)
+        {
+            skipped++;
+            Console.WriteLine($"  SKIP  {name} ({reason})");
+        }
+
+        private static bool Fail(string detail)
+        {
+            Console.WriteLine($"        {detail}");
+            return false;
+        }
+
+        /// <summary>
+        /// Waits for the load-time script pass to finish. ProjectManager refuses to save a
+        /// world until that pass has replayed script-defined components, so a test that
+        /// saves right after opening a project has to wait for it.
+        /// </summary>
+        private static bool WaitForScriptsToLoad()
+        {
+            if (ScriptCompilationPipeline.CurrentLoadContext != null) return true;
+
+            using ManualResetEventSlim loaded = new(false);
+            void OnScriptsLoaded(ScriptLoadContext context) => loaded.Set();
+
+            ScriptCompilationPipeline.ScriptsLoaded += OnScriptsLoaded;
+            try
+            {
+                if (loaded.Wait(TimeSpan.FromMinutes(2))) return true;
+                Console.Error.WriteLine("worldtest: timed out waiting for the project scripts to load.");
+                return false;
+            }
+            finally
+            {
+                ScriptCompilationPipeline.ScriptsLoaded -= OnScriptsLoaded;
+            }
+        }
+
+        private static bool HasFlag(string[] args, string flag) =>
+            args.Any(arg => string.Equals(arg, flag, StringComparison.OrdinalIgnoreCase));
+
+        private static string GetString(string[] args, string option, string fallback)
+        {
+            int index = Array.FindIndex(args, arg => string.Equals(arg, option, StringComparison.OrdinalIgnoreCase));
+            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
+        }
+
+        private static void Pump()
+        {
+            Dispatcher.UIThread.RunJobs();
+            Dispatcher.UIThread.RunJobs(DispatcherPriority.Background);
+            Dispatcher.UIThread.RunJobs();
+        }
+
+        private static void LayOut(Control control, double width, double height)
+        {
+            control.Measure(new Size(width, height));
+            control.Arrange(new Rect(0, 0, width, height));
+            Dispatcher.UIThread.RunJobs();
+        }
+
+        private static List<T> FindDescendants<T>(Control root) where T : Control
+        {
+            List<T> found = [];
+            void Walk(Control control)
+            {
+                if (control is T match) found.Add(match);
+                foreach (Control child in control.GetVisualChildren().OfType<Control>()) Walk(child);
+            }
+            Walk(root);
+            return found;
+        }
+
+        private static bool HasAncestorClass(Control control, string className)
+        {
+            Visual? parent = control.GetVisualParent();
+            while (parent != null)
+            {
+                if (parent is StyledElement styled && styled.Classes.Contains(className)) return true;
+                parent = parent.GetVisualParent();
+            }
+            return false;
+        }
+
+        private static void RenderControl(Control control, double width, double height, string path)
+        {
+            LayOut(control, width, height);
+
+            PixelSize pixelSize = new(
+                (int)Math.Ceiling(control.Bounds.Width),
+                (int)Math.Ceiling(control.Bounds.Height));
+            if (pixelSize.Width <= 0 || pixelSize.Height <= 0)
+                throw new InvalidOperationException("the world window laid out to an empty size");
+
+            using RenderTargetBitmap bitmap = new(pixelSize, new Vector(96, 96));
+            bitmap.Render(control);
+            using FileStream stream = File.Create(path);
+            bitmap.Save(stream, PngBitmapEncoderOptions.Default);
+        }
+
+        #endregion
+    }
+}

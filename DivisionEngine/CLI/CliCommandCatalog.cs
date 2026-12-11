@@ -315,6 +315,16 @@ internal static class CliCommandCatalog
             ],
             WindowTest.Run),
         new(
+            "worldtest",
+            "worldtest [--ui] [--out <dir>]",
+            "World asset checks (save state, migration, editor camera and the World window).",
+            [
+                "Options: --ui          also render the World window offscreen",
+                "         --out <dir>   artifact directory (default artifacts/worlds)",
+                "Exits 1 on failure.",
+            ],
+            WorldTest.Run),
+        new(
             "recompile",
             "recompile [--project <dir>] [--verbose]",
             "Compile a Division project's scripts and report diagnostics.",

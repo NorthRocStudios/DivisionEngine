@@ -40,6 +40,18 @@ namespace DivisionEngine.Projects.Assets
     }
 
     /// <summary>
+    /// What happened to one asset, as reported by <see cref="AssetDatabase.AssetChanged"/>.
+    /// </summary>
+    public enum AssetChangeKind
+    {
+        Added,
+        Updated,
+        Removed,
+        Moved,
+        Renamed,
+    }
+
+    /// <summary>
     /// Manages the asset database for the currently loaded project.
     /// </summary>
     public static class AssetDatabase
@@ -85,6 +97,14 @@ namespace DivisionEngine.Projects.Assets
         /// Called when the asset database is modified.
         /// </summary>
         public static event Action? AssetsUpdated;
+
+        /// <summary>
+        /// Called once for each individual asset that is added, changed, removed, moved or
+        /// renamed. Subscribers that care about particular asset types (the script pipeline
+        /// only recompiles for scripts) should use this instead of the coarser
+        /// <see cref="AssetsUpdated"/> and <see cref="FolderChanged"/> pair.
+        /// </summary>
+        public static event Action<AssetMetadata, AssetChangeKind>? AssetChanged;
 
         /// <summary>
         /// Called after an asset file has been moved to another folder, with its GUID.
@@ -316,6 +336,7 @@ namespace DivisionEngine.Projects.Assets
 
                     changed = true;
                     AssetsUpdated?.Invoke();
+                    AssetChanged?.Invoke(asset, AssetChangeKind.Removed);
                     Debug.Info($"Asset removed: {asset.FileName}");
                 }
             }
@@ -331,6 +352,9 @@ namespace DivisionEngine.Projects.Assets
                     {
                         UpdateAssetMetadata(existingAsset, kvp.Value);
                         changed = true;
+                        // The script pipeline listens for this: editing an open script is a
+                        // change to an existing asset, so it fires no AssetsUpdated event.
+                        AssetChanged?.Invoke(existingAsset, AssetChangeKind.Updated);
                         Debug.Info($"Asset updated: {existingAsset.FileName}");
                     }
                 }
@@ -343,6 +367,7 @@ namespace DivisionEngine.Projects.Assets
                     AllAssetsByID[newAsset.ID] = newAsset;
                     changed = true;
                     AssetsUpdated?.Invoke();
+                    AssetChanged?.Invoke(newAsset, AssetChangeKind.Added);
                     Debug.Info(adopted != null
                         ? $"Asset renamed/moved: {newAsset.FileName} (GUID preserved: {newAsset.ID})"
                         : $"Asset added: {newAsset.FileName} (GUID: {newAsset.ID})");
@@ -556,6 +581,7 @@ namespace DivisionEngine.Projects.Assets
                 ".sdf" or ".sdflib" or ".dsdf" => AssetType.SDF,
                 ".wav" or ".mp3" or ".ogg" => AssetType.Audio,
                 ".ttf" or ".otf" => AssetType.Font,
+                ".wld" => AssetType.World,
                 _ => AssetType.None,
             };
         }
@@ -584,6 +610,24 @@ namespace DivisionEngine.Projects.Assets
         /// </summary>
         public static AssetMetadata? GetAssetMetadataByID(string? id) =>
             AllAssetsByID.TryGetValue(id ?? string.Empty, out var asset) ? asset : null;
+
+        /// <summary>
+        /// Gets an asset metadata by its path relative to the project folder.
+        /// </summary>
+        /// <param name="relativePath">Path such as <c>Assets\Worlds\default.wld</c></param>
+        /// <returns>The metadata, or null when no tracked asset has that path</returns>
+        public static AssetMetadata? GetAssetMetadataByPath(string? relativePath)
+        {
+            if (string.IsNullOrWhiteSpace(relativePath)) return null;
+
+            string normalized = NormalizeRelativePath(relativePath);
+            return AllAssetsByID.Values.FirstOrDefault(asset =>
+                string.Equals(NormalizeRelativePath(asset.RelativePath), normalized,
+                    StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static string NormalizeRelativePath(string relativePath) =>
+            relativePath.Replace('/', '\\').TrimEnd('\\');
 
         /// <summary>
         /// Gets all assets in a folder path relative to the asset folder.
@@ -834,6 +878,7 @@ namespace DivisionEngine.Projects.Assets
             AssetsUpdated?.Invoke();
             FolderChanged?.Invoke(Path.Combine(ProjectPath, sourceEntry?.Key ?? GetProjectRelativePath(sourceFolder)));
             FolderChanged?.Invoke(Path.Combine(ProjectPath, destinationKey));
+            AssetChanged?.Invoke(asset, AssetChangeKind.Moved);
             AssetMoved?.Invoke(asset.ID);
 
             Debug.Info($"Asset Database: moved '{oldFileName}' to '{destinationPath}' " +
@@ -950,6 +995,7 @@ namespace DivisionEngine.Projects.Assets
 
             AssetsUpdated?.Invoke();
             FolderChanged?.Invoke(folderPath);
+            AssetChanged?.Invoke(asset, AssetChangeKind.Renamed);
             AssetRenamed?.Invoke(asset.ID);
 
             Debug.Info($"Asset Database: renamed '{oldFileName}' to '{newFileName}' " +
@@ -1093,7 +1139,11 @@ namespace DivisionEngine.Projects.Assets
             AssetsUpdated?.Invoke();
             FolderChanged?.Invoke(sourcePath);
             FolderChanged?.Invoke(destinationPath);
-            foreach (AssetMetadata asset in movedAssets) AssetMoved?.Invoke(asset.ID);
+            foreach (AssetMetadata asset in movedAssets)
+            {
+                AssetChanged?.Invoke(asset, AssetChangeKind.Moved);
+                AssetMoved?.Invoke(asset.ID);
+            }
 
             Debug.Info($"Asset Database: renamed folder '{oldRelativeFolder}' to '{newRelativeFolder}' " +
                        $"({movedAssets.Count} asset(s) preserved)");

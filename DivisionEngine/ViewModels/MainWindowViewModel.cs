@@ -269,7 +269,7 @@ namespace DivisionEngine.Editor.ViewModels
                 if (await confirmDialog.ShowDialog<bool>(mainWindow))
                 {
                     ProjectManager.CloseProject();
-                    WorldManager.CreateDefaultWorld(true);
+                    WorldManager.EnsureDefaultWorld();
                     ResetEditorStateForNewWorld();
                 }
             }
@@ -376,7 +376,13 @@ namespace DivisionEngine.Editor.ViewModels
                     AddToRecentProjects(projectPath);
                     AssetsWindow.LoadAssetsForCurrentProject();
                 }
-                else Debug.Error($"Failed to load project: {projectPath}");
+                else
+                {
+                    Debug.Error($"Failed to load project: {projectPath}");
+                    // Loading closes the previous project before validating the new one,
+                    // so a failed open must leave the editor with a world to edit.
+                    WorldManager.EnsureDefaultWorld();
+                }
             }
             else Debug.Info("Selected folder is not a valid Division Engine project");
         }

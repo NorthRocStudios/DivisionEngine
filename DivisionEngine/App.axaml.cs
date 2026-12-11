@@ -143,12 +143,8 @@ namespace DivisionEngine.Editor
                 desktop.MainWindow.DataContext = vm;
                 MainWindow = desktop.MainWindow;
 
-                // Startup editor
-                WorldManager.CreateDefaultWorld(true);
-                WorldManager.CurrentWorld?.CallAppStart();
-                // AppStart is app-lifetime; per-world wiring (audio instance, texture/asset
-                // listeners, autosave timer) happens in Awake, so start the first world too.
-                WorldManager.CurrentWorld?.CallAwake();
+                // Startup editor: always begin with a world, project or not.
+                WorldManager.EnsureDefaultWorld();
                 StartEditorEngineLoop();
                 UserInput = new InputSystem();
                 // Editor starts with no 3D viewport focus; keyboard/mouse camera input

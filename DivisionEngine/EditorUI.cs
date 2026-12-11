@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -228,6 +228,7 @@ namespace DivisionEngine.Editor
             AssetType.Script => MaterialIconKind.CodeBraces,
             AssetType.Audio => MaterialIconKind.Audio,
             AssetType.Font => MaterialIconKind.FormatFont,
+            AssetType.World => MaterialIconKind.WorldWideWeb,
             _ => MaterialIconKind.FileDocument,
         };
 
@@ -247,6 +248,7 @@ namespace DivisionEngine.Editor
                 AssetType.Script => MaterialIconKind.CodeBraces,
                 AssetType.Audio => MaterialIconKind.Audio,
                 AssetType.Font => MaterialIconKind.FormatFont,
+                AssetType.World => MaterialIconKind.WorldWideWeb,
                 _ => MaterialIconKind.FileDocument,
             };
             float4 iconColor = type switch
@@ -257,6 +259,7 @@ namespace DivisionEngine.Editor
                 AssetType.Script => ColorPalette.Khaki,
                 AssetType.Audio => ColorPalette.Coral,
                 AssetType.Font => ColorPalette.Khaki,
+                AssetType.World => ColorPalette.PaleGreen,
                 _ => ColorPalette.Gray,
             };
             return new MaterialIcon

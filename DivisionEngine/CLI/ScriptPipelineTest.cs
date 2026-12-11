@@ -511,6 +511,7 @@ namespace DivisionEngine.Editor
         {
             if (Directory.Exists(projectDirectory)) Directory.Delete(projectDirectory, true);
             Directory.CreateDirectory(Path.Combine(projectDirectory, "Assets", "Editor"));
+            Directory.CreateDirectory(Path.Combine(projectDirectory, "Assets", "Worlds"));
 
             // The default world gives the test scripts a real DirectionalLight to rotate.
             WorldManager.CreateDefaultWorld(makeCurrent: true);
@@ -518,7 +519,7 @@ namespace DivisionEngine.Editor
                 Path.Combine(projectDirectory, $"{ProjectName}.divp"),
                 Serialize.Default(new DivisionProject(ProjectName)));
             File.WriteAllText(
-                Path.Combine(projectDirectory, "default.wld"),
+                Path.Combine(projectDirectory, "Assets", "Worlds", "default.wld"),
                 Serialize.Default(WorldData.Current));
 
             WriteSunSystem(projectDirectory, sunVersion);
@@ -709,11 +710,12 @@ namespace DivisionEngine.Editor
             Console.WriteLine($"scripttest: imported {copied} script(s) from '{sourceProject}'");
 
             WorldManager.CreateDefaultWorld(makeCurrent: true);
+            Directory.CreateDirectory(Path.Combine(projectDirectory, "Assets", "Worlds"));
             File.WriteAllText(
                 Path.Combine(projectDirectory, $"{ProjectName}.divp"),
                 Serialize.Default(new DivisionProject(ProjectName)));
             File.WriteAllText(
-                Path.Combine(projectDirectory, "default.wld"),
+                Path.Combine(projectDirectory, "Assets", "Worlds", "default.wld"),
                 Serialize.Default(WorldData.Current));
 
             ScriptCompileResult? result = LoadProjectAndWait(projectDirectory, out string? loadError);

@@ -5,6 +5,7 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
+using DivisionEngine.Components;
 using DivisionEngine.Projects.Assets;
 using DivisionEngine.Projects.Scripting;
 using DivisionEngine.Serialization;
@@ -92,14 +93,6 @@ namespace DivisionEngine.Projects
         public static string GetProjectPath(string projDir, string projName) => $"{projDir}\\{projName}.divp";
 
         /// <summary>
-        /// Gets the path to the world data file.
-        /// </summary>
-        /// <param name="projDir">Project to look in</param>
-        /// <param name="world">WorldData to find path for</param>
-        /// <returns>Formatted world data file path</returns>
-        public static string GetWorldPath(string projDir, WorldData world) => $"{projDir}\\{world.Name}.wld";
-
-        /// <summary>
         /// Checks to see if the project directory is a valid Division Engine project.
         /// </summary>
         /// <param name="projDir">Project directory to check</param>
@@ -153,19 +146,14 @@ namespace DivisionEngine.Projects
                 if (CurrentProjectData != null) Debug.Info("Project Manager: Loaded project settings.");
                 else CurrentProjectData = new DivisionProject(CurrentProjectName!); // Create new project data if none exists
 
-				// Load world data file
-				WorldData? tempWorldData = null;
-				foreach (string worldPath in Directory.EnumerateFiles(projDir, "*.wld", SearchOption.TopDirectoryOnly))
-				{
-					string worldJson = File.ReadAllText(worldPath);
-					if (!string.IsNullOrEmpty(worldJson))
-						tempWorldData = Deserialize.Default<WorldData>(worldJson);
-					break;
-				}
+				// Worlds are project assets. Projects written by older builds kept one
+				// next to the project file, so move those into Assets/Worlds first.
+				WorldStore.MigrateLegacyWorlds();
 
+				WorldData? tempWorldData = WorldStore.ReadProjectWorld(out string? worldPath);
 				if (tempWorldData != null)
 				{
-					Debug.Info("Project Manager: World data deserialized.");
+					Debug.Info($"Project Manager: World data deserialized from '{worldPath}'.");
 
 					// Stash the raw data so OnScriptsLoaded can replay it if the initial
 					// deserialize couldn't resolve custom component types
@@ -175,8 +163,17 @@ namespace DivisionEngine.Projects
 						pendingReloadBlocksSave = true;
 					}
 
-					LoadWorldDataIntoCurrent(tempWorldData);
+					LoadWorldDataIntoCurrent(tempWorldData, worldPath);
 					ResolveAssetReferencesInWorld(WorldManager.CurrentWorld);
+
+					if (CurrentProjectData != null) CurrentProjectData.ActiveWorld = worldPath;
+				}
+				else
+				{
+					// A project without world files starts from the default world; it shows
+					// up unsaved in the World window until the project is saved.
+					WorldManager.EnsureDefaultWorld();
+					Debug.Info("Project Manager: project has no world files; opened the default world.");
 				}
 
 				ProjectLoaded?.Invoke(); // Notify that a project was loaded
@@ -261,12 +258,21 @@ namespace DivisionEngine.Projects
 		/// Loads a WorldData object into the current world.
 		/// </summary>
 		/// <param name="worldData">WorldData to parse and load</param>
-		private static void LoadWorldDataIntoCurrent(WorldData worldData)
+		/// <param name="relativePath">
+		/// World file the data came from, or null when replaying an in-memory snapshot.
+		/// A replay inherits the outgoing world's file and keeps its editor camera.
+		/// </param>
+		/// <returns>The world that is now current</returns>
+		private static World LoadWorldDataIntoCurrent(WorldData worldData, string? relativePath = null)
         {
             // Tear down the outgoing world's systems first. This releases their event
             // subscriptions, timers, and any other resources they own, so they can't
             // fire into a world we're about to replace
             World? outgoing = WorldManager.CurrentWorld;
+            Dictionary<Type, IComponent>? editorCamera = null;
+            if (relativePath == null && outgoing != null && outgoing.EntityExists(EditorCamera.EditorCameraId))
+                editorCamera = outgoing.GetClonedComponents(EditorCamera.EditorCameraId);
+
             if (outgoing != null)
             {
                 try { outgoing.CallUnload(); }
@@ -277,7 +283,13 @@ namespace DivisionEngine.Projects
                 // settings, and cancel background work on each save.
             }
 
-            World newWorld = new World(worldData.Name)
+            // A loaded world is named after its file, the way a scene is named after its
+            // asset. A replayed snapshot keeps the name it already had.
+            string worldName = relativePath != null
+                ? Path.GetFileNameWithoutExtension(relativePath)
+                : worldData.Name;
+
+            World newWorld = new World(worldName)
             {
                 entities = [],
                 NextEntityId = worldData.NextEntityId
@@ -290,6 +302,15 @@ namespace DivisionEngine.Projects
                     newWorld.AddComponentFromData(entityData.Id, componentData);
             }
 
+            // The editor camera is viewport state that WorldData deliberately leaves out;
+            // put the outgoing one back so a script reload does not reset the view.
+            if (editorCamera != null)
+            {
+                newWorld.entities.Add(EditorCamera.EditorCameraId);
+                foreach (var kv in editorCamera)
+                    newWorld.AddComponent(EditorCamera.EditorCameraId, kv.Value);
+            }
+
             newWorld.RegisterAllSystems();
 
             // AppStart is app-lifetime (deduplicated by system type inside World), while
@@ -298,8 +319,12 @@ namespace DivisionEngine.Projects
             newWorld.CallAppStart();
             newWorld.CallAwake();
 
+            if (relativePath != null) WorldStore.Bind(newWorld, relativePath);
+            else if (outgoing?.File != null) newWorld.File = outgoing.File.Clone();
+
             WorldManager.SetWorld(newWorld);
             WorldManager.SwitchWorld(newWorld.Name);
+            return newWorld;
         }
 
         /// <summary>
@@ -313,6 +338,12 @@ namespace DivisionEngine.Projects
 			if (string.IsNullOrWhiteSpace(projDir) || string.IsNullOrEmpty(projName))
 				return false;
 
+			if (WorldManager.CurrentWorld == null)
+			{
+				Debug.Warning("Project Manager: a project needs a world to save.");
+				return false;
+			}
+
 			// Ensure any existing project is fully torn down first
 			if (IsCurrentLoaded) CloseProject();
 
@@ -320,13 +351,19 @@ namespace DivisionEngine.Projects
 			CurrentProjectPath = projDir;
 			CurrentProjectData = new DivisionProject(projName);
 
-			bool saved = SaveProject(projName, projDir);
-			if (!saved) return false;
-
-			// SaveProject created the directory structure. Now bring up the asset
-			// system and script pipeline just like LoadProject does, so the new
-			// project is fully functional without a close/reopen cycle
+			// The project's world is an asset, so the asset database has to describe the new
+			// project before the first save writes and registers that file.
 			InitializeAssetSystem();
+
+			bool saved = SaveProject(projName, projDir);
+			if (!saved)
+			{
+				WorldStore.DetachAssetNotifications();
+				AssetDatabase.StopFileWatcher();
+				AssetManager?.UnloadAll();
+				AssetManager = null;
+				return false;
+			}
 
 			pendingWorldReload = null;
 			firstCompileHandled = false;
@@ -384,14 +421,14 @@ namespace DivisionEngine.Projects
                 }
                 else CurrentProjectData = new DivisionProject(projName);
 
-                WorldData worldData = WorldData.Current; // Serialize world
-                string serializedWorld = Serialize.Default(worldData);
-                string serializedProjectData = Serialize.Default(CurrentProjectData);
+                // The world is its own asset. Skipping a world that already matches its
+                // file keeps periodic autosave from rewriting every world on every tick.
+                World world = WorldManager.CurrentWorld!;
+                if (WorldStore.HasUnsavedChanges(world) && !WorldStore.Save(world)) return false;
+                CurrentProjectData.ActiveWorld = world.File?.RelativePath;
 
-                // Write through temp files and swap them in, so a crash mid-write cannot leave
-                // a truncated project/world file behind (there is only one of each).
+                string serializedProjectData = Serialize.Default(CurrentProjectData);
                 WriteFileAtomic(GetProjectPath(projDir, projName), serializedProjectData); // Project file
-                WriteFileAtomic(GetWorldPath(projDir, worldData), serializedWorld); // Single world file
 
                 // Asset database doesn't need saving, it's auto-saved via .divmeta files
 
@@ -440,6 +477,10 @@ namespace DivisionEngine.Projects
                 DirectoryInfo assetsDir = new DirectoryInfo($"{projectDir}\\Assets\\");
                 if (!assetsDir.Exists) assetsDir.Create();
 
+                // Worlds are assets, so the project gets its world folder up front.
+                DirectoryInfo worldsDir = new DirectoryInfo($"{projectDir}\\Assets\\{WorldStore.FolderName}\\");
+                if (!worldsDir.Exists) worldsDir.Create();
+
                 // Generate / refresh the Visual Studio solution and player/editor
                 // .csproj files. Idempotent - content-only rewrites
                 ProjectScaffolder.EnsureScaffolding(projName, projectDir);
@@ -457,6 +498,7 @@ namespace DivisionEngine.Projects
             // Initialize the asset database
             AssetManager = new AssetManager(); // Create asset manager instance
             AssetDatabase.Initialize();
+            WorldStore.AttachAssetNotifications();
             AssetDatabase.StartFileWatcher();
         }
 
@@ -487,6 +529,7 @@ namespace DivisionEngine.Projects
             ScriptCompilationPipeline.CompilationCompleted -= OnCompilationCompleted;
             ScriptCompilationPipeline.Shutdown();
 
+            WorldStore.DetachAssetNotifications();
             AssetDatabase.StopFileWatcher();
             AssetDatabase.SaveAll();
             AssetManager?.UnloadAll();

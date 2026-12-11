@@ -1,16 +1,17 @@
 <!--
   Division Engine editor: world panel styles.
 
-  The World window builds its entity list imperatively, so the looks live here and
-  WorldWindow.axaml.cs keeps only structure, content and the colours that depend on
-  state: a row's background is swapped for hover, selection and rename, the Enabled
-  eye flips between its open and closed glyph, and the entity menu's Delete entry is
-  red because it destroys an entity.
+  The World window builds its world and entity lists imperatively, so the looks live
+  here and WorldWindow.axaml.cs keeps only structure, content and the colours that
+  depend on state: a row's background is swapped for hover, selection and rename, the
+  Enabled eye flips between its open and closed glyph, a world's unsaved dot is shown
+  or hidden as its file changes, and the entity menu's Delete entry is red because it
+  destroys an entity.
 
   Entity rows are a Border subclass (EntityItemControl), so that class reports Border
   as its style key: a type selector only matches the concrete key, and this keeps the
   row look expressed as Border.world-row instead of a selector that cannot name the
-  private subclass.
+  private subclass. The world section reports Border the same way.
 
   Class naming: kebab-case with the control type as the selector prefix and a `world-`
   panel prefix, so a class can never collide with another sheet's vocabulary.
@@ -19,15 +20,85 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:materialIcons="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia">
 
+  <!-- ============================= World sections =========================== -->
+
+  <!-- One loaded world: its header row and the entities inside it. Sections stack directly
+       on each other; the header surface is what tells worlds apart. -->
+  <Style Selector="Border.world-section">
+    <Setter Property="Margin" Value="0"/>
+  </Style>
+
+  <!-- Header strip above the entities. The surface and the hairline separate the world
+       from the list below it. -->
+  <Style Selector="Border.world-section-header">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Sunken}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Border.Subtle}"/>
+    <Setter Property="BorderThickness" Value="0,0,0,1"/>
+    <Setter Property="Padding" Value="4,2"/>
+  </Style>
+
+  <Style Selector="Grid.world-section-header-content">
+    <Setter Property="ColumnSpacing" Value="3"/>
+  </Style>
+
+  <!-- Chevron that collapses the world. Its glyph and automation name stay in the builder. -->
+  <Style Selector="Button.world-section-toggle">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Padding" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Sm}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="Button.world-section-toggle:pointerover">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlHover}"/>
+  </Style>
+  <Style Selector="Button.world-section-toggle:pressed">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlPressed}"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.world-section-chevron">
+    <Setter Property="Width" Value="14"/>
+    <Setter Property="Height" Value="14"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+  </Style>
+
+  <Style Selector="materialIcons|MaterialIcon.world-section-icon">
+    <Setter Property="Width" Value="14"/>
+    <Setter Property="Height" Value="14"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+  </Style>
+
+  <Style Selector="TextBlock.world-section-name">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Secondary}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+  </Style>
+
+  <!-- Unsaved dot. Visibility is per world and stays in the builder. -->
+  <Style Selector="materialIcons|MaterialIcon.world-dirty">
+    <Setter Property="Width" Value="8"/>
+    <Setter Property="Height" Value="8"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Accent.TabIndicator}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="4,0,4,0"/>
+  </Style>
+
+  <!-- Entity rows sit under the world name. The list panel is flush with the window:
+       the tabbing lives in the row padding, not in a panel margin. -->
+  <Style Selector="StackPanel.world-section-entities">
+    <Setter Property="Margin" Value="0"/>
+  </Style>
+
   <!-- =============================== Entity rows ============================= -->
 
-  <!-- One entity row. The 1px right/bottom edge separates rows; the surface colour is
-       the row's state and stays in the builder. -->
+  <!-- Entity rows are full-width and tabbed in with the row padding, so hover and
+       selection runs all the way to the window edges like other engine hierarchies. -->
   <Style Selector="Border.world-row">
-    <Setter Property="BorderBrush" Value="{DynamicResource Div.Surface.Deepest}"/>
-    <Setter Property="BorderThickness" Value="0,0,1,1"/>
+    <Setter Property="BorderThickness" Value="0"/>
     <Setter Property="Margin" Value="0"/>
-    <Setter Property="Padding" Value="10,2"/>
+    <Setter Property="Padding" Value="20,2,10,2"/>
     <Setter Property="CornerRadius" Value="0"/>
   </Style>
 
@@ -132,11 +203,8 @@
 
   <!-- ============================== List + rule ============================== -->
 
-  <!-- Scrollable stack of entity rows, inset from the window edge. -->
-  <Style Selector="StackPanel.world-list">
-    <Setter Property="Margin" Value="8"/>
-  </Style>
-
+  <!-- The list itself has no inset: world headers and entity rows run the full width of
+       the panel, the way an engine hierarchy does. -->
   <Style Selector="ScrollViewer.world-scroll">
     <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
     <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>

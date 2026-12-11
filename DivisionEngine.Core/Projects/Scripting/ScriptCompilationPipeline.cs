@@ -100,8 +100,7 @@ namespace DivisionEngine.Projects.Scripting
         public static void Initialize()
         {
             if (isInitialized) return;
-            AssetDatabase.AssetsUpdated += OnAssetsUpdated;
-            AssetDatabase.FolderChanged += OnFolderChanged;
+            AssetDatabase.AssetChanged += OnAssetChanged;
             debounceTimer = new Timer(OnDebounceElapsed, null, Timeout.Infinite, Timeout.Infinite);
 
             // Remember which thread owns editor state. FileSystemWatcher and the debounce
@@ -115,8 +114,7 @@ namespace DivisionEngine.Projects.Scripting
         public static void Shutdown()
         {
             if (!isInitialized) return;
-            AssetDatabase.AssetsUpdated -= OnAssetsUpdated;
-            AssetDatabase.FolderChanged -= OnFolderChanged;
+            AssetDatabase.AssetChanged -= OnAssetChanged;
             debounceTimer?.Dispose();
             debounceTimer = null;
             pipelineContext = null;
@@ -455,8 +453,15 @@ namespace DivisionEngine.Projects.Scripting
         #endregion
         #region eventHandlers
 
-        private static void OnAssetsUpdated() => MarkDirty();
-        private static void OnFolderChanged(string _) => MarkDirty();
+        /// <summary>
+        /// Only script changes invalidate a compile. The coarser AssetsUpdated/FolderChanged
+        /// events fire for every asset, so reacting to them used to trigger a full recompile
+        /// whenever a texture, material, world or project file was saved.
+        /// </summary>
+        private static void OnAssetChanged(AssetMetadata asset, AssetChangeKind kind)
+        {
+            if (asset.Type == AssetType.Script) MarkDirty();
+        }
 
         private static async void OnDebounceElapsed(object? state)
         {
