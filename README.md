@@ -4,13 +4,13 @@
 
 # Division Engine
 
-**Yeah Division Engine cuts a few corners - literally**
-
 [![Version](https://img.shields.io/github/v/release/NorthRocStudios/DivisionEngine?label=Version&include_prereleases)](https://github.com/NorthRocStudios/DivisionEngine/releases)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-10.0-purple)](https://dotnet.microsoft.com/)
 
 <img width="1200" alt="A scene rendered in Division Engine" src="https://github.com/user-attachments/assets/86eef4fe-ce94-424f-ae7b-82191af02d26" />
+
+> This project uses DeepSeek Harness for code generation and testing. Division Engine is Windows-only for now.
 
 Picture this:
 - **No Polygons.** Worlds are signed distance fields, built with geometry nodes allowing for infinite detail and special geometrical effects.
@@ -19,10 +19,6 @@ Picture this:
 - **Editor Tooling.** Using Avalonia UI, the Division Editor is designed from the ground up for this engine, with UX a key design principle.
 
 </div>
-
-[Documentation](https://github.com/NorthRocStudios/DivisionEngine/wiki) · [DivisionCompute](https://github.com/NorthRocStudios/DivisionCompute) · [DivisionMath](https://github.com/NorthRocStudios/DivisionMath) · [Releases](https://github.com/NorthRocStudios/DivisionEngine/releases)
-
-> Windows-only alpha for now while the API is still being built.
 
 ## What Are SDFs?
 
@@ -76,6 +72,10 @@ Feature documentation and API guides are in the [Division Engine wiki](https://g
 - **API:** [DivisionMath and DivisionCompute](https://github.com/NorthRocStudios/DivisionEngine/wiki/DivisionMath-and-DivisionCompute), [API Overview](https://github.com/NorthRocStudios/DivisionEngine/wiki/API-Overview), [ECS API](https://github.com/NorthRocStudios/DivisionEngine/wiki/ECS-API), [Components API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Components-API), [Rendering API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Rendering-API), [Node Graph API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Node-Graph-API), [Projects and Scripting API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Projects-and-Scripting-API), [Runtime Services API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Runtime-Services-API)
 
 > **A note on ComputeSharp:** earlier previews of Division Engine built shaders with [ComputeSharp](https://github.com/Sergio0694/ComputeSharp). The engine has since migrated to DivisionCompute and DivisionMath: shader translation, bytecode compilation, resource binding, and dispatch all live in DivisionCompute, and no engine project references ComputeSharp anymore. The new stack targets Direct3D 11 (HLSL compiled to DXBC at runtime, cached on disk between runs) and shares one math API between CPU and GPU code.
+
+## AI Disclaimer
+
+This project uses DeepSeek Harness for code generation and testing. The wiki is also maintained by an agent as of now. All of these are subject to change when the engine becomes more stable, when I get closer towards pushing release candidates. Documentation will be rewritten, but as the API is changing so quickly now there is no incentive to spend extra time tuning the docs. This README is not AI generated and any promotional content, or content I post online related to Division Engine is also not AI generated.
 
 ## License
 
