@@ -37,30 +37,32 @@
        code. -->
 
   <!-- Internal Assets / Demo Library page rail. It runs down the left edge above the
-       folder toolbar; the two pages are views of one Assets window, not dock tabs. -->
+       folder toolbar; the two pages are views of one Assets window, not dock tabs.
+       Neutral grays keep the panel reading as one dark surface; the selected page is
+       darker than the rail and fills its full width. -->
   <Style Selector="Border.asset-tab-bar">
-    <Setter Property="Background" Value="#1b1b1d"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource Div.Border.Strong}"/>
-    <Setter Property="BorderThickness" Value="0,0,1,0"/>
+    <Setter Property="Background" Value="#1D1D1D"/>
+    <Setter Property="BorderThickness" Value="0"/>
   </Style>
   <Style Selector="Button.asset-window-tab">
-    <Setter Property="Width" Value="34"/>
     <Setter Property="Height" Value="34"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="Foreground" Value="#9a9a9a"/>
-    <Setter Property="BorderThickness" Value="2,0,0,0"/>
-    <Setter Property="BorderBrush" Value="Transparent"/>
-    <Setter Property="CornerRadius" Value="4"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="0"/>
     <Setter Property="Padding" Value="0"/>
     <Setter Property="Cursor" Value="Hand"/>
   </Style>
   <Style Selector="Button.asset-window-tab.selected">
-    <Setter Property="Background" Value="#2a2a2e"/>
+    <Setter Property="Background" Value="#101010"/>
     <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
-    <Setter Property="BorderBrush" Value="#5d9fd8"/>
   </Style>
   <Style Selector="Button.asset-window-tab:pointerover">
-    <Setter Property="Background" Value="#252529"/>
+    <Setter Property="Background" Value="#262626"/>
+  </Style>
+  <Style Selector="Button.asset-window-tab.selected:pointerover">
+    <Setter Property="Background" Value="#141414"/>
   </Style>
 
   <!-- ============================== Demo Library ============================ -->

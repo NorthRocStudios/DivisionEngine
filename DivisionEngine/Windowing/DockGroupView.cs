@@ -35,25 +35,15 @@ namespace DivisionEngine.Editor.Windowing
     /// </summary>
     public sealed class DockGroupView : UserControl, IDisposable
     {
-        private const double HeaderHeight = 28;
+        private const double HeaderHeight = 24;
 
         private static readonly SolidColorBrush HeaderBrush = EditorColor.FromRGB(20, 20, 20);
         private static readonly SolidColorBrush ActiveTabBrush = EditorColor.FromRGB(34, 34, 34);
+        private static readonly SolidColorBrush HoverTabBrush = EditorColor.FromRGB(30, 30, 30);
+        private static readonly SolidColorBrush ActiveHoverTabBrush = EditorColor.FromRGB(42, 42, 42);
         private static readonly SolidColorBrush DimTabTextBrush = EditorColor.FromRGB(148, 148, 148);
         private static readonly SolidColorBrush DimTabIconBrush = EditorColor.FromRGB(108, 108, 108);
         private static readonly SolidColorBrush BrightTabIconBrush = EditorColor.FromRGB(222, 222, 222);
-
-        private static readonly LinearGradientBrush AccentBrush = new()
-        {
-            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
-            EndPoint = new RelativePoint(1, 0, RelativeUnit.Relative),
-            GradientStops =
-            {
-                new GradientStop(Color.FromArgb(0, 0, 198, 210), 0),
-                new GradientStop(Color.FromArgb(225, 0, 206, 218), 0.5),
-                new GradientStop(Color.FromArgb(0, 0, 198, 210), 1),
-            },
-        };
 
         private static readonly LinearGradientBrush TabSheenBrush = new()
         {
@@ -81,7 +71,6 @@ namespace DivisionEngine.Editor.Windowing
         private readonly MaterialIcon maximizeIcon;
 
         private EditorWindowViewModel? pressedTab;
-        private TabHeaderView? pressedHeader;
         private IPointer? dragPointer;
         private PixelPoint pressScreen;
         private bool isDragging;
@@ -297,7 +286,9 @@ namespace DivisionEngine.Editor.Windowing
             {
                 Content = icon,
                 Width = 24,
-                Height = 22,
+                // Keep the chrome inside the shorter tab strip: 20 + the Border's 2px
+                // padding on each side fits the 24px header without clipping.
+                Height = 20,
                 Padding = new Thickness(0),
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
@@ -429,8 +420,8 @@ namespace DivisionEngine.Editor.Windowing
                 label.Children.Add(lockBadge);
             }
 
-            // A very soft top sheen and a cyan light seam give the active tab the
-            // luminous, SDF-like surface without interrupting the blend into content.
+            // A very soft top sheen gives the active tab a subtle raised surface without
+            // interrupting the blend into content.
             Border sheen = new()
             {
                 Background = TabSheenBrush,
@@ -447,30 +438,9 @@ namespace DivisionEngine.Editor.Windowing
                 },
             };
 
-            Border accent = new()
-            {
-                Height = 2,
-                Margin = new Thickness(10, 0, 10, 0),
-                Background = AccentBrush,
-                CornerRadius = new CornerRadius(0),
-                VerticalAlignment = VerticalAlignment.Top,
-                Opacity = 0,
-                IsHitTestVisible = false,
-            };
-            accent.Transitions = new Transitions
-            {
-                new DoubleTransition
-                {
-                    Property = OpacityProperty,
-                    Duration = TimeSpan.FromMilliseconds(210),
-                    Easing = new CubicEaseOut(),
-                },
-            };
-
             Grid layout = new();
             layout.Children.Add(sheen);
             layout.Children.Add(label);
-            layout.Children.Add(accent);
 
             Border container = new()
             {
@@ -491,18 +461,21 @@ namespace DivisionEngine.Editor.Windowing
                     Duration = TimeSpan.FromMilliseconds(190),
                     Easing = new CubicEaseOut(),
                 },
-                new DoubleTransition
-                {
-                    Property = OpacityProperty,
-                    Duration = TimeSpan.FromMilliseconds(90),
-                    Easing = new CubicEaseOut(),
-                },
             };
 
-            // A tab must not react visually to hover: the strip stays completely still
-            // under the pointer, which avoids the flicker a hover tint used to cause.
-
-            TabHeaderView headerView = new(tab, container, accent, sheen, title, icon);
+            // Hover is deliberately restrained: the tab surface lightens a little so the
+            // strip stays calm under the pointer, selected or not.
+            TabHeaderView headerView = new(tab, container, sheen, title, icon);
+            container.PointerEntered += (_, _) =>
+            {
+                headerView.IsHovered = true;
+                UpdateTabVisuals();
+            };
+            container.PointerExited += (_, _) =>
+            {
+                headerView.IsHovered = false;
+                UpdateTabVisuals();
+            };
             container.LayoutUpdated += (_, _) =>
             {
                 Rect bounds = container.Bounds;
@@ -516,8 +489,9 @@ namespace DivisionEngine.Editor.Windowing
             foreach (TabHeaderView headerView in tabHeaders)
             {
                 bool selected = ReferenceEquals(headerView.Tab, Group.SelectedTab);
-                headerView.Container.Background = selected ? ActiveTabBrush : Brushes.Transparent;
-                headerView.Accent.Opacity = selected ? 0.9 : 0;
+                headerView.Container.Background = selected
+                    ? headerView.IsHovered ? ActiveHoverTabBrush : ActiveTabBrush
+                    : headerView.IsHovered ? HoverTabBrush : Brushes.Transparent;
                 headerView.Sheen.Opacity = selected ? 1 : 0;
                 headerView.Title.Foreground = selected ? Brushes.White : DimTabTextBrush;
                 headerView.Icon.Foreground = selected ? BrightTabIconBrush : DimTabIconBrush;
@@ -563,7 +537,6 @@ namespace DivisionEngine.Editor.Windowing
             ghost.IsHitTestVisible = false;
             ghost.Background = EditorColor.FromRGB(32, 32, 32);
             ghost.BorderBrush = Brushes.Transparent;
-            removed.Accent.Opacity = 0;
             removed.Sheen.Opacity = 0;
 
             Canvas.SetLeft(ghost, left);
@@ -604,12 +577,11 @@ namespace DivisionEngine.Editor.Windowing
 
         private sealed class TabHeaderView
         {
-            public TabHeaderView(EditorWindowViewModel tab, Border container, Border accent,
+            public TabHeaderView(EditorWindowViewModel tab, Border container,
                 Border sheen, TextBlock title, MaterialIcon icon)
             {
                 Tab = tab;
                 Container = container;
-                Accent = accent;
                 Sheen = sheen;
                 Title = title;
                 Icon = icon;
@@ -619,13 +591,14 @@ namespace DivisionEngine.Editor.Windowing
 
             public Border Container { get; }
 
-            public Border Accent { get; }
-
             public Border Sheen { get; }
 
             public TextBlock Title { get; }
 
             public MaterialIcon Icon { get; }
+
+            /// <summary>Whether the pointer is over this tab header.</summary>
+            public bool IsHovered { get; set; }
 
             public Rect LastBounds { get; set; }
         }
@@ -784,8 +757,6 @@ namespace DivisionEngine.Editor.Windowing
 
             ResetDragState();
             pressedTab = headerView.Tab;
-            pressedHeader = headerView;
-            headerView.Container.Opacity = 0.82;
             dragPointer = e.Pointer;
             pressScreen = SafePointToScreen(e.GetPosition(this));
             isDragging = false;
@@ -865,9 +836,6 @@ namespace DivisionEngine.Editor.Windowing
 
         private void ResetDragState()
         {
-            pressedHeader?.Container.Opacity = 1;
-            pressedHeader = null;
-
             pressedTab = null;
             dragPointer = null;
             isDragging = false;

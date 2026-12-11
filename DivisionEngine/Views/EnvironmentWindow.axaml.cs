@@ -9,6 +9,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -16,6 +17,7 @@ using DivisionEngine.Editor.Controls;
 using DivisionEngine.Editor.Settings;
 using DivisionEngine.Editor.Systems;
 using DivisionEngine.MathLib;
+using DivisionEngine.Projects.Assets;
 using DivisionEngine.Rendering;
 using DivisionEngine.Systems;
 using Material.Icons;
@@ -37,6 +39,13 @@ public partial class EnvironmentWindow : EditorWindow
     private readonly ComboBox debugMode;
     private readonly ToggleButton? iconsToggle;
     private readonly DispatcherTimer fpsUpdateTimer;
+    private readonly Border dropHighlight;
+
+    // What the last drag-over resolved under the pointer. Drop reuses it so the texture
+    // lands exactly where the preview was showing, even if the click is released before
+    // the next object ID readback arrives.
+    private EnvironmentTextureDrop.Target? hoveredTarget;
+    private string? hoveredAssetId;
 
     public readonly DivisionRenderView renderVisualizerFrame;
     public readonly TextBlock widthHeightText;
@@ -173,11 +182,33 @@ public partial class EnvironmentWindow : EditorWindow
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
         };
+        AutomationProperties.SetName(renderVisualizerFrame, "Environment render view");
         renderVisualizerFrame.SizeChanged += (s, e) =>
         {
             UpdateSizeAndFPS();
         };
-        mainPanel.Children.Add(renderVisualizerFrame);
+
+        // The texture drop preview sits over the render view. It never takes input, so
+        // drag events keep reaching the render view underneath.
+        dropHighlight = new Border
+        {
+            Classes = { "env-drop-highlight" },
+            IsVisible = false,
+        };
+
+        Grid renderHost = new();
+        renderHost.Children.Add(renderVisualizerFrame);
+        renderHost.Children.Add(dropHighlight);
+        mainPanel.Children.Add(renderHost);
+
+        // Texture cards dragged out of the assets window can be dropped straight onto an
+        // object: the object ID buffer says which entity is under the pointer, and that
+        // entity's material decides which albedo field receives the texture.
+        DragDrop.SetAllowDrop(renderVisualizerFrame, true);
+        DragDrop.AddDragEnterHandler(renderVisualizerFrame, OnTextureDragEnter);
+        DragDrop.AddDragOverHandler(renderVisualizerFrame, OnTextureDragOver);
+        DragDrop.AddDragLeaveHandler(renderVisualizerFrame, (_, _) => HideDropPreview());
+        DragDrop.AddDropHandler(renderVisualizerFrame, OnTextureDrop);
 
         this.FindControl<Border>("MainBorder")!.Child = mainPanel;
         currentWindows.Add(this);
@@ -279,6 +310,117 @@ public partial class EnvironmentWindow : EditorWindow
     {
         RenderPipeline.DebugMode mode = (RenderPipeline.DebugMode)debugMode.SelectedIndex;
         if (App.Renderer != null) App.Renderer!.CurrentDebugMode = mode;
+    }
+
+    /// <summary>
+    /// Starts a texture drop: refreshes the object ID buffer and updates the preview.
+    /// </summary>
+    private void OnTextureDragEnter(object? sender, DragEventArgs e)
+    {
+        // Picking buffers are copied back only on request. Refresh them as soon as the
+        // drag enters so the first drag-over is not resolved against an old frame.
+        App.Renderer?.RequestIdReadback();
+        OnTextureDragOver(sender, e);
+    }
+
+    /// <summary>
+    /// Resolves the entity under the pointer and previews the material field that would
+    /// receive the dragged texture.
+    /// </summary>
+    private void OnTextureDragOver(object? sender, DragEventArgs e)
+    {
+        if (!AssetDragDrop.TryGetCompatibleAsset(e.DataTransfer, AssetType.Texture,
+                out AssetMetadata? asset) || asset == null)
+        {
+            e.DragEffects = DragDropEffects.None;
+            HideDropPreview();
+            return;
+        }
+
+        RenderPipeline? renderer = App.Renderer;
+        if (renderer?.ObjectIDs == null || renderer.EmbeddedWidth <= 0 || renderer.EmbeddedHeight <= 0)
+        {
+            e.DragEffects = DragDropEffects.None;
+            HideDropPreview();
+            return;
+        }
+
+        if (!renderer.HasIdReadback)
+        {
+            // Picking buffers are copied back on request. Ask now and resolve the entity
+            // on the next drag-over, once the next rendered frame has landed.
+            renderer.RequestIdReadback();
+            e.DragEffects = DragDropEffects.None;
+            HideDropPreview();
+            return;
+        }
+
+        if (!TryGetEntityUnderPointer(renderer, e, out uint entityId) ||
+            !EnvironmentTextureDrop.TryResolveTarget(entityId, out EnvironmentTextureDrop.Target target))
+        {
+            e.DragEffects = DragDropEffects.None;
+            HideDropPreview();
+            return;
+        }
+
+        hoveredTarget = target;
+        hoveredAssetId = asset.ID;
+        dropHighlight.IsVisible = true;
+
+        e.DragEffects = DragDropEffects.Copy;
+        e.Handled = true;
+    }
+
+    /// <summary>
+    /// Applies the dragged texture to the material field the preview was highlighting.
+    /// </summary>
+    private void OnTextureDrop(object? sender, DragEventArgs e)
+    {
+        EnvironmentTextureDrop.Target? target = hoveredTarget;
+        string? assetId = hoveredAssetId;
+        HideDropPreview();
+
+        if (target == null || assetId == null ||
+            !string.Equals(AssetDragDrop.GetAssetId(e.DataTransfer), assetId, StringComparison.Ordinal) ||
+            !EnvironmentTextureDrop.Assign(target.Value, assetId))
+        {
+            e.DragEffects = DragDropEffects.None;
+            return;
+        }
+
+        e.DragEffects = DragDropEffects.Copy;
+        e.Handled = true;
+    }
+
+    /// <summary>
+    /// Converts the pointer position over the render view into a pixel of the render
+    /// target and reads the entity ID there.
+    /// </summary>
+    private bool TryGetEntityUnderPointer(RenderPipeline renderer, DragEventArgs e, out uint entityId)
+    {
+        entityId = uint.MaxValue;
+
+        Point position = e.GetPosition(renderVisualizerFrame);
+        double viewWidth = renderVisualizerFrame.Bounds.Width;
+        double viewHeight = renderVisualizerFrame.Bounds.Height;
+        if (viewWidth <= 0 || viewHeight <= 0) return false;
+
+        // The render target can differ from the control's layout size when display
+        // scaling is not 1:1, so map through the actual embedded viewport size.
+        int pixelX = (int)(position.X * renderer.EmbeddedWidth / viewWidth);
+        int pixelY = (int)(position.Y * renderer.EmbeddedHeight / viewHeight);
+        return EnvironmentTextureDrop.TryGetEntityAtPixel(renderer.ObjectIDs,
+            renderer.EmbeddedWidth, renderer.EmbeddedHeight, pixelX, pixelY, out entityId);
+    }
+
+    /// <summary>
+    /// Clears the drop preview and the target it was showing.
+    /// </summary>
+    private void HideDropPreview()
+    {
+        hoveredTarget = null;
+        hoveredAssetId = null;
+        dropHighlight.IsVisible = false;
     }
 
     /// <summary>

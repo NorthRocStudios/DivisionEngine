@@ -475,8 +475,10 @@ public partial class AssetsWindow : EditorWindow
         StackPanel rail = new()
         {
             Orientation = Orientation.Vertical,
-            Spacing = 4,
-            Margin = new Thickness(4, 4, 4, 0),
+            // No side margin or spacing: the selected page's background must reach both
+            // edges of the rail and the buttons must sit directly against each other.
+            Spacing = 0,
+            Margin = new Thickness(0),
         };
         assetsTabButton = CreateWindowTab("Assets", MaterialIconKind.FolderMedia, AssetsTab.Assets);
         demoTabButton = CreateWindowTab("Demo Library", MaterialIconKind.CubeOutline, AssetsTab.DemoLibrary);

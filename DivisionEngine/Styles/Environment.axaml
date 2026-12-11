@@ -97,4 +97,15 @@
     <Setter Property="Height" Value="1"/>
   </Style>
 
+  <!-- ============================ Texture drop ============================== -->
+
+  <!-- Outline around the render view while a texture card is dragged over a material
+       that can receive it. Hit testing stays off so the drop still reaches the render
+       view underneath. -->
+  <Style Selector="Border.env-drop-highlight">
+    <Setter Property="BorderBrush" Value="#60B070"/>
+    <Setter Property="BorderThickness" Value="2"/>
+    <Setter Property="IsHitTestVisible" Value="False"/>
+  </Style>
+
 </Styles>

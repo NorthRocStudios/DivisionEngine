@@ -176,6 +176,16 @@ internal static class CliCommandCatalog
             ],
             EnabledTest.Run),
         new(
+            "environmentdroptest",
+            "environmentdroptest",
+            "Environment texture-drop checks: material lookup, object ID picking and assignment.",
+            [
+                "Checks that a texture dropped on an object resolves the material field from",
+                "the object ID buffer, prefers terrain materials, and records the assignment",
+                "on the undo stack. Exits 1 on failure.",
+            ],
+            EnvironmentDropTest.Run),
+        new(
             "geometrytest",
             "geometrytest",
             "DSDF format, operator coverage and Geometry Editor round-trip checks.",
