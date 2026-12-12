@@ -325,6 +325,16 @@ internal static class CliCommandCatalog
             ],
             WorldTest.Run),
         new(
+            "newprojecttest",
+            "newprojecttest",
+            "File > New checks (saves the project, resets the editor and rebinds the renderer).",
+            [
+                "Verifies that New writes the open project, restores the default world and",
+                "layout, clears editor state and makes the renderer draw the new world.",
+                "Exits 1 on failure.",
+            ],
+            NewProjectTest.Run),
+        new(
             "recompile",
             "recompile [--project <dir>] [--verbose]",
             "Compile a Division project's scripts and report diagnostics.",

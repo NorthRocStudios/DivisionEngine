@@ -458,13 +458,15 @@ namespace DivisionEngine.Rendering
         /// <returns>If the world was successfully bound</returns>
         public bool BindCurrentWorld()
         {
-            if (WorldManager.CurrentWorld != null)
-            {
-                boundWorld = WorldManager.CurrentWorld;
-                ResetDenoiseHistory();
-                return true;
-            }
-            return false;
+            World? world = WorldManager.CurrentWorld;
+            if (world == null) return false;
+
+            bool changed = !ReferenceEquals(boundWorld, world);
+            boundWorld = world;
+            if (changed)
+                Debug.Info($"Renderer: bound world '{world.Name}' ({world.GetEntityIds().Length} entities)");
+            ResetDenoiseHistory();
+            return true;
         }
 
         /// <summary>

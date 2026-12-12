@@ -239,10 +239,6 @@ namespace DivisionEngine.Projects
 
                 LoadWorldDataIntoCurrent(snapshot);
                 ResolveAssetReferencesInWorld(WorldManager.CurrentWorld);
-
-                // The world instance changed - the renderer must rebind or it will
-                // keep showing the previous, incomplete world
-                Rendering.RenderPipeline.Instance?.BindCurrentWorld();
             }
             else
             {
@@ -324,6 +320,12 @@ namespace DivisionEngine.Projects
 
             WorldManager.SetWorld(newWorld);
             WorldManager.SwitchWorld(newWorld.Name);
+
+            // The live world instance just changed. Rebind the renderer here rather than
+            // relying on a later script-reload event, otherwise the viewport keeps showing
+            // the previous world until that event happens (or forever, if scripts do not
+            // compile).
+            Rendering.RenderPipeline.Instance?.BindCurrentWorld();
             return newWorld;
         }
 

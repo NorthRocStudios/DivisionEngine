@@ -268,15 +268,42 @@ namespace DivisionEngine.Editor.ViewModels
                         $"Would you like to create a new project?");
                 if (await confirmDialog.ShowDialog<bool>(mainWindow))
                 {
-                    ProjectManager.CloseProject();
-                    WorldManager.EnsureDefaultWorld();
-                    ResetEditorStateForNewWorld();
+                    await CreateNewProjectAsync();
                 }
             }
             catch (Exception ex)
             {
-                Debug.Error($"Error opening project", ex);
+                Debug.Error($"Error creating new project", ex);
             }
+        }
+
+        /// <summary>
+        /// Saves the open project, closes it, and returns the editor to the state a freshly
+        /// started editor has: a new default world, the default layout, and no project
+        /// loaded. File > New calls this after the user confirms.
+        /// </summary>
+        public async Task CreateNewProjectAsync()
+        {
+            // Save before closing: closing drops the live world. The layout is part of the
+            // project file too, so the user's arrangement is not lost with the project.
+            if (ProjectManager.IsCurrentLoaded)
+            {
+                if (mainWindow is MainWindow layoutWindow) layoutWindow.SaveEditorLayoutToProject();
+                ProjectManager.SaveCurrentProject();
+            }
+
+            ProjectManager.CloseProject();
+
+            // Closing a project unbinds the renderer and clears every world. Rebind the
+            // renderer here through EnsureDefaultWorld, otherwise the environment window
+            // keeps presenting the last frame of the closed project and ignores edits.
+            WorldManager.EnsureDefaultWorld();
+            ResetEditorStateForNewWorld();
+
+            // A project provides its own saved layout when opened. With no project left,
+            // a new project starts from the same built-in arrangement as editor startup.
+            await ApplyEditorLayoutAsync(CreateStartupLayoutData());
+            RecentControlsText = null;
         }
 
         [RelayCommand]

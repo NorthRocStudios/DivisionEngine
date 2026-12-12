@@ -176,14 +176,28 @@ namespace DivisionEngine
         /// when none is loaded. The editor calls this at startup and whenever a project is
         /// closed without a world to replace it.
         /// </summary>
+        /// <remarks>
+        /// The renderer is rebound to whatever world ends up current. Tearing a project
+        /// down unbinds the renderer, so without this a project-less editor would keep
+        /// presenting the last frame of the closed project and ignore every edit in the
+        /// new world until another project load happened to bind it again.
+        /// </remarks>
         /// <returns>The current world</returns>
         public static World EnsureDefaultWorld()
         {
-            if (CurrentWorld != null) return CurrentWorld;
+            World world;
+            if (CurrentWorld is { } current)
+            {
+                world = current;
+            }
+            else
+            {
+                world = CreateDefaultWorld(makeCurrent: true);
+                world.CallAppStart();
+                world.CallAwake();
+            }
 
-            World world = CreateDefaultWorld(makeCurrent: true);
-            world.CallAppStart();
-            world.CallAwake();
+            RenderPipeline.Instance?.BindCurrentWorld();
             return world;
         }
 
