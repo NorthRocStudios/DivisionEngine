@@ -5,6 +5,7 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
+using DivisionEngine.Components;
 using DivisionEngine.Projects.Assets;
 using DivisionEngine.Serialization;
 using System.Security.Cryptography;
@@ -125,6 +126,48 @@ namespace DivisionEngine.Projects
         }
 
         /// <summary>
+        /// Writes a new world file from serialized data, without making it current.
+        /// </summary>
+        /// <param name="relativePath">Path of the new file, relative to the project folder</param>
+        /// <param name="worldData">Content of the new world</param>
+        /// <returns>Whether the file was written</returns>
+        public static bool Create(string relativePath, WorldData worldData)
+        {
+            if (!ProjectManager.IsCurrentLoaded)
+            {
+                Debug.Warning("World Store: cannot create a world without a loaded project.");
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(relativePath) || !IsAssetPath(relativePath))
+            {
+                Debug.Warning($"World Store: world path '{relativePath}' must be inside the project Assets folder.");
+                return false;
+            }
+
+            try
+            {
+                string fullPath = Path.Combine(ProjectManager.CurrentProjectPath!, relativePath);
+                if (File.Exists(fullPath))
+                {
+                    Debug.Warning($"World Store: '{relativePath}' already exists; it was not replaced.");
+                    return false;
+                }
+
+                WriteAtomic(fullPath, Serialize.Default(worldData));
+                RegisterAsset(relativePath);
+
+                Debug.Info($"World Store: created '{relativePath}'");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Error($"World Store: failed to create world '{relativePath}'", ex);
+                return false;
+            }
+        }
+
+        /// <summary>
         /// Writes a world to its asset file, creating the default location when the world
         /// has never been saved.
         /// </summary>
@@ -149,7 +192,7 @@ namespace DivisionEngine.Projects
                 world.File = new WorldFile
                 {
                     RelativePath = relativePath,
-                    SavedVersion = Fingerprint(serialized),
+                    SavedVersion = ComputeVersion(world),
                 };
 
                 RegisterAsset(relativePath);
@@ -379,8 +422,25 @@ namespace DivisionEngine.Projects
             return SHA256.HashData(firstStream).AsSpan().SequenceEqual(SHA256.HashData(secondStream));
         }
 
-        private static string ComputeVersion(World world) =>
-            Fingerprint(Serialize.Default(new WorldData(world)));
+        private static string ComputeVersion(World world)
+        {
+            WorldData data = new(world);
+
+            // The editor camera system switches scene cameras on and off as the viewport
+            // enters and leaves play mode. That flag belongs to the editor session, so it
+            // must not put an otherwise untouched world in the unsaved state.
+            foreach (EntityData entity in data.Entities)
+            {
+                foreach (ComponentData component in entity.Components)
+                {
+                    if (component.TypeName == typeof(Camera).FullName &&
+                        component.Properties.ContainsKey(nameof(Camera.isActive)))
+                        component.Properties[nameof(Camera.isActive)] = bool.FalseString;
+                }
+            }
+
+            return Fingerprint(Serialize.Default(data));
+        }
 
         private static string Fingerprint(string text) =>
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));

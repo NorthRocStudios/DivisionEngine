@@ -317,7 +317,7 @@ internal static class CliCommandCatalog
         new(
             "worldtest",
             "worldtest [--ui] [--out <dir>]",
-            "World asset checks (save state, migration, editor camera and the World window).",
+            "World asset checks (creation, save state, migration and the World window).",
             [
                 "Options: --ui          also render the World window offscreen",
                 "         --out <dir>   artifact directory (default artifacts/worlds)",

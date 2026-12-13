@@ -13,6 +13,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using DivisionEngine.Components;
+using DivisionEngine.Components.Lights;
 using DivisionEngine.Projects;
 using DivisionEngine.Projects.Assets;
 using DivisionEngine.Projects.Scripting;
@@ -77,6 +78,10 @@ namespace DivisionEngine.Editor
                 Check("reopening a project restores its active world", ReopeningRestoresWorld);
                 Check("legacy worlds next to the project file migrate into Assets", LegacyWorldMigrates);
                 Check("moving a world asset keeps the open world attached", WorldAssetRenameFollows);
+                Check("new worlds start from the starter scene", StarterWorldTemplate);
+                Check("world names are validated before creation", WorldNameValidation);
+                Check("creating a world saves it as an asset and opens it", CreatingWorldOpensIt);
+                Check("opening a world asset switches the editor", OpeningWorldSwitches);
 
                 if (renderWindow)
                     Check("the world window lists the world, its entities and its save state", WorldWindowChrome);
@@ -270,6 +275,108 @@ namespace DivisionEngine.Editor
             return result;
         }
 
+        private static bool StarterWorldTemplate()
+        {
+            WorldData data = WorldTemplates.CreateStarterSceneData("Template World");
+            List<string> names = [.. data.Entities.Select(EntityName)];
+
+            return data.Entities.Count == 3
+                && data.NextEntityId == 3
+                && names.SequenceEqual(["Camera", "Environment", "Sun"])
+                && data.Entities[0].Components.Any(component => component.TypeName == typeof(Camera).FullName)
+                && data.Entities[1].Components.Any(component =>
+                    component.TypeName == typeof(DivisionEngine.Components.Environment).FullName)
+                && data.Entities[2].Components.Any(component => component.TypeName == typeof(DirectionalLight).FullName);
+        }
+
+        private static bool WorldNameValidation()
+        {
+            bool emptyRejected = WorldNameDialog.ValidateName("  ", []) != null;
+            bool duplicateRejected = WorldNameDialog.ValidateName("Existing", ["Other", "Existing"]) != null;
+            bool extensionDropped = WorldNameDialog.NormalizeName("Level.wld") == "Level";
+            bool validAccepted = WorldNameDialog.ValidateName("Level", ["Other"]) == null;
+            bool invalidCharactersRejected = WorldNameDialog.ValidateName("Bad|Name", []) != null;
+
+            return emptyRejected && duplicateRejected && extensionDropped &&
+                   validAccepted && invalidCharactersRejected;
+        }
+
+        private static bool CreatingWorldOpensIt()
+        {
+            World previous = WorldManager.CurrentWorld!;
+            previous.CreateEntity("KeptBySwitch"); // unsaved edit that the switch has to preserve
+
+            bool created = EditorWorlds.CreateWorld(WorldStore.WorldsFolder, "Created World", out string? error);
+            World? current = WorldManager.CurrentWorld;
+
+            string relative = Path.Combine("Assets", "Worlds", "Created World.wld");
+            AssetMetadata? metadata = AssetDatabase.GetAssetMetadataByPath(relative);
+
+            bool previousSaved = previous.File != null
+                && !WorldStore.HasUnsavedChanges(previous)
+                && EntityNames(previous).Contains("KeptBySwitch");
+
+            HashSet<string> names = current == null ? [] : EntityNames(current);
+            bool starterScene = current != null
+                && names.SetEquals(["Camera", "Environment", "Sun"])
+                && current.GetEntityIds().Count(id => id != EditorCamera.EditorCameraId) == 3;
+
+            // The editor camera system flips scene-camera active flags on its first frame;
+            // that editor-managed state must not make the new world look unsaved.
+            current?.CallEditorUpdate();
+            bool cleanAfterEditorFrame = current != null && !WorldStore.HasUnsavedChanges(current);
+
+            return created
+                && error == null
+                && current != null
+                && !ReferenceEquals(current, previous)
+                && current.Name == "Created World"
+                && current.File?.RelativePath == relative
+                && metadata?.Type == AssetType.World
+                && starterScene
+                && previousSaved
+                && cleanAfterEditorFrame
+                && ProjectManager.CurrentProjectData?.ActiveWorld == relative;
+        }
+
+        private static bool OpeningWorldSwitches()
+        {
+            string renamedPath = Path.Combine("Assets", "Worlds", "renamed.wld");
+            bool opened = EditorWorlds.OpenWorld(renamedPath, out string? error);
+            World? renamed = WorldManager.CurrentWorld;
+
+            bool switched = opened
+                && error == null
+                && renamed?.Name == "renamed"
+                && renamed.File?.RelativePath == renamedPath
+                && EntityNames(renamed).Contains("KeptBySwitch")
+                && ProjectManager.CurrentProjectData?.ActiveWorld == renamedPath
+                && !WorldStore.HasUnsavedChanges(renamed);
+
+            string createdPath = Path.Combine("Assets", "Worlds", "Created World.wld");
+            bool reopened = EditorWorlds.OpenWorld(createdPath, out string? reopenError);
+            World? created = WorldManager.CurrentWorld;
+
+            return switched
+                && reopened
+                && reopenError == null
+                && created?.Name == "Created World"
+                && created.File?.RelativePath == createdPath
+                && ProjectManager.CurrentProjectData?.ActiveWorld == createdPath
+                && !WorldStore.HasUnsavedChanges(created);
+        }
+
+        private static string EntityName(EntityData entity) =>
+            entity.Components
+                .FirstOrDefault(component => component.TypeName == typeof(Name).FullName)
+                ?.Properties.GetValueOrDefault("name") ?? string.Empty;
+
+        private static HashSet<string> EntityNames(World world) =>
+            [.. world.Query<Name>()
+                .Select(entityId => world.GetComponent<Name>(entityId)?.name)
+                .Where(name => !string.IsNullOrWhiteSpace(name))
+                .Select(name => name!)];
+
         private static bool NewProjectSavesDefaultWorld()
         {
             if (ProjectManager.IsCurrentLoaded) ProjectManager.CloseProject();
@@ -303,8 +410,6 @@ namespace DivisionEngine.Editor
                 Directory.CreateDirectory(artifactDirectory);
 
                 World world = WorldManager.CurrentWorld!;
-                uint probe = world.CreateEntity("WindowProbe");
-                world.AddComponent(probe, new Transform { position = new float3(0f, 2f, 0f) });
 
                 WorldWindow window = new();
                 host = new Window
@@ -346,6 +451,14 @@ namespace DivisionEngine.Editor
                 MaterialIcon? dirtyDot = FindDescendants<MaterialIcon>(window)
                     .FirstOrDefault(icon => icon.Classes.Contains("world-dirty"));
                 if (dirtyDot == null) return Fail("the world header has no save-state dot");
+                if (dirtyDot.IsVisible)
+                    return Fail("the save-state dot is visible on a world that matches its file");
+
+                // Make an edit: the dot has to appear without waiting for a window refresh.
+                uint probe = world.CreateEntity("WindowProbe");
+                world.AddComponent(probe, new Transform { position = new float3(0f, 2f, 0f) });
+                window.RefreshEntityList();
+                Pump();
                 if (!dirtyDot.IsVisible) return Fail("the save-state dot is hidden on a world with unsaved changes");
 
                 RenderControl(window, 380, 560, Path.Combine(artifactDirectory, "world-window.png"));

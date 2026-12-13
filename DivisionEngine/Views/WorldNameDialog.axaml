@@ -1,0 +1,23 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DesignWidth="440" d:DesignHeight="210"
+        x:Class="DivisionEngine.Editor.WorldNameDialog"
+        Title="New World"
+        Width="440" Height="210"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="#111">
+  <StackPanel Margin="20" Spacing="10">
+    <TextBlock Text="Create a new world:" Foreground="#ddd" FontSize="13"/>
+    <TextBox x:Name="NameBox" FontSize="14" PlaceholderText="New World"/>
+    <TextBlock x:Name="FolderHint" Foreground="#888" FontSize="11" TextWrapping="Wrap"/>
+    <TextBlock x:Name="ErrorText" Foreground="#e06c6c" FontSize="11"
+               TextWrapping="Wrap" IsVisible="False"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,4,0,0">
+      <Button Content="Cancel" Click="Cancel_Click" Width="90"/>
+      <Button x:Name="CreateButton" Content="Create" Click="Create_Click" Width="90" IsDefault="True"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

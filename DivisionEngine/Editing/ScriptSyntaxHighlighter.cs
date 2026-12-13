@@ -98,8 +98,7 @@ namespace DivisionEngine.Editor.Editing
                 {
                     int start = index;
                     index += 2;
-                    while (index + 1 < text.Length &&
-                           !(text[index] == '*' && text[index + 1] == '/'))
+                    while (index + 1 < text.Length && !(text[index] == '*' && text[index + 1] == '/'))
                     {
                         index++;
                     }

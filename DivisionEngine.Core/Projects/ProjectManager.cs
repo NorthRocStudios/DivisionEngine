@@ -256,17 +256,23 @@ namespace DivisionEngine.Projects
 		/// <param name="worldData">WorldData to parse and load</param>
 		/// <param name="relativePath">
 		/// World file the data came from, or null when replaying an in-memory snapshot.
-		/// A replay inherits the outgoing world's file and keeps its editor camera.
+		/// A replay inherits the outgoing world's file.
+		/// </param>
+		/// <param name="preserveEditorCamera">
+		/// Keep the outgoing world's editor camera across the swap. Used for script reloads
+		/// and for opening another world, where the view should not jump.
 		/// </param>
 		/// <returns>The world that is now current</returns>
-		private static World LoadWorldDataIntoCurrent(WorldData worldData, string? relativePath = null)
+		private static World LoadWorldDataIntoCurrent(
+            WorldData worldData, string? relativePath = null, bool preserveEditorCamera = false)
         {
             // Tear down the outgoing world's systems first. This releases their event
             // subscriptions, timers, and any other resources they own, so they can't
             // fire into a world we're about to replace
             World? outgoing = WorldManager.CurrentWorld;
             Dictionary<Type, IComponent>? editorCamera = null;
-            if (relativePath == null && outgoing != null && outgoing.EntityExists(EditorCamera.EditorCameraId))
+            if ((relativePath == null || preserveEditorCamera) &&
+                outgoing != null && outgoing.EntityExists(EditorCamera.EditorCameraId))
                 editorCamera = outgoing.GetClonedComponents(EditorCamera.EditorCameraId);
 
             if (outgoing != null)
@@ -299,7 +305,7 @@ namespace DivisionEngine.Projects
             }
 
             // The editor camera is viewport state that WorldData deliberately leaves out;
-            // put the outgoing one back so a script reload does not reset the view.
+            // put the outgoing one back so a script reload or world switch keeps the view.
             if (editorCamera != null)
             {
                 newWorld.entities.Add(EditorCamera.EditorCameraId);
@@ -327,6 +333,74 @@ namespace DivisionEngine.Projects
             // compile).
             Rendering.RenderPipeline.Instance?.BindCurrentWorld();
             return newWorld;
+        }
+
+        /// <summary>
+        /// Opens a world asset in the editor, replacing the current world. The current world
+        /// is saved first when it has unsaved changes, so switching can never lose edits.
+        /// </summary>
+        /// <param name="relativePath">Path of the world file, relative to the project folder</param>
+        /// <param name="error">Human-readable reason when the world could not be opened</param>
+        /// <returns>Whether the world is now current</returns>
+        public static bool OpenWorld(string relativePath, out string? error)
+        {
+            error = null;
+
+            if (!IsCurrentLoaded)
+            {
+                error = "No project is loaded.";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(relativePath))
+            {
+                error = "No world file was specified.";
+                return false;
+            }
+
+            World? current = WorldManager.CurrentWorld;
+            if (current?.File != null &&
+                string.Equals(current.File.RelativePath, relativePath, StringComparison.OrdinalIgnoreCase))
+                return true; // Already open
+
+            if (pendingReloadBlocksSave)
+            {
+                error = "Wait for the project's scripts to finish loading before opening another world.";
+                return false;
+            }
+
+            WorldData? worldData = WorldStore.Read(relativePath);
+            if (worldData == null)
+            {
+                error = $"World '{relativePath}' could not be read.";
+                return false;
+            }
+
+            // Play-mode changes are throwaway state: leave play mode before deciding whether
+            // the edited world needs saving, so the save captures the authored world.
+            if (EngineCore.IsInPlayMode) EngineCore.ExitPlayMode();
+
+            if (current != null && WorldStore.HasUnsavedChanges(current))
+            {
+                // Save just the world here; the project file is written below with the new
+                // active world, so there is no need for an intermediate project save.
+                if (!WorldStore.Save(current))
+                {
+                    error = "The current world could not be saved, so the world was not opened.";
+                    return false;
+                }
+            }
+
+            LoadWorldDataIntoCurrent(worldData, relativePath, preserveEditorCamera: true);
+
+            if (CurrentProjectData != null) CurrentProjectData.ActiveWorld = relativePath;
+
+            // Persist which world is open so reopening the project starts here.
+            if (!SaveProject(CurrentProjectName!, CurrentProjectPath!))
+                Debug.Warning("Project Manager: the world was opened but the project file could not be updated.");
+
+            Debug.Info($"Project Manager: opened world '{relativePath}'");
+            return true;
         }
 
         /// <summary>

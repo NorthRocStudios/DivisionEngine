@@ -35,6 +35,8 @@
             </MenuItem>
             <Separator/>
 
+            <MenuItem Header="New World..." Command="{Binding NewWorldCommand}" IsEnabled="{Binding HasProject}" Classes="main-menu-item"/>
+            <Separator/>
             <MenuItem Header="Save" Command="{Binding SaveProjectCommand}" Classes="main-menu-item"/>
             <MenuItem Header="Save As" Command="{Binding SaveProjectAsCommand}" Classes="main-menu-item"/>
             <Separator/>

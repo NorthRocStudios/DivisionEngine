@@ -178,6 +178,22 @@ namespace DivisionEngine.Rendering
         private Buffer<uint>? textureBuffer;
         private StructuredBuffer<TextureMetadata>? textureMetaBuffer;
 
+        /// <summary>
+        /// DivisionCompute cannot bind a zero-length structured buffer, so a world with no
+        /// SDF objects is drawn with this sentinel. Its terrain data index is -1, which
+        /// makes the shader return a far distance for it: the environment sky renders
+        /// instead of the viewport freezing on the previous world's last frame.
+        /// </summary>
+        private static readonly SDFObjectDTO EmptyWorldObject = new()
+        {
+            entityID = uint.MaxValue,
+            type = 9, // Terrain: index -1 is rejected before any terrain data is read.
+            rotation = new float4(0f, 0f, 0f, 1f),
+            scaling = new float3(1f, 1f, 1f),
+            terrainDataIndex = -1,
+            stepBias = 1f,
+        };
+
         // Terrain storage
         private Buffer<float4>? terrainHeightBuffer;
         private Buffer<int4>? terrainChunkInfoBuffer;
@@ -1751,7 +1767,11 @@ namespace DivisionEngine.Rendering
                 sdfObjDTO = SDFRenderSystem.PreparedSDFObjectsDTO;
                 sdfLightsDTO = SDFRenderSystem.PreparedLightsDTO;
             }
-            if (sdfObjDTO.Length < 1) return;
+
+            // A world without geometry still has a sky to draw, but the shader reads the
+            // object count from the buffer length and the buffer cannot be empty.
+            int sceneObjectCount = sdfObjDTO.Length;
+            if (sceneObjectCount < 1) sdfObjDTO = [EmptyWorldObject];
 
             try
             {
@@ -2411,7 +2431,7 @@ namespace DivisionEngine.Rendering
                 // Editor handles and the optional SDF bounding-box overlay. Both live in one
                 // shader so a frame pays for one full-screen dispatch, not one per box.
                 bool drawSelectionHandles = editorHandlePosition.HasValue;
-                bool drawBoundingBoxes = ShowBoundingBoxes && sdfObjDTO.Length > 0;
+                bool drawBoundingBoxes = ShowBoundingBoxes && sceneObjectCount > 0;
                 if ((drawSelectionHandles || drawBoundingBoxes) && sdfObjBuffer != null)
                 {
                     lock (SyncLock)
@@ -2429,7 +2449,7 @@ namespace DivisionEngine.Rendering
                         handleShader.SetFloat("handleScale", editorHandleScale);
                         handleShader.SetUInt("hoveredHandle", currentHoveredHandle);
                         handleShader.SetInt("drawHandles", drawSelectionHandles ? 1 : 0);
-                        handleShader.SetInt("boundingBoxCount", drawBoundingBoxes ? sdfObjDTO.Length : 0);
+                        handleShader.SetInt("boundingBoxCount", drawBoundingBoxes ? sceneObjectCount : 0);
                         handleShader.SetStructuredBuffer("sdfObjects", sdfObjBuffer!);
                         handleShader.SetRWTexture2D("renderTexture", currentTexture!);
                         handleShader.SetRWBuffer("handleIdBuffer", handleIdBuffer!);

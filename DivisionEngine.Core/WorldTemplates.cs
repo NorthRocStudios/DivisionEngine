@@ -1,0 +1,73 @@
+//
+// Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
+//
+// This file is part of Division Engine and is subject to the terms
+// of the MIT License. See the LICENSE file in the project root
+// for full license terms.
+//
+using DivisionEngine.Components;
+using DivisionEngine.Components.Lights;
+using DivisionEngine.Components.SDFs.Effects;
+using DivisionEngine.MathUtilities;
+using DivisionEngine.Serialization;
+using Environment = DivisionEngine.Components.Environment;
+
+namespace DivisionEngine
+{
+    /// <summary>
+    /// Starting content shared by the editor's project-less world and new world assets.
+    /// </summary>
+    public static class WorldTemplates
+    {
+        /// <summary>
+        /// Adds the three entities every world needs to be renderable and editable: a
+        /// camera, an environment and a sun. New worlds stop here; the project-less demo
+        /// world adds showcase objects on top.
+        /// </summary>
+        /// <param name="world">World to add the starter entities to</param>
+        public static void AddStarterScene(World world)
+        {
+            // (Player) Camera
+            uint cameraEntity = world.CreateEntity("Camera");
+            world.AddComponent(cameraEntity, new Transform
+            {
+                position = new float3(0, 2, 7),
+            });
+            world.AddComponent(cameraEntity, new Camera());
+            world.AddComponent(cameraEntity, new PostProcessing());
+            world.AddComponent(cameraEntity, new Player());
+
+            // Environment
+            uint environmentEntity = world.CreateEntity("Environment");
+            world.AddComponent(environmentEntity, new Environment
+            {
+                skyType = Environment.SkyType.Gradient,
+            });
+
+            // Sun
+            uint sunEntity = world.CreateEntity("Sun");
+            world.AddComponent(sunEntity, new Transform
+            {
+                // EulerToQuaternion takes radians - these are authored in degrees.
+                rotation = new float3(
+                    140f * MathUtilities.Math.Deg2Rad,
+                    -70f * MathUtilities.Math.Deg2Rad,
+                    0f).EulerToQuaternion(),
+            });
+            world.AddComponent(sunEntity, new DirectionalLight());
+        }
+
+        /// <summary>
+        /// Builds the serialized starter scene for a new world asset.
+        /// </summary>
+        /// <param name="name">Name to store in the world data</param>
+        public static WorldData CreateStarterSceneData(string name)
+        {
+            // The world is never made current or started; it only provides the objects to
+            // serialize. Its systems are registered by the constructor and discarded with it.
+            World world = new(name);
+            AddStarterScene(world);
+            return new WorldData(world);
+        }
+    }
+}

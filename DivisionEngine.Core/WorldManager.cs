@@ -6,13 +6,11 @@
 // for full license terms.
 //
 using DivisionEngine.Components;
-using DivisionEngine.Components.Lights;
 using DivisionEngine.Components.SDFs;
 using DivisionEngine.Components.SDFs.Effects;
 using DivisionEngine.Components.SDFs.Primitives;
 using DivisionEngine.MathUtilities;
 using DivisionEngine.Rendering;
-using Environment = DivisionEngine.Components.Environment;
 using Random = DivisionEngine.MathUtilities.Random;
 
 namespace DivisionEngine
@@ -48,34 +46,9 @@ namespace DivisionEngine
             World newDefaultWorld = new World("default");
             newDefaultWorld.RegisterAllSystems();
 
-            // (Player) Camera
-            uint cameraEntity = newDefaultWorld.CreateEntity("Camera");
-            newDefaultWorld.AddComponent(cameraEntity, new Transform
-            {
-                position = new float3(0, 2, 7),
-            });
-            newDefaultWorld.AddComponent(cameraEntity, new Camera());
-            newDefaultWorld.AddComponent(cameraEntity, new PostProcessing());
-            newDefaultWorld.AddComponent(cameraEntity, new Player());
-
-            // Environment
-            uint environmentEntity = newDefaultWorld.CreateEntity("Environment");
-            newDefaultWorld.AddComponent(environmentEntity, new Environment
-            {
-                skyType = Environment.SkyType.Gradient,
-            });
-
-            // Sun
-            uint sunEntity = newDefaultWorld.CreateEntity("Sun");
-            newDefaultWorld.AddComponent(sunEntity, new Transform
-            {
-                // EulerToQuaternion takes radians - these are authored in degrees.
-                rotation = new float3(
-                    140f * MathUtilities.Math.Deg2Rad,
-                    -70f * MathUtilities.Math.Deg2Rad,
-                    0f).EulerToQuaternion(),
-            });
-            newDefaultWorld.AddComponent(sunEntity, new DirectionalLight());
+            // Camera, environment and sun are shared with new world assets; the demo
+            // objects below are what make the project-less world a showcase.
+            WorldTemplates.AddStarterScene(newDefaultWorld);
 
             // Spheres
             int sphereCount = 1;

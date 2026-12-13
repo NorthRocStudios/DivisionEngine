@@ -1056,6 +1056,7 @@ public partial class AssetsWindow : EditorWindow
         }));
         menu.Items.Add(new Separator());
         menu.Items.Add(EditorMenus.HeaderItem("New Folder", MaterialIconKind.FolderPlus, () => CreateNewAsset(true)));
+        menu.Items.Add(EditorMenus.HeaderItem("New World", MaterialIconKind.WorldWideWeb, () => _ = CreateNewWorldAsync()));
         menu.Items.Add(new Separator());
         menu.Items.Add(EditorMenus.HeaderItem("New Component", MaterialIconKind.CodeBraces, () =>
             CreateNewAsset(false, "cs", ComponentTemplate, "NewComponent", "NewComponent")));
@@ -1079,6 +1080,12 @@ public partial class AssetsWindow : EditorWindow
         // visual tree until opened, so one instance can serve both owner controls.
         scrollViewer.ContextMenu = menu;
         tableView.ContextMenu = menu;
+    }
+
+    private async Task CreateNewWorldAsync()
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner) return;
+        await EditorWorlds.CreateWorldInteractiveAsync(owner, currentPath);
     }
 
     private void CreateNewAsset(
@@ -2454,6 +2461,12 @@ public partial class AssetsWindow : EditorWindow
 
     private static void OpenAssetDoubleTap(AssetMetadata asset)
     {
+        if (asset.Type == AssetType.World && ProjectManager.IsCurrentLoaded)
+        {
+            OpenWorldAsset(asset);
+            return;
+        }
+
         if (asset.Type == AssetType.Script && ProjectManager.IsCurrentLoaded)
         {
             string fullPath = Path.Combine(ProjectManager.CurrentProjectPath!, asset.RelativePath);
@@ -2470,6 +2483,12 @@ public partial class AssetsWindow : EditorWindow
         }
 
         EditorUI.OpenAsset(asset);
+    }
+
+    private static void OpenWorldAsset(AssetMetadata asset)
+    {
+        if (EditorWorlds.OpenWorld(asset, out string? error)) return;
+        Debug.Warning($"Could not open world '{asset.FileName}': {error}");
     }
 
     private static Border CreateTileBorder(double width = 80, double height = 90) => new()
@@ -2662,6 +2681,10 @@ public partial class AssetsWindow : EditorWindow
                  GeometryEditorLauncher.OpenDocument(item.FullPath) is not null)
         {
             // DSDF models open in the Geometry Editor instead of the shell.
+        }
+        else if (item.AssetMetadata?.Type == AssetType.World && ProjectManager.IsCurrentLoaded)
+        {
+            OpenWorldAsset(item.AssetMetadata);
         }
         else EditorUI.OpenFile(new FileInfo(item.FullPath));
     }
@@ -2974,7 +2997,7 @@ public partial class AssetsWindow : EditorWindow
             ".txt" or ".md" or ".rtf" or ".csproj" or ".gitignore" or ".gitattributes" or ".sln" => MaterialIconKind.TextBox,
             ".shader" or ".hlsl" => MaterialIconKind.Eyedropper,
             ".mat" => MaterialIconKind.Palette,
-            ".wld" => MaterialIconKind.ViewDashboard,
+            ".wld" => MaterialIconKind.WorldWideWeb,
             _ => MaterialIconKind.FileDocument,
         };
         float4 iconColor = extension.ToLower() switch

@@ -44,6 +44,7 @@ namespace DivisionEngine.Editor.ViewModels
         public static bool CanUndo => UndoManager.CanUndo;
         public static bool CanRedo => UndoManager.CanRedo;
         public static bool LayoutsEnabled => ProjectManager.IsCurrentLoaded;
+        public static bool HasProject => ProjectManager.IsCurrentLoaded;
 
         // Dockable editor window layout (tab groups, splits and floating groups)
         public DockLayout Layout { get; } = new();
@@ -117,7 +118,11 @@ namespace DivisionEngine.Editor.ViewModels
             if (!inPlayMode) ResetEditorStateForNewWorld();
         }
 
-        private void ProjectStateChanged() => this.RaisePropertyChanged(nameof(LayoutsEnabled));
+        private void ProjectStateChanged()
+        {
+            this.RaisePropertyChanged(nameof(LayoutsEnabled));
+            this.RaisePropertyChanged(nameof(HasProject));
+        }
 
         private void OnUndoStackChanged()
         {
@@ -304,6 +309,23 @@ namespace DivisionEngine.Editor.ViewModels
             // a new project starts from the same built-in arrangement as editor startup.
             await ApplyEditorLayoutAsync(CreateStartupLayoutData());
             RecentControlsText = null;
+        }
+
+        [RelayCommand]
+        private async Task NewWorld()
+        {
+            try
+            {
+                if (!ProjectManager.IsCurrentLoaded) return;
+
+                string folder = Path.Combine(
+                    ProjectManager.CurrentProjectPath!, "Assets", WorldStore.FolderName);
+                await EditorWorlds.CreateWorldInteractiveAsync(mainWindow, folder);
+            }
+            catch (Exception ex)
+            {
+                Debug.Error("Error creating world", ex);
+            }
         }
 
         [RelayCommand]
