@@ -56,7 +56,11 @@ namespace DivisionEngine.Rendering
         private RWTexture2D<float4>? blurTemp;
         private RWTexture2D<float4>? bloomBright;
         private RWTexture2D<float4>? bloomTemp;
+        private RWTexture2D<float4>? smaaEdges;
+        private RWTexture2D<float4>? smaaWeights;
         private Texture2D<float4>? colorCurveLut;
+        private Texture2D<float4>? smaaAreaTexture;
+        private Texture2D<float4>? smaaSearchTexture;
         private Curve? cachedToneCurve;
         private Curve? cachedRedCurve;
         private Curve? cachedGreenCurve;
@@ -93,6 +97,7 @@ namespace DivisionEngine.Rendering
             if (settings is null || camera is null) return false;
 
             return camera.antiAliasing == Camera.AntiAliasingMode.FXAA
+                || camera.antiAliasing == Camera.AntiAliasingMode.SMAA
                 || settings.enableDepthOfField
                 || settings.enableBlur
                 || settings.enableBloom
@@ -217,6 +222,63 @@ namespace DivisionEngine.Rendering
                 shader.SetRWTexture2D("inputTexture", current);
                 shader.SetRWTexture2D("outputTexture", target);
                 shader.Dispatch2D(shader.FindKernel("Execute"), frameWidth, frameHeight);
+                current = target;
+            }
+
+            if (camera.antiAliasing == Camera.AntiAliasingMode.SMAA)
+            {
+                EnsureTexture(ref smaaEdges);
+                EnsureTexture(ref smaaWeights);
+                EnsureSmaaTables();
+
+                // Pass 1: mark the top/left boundary edges.
+                DivisionShader edgeShader = GetShader(typeof(SMAAEdgeDetectShader));
+                edgeShader.SetInt("width", frameWidth);
+                edgeShader.SetInt("height", frameHeight);
+                edgeShader.SetFloat("edgeThreshold", camera.smaaThreshold);
+                bool predication = camera.smaaDepthPredication && depthNormals != null;
+                edgeShader.SetInt("depthPredication", predication ? 1 : 0);
+                edgeShader.SetFloat("predicationThreshold", camera.smaaPredicationThreshold);
+                edgeShader.SetFloat("predicationScale", camera.smaaPredicationScale);
+                edgeShader.SetFloat("predicationStrength", camera.smaaPredicationStrength);
+                edgeShader.SetInt("localContrast", camera.smaaLocalContrast ? 1 : 0);
+                edgeShader.SetTexture2D("colorTexture", current);
+                // The shader only reads depth when predication is on; bind the colour
+                // buffer as a harmless placeholder so the slot is never left unbound.
+                edgeShader.SetTexture2D("depthTexture", predication ? depthNormals! : current);
+                edgeShader.SetRWTexture2D("edgeTexture", smaaEdges!);
+                edgeShader.Dispatch2D(edgeShader.FindKernel("Execute"), frameWidth, frameHeight);
+
+                // Pass 2: classify each pattern and fetch its coverage areas.
+                DivisionShader weightShader = GetShader(typeof(SMAAWeightShader));
+                weightShader.SetInt("width", frameWidth);
+                weightShader.SetInt("height", frameHeight);
+                weightShader.SetInt("maxSearchSteps", camera.smaaMaxSearchSteps);
+                weightShader.SetInt("maxSearchStepsDiag", camera.smaaMaxSearchStepsDiag);
+                weightShader.SetInt("cornerRounding", camera.smaaCornerRounding);
+                weightShader.SetInt("diagonalDetection", camera.smaaDiagonalDetection ? 1 : 0);
+                weightShader.SetTexture2D("edgeTexture", smaaEdges!);
+                weightShader.SetTexture2D("areaTexture", smaaAreaTexture!);
+                weightShader.SetTexture2D("searchTexture", smaaSearchTexture!);
+                weightShader.SetRWTexture2D("blendTexture", smaaWeights!);
+                weightShader.Dispatch2D(weightShader.FindKernel("Execute"), frameWidth, frameHeight);
+
+                // Pass 3: blend the coverage-weighted neighbour (or draw a debug view).
+                RWTexture2D<float4> target = Target();
+                DivisionShader blendShader = GetShader(typeof(SMAABlendShader));
+                blendShader.SetInt("width", frameWidth);
+                blendShader.SetInt("height", frameHeight);
+                blendShader.SetInt("debug", camera.debugCTSS switch
+                {
+                    Camera.AntiAliasingDebugMode.SmaaEdges => 1,
+                    Camera.AntiAliasingDebugMode.SmaaWeights => 2,
+                    _ => 0,
+                });
+                blendShader.SetTexture2D("colorTexture", current);
+                blendShader.SetTexture2D("edgeTexture", smaaEdges!);
+                blendShader.SetTexture2D("blendTexture", smaaWeights!);
+                blendShader.SetRWTexture2D("outputTexture", target);
+                blendShader.Dispatch2D(blendShader.FindKernel("Execute"), frameWidth, frameHeight);
                 current = target;
             }
 
@@ -765,6 +827,27 @@ namespace DivisionEngine.Rendering
         private static bool CurvesEqual(Curve? left, Curve? right)
             => ReferenceEquals(left, right) || (left is not null && left.Equals(right));
 
+        /// <summary>
+        /// Uploads the SMAA area and search tables on first use. The tables are generated
+        /// once per process and do not depend on the frame size, so they survive resizes.
+        /// </summary>
+        private void EnsureSmaaTables()
+        {
+            if (smaaAreaTexture is not null && smaaSearchTexture is not null) return;
+
+            System.Diagnostics.Stopwatch stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            SMAALut.Data tables = SMAALut.Instance;
+            stopwatch.Stop();
+            Debug.Info(
+                $"SMAA: generated the area/search lookup tables in {stopwatch.ElapsedMilliseconds} ms " +
+                $"({SMAALut.AreaWidth}x{SMAALut.AreaHeight} area, {SMAALut.SearchWidth}x{SMAALut.SearchHeight} search)");
+
+            smaaAreaTexture ??= context.CreateTexture2D<float4>(SMAALut.AreaWidth, SMAALut.AreaHeight);
+            smaaAreaTexture.SetData(context.Context, tables.Area);
+            smaaSearchTexture ??= context.CreateTexture2D<float4>(SMAALut.SearchWidth, SMAALut.SearchHeight);
+            smaaSearchTexture.SetData(context.Context, tables.Search);
+        }
+
         private void DisposeColorCurveLut()
         {
             colorCurveLut?.Dispose();
@@ -793,6 +876,10 @@ namespace DivisionEngine.Rendering
             bloomBright = null;
             bloomTemp?.Dispose();
             bloomTemp = null;
+            smaaEdges?.Dispose();
+            smaaEdges = null;
+            smaaWeights?.Dispose();
+            smaaWeights = null;
         }
 
         /// <inheritdoc/>
@@ -805,6 +892,11 @@ namespace DivisionEngine.Rendering
             DisposeCustomShaders();
             DisposeTextures();
             DisposeColorCurveLut();
+
+            smaaAreaTexture?.Dispose();
+            smaaAreaTexture = null;
+            smaaSearchTexture?.Dispose();
+            smaaSearchTexture = null;
 
             // The context is owned by the render pipeline, not by this stage.
         }

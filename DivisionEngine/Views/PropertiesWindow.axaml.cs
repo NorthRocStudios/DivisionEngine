@@ -3394,19 +3394,38 @@ public partial class PropertiesWindow : EditorWindow
         TooltipAttribute? tooltipAttr = field.GetCustomAttribute<TooltipAttribute>();
         if (tooltipAttr == null) return;
 
-        StackPanel tooltipContent = new()
+        // Long field descriptions used to run off the edge of the popup because a
+        // horizontal StackPanel measures its children with unlimited width, so the
+        // text never wrapped. A DockPanel gives the text the remaining width under a
+        // fixed ceiling, and TextWrapping breaks it into readable lines.
+        TextBlock tooltipText = new()
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 4,
+            Text = tooltipAttr.Tooltip,
+            FontSize = 11,
+            Foreground = Brushes.White,
+            TextWrapping = TextWrapping.Wrap,
+            MaxWidth = 318,
+        };
+        MaterialIcon icon = new()
+        {
+            Kind = MaterialIconKind.InformationOutline,
+            Width = 14,
+            Height = 14,
+            Foreground = EditorColor.FromRGB(148, 148, 148),
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 1, 4, 0),
+        };
+        DockPanel tooltipContent = new()
+        {
             Margin = new Thickness(2),
+            MaxWidth = 340,
             Children =
             {
-                new MaterialIcon { Kind = MaterialIconKind.InformationOutline, Width = 14, Height = 14, 
-                    Foreground = EditorColor.FromRGB(148, 148, 148), VerticalAlignment = VerticalAlignment.Center },
-                new TextBlock { Text = tooltipAttr.Tooltip, FontSize = 11, 
-                    Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center },
-            }
+                icon,
+                tooltipText,
+            },
         };
+        DockPanel.SetDock(icon, Dock.Left);
         ToolTip.SetTip(control, tooltipContent);
         ToolTip.SetPlacement(control, PlacementMode.Top);
         ToolTip.SetShowDelay(control, 400);

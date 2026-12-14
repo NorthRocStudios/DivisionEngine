@@ -558,9 +558,97 @@ namespace DivisionEngine.Editor
             }
         }
 
+        /// <summary>
+        /// Applies the camera's SMAA switches for headless captures and benchmarks.
+        /// </summary>
+        private static void ApplySmaaOptions(string[] args)
+        {
+            if (WorldManager.CurrentWorld is null) return;
+
+            Camera? camera = null;
+            foreach ((uint _, Camera candidate) in WorldManager.CurrentWorld.QueryData<Camera>())
+            {
+                camera = candidate;
+                break;
+            }
+            if (camera is null) return;
+
+            if (HasFlag(args, "--smaa")) camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+            if (HasFlag(args, "--no-smaa") && camera.antiAliasing == Camera.AntiAliasingMode.SMAA)
+                camera.antiAliasing = Camera.AntiAliasingMode.None;
+
+            float? threshold = GetOptionalFloat(args, "--smaa-threshold");
+            if (threshold.HasValue)
+            {
+                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.smaaThreshold = System.Math.Clamp(threshold.Value, 0.001f, 0.5f);
+            }
+
+            int? steps = GetOptionalInt(args, "--smaa-steps");
+            if (steps.HasValue)
+            {
+                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.smaaMaxSearchSteps = System.Math.Clamp(steps.Value, 0, 112);
+            }
+
+            int? diagonalSteps = GetOptionalInt(args, "--smaa-diag-steps");
+            if (diagonalSteps.HasValue)
+            {
+                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.smaaMaxSearchStepsDiag = System.Math.Clamp(diagonalSteps.Value, 0, 20);
+            }
+
+            int? cornerRounding = GetOptionalInt(args, "--smaa-corner");
+            if (cornerRounding.HasValue)
+            {
+                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.smaaCornerRounding = System.Math.Clamp(cornerRounding.Value, 0, 100);
+            }
+
+            if (HasFlag(args, "--smaa-no-predication"))
+            {
+                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.smaaDepthPredication = false;
+            }
+
+            float? predicationThreshold = GetOptionalFloat(args, "--smaa-pred-threshold");
+            if (predicationThreshold.HasValue)
+            {
+                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.smaaPredicationThreshold = System.Math.Clamp(predicationThreshold.Value, 0.001f, 1f);
+            }
+
+            float? predicationScale = GetOptionalFloat(args, "--smaa-pred-scale");
+            if (predicationScale.HasValue)
+            {
+                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.smaaPredicationScale = System.Math.Clamp(predicationScale.Value, 1f, 5f);
+            }
+
+            float? predicationStrength = GetOptionalFloat(args, "--smaa-pred-strength");
+            if (predicationStrength.HasValue)
+            {
+                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.smaaPredicationStrength = System.Math.Clamp(predicationStrength.Value, 0f, 1f);
+            }
+
+            int? debug = GetOptionalInt(args, "--smaa-debug");
+            if (debug.HasValue)
+            {
+                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.debugCTSS = debug.Value switch
+                {
+                    1 => Camera.AntiAliasingDebugMode.SmaaEdges,
+                    2 => Camera.AntiAliasingDebugMode.SmaaWeights,
+                    _ => Camera.AntiAliasingDebugMode.Disabled,
+                };
+            }
+        }
+
         private static void ApplyTestRenderOptions(string[] args)
         {
             ApplyCtssOptions(args);
+            ApplySmaaOptions(args);
 
             // Reference renders raise the primary sample count so the stochastic
             // reflection estimate converges; denoise quality metrics compare against them.
@@ -592,7 +680,7 @@ namespace DivisionEngine.Editor
                 {
                     // --no-post removes the post chain (including FXAA) so a capture
                     // shows the raw SDF pass. CTSS runs inside that pass and stays on.
-                    if (camera.antiAliasing == Camera.AntiAliasingMode.FXAA)
+                    if (camera.antiAliasing is Camera.AntiAliasingMode.FXAA or Camera.AntiAliasingMode.SMAA)
                         camera.antiAliasing = Camera.AntiAliasingMode.None;
                     camera.enableDenoise = false;
                     break;

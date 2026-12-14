@@ -99,6 +99,7 @@ namespace DivisionEngine.Editor.Systems
                 {
                     "ctss" => Camera.AntiAliasingMode.CTSS,
                     "fxaa" => Camera.AntiAliasingMode.FXAA,
+                    "smaa" => Camera.AntiAliasingMode.SMAA,
                     _ => Camera.AntiAliasingMode.None,
                 };
                 Debug.Info($"Editor camera anti-aliasing forced to {camera.antiAliasing} (DIVISION_EDITOR_AA).");

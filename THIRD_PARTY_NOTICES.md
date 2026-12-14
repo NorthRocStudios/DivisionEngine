@@ -20,6 +20,44 @@ remainder of that file, and the rest of Division Engine, is MIT. The original
 technique derives from Clay John (<https://www.shadertoy.com/view/MtGcWh>) and
 Fewes (<https://www.shadertoy.com/view/7ljcRW>).
 
+### SMAA (Subpixel Morphological Antialiasing)
+
+- **Files:** `DivisionEngine.Core/Rendering/AntiAliasing/SMAA*.cs`
+- **Authors:** Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro
+  and Diego Gutierrez
+- **Source:** <https://github.com/iryoku/smaa> (paper:
+  <http://www.iryoku.com/smaa/>)
+- **License:** MIT
+
+The SMAA shader passes and the area/search lookup-table generators are ports of
+the reference implementation and its `Scripts/AreaTex.py` / `Scripts/SearchTex.py`
+generators. The translation to DivisionCompute keeps the reference's algorithm
+and precomputed tables; the comment headers in those files identify the ported
+pieces.
+
+Copyright &copy; 2013 Jorge Jimenez (jorge@iryoku.com), Jose I. Echevarria
+(joseignacioechevarria@gmail.com), Belen Masia (bmasia@unizar.es), Fernando
+Navarro (fernandn@microsoft.com), Diego Gutierrez (diegog@unizar.es).
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software. As clarification, there is no
+requirement that the copyright notice and permission be included in binary
+distributions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 ## Runtime dependencies
 
 | Component | Version | License |

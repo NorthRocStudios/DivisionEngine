@@ -32,6 +32,7 @@ timing logs into `artifacts/`. Those scenes are the project's real regression te
 DivisionEngine.Editor.exe --cli help          # list every command
 DivisionEngine.Editor.exe --cli selftest      # the broad one
 DivisionEngine.Editor.exe --cli ctsstest      # cone-traced supersampling
+DivisionEngine.Editor.exe --cli smaatest      # subpixel morphological anti-aliasing
 DivisionEngine.Editor.exe --cli denoisetest   # reflection/refraction denoiser
 DivisionEngine.Editor.exe --cli arealighttest # area light soft shadows
 DivisionEngine.Editor.exe --cli voxeltest     # voxel SDF clipmap

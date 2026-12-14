@@ -22,6 +22,7 @@ namespace DivisionEngine.Components
             None = 0,
             FXAA = 1,
             CTSS = 2,
+            SMAA = 3,
         }
 
         /// <summary>
@@ -34,6 +35,8 @@ namespace DivisionEngine.Components
             FxaaDirection = 2,
             CtssSamples = 3,
             CtssCoverage = 4,
+            SmaaEdges = 5,
+            SmaaWeights = 6,
         }
 
         /// <summary>
@@ -109,10 +112,11 @@ namespace DivisionEngine.Components
         [EndFoldout] public float denoiseTemporalWeight = 0.08f;
 
         /// <summary>
-        /// Anti-aliasing method: none, FXAA, or SDF-specific cone-traced supersampling.
+        /// Anti-aliasing method: none, FXAA, SDF-specific cone-traced supersampling, or
+        /// subpixel morphological anti-aliasing.
         /// </summary>
         [Foldout("Anti-Aliasing")]
-        [Tooltip("Anti-aliasing method (FXAA or cone-traced supersampling)")]
+        [Tooltip("Anti-aliasing method (FXAA, cone-traced supersampling or SMAA)")]
         public AntiAliasingMode antiAliasing = AntiAliasingMode.CTSS;
         /// <summary>
         /// FXAA edge detection luminance threshold.
@@ -136,12 +140,84 @@ namespace DivisionEngine.Components
         public float ctssConeCoverage = 1f;
 
         /// <summary>
+        /// SMAA luminance threshold. Lower values catch more edges at the cost of
+        /// antialiasing detail that is not a real silhouette.
+        /// </summary>
+        [Space(6f)]
+        [Range(0.02f, 0.5f)]
+        [DisplayName("SMAA Threshold")]
+        [Tooltip("SMAA edge threshold (lower catches more edges)")]
+        public float smaaThreshold = 0.1f;
+        /// <summary>
+        /// Maximum SMAA search steps along horizontal and vertical lines. Each step
+        /// covers two pixels at both ends of the line.
+        /// </summary>
+        [Range(2, 64)]
+        [DisplayName("SMAA H/V Steps")]
+        [Tooltip("SMAA search steps along horizontal/vertical lines (2 pixels per step)")]
+        public int smaaMaxSearchSteps = 16;
+        /// <summary>
+        /// Maximum SMAA search steps along diagonal lines, one pixel per step.
+        /// </summary>
+        [Range(0, 32)]
+        [DisplayName("SMAA Diag Steps")]
+        [Tooltip("SMAA search steps along diagonals (1 pixel per step)")]
+        public int smaaMaxSearchStepsDiag = 8;
+        /// <summary>
+        /// How much SMAA rounds sharp corners, in percent. 0 preserves corners exactly.
+        /// </summary>
+        [Range(0, 100)]
+        [DisplayName("SMAA Corner %")]
+        [Tooltip("SMAA corner rounding strength (0 keeps corners sharp)")]
+        public int smaaCornerRounding = 25;
+        /// <summary>
+        /// Whether SMAA discards edges that a much stronger neighbouring edge masks.
+        /// </summary>
+        [DisplayName("Local Contrast")]
+        [Tooltip("SMAA local contrast adaptation (ignores perceptually hidden edges)")]
+        public bool smaaLocalContrast = true;
+        /// <summary>
+        /// Whether SMAA detects and reconstructs diagonal patterns.
+        /// </summary>
+        [DisplayName("Diagonals")]
+        [Tooltip("SMAA diagonal pattern detection")]
+        public bool smaaDiagonalDetection = true;
+        /// <summary>
+        /// Whether the SDF depth buffer lowers the SMAA threshold across geometry edges.
+        /// </summary>
+        [DisplayName("Depth Predication")]
+        [Tooltip("Lower the SMAA threshold where the SDF depth buffer changes")]
+        public bool smaaDepthPredication = true;
+        /// <summary>
+        /// Relative depth change that depth predication treats as a geometric edge.
+        /// </summary>
+        [Range(0.001f, 1f)]
+        [DisplayName("Pred. Threshold")]
+        [Tooltip("Relative depth change that counts as a geometric edge for predication")]
+        public float smaaPredicationThreshold = 0.1f;
+        /// <summary>
+        /// Global SMAA threshold multiplier used while depth predication is enabled.
+        /// </summary>
+        [Range(1f, 5f)]
+        [DisplayName("Pred. Scale")]
+        [Tooltip("SMAA predication threshold scale (higher ignores more shading detail)")]
+        public float smaaPredicationScale = 1f;
+        /// <summary>
+        /// How much a depth edge lowers the SMAA threshold, from 0 (no effect) to 1.
+        /// </summary>
+        [Range(0f, 1f)]
+        [DisplayName("Pred. Strength")]
+        [Tooltip("How much depth predication lowers the SMAA threshold at geometry edges")]
+        public float smaaPredicationStrength = 0.4f;
+
+        /// <summary>
         /// Combined debug view for the selected anti-aliasing method. Shared by FXAA
-        /// (threshold/direction) and CTSS (samples/coverage), so it is the last option.
+        /// (threshold/direction), CTSS (samples/coverage) and SMAA (edges/weights), so it
+        /// is the last option.
         /// </summary>
         [Space(6f)]
         [DisplayName("AA Debug")]
-        [Tooltip("Anti-aliasing debug view (FXAA threshold/direction or CTSS samples/coverage)")]
+        [Tooltip("Anti-aliasing debug view (FXAA threshold/direction, CTSS samples/coverage or SMAA edges/weights)")]
         [EndFoldout] public AntiAliasingDebugMode debugCTSS = AntiAliasingDebugMode.Disabled;
 
 
@@ -170,6 +246,17 @@ namespace DivisionEngine.Components
             debugCTSS = debugCTSS,
 
             ctssConeCoverage = ctssConeCoverage,
+
+            smaaThreshold = smaaThreshold,
+            smaaMaxSearchSteps = smaaMaxSearchSteps,
+            smaaMaxSearchStepsDiag = smaaMaxSearchStepsDiag,
+            smaaCornerRounding = smaaCornerRounding,
+            smaaLocalContrast = smaaLocalContrast,
+            smaaDiagonalDetection = smaaDiagonalDetection,
+            smaaDepthPredication = smaaDepthPredication,
+            smaaPredicationThreshold = smaaPredicationThreshold,
+            smaaPredicationScale = smaaPredicationScale,
+            smaaPredicationStrength = smaaPredicationStrength,
         };
     }
 }
