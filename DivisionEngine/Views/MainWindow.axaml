@@ -54,29 +54,9 @@
             <MenuItem Header="Clear Shader Cache and Recompile" Command="{Binding ClearShaderCacheCommand}" Classes="main-menu-item"/>
         </MenuItem>
             <!--Add Entity Menu-->
-        <MenuItem Header="Add" Classes="main-menu-item">
-            <MenuItem Header="Empty Entity" Command="{Binding CreateEntityCommand}" CommandParameter="empty" Classes="main-menu-item"/>
-            <MenuItem Header="Empty Transform" Command="{Binding CreateEntityCommand}" CommandParameter="emptyTransform" Classes="main-menu-item"/>
-            <Separator/>
-            <MenuItem Header="Camera" Command="{Binding CreateEntityCommand}" CommandParameter="camera" Classes="main-menu-item"/>
-            <MenuItem Header="Environment" Command="{Binding CreateEntityCommand}" CommandParameter="environment" Classes="main-menu-item"/>
-            <Separator/>
-            <MenuItem Header="Directional Light" Command="{Binding CreateEntityCommand}" CommandParameter="directionalLight" Classes="main-menu-item"/>
-            <MenuItem Header="Point Light" Command="{Binding CreateEntityCommand}" CommandParameter="pointLight" Classes="main-menu-item"/>
-            <MenuItem Header="Area Light" Command="{Binding CreateEntityCommand}" CommandParameter="areaLight" Classes="main-menu-item"/>
-            <Separator/>
-            <MenuItem Header="Sphere" Command="{Binding CreateEntityCommand}" CommandParameter="sphere" Classes="main-menu-item"/>
-            <MenuItem Header="Box" Command="{Binding CreateEntityCommand}" CommandParameter="box" Classes="main-menu-item"/>
-            <MenuItem Header="Rounded Box" Command="{Binding CreateEntityCommand}" CommandParameter="roundedBox" Classes="main-menu-item"/>
-            <MenuItem Header="Donut" Command="{Binding CreateEntityCommand}" CommandParameter="torus" Classes="main-menu-item"/>
-            <MenuItem Header="Pyramid" Command="{Binding CreateEntityCommand}" CommandParameter="pyramid" Classes="main-menu-item"/>
-            <MenuItem Header="Plane" Command="{Binding CreateEntityCommand}" CommandParameter="plane" Classes="main-menu-item"/>
-            <MenuItem Header="Cylinder" Command="{Binding CreateEntityCommand}" CommandParameter="cylinder" Classes="main-menu-item"/>
-            <MenuItem Header="Capsule" Command="{Binding CreateEntityCommand}" CommandParameter="capsule" Classes="main-menu-item"/>
-            <MenuItem Header="Cone" Command="{Binding CreateEntityCommand}" CommandParameter="cone" Classes="main-menu-item"/>
-            <Separator/>
-            <MenuItem Header="Terrain" Command="{Binding CreateEntityCommand}" CommandParameter="terrain" Classes="main-menu-item"/>
-        </MenuItem>
+        <!--Built in MainWindow.axaml.cs from EntityCreationCatalog so it mirrors the
+            World window's context menu (categories, icons and entries).-->
+        <MenuItem x:Name="AddMenu" Header="Add" Classes="main-menu-item"/>
             <!--Layouts Menu (built in MainWindow.axaml.cs so custom layouts can appear)-->
         <MenuItem x:Name="LayoutsMenu" Header="Layouts" IsEnabled="{Binding LayoutsEnabled}" Classes="main-menu-item"/>
             <!--Other Menus-->

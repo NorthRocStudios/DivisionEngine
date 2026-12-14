@@ -210,6 +210,15 @@ internal static class CliCommandCatalog
             ],
             NodeGraphTest.Run),
         new(
+            "primitivetest",
+            "primitivetest [--width N] [--height N] [--out-dir <dir>]",
+            "Render the SDF primitive components, including ellipsoid, hex prism and link.",
+            [
+                "Options: --width N --height N --out-dir <dir>",
+                "Writes PNGs under artifacts/primitives; exits 1 on failure.",
+            ],
+            PrimitiveTest.Run),
+        new(
             "posttest",
             "posttest [--width N] [--height N] [--out <dir>] [--ui]",
             "Lens distortion, chromatic aberration and colour-curve checks.",

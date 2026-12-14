@@ -263,6 +263,9 @@ namespace DivisionEngine
                 math.max(parameters.x, 0.05f), math.max(parameters.y, 2f), (int)math.clamp(parameters.z, 0f, 6f));
             else if (type == 12) return SDFPrimitives.Mandelbox(localPt,
                 parameters.x, parameters.y, parameters.z, (int)math.clamp(parameters.w, 1f, 16f));
+            else if (type == 13) return SDFPrimitives.Ellipsoid(localPt, parameters.xyz);
+            else if (type == 14) return SDFPrimitives.HexPrism(localPt, parameters.x, parameters.y);
+            else if (type == 15) return SDFPrimitives.Link(localPt, parameters.x, parameters.y, parameters.z);
             else return SDFPrimitives.Sphere(localPt, parameters.x);
         }
 

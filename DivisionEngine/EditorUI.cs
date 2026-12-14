@@ -144,6 +144,9 @@ namespace DivisionEngine.Editor
                     "cylinder" => DefaultEntities.SDFCylinder(),
                     "capsule" => DefaultEntities.SDFCapsule(),
                     "cone" => DefaultEntities.SDFCone(),
+                    "ellipsoid" => DefaultEntities.SDFEllipsoid(),
+                    "hexprism" => DefaultEntities.SDFHexPrism(),
+                    "link" => DefaultEntities.SDFLink(),
                     "mandelbulb" => DefaultEntities.SDFMandelbulb(),
                     "mengersponge" => DefaultEntities.SDFMengerSponge(),
                     "mandelbox" => DefaultEntities.SDFMandelbox(),
@@ -273,4 +276,3 @@ namespace DivisionEngine.Editor
         }
     }
 }
-

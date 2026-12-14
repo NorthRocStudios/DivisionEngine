@@ -331,7 +331,28 @@ for ($i = 0; $i -lt 20; $i++) {
 Start-Sleep -Milliseconds 700
 Save-WindowShot '17-zoom-5-percent.png'
 
-# 17. Close gracefully and confirm the process exits.
+# 17. Frame the whole graph again, then add the Link, Onion and Slice operators through
+#     the search panel. The last-added node is selected, so the screenshot also shows
+#     its inspector ports and description.
+Click-InWindow 700 500
+Start-Sleep -Milliseconds 300
+[System.Windows.Forms.SendKeys]::SendWait('{HOME}')
+Start-Sleep -Milliseconds 900
+foreach ($entry in @(
+    @{ Term = 'link'; Shot = '22-link' },
+    @{ Term = 'onion'; Shot = '23-onion' },
+    @{ Term = 'slice'; Shot = '24-slice' })) {
+    Click-InWindow 945 108
+    Start-Sleep -Milliseconds 700
+    [System.Windows.Forms.SendKeys]::SendWait($entry.Term)
+    Start-Sleep -Milliseconds 800
+    Save-WindowShot "$($entry.Shot)-search.png"
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Start-Sleep -Milliseconds 1200
+    Save-WindowShot "$($entry.Shot)-added.png"
+}
+
+# 18. Close gracefully and confirm the process exits.
 if (-not $KeepOpen) {
     $script:window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     $process.WaitForExit(20000) | Out-Null

@@ -368,6 +368,15 @@ namespace DivisionEngine.Editor
             return sdf;
         }
 
+        public static uint SDFEllipsoid(string name = "New Ellipsoid")
+            => CreateEntity(name, new SDFEllipsoid(), new SDFMaterial(), new Shadows());
+
+        public static uint SDFHexPrism(string name = "New Hex Prism")
+            => CreateEntity(name, new SDFHexPrism(), new SDFMaterial(), new Shadows());
+
+        public static uint SDFLink(string name = "New Link")
+            => CreateEntity(name, new SDFLink(), new SDFMaterial(), new Shadows());
+
         public static uint Terrain(string name = "New Terrain")
         {
             if (WorldManager.CurrentWorld == null)
@@ -387,6 +396,5 @@ namespace DivisionEngine.Editor
         }
     }
 }
-
 
 

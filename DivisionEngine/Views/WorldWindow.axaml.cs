@@ -710,68 +710,15 @@ public partial class WorldWindow : EditorWindow
 
         backgroundContextMenu.Items.Add(new Separator());
 
-        backgroundContextMenu.Items.Add(CreateEntityTypeSubmenu("Lights", MaterialIconKind.Lightbulb,
-        [
-            ("Directional Light", MaterialIconKind.WeatherSunny, "directionalLight"),
-            ("Point Light", MaterialIconKind.LightbulbOn, "pointLight"),
-            ("Area Light", MaterialIconKind.CeilingLight, "areaLight"),
-        ]));
-
-        backgroundContextMenu.Items.Add(CreateEntityTypeSubmenu("Scene", MaterialIconKind.Grass,
-        [
-            ("Environment", MaterialIconKind.Grass, "environment"),
-            ("Camera", MaterialIconKind.Camera, "camera"),
-        ]));
-
-        backgroundContextMenu.Items.Add(new Separator());
-
-        backgroundContextMenu.Items.Add(CreateEntityTypeSubmenu("SDF Primitives", MaterialIconKind.Shape,
-        [
-            ("Sphere", MaterialIconKind.Circle, "sphere"),
-            ("Box", MaterialIconKind.Square, "box"),
-            ("Rounded Box", MaterialIconKind.SquareRounded, "roundedBox"),
-            ("Donut", MaterialIconKind.CircleDouble, "torus"),
-            ("Pyramid", MaterialIconKind.Pyramid, "pyramid"),
-            ("Plane", MaterialIconKind.SquareOutline, "plane"),
-            ("Cylinder", MaterialIconKind.Cylinder, "cylinder"),
-            ("Capsule", MaterialIconKind.Capsule, "capsule"),
-            ("Cone", MaterialIconKind.Cone, "cone"),
-            ("Terrain", MaterialIconKind.Terrain, "terrain"),
-        ]));
-
-        backgroundContextMenu.Items.Add(CreateEntityTypeSubmenu("SDF Fractals", MaterialIconKind.Star,
-        [
-            ("Mandelbulb", MaterialIconKind.Star, "mandelbulb"),
-            ("Menger Sponge", MaterialIconKind.Grain, "mengersponge"),
-            ("Mandelbox", MaterialIconKind.Cube, "mandelbox"),
-        ]));
-
-        backgroundContextMenu.Items.Add(new Separator());
-
-        backgroundContextMenu.Items.Add(CreateEntityTypeSubmenu("Audio", MaterialIconKind.VolumeHigh,
-        [
-            ("Audio Source", MaterialIconKind.VolumeHigh, "audioSource"),
-            ("Audio Listener", MaterialIconKind.Headphones, "audioListener"),
-        ]));
+        // One catalog feeds this menu and the main window's Add menu, so the two
+        // surfaces always offer the same categories with the same icons.
+        foreach (EntityCreationCategory category in EntityCreationCatalog.Categories)
+        {
+            if (category.StartsSection) backgroundContextMenu.Items.Add(new Separator());
+            backgroundContextMenu.Items.Add(EntityCreationCatalog.CreateCategoryMenu(category));
+        }
 
         scrollViewer.ContextMenu = backgroundContextMenu;
-    }
-
-    /// <summary>
-    /// Builds one "type of entity" submenu for the world window's create menu.
-    /// </summary>
-    /// <param name="title">Submenu label, e.g. "Lights".</param>
-    /// <param name="icon">Icon shown on the submenu header.</param>
-    /// <param name="entries">Display name, entry icon and entity type key for each item.</param>
-    /// <returns>Populated submenu.</returns>
-    private static MenuItem CreateEntityTypeSubmenu(string title, MaterialIconKind icon,
-        (string DisplayName, MaterialIconKind Icon, string Key)[] entries)
-    {
-        List<MenuItem> items = [];
-        foreach ((string displayName, MaterialIconKind entryIcon, string key) in entries)
-            items.Add(EditorUI.CreateContextMenuItem(displayName, entryIcon,
-                () => EditorUI.CreateEntityStatic(key)));
-        return EditorUI.CreateSubmenu(title, icon, items);
     }
 
     private void OnSearchTextChanged(object? sender, TextChangedEventArgs e)

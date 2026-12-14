@@ -308,6 +308,22 @@ namespace DivisionEngine.Dsdf
                     DsdfSample child = eval.Memo[new MemoKey(inputs[0], point)];
                     return child with { Distance = MathF.Abs(child.Distance) - prm[0] };
                 }
+                case DsdfOpcode.Onion:
+                {
+                    DsdfSample child = eval.Memo[new MemoKey(inputs[0], point)];
+                    return child with
+                    {
+                        Distance = DsdfShapeOps.OnionDistance(child.Distance, prm[0], prm[1], prm[2]),
+                    };
+                }
+                case DsdfOpcode.Slice:
+                {
+                    DsdfSample child = eval.Memo[new MemoKey(inputs[0], point)];
+                    return child with
+                    {
+                        Distance = DsdfShapeOps.SliceDistance(child.Distance, point, prm),
+                    };
+                }
                 case DsdfOpcode.DisplaceNoise:
                 {
                     DsdfSample child = eval.Memo[new MemoKey(inputs[0], point)];

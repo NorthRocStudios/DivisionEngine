@@ -53,6 +53,7 @@ namespace DivisionEngine.Editor
             if (DataContext is MainWindowViewModel vm) vm.RequestClose = Close;
             SetupViewMenu();
             SetupLayoutsMenu();
+            SetupAddMenu();
             SetupUniversalProgressBar(); // Build editor task system UI
             SetupPlayControls();
             SubscribeToEngineEvents();
@@ -129,6 +130,27 @@ namespace DivisionEngine.Editor
             };
             item.Click += (_, _) => OpenOrFocusWindow(entry);
             return item;
+        }
+
+        /// <summary>
+        /// Fills Main Menu -> Add from the same catalog and with the same icon-bearing
+        /// submenu layout as the World window's background context menu.
+        /// </summary>
+        private void SetupAddMenu()
+        {
+            AddMenu.Items.Clear();
+
+            AddMenu.Items.Add(EditorUI.CreateContextMenuItem("Empty Entity", MaterialIconKind.DotsGrid,
+                () => EditorUI.CreateEntityStatic("empty")));
+            AddMenu.Items.Add(EditorUI.CreateContextMenuItem("Empty Transform", MaterialIconKind.Axis,
+                () => EditorUI.CreateEntityStatic("emptyTransform")));
+            AddMenu.Items.Add(new Separator());
+
+            foreach (EntityCreationCategory category in EntityCreationCatalog.Categories)
+            {
+                if (category.StartsSection) AddMenu.Items.Add(new Separator());
+                AddMenu.Items.Add(EntityCreationCatalog.CreateCategoryMenu(category));
+            }
         }
 
         private static StackPanel CreateWindowMenuHeader(string title, MaterialIconKind icon)

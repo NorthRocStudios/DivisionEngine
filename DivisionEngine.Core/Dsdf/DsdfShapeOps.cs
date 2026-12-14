@@ -22,6 +22,13 @@ namespace DivisionEngine.Dsdf
     /// OPS.md, and it does not implement the reserved <c>transform</c> opcode. This
     /// implementation follows the reference for noise so the published conformance
     /// vectors agree.
+    ///
+    /// The link primitive follows iq's <c>sdLink</c>. The reference formula omitted the
+    /// Z term, which collapsed the ring into a degenerate, infinitely extruded rim.
+    ///
+    /// The <c>onion</c> and <c>slice</c> modifiers are Division Engine additions to the
+    /// operator table; they live here so the document evaluator, the shape closure used
+    /// by previews and the GPU preview all share one definition.
     /// </remarks>
     internal static class DsdfShapeOps
     {
@@ -352,6 +359,19 @@ namespace DivisionEngine.Dsdf
                     SdfShapeSample sample = children[0].Sample(p);
                     return sample with { Distance = MathF.Abs(sample.Distance) - prm[0] };
                 }
+                case DsdfOpcode.Onion:
+                {
+                    SdfShapeSample sample = children[0].Sample(p);
+                    return sample with
+                    {
+                        Distance = OnionDistance(sample.Distance, prm[0], prm[1], prm[2]),
+                    };
+                }
+                case DsdfOpcode.Slice:
+                {
+                    SdfShapeSample sample = children[0].Sample(p);
+                    return sample with { Distance = SliceDistance(sample.Distance, p, prm) };
+                }
                 case DsdfOpcode.DisplaceNoise:
                 {
                     // Matches the reference evaluator: the OPS.md conservative divisor is
@@ -457,19 +477,53 @@ namespace DivisionEngine.Dsdf
                    Length3(MathF.Max(crossSection, 0f), MathF.Max(height, 0f), 0f);
         }
 
-        private static float LinkDistance(float3 p, float length, float r1, float r2)
+        /// <summary>
+        /// Chain-link distance from iq's "Distance, Gradients, and Derivatives for 3D
+        /// Signed Distance Functions": fold the point onto the nearest point of the Y
+        /// segment, measure the distance to that slot in XY, then sweep a circular tube
+        /// of radius <paramref name="r2"/> around it in Z.
+        /// </summary>
+        private static float LinkDistance(float3 p, float le, float r1, float r2)
         {
-            float qx = MathF.Abs(p.x);
-            float qy = MathF.Max(p.y, 0f);
-            float qz = p.z;
-            _ = qz;
-            float safeLength = NonZero(length);
-            float b = (r1 - r2) / safeLength;
-            float a = MathF.Sqrt(MathF.Max(0f, 1f - b * b));
-            float k = -b * qx + a * qy;
-            if (k < 0f) return Length3(qx, qy, 0f) - r1;
-            if (k > a * length) return Length3(qx, qy - length, 0f) - r2;
-            return Length3(qx - a * r1, qy - b * r1, 0f);
+            float safeLength = MathF.Max(le, 0f);
+            float qy = p.y - Math.Clamp(p.y, -safeLength, safeLength);
+            float w = Length3(p.x, qy, 0f);
+            return Length3(w - r1, p.z, 0f) - r2;
+        }
+
+        /// <summary>
+        /// Repeats the child's shell at regular intervals. <paramref name="distance"/> is
+        /// the child's signed distance, and the layers sit at every multiple of
+        /// <paramref name="spacing"/> in |distance|, so the first shell is the surface
+        /// itself. A count of one or more limits the pattern to that many shells on each
+        /// side; a count of zero repeats it without limit.
+        /// </summary>
+        internal static float OnionDistance(float distance, float thickness, float spacing, float count)
+        {
+            float x = MathF.Abs(distance);
+            float halfThickness = MathF.Max(thickness, 0f) * 0.5f;
+            float period = MathF.Max(MathF.Abs(spacing), 1e-4f);
+            int shells = (int)Math.Clamp(MathF.Floor(count + 0.5f), 0f, 1_000_000f);
+            if (shells > 0 && x > (shells - 0.5f) * period)
+                return x - ((shells - 1) * period + halfThickness);
+            float layer = MathF.Floor(x / period + 0.5f);
+            return MathF.Abs(x - layer * period) - halfThickness;
+        }
+
+        /// <summary>
+        /// Cuts a field with an arbitrary plane. The plane is
+        /// <c>dot(point, normalize(normal)) = offset</c>; everything on the normal's side
+        /// of the plane is removed. A degenerate normal leaves the field uncut.
+        /// </summary>
+        internal static float SliceDistance(float distance, float3 point, ReadOnlySpan<float> prm)
+        {
+            float nx = prm[0];
+            float ny = prm[1];
+            float nz = prm[2];
+            float length = Length3(nx, ny, nz);
+            if (length < 1e-6f) return distance;
+            float plane = (point.x * nx + point.y * ny + point.z * nz) / length - prm[3];
+            return MathF.Max(distance, plane);
         }
 
         private static float MandelbulbDistance(float3 p, float power, int iterations, float bailout)

@@ -262,6 +262,36 @@ namespace DivisionEngine.Rendering
                 return -smin(-a, -b, k);
             }
 
+            float linkDistance(float3 p, float4 prm)
+            {
+                float le = max(prm.x, 0.0f);
+                float qy = p.y - clamp(p.y, -le, le);
+                float w = length(float2(p.x, qy));
+                return length(float2(w - prm.y, p.z)) - prm.z;
+            }
+
+            float onionDistance(float d, float4 prm)
+            {
+                float x = abs(d);
+                float halfThickness = max(prm.x, 0.0f) * 0.5f;
+                float period = max(abs(prm.y), 1e-4f);
+                int shells = (int)clamp(floor(prm.z + 0.5f), 0.0f, 1000000.0f);
+                if (shells > 0 && x > (shells - 0.5f) * period)
+                {
+                    return x - ((shells - 1) * period + halfThickness);
+                }
+                float layer = floor(x / period + 0.5f);
+                return abs(x - layer * period) - halfThickness;
+            }
+
+            float sliceDistance(float d, float3 p, float4 prm)
+            {
+                float3 normal = prm.xyz;
+                float normalLength = length(normal);
+                if (normalLength < 1e-6f) return d;
+                return max(d, dot(p, normal) / normalLength - prm.w);
+            }
+
             float hash3(int i, int j, int k, int seed)
             {
                 uint h = (uint)i * 374761393u + (uint)j * 668265263u + (uint)k * 2147483647u +
@@ -390,15 +420,7 @@ namespace DivisionEngine.Rendering
                 }
                 if (op == 0x000C)
                 {
-                    float qx = abs(p.x);
-                    float qy = max(p.y, 0.0f);
-                    float safeLength = max(abs(prm.x), 1e-6f);
-                    float b = (prm.y - prm.z) / safeLength;
-                    float a = sqrt(max(0.0f, 1.0f - b * b));
-                    float k = -b * qx + a * qy;
-                    if (k < 0.0f) return length3(qx, qy, 0.0f) - prm.y;
-                    if (k > a * prm.x) return length3(qx, qy - prm.x, 0.0f) - prm.z;
-                    return length3(qx - a * prm.y, qy - b * prm.y, 0.0f);
+                    return linkDistance(p, prm);
                 }
                 return 1e6f;
             }
@@ -531,6 +553,15 @@ namespace DivisionEngine.Rendering
                         float3 local = ApplyChain(worldPoint, node.ChainStart, node.ChainCount);
                         float noise = valueNoise(local * node.Parameters.y, (int)node.Parameters.w);
                         stack[sp - 1].x += node.Parameters.x * noise;
+                    }
+                    else if (op == 0x0306)
+                    {
+                        stack[sp - 1].x = onionDistance(stack[sp - 1].x, node.Parameters);
+                    }
+                    else if (op == 0x0307)
+                    {
+                        float3 local = ApplyChain(worldPoint, node.ChainStart, node.ChainCount);
+                        stack[sp - 1].x = sliceDistance(stack[sp - 1].x, local, node.Parameters);
                     }
                     else if (op == 0x0601)
                     {

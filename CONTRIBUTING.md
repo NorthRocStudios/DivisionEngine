@@ -37,6 +37,7 @@ DivisionEngine.Editor.exe --cli arealighttest # area light soft shadows
 DivisionEngine.Editor.exe --cli voxeltest     # voxel SDF clipmap
 DivisionEngine.Editor.exe --cli shadowtest
 DivisionEngine.Editor.exe --cli nodetest      # node graph evaluation
+DivisionEngine.Editor.exe --cli primitivetest # SDF primitive components, including ellipsoid, hex prism and link
 DivisionEngine.Editor.exe --cli geometrytest  # DSDF format + Geometry Editor (nodes, graph import/export, preview)
 DivisionEngine.Editor.exe --cli windowtest    # dock layouts, built-in presets, custom layouts
 DivisionEngine.Editor.exe --cli worldtest     # world assets, save state and the World window

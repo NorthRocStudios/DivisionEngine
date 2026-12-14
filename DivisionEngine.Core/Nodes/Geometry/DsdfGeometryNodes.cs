@@ -190,6 +190,14 @@ namespace DivisionEngine.Nodes.Geometry
     [DsdfOperator(DsdfOpcode.Shell)]
     public sealed class DsdfShellNode : DsdfGeometryNode { }
 
+    /// <summary>Onion modifier node: repeats the child's shell in layers.</summary>
+    [DsdfOperator(DsdfOpcode.Onion)]
+    public sealed class DsdfOnionNode : DsdfGeometryNode { }
+
+    /// <summary>Slice modifier node: cuts the child with an arbitrary plane.</summary>
+    [DsdfOperator(DsdfOpcode.Slice)]
+    public sealed class DsdfSliceNode : DsdfGeometryNode { }
+
     /// <summary>Value-noise displacement modifier node.</summary>
     [DsdfOperator(DsdfOpcode.DisplaceNoise)]
     public sealed class DsdfDisplaceNoiseNode : DsdfGeometryNode { }

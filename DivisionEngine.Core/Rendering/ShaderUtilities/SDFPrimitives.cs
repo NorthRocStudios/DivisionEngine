@@ -103,6 +103,45 @@ namespace DivisionEngine.Rendering.ShaderUtilities
             return math.length(pt) - r;
         }
 
+        public static float Ellipsoid(float3 pt, float3 radii)
+        {
+            float3 r = math.max(radii, new float3(1e-6f, 1e-6f, 1e-6f));
+            float k0 = math.length(pt / r);
+            float k1 = math.length(pt / (r * r));
+            return k0 * (k0 - 1f) / math.max(k1, 1e-9f);
+        }
+
+        // Y-aligned hexagonal prism, exact SDF of the extruded 2D hexagon.
+        public static float HexPrism(float3 pt, float radius, float halfHeight)
+        {
+            float kx = -0.8660254f;
+            float ky = 0.5f;
+            float kz = 0.57735f;
+
+            float px = math.abs(pt.x);
+            float py = math.abs(pt.y);
+            float dot2 = math.min(kx * px + ky * py, 0f);
+            px -= 2f * dot2 * kx;
+            py -= 2f * dot2 * ky;
+            px -= math.clamp(px, -kz * radius, kz * radius);
+            py -= radius;
+
+            float crossSection = math.length(new float2(px, py)) * math.sign(py);
+            float height = math.abs(pt.z) - halfHeight;
+            return math.min(math.max(crossSection, height), 0f) +
+                   math.length(math.max(new float2(crossSection, height), 0f));
+        }
+
+        // Chain link: a circular tube of radius r2 swept around a rounded slot of
+        // radius r1 with half length `length`, lying in the XY plane.
+        public static float Link(float3 pt, float linkLength, float r1, float r2)
+        {
+            float le = math.max(linkLength, 0f);
+            float qy = pt.y - math.clamp(pt.y, -le, le);
+            float w = math.length(new float2(pt.x, qy));
+            return math.length(new float2(w - r1, pt.z)) - r2;
+        }
+
         #region terrain
 
         /// <summary>
@@ -356,4 +395,3 @@ namespace DivisionEngine.Rendering.ShaderUtilities
         #endregion fractals
     }
 }
-

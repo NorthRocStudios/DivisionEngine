@@ -228,12 +228,14 @@ namespace DivisionEngine.Dsdf
                     return true;
                 }
 
-                if (op is 0x0301 or 0x0302 or 0x0303)
+                // 0x0307 (slice) tests the plane in its own local space, so it carries the
+                // same domain-transform chain as a leaf. 0x0303 (noise) needs it as well.
+                if (op is 0x0301 or 0x0302 or 0x0303 or 0x0306 or 0x0307)
                 {
                     if (!EmitNode(node.Inputs[0], chain, depth + 1, ref stackDepth)) return false;
                     int chainStart = -1;
                     int chainCount = 0;
-                    if (op == 0x0303 && chain.Count > 0)
+                    if (op is 0x0303 or 0x0307 && chain.Count > 0)
                     {
                         chainStart = chainOps.Count;
                         foreach (ChainEntry entry in chain)

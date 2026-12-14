@@ -12,6 +12,7 @@ using DivisionEngine.Nodes.Geometry;
 using DivisionEngine.Nodes.Math;
 using DivisionEngine.Nodes.Sdf;
 using DivisionEngine.Nodes.Values;
+using DivisionEngine.Rendering;
 using SkiaSharp;
 using System;
 using System.Collections.Generic;
@@ -63,6 +64,10 @@ namespace DivisionEngine.Editor
             Check("materials and controls survive graph round trips", MaterialsAndControlsRoundTrip);
             Check("numeric upstream nodes are baked into constants", NumericNodesAreBaked);
             Check("node closure formulas agree with the document evaluator", ClosureAgreesWithEvaluator);
+            Check("link matches the published sdLink formula", LinkMatchesPublishedFormula);
+            Check("onion and slice match their modifier formulas", OnionAndSliceMatchFormulas);
+            Check("onion and slice round-trip through the geometry graph", NewNodesRoundTripThroughGraph);
+            Check("link, onion and slice preview through the GPU path", NewOperatorPreviews);
             Check("preview renderer draws the frog and the starter graph", PreviewRendererRenders);
             Check("compute shader renders the DSDF preview", ComputePreviewRenders);
             Check("preview BRDF responds to metallic, roughness and emission", PreviewBrdfResponds);
@@ -104,7 +109,7 @@ namespace DivisionEngine.Editor
 
         private static (bool, string?) OperatorTableCoversFormat()
         {
-            if (DsdfOperators.All.Count < 35)
+            if (DsdfOperators.All.Count < 37)
                 return (false, $"only {DsdfOperators.All.Count} operators are described");
             HashSet<uint> seen = [];
             foreach (DsdfOperatorInfo info in DsdfOperators.All)
@@ -544,6 +549,328 @@ namespace DivisionEngine.Editor
             return (true, null);
         }
 
+        private static (bool, string?) LinkMatchesPublishedFormula()
+        {
+            // iq, "Distance, Gradients, and Derivatives for 3D Signed Distance Functions":
+            // q = (p.x, p.y - clamp(p.y, -le, le), p.z); w = length(q.xy);
+            // sdLink = length(vec2(w - r1, q.z)) - r2.
+            const float le = 0.6f;
+            const float r1 = 0.3f;
+            const float r2 = 0.1f;
+            DsdfDocument document = new();
+            document.Root = document.Emit(DsdfOpcode.Link, [le, r1, r2]);
+            DsdfEvaluator evaluator = new(document);
+            if (!evaluator.TryCreateFastShape(out SdfShape? shape) || shape is null)
+                return (false, "the link did not compile to a fast shape");
+
+            static float Reference(float3 p, float le, float r1, float r2)
+            {
+                float qy = p.y - Math.Clamp(p.y, -le, le);
+                float w = MathF.Sqrt(p.x * p.x + qy * qy);
+                return MathF.Sqrt((w - r1) * (w - r1) + p.z * p.z) - r2;
+            }
+
+            double worst = 0;
+            for (int i = 0; i < 11; i++)
+            {
+                for (int j = 0; j < 11; j++)
+                {
+                    for (int k = 0; k < 7; k++)
+                    {
+                        float3 p = new((i - 5) * 0.17f, (j - 5) * 0.17f, (k - 3) * 0.11f);
+                        float expected = Reference(p, le, r1, r2);
+                        float actual = evaluator.Evaluate(p);
+                        float closure = shape.Evaluate(p);
+                        double error = Math.Abs(actual - expected);
+                        worst = Math.Max(worst, error);
+                        if (error > 1e-4)
+                            return (false,
+                                $"document link differs from sdLink by {error:0.#######} " +
+                                $"at ({p.x:0.##},{p.y:0.##},{p.z:0.##})");
+                        if (MathF.Abs(closure - expected) > 1e-4f)
+                            return (false,
+                                $"link closure differs from sdLink at ({p.x:0.##},{p.y:0.##},{p.z:0.##})");
+                    }
+                }
+            }
+            Console.WriteLine($"    link: worst error vs sdLink {worst:0.#######} over 847 samples");
+
+            // Regression for the broken formula, which ignored Z and extruded a 2D
+            // capsule forever: a point in front of the ring must be far outside it.
+            float front = evaluator.Evaluate(new float3(0f, 0f, 2f));
+            if (front < 1.5f)
+                return (false, $"link still looks like an infinite extrusion (distance {front:0.###})");
+            // The ring is hollow: its centre lies outside the tube, not on the surface.
+            if (evaluator.Evaluate(new float3(0f, 0f, 0f)) <= 0f)
+                return (false, "the link centre is inside the tube; the ring has no hole");
+            return (true, null);
+        }
+
+        private static (bool, string?) OnionAndSliceMatchFormulas()
+        {
+            // Onion: a unit sphere with a 0.1 m wall every 0.25 m from the surface,
+            // limited to two shells on each side.
+            const float thickness = 0.1f;
+            const float spacing = 0.25f;
+            DsdfDocument onionDocument = new();
+            int sphere = onionDocument.Emit(DsdfOpcode.Sphere, [1f]);
+            onionDocument.Root = onionDocument.Emit(DsdfOpcode.Onion, [thickness, spacing, 2f], [sphere]);
+            DsdfEvaluator onionEvaluator = new(onionDocument);
+            if (!onionEvaluator.TryCreateFastShape(out SdfShape? onionShape) || onionShape is null)
+                return (false, "onion did not compile to a fast shape");
+
+            // The first shell straddles the surface, so 0.04 m outside is inside the wall.
+            if (MathF.Abs(onionEvaluator.Evaluate(new float3(1.04f, 0f, 0f)) + 0.01f) > 1e-3f)
+                return (false, "onion first shell does not sit on the sphere surface");
+            // The second shell sits exactly one spacing inside the surface.
+            if (MathF.Abs(onionEvaluator.Evaluate(new float3(0.75f, 0f, 0f)) + 0.05f) > 1e-3f)
+                return (false, "onion second shell is not one spacing inside the surface");
+            if (MathF.Abs(onionShape.Evaluate(new float3(0.75f, 0f, 0f)) + 0.05f) > 1e-3f)
+                return (false, "onion closure and document evaluator disagree");
+            // The gap halfway between the two shells is empty.
+            if (onionEvaluator.Evaluate(new float3(0.875f, 0f, 0f)) <= 0f)
+                return (false, "onion filled the gap between shells");
+            // Count=2 stops after two shells, so the core is hollow.
+            if (onionEvaluator.Evaluate(new float3(0f, 0f, 0f)) <= 0.1f)
+                return (false, "onion count did not empty the core");
+
+            // Slice: the unit sphere cut by the plane y = 0.2, keeping y <= 0.2.
+            DsdfDocument sliceDocument = new();
+            int slicedSphere = sliceDocument.Emit(DsdfOpcode.Sphere, [1f]);
+            sliceDocument.Root = sliceDocument.Emit(DsdfOpcode.Slice, [0f, 1f, 0f, 0.2f], [slicedSphere]);
+            DsdfEvaluator sliceEvaluator = new(sliceDocument);
+            if (!sliceEvaluator.TryCreateFastShape(out SdfShape? sliceShape) || sliceShape is null)
+                return (false, "slice did not compile to a fast shape");
+
+            double worst = 0;
+            for (int i = 0; i < 9; i++)
+            {
+                for (int j = 0; j < 9; j++)
+                {
+                    for (int k = 0; k < 5; k++)
+                    {
+                        float x = (i - 4) * 0.31f;
+                        float y = (j - 4) * 0.27f;
+                        float z = (k - 2) * 0.29f;
+                        float3 p = new(x, y, z);
+                        float expected = MathF.Max(MathF.Sqrt(x * x + y * y + z * z) - 1f, y - 0.2f);
+                        float actual = sliceEvaluator.Evaluate(p);
+                        float closure = sliceShape.Evaluate(p);
+                        double error = Math.Abs(actual - expected);
+                        worst = Math.Max(worst, error);
+                        if (error > 1e-4)
+                            return (false,
+                                $"slice differs from max(sphere, plane) by {error:0.#######} " +
+                                $"at ({x:0.##},{y:0.##},{z:0.##})");
+                        if (MathF.Abs(closure - expected) > 1e-4f)
+                            return (false, $"slice closure differs at ({x:0.##},{y:0.##},{z:0.##})");
+                    }
+                }
+            }
+            Console.WriteLine($"    slice: worst error vs max(sphere, plane) {worst:0.#######} over 405 samples");
+
+            // Above the plane is removed; below it the sphere is untouched.
+            if (sliceEvaluator.Evaluate(new float3(0f, 0.5f, 0f)) <= 0f)
+                return (false, "slice kept the half-space it should have removed");
+            if (sliceEvaluator.Evaluate(new float3(0f, -0.5f, 0f)) >= 0f)
+                return (false, "slice removed the half-space it should have kept");
+            // The cut face itself is a surface.
+            if (MathF.Abs(sliceEvaluator.Evaluate(new float3(0f, 0.2f, 0f))) > 1e-4f)
+                return (false, "slice cut face is not on the surface");
+
+            // An arbitrary normal must rotate the kept half-space with it.
+            DsdfDocument diagonal = new();
+            int diagonalSphere = diagonal.Emit(DsdfOpcode.Sphere, [1f]);
+            diagonal.Root = diagonal.Emit(DsdfOpcode.Slice, [1f, 1f, 0f, 0f], [diagonalSphere]);
+            float diagonalExpected = 0.5f * MathF.Sqrt(2f);
+            if (MathF.Abs(new DsdfEvaluator(diagonal).Evaluate(new float3(0.5f, 0.5f, 0f)) -
+                          diagonalExpected) > 1e-4f)
+                return (false, "slice does not normalise an arbitrary plane normal");
+
+            // A degenerate normal is a no-op rather than a division by zero.
+            DsdfDocument degenerate = new();
+            int degenerateSphere = degenerate.Emit(DsdfOpcode.Sphere, [1f]);
+            degenerate.Root = degenerate.Emit(DsdfOpcode.Slice, [0f, 0f, 0f, 0f], [degenerateSphere]);
+            if (MathF.Abs(new DsdfEvaluator(degenerate).Evaluate(new float3(2f, 0f, 0f)) - 1f) > 1e-4f)
+                return (false, "slice with a zero normal altered the field");
+            return (true, null);
+        }
+
+        private static (bool, string?) NewNodesRoundTripThroughGraph()
+        {
+            NodeGraph graph = new("Onion slice");
+            DsdfSphereNode sphere = new() { Name = "Sphere", X = 10, Y = 10 };
+            DsdfOnionNode onion = new() { Name = "Onion", X = 300, Y = 10 };
+            onion.ApplyParameters([0.06f, 0.22f, 2f]);
+            DsdfSliceNode slice = new() { Name = "Slice", X = 590, Y = 10 };
+            slice.ApplyParameters([0f, 1f, 0f, 0f]);
+            GeometryOutputNode output = new() { Name = "Geometry Output", X = 880, Y = 10 };
+            graph.AddNode(sphere);
+            graph.AddNode(onion);
+            graph.AddNode(slice);
+            graph.AddNode(output);
+            Connect(graph, sphere.Outputs[0], onion.FindPort("Child", NodePortDirection.Input), "sphere -> onion");
+            Connect(graph, onion.Outputs[0], slice.FindPort("Child", NodePortDirection.Input), "onion -> slice");
+            Connect(graph, slice.Outputs[0], output.FindPort("SDF", NodePortDirection.Input), "slice -> output");
+
+            if (!graph.TryEvaluateNode(output, out object? value, out string? error))
+                return (false, error);
+            if (value is not SdfShape shape) return (false, "the onion/slice graph produced no shape");
+
+            DsdfExportResult export = DsdfGraphConverter.Export(graph, "Onion Slice");
+            if (export.Document.Nodes.Count != 3)
+                return (false, $"exported {export.Document.Nodes.Count} nodes instead of 3");
+            if (!export.Document.Nodes.Any(node => node.Opcode == DsdfOpcode.Onion))
+                return (false, "the onion node was not exported");
+            if (!export.Document.Nodes.Any(node => node.Opcode == DsdfOpcode.Slice))
+                return (false, "the slice node was not exported");
+
+            DsdfImportResult imported = DsdfGraphConverter.Import(export.Document);
+            if (imported.Graph.Nodes.OfType<DsdfOnionNode>().Count() != 1)
+                return (false, "the onion node did not import back");
+            if (imported.Graph.Nodes.OfType<DsdfSliceNode>().Count() != 1)
+                return (false, "the slice node did not import back");
+
+            // The native editor graph format must round-trip the new node types too.
+            NodeGraph restored = NodeGraphSerializer.Deserialize(NodeGraphSerializer.Serialize(graph));
+            if (restored.Nodes.OfType<DsdfOnionNode>().Count() != 1 ||
+                restored.Nodes.OfType<DsdfSliceNode>().Count() != 1)
+                return (false, "the onion/slice nodes did not survive native graph serialization");
+
+            // The graph closure and the exported document must describe the same field.
+            DsdfEvaluator evaluator = new(export.Document);
+            for (int i = 0; i < 30; i++)
+            {
+                float3 p = new((i % 5) * 0.37f - 0.74f, ((i / 5) % 3) * 0.41f - 0.41f,
+                    (i / 15) * 0.33f - 0.33f);
+                float closure = shape.Evaluate(p);
+                float document = evaluator.Evaluate(p);
+                if (MathF.Abs(closure - document) > 2e-4f)
+                    return (false, $"onion/slice closure and document differ at ({p.x:0.##},{p.y:0.##},{p.z:0.##})");
+            }
+
+            // The written form must survive a JSON round trip with both new opcodes.
+            DsdfDocument reread = DsdfReader.ReadJson(DsdfWriter.WriteJson(export.Document)).Document;
+            if (reread.Nodes.Count != export.Document.Nodes.Count)
+                return (false, "the onion/slice document lost nodes in the JSON round trip");
+            for (int i = 0; i < reread.Nodes.Count; i++)
+            {
+                if (reread.Nodes[i].Opcode != export.Document.Nodes[i].Opcode ||
+                    !reread.Nodes[i].Parameters.SequenceEqual(export.Document.Nodes[i].Parameters))
+                    return (false, $"node {i} changed in the onion/slice JSON round trip");
+            }
+            return (true, null);
+        }
+
+        private static (bool, string?) NewOperatorPreviews()
+        {
+            bool ready = DsdfComputePreview.WarmUpAsync().GetAwaiter().GetResult();
+            if (!ready)
+                return (false, "GPU preview unavailable: " + (DsdfComputePreview.Error ?? "unknown error"));
+
+            string outputDirectory = ArtifactDirectory();
+            Directory.CreateDirectory(outputDirectory);
+
+            (bool Ok, string? Error) RenderPreview(string name, DsdfDocument document,
+                GeometryPreviewCamera camera, int opcode)
+            {
+                if (!DsdfPreviewProgram.TryBuild(document, out DsdfPreviewProgram? program, out string? reason) ||
+                    program is null)
+                    return (false, $"{name}: could not flatten the GPU program: {reason}");
+                if (!program.Nodes.Any(node => node.Op == opcode))
+                    return (false, $"{name}: opcode 0x{opcode:X4} is missing from the GPU program");
+                if (!DsdfComputePreview.TryRender(program, camera, 420, 320, out byte[]? pixels,
+                        out string? failure) || pixels is null)
+                    return (false, $"{name}: GPU render failed: {failure}");
+                string path = Path.Combine(outputDirectory, name + ".png");
+                if (!SaveBgraPng(pixels, 420, 320, path, out _))
+                    return (false, $"{name}: could not write {path}");
+                // Count surface pixels only; the sky gradient is dark but not black.
+                int surfacePixels = 0;
+                for (int i = 0; i < pixels.Length; i += 4)
+                {
+                    if ((pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3 > 80) surfacePixels++;
+                }
+                if (surfacePixels < 420 * 320 / 100)
+                    return (false, $"{name}: only {surfacePixels} surface pixels");
+                Console.WriteLine($"    {name} preview: {program.Nodes.Length} instruction(s), " +
+                                  $"{surfacePixels} surface pixels");
+                return (true, null);
+            }
+
+            DsdfDocument link = new();
+            link.Root = link.Emit(DsdfOpcode.Link, [0.6f, 0.3f, 0.1f]);
+            (bool ok, string? error) = RenderPreview("link", link, new GeometryPreviewCamera
+            {
+                Target = new float3(0f, 0f, 0f),
+                Yaw = 0.7f,
+                Pitch = 0.45f,
+                Distance = 2.6f,
+            }, (int)DsdfOpcode.Link);
+            if (!ok) return (false, error);
+
+            // Onion alone, then onion + slice so the nested shells show in cross section.
+            DsdfDocument onion = new();
+            int onionSphere = onion.Emit(DsdfOpcode.Sphere, [1f]);
+            onion.Root = onion.Emit(DsdfOpcode.Onion, [0.06f, 0.22f, 2f], [onionSphere]);
+            (ok, error) = RenderPreview("onion", onion, new GeometryPreviewCamera
+            {
+                Target = new float3(0f, 0f, 0f),
+                Yaw = 0.7f,
+                Pitch = 0.4f,
+                Distance = 4.2f,
+            }, (int)DsdfOpcode.Onion);
+            if (!ok) return (false, error);
+
+            DsdfDocument cutOpen = new();
+            int cutSphere = cutOpen.Emit(DsdfOpcode.Sphere, [1f]);
+            int cutOnion = cutOpen.Emit(DsdfOpcode.Onion, [0.06f, 0.22f, 2f], [cutSphere]);
+            cutOpen.Root = cutOpen.Emit(DsdfOpcode.Slice, [0f, 1f, 0f, 0f], [cutOnion]);
+            (ok, error) = RenderPreview("onion-slice", cutOpen, new GeometryPreviewCamera
+            {
+                Target = new float3(0f, 0f, 0f),
+                Yaw = 0.7f,
+                Pitch = 0.5f,
+                Distance = 4.2f,
+            }, (int)DsdfOpcode.Slice);
+            if (!ok) return (false, error);
+
+            DsdfDocument slice = new();
+            int sliceSphere = slice.Emit(DsdfOpcode.Sphere, [1f]);
+            slice.Root = slice.Emit(DsdfOpcode.Slice, [0f, 1f, 0f, 0.15f], [sliceSphere]);
+            (ok, error) = RenderPreview("slice", slice, new GeometryPreviewCamera
+            {
+                Target = new float3(0f, 0f, 0f),
+                Yaw = 0.7f,
+                Pitch = 0.5f,
+                Distance = 4.0f,
+            }, (int)DsdfOpcode.Slice);
+            if (!ok) return (false, error);
+
+            // A slice below a translate must carry that transform as its local-space
+            // chain, or the GPU would cut along the wrong plane.
+            DsdfDocument nested = new();
+            int nestedSphere = nested.Emit(DsdfOpcode.Sphere, [1f]);
+            int nestedSlice = nested.Emit(DsdfOpcode.Slice, [0f, 1f, 0f, 0f], [nestedSphere]);
+            nested.Root = nested.Emit(DsdfOpcode.Translate, [1f, 0f, 0f], [nestedSlice]);
+            if (!DsdfPreviewProgram.TryBuild(nested, out DsdfPreviewProgram? nestedProgram,
+                    out string? nestedReason) || nestedProgram is null)
+                return (false, "translated slice GPU program: " + nestedReason);
+            int sliceInstruction = Array.FindIndex(nestedProgram.Nodes,
+                node => node.Op == (int)DsdfOpcode.Slice);
+            if (sliceInstruction < 0)
+                return (false, "translated slice is missing from the GPU program");
+            DsdfPreviewNode sliceNode = nestedProgram.Nodes[sliceInstruction];
+            if (sliceNode.ChainCount != 1 || sliceNode.ChainStart < 0 ||
+                nestedProgram.ChainOps[sliceNode.ChainStart].Op != (int)DsdfOpcode.Translate)
+                return (false, "a slice under a transform is missing its local-space chain");
+            float nestedExpected = MathF.Max(MathF.Sqrt(0.25f + 0.09f) - 1f, -0.3f);
+            if (MathF.Abs(new DsdfEvaluator(nested).Evaluate(new float3(1.5f, -0.3f, 0f)) -
+                          nestedExpected) > 1e-4f)
+                return (false, "the translated slice cuts in the wrong space");
+            return (true, null);
+        }
+
         private static NodeGraph SampleGraph()
         {
             NodeGraph graph = new("Sample");
@@ -736,14 +1063,17 @@ namespace DivisionEngine.Editor
             }
 
             int geometryCount = geometryTypes.Count(type => typeof(IDsdfGeometryNode).IsAssignableFrom(type));
-            if (geometryCount != 32)
-                return (false, $"geometry editor exposes {geometryCount} geometry nodes instead of 32");
+            if (geometryCount != 34)
+                return (false, $"geometry editor exposes {geometryCount} geometry nodes instead of 34");
             if (!geometryTypes.Contains(typeof(GeometryOutputNode)))
                 return (false, "geometry editor is missing the Geometry Output node");
             if (!geometryTypes.Contains(typeof(GeometryParameterNode)))
                 return (false, "geometry editor is missing the Control node");
             if (!geometryTypes.Contains(typeof(DsdfUnionNode)))
                 return (false, "geometry editor is missing the merged Boolean node");
+            if (!geometryTypes.Contains(typeof(DsdfOnionNode)) ||
+                !geometryTypes.Contains(typeof(DsdfSliceNode)))
+                return (false, "geometry editor is missing the Onion or Slice modifier node");
 
             // Superseded variants stay loadable but must not clutter the add menu.
             Type[] hiddenTypes =
@@ -1108,7 +1438,9 @@ namespace DivisionEngine.Editor
             int smoothList = doc.Emit(DsdfOpcode.SmoothUnionList, [0.15f], [unionList, pyramid, prism, link]);
             int round = doc.Emit(DsdfOpcode.Round, [0.05f], [smoothList]);
             int shell = doc.Emit(DsdfOpcode.Shell, [0.02f], [round]);
-            int noise = doc.Emit(DsdfOpcode.DisplaceNoise, [0.03f, 4f, 3f, 7f], [shell]);
+            int onion = doc.Emit(DsdfOpcode.Onion, [0.04f, 0.2f, 3f], [shell]);
+            int slice = doc.Emit(DsdfOpcode.Slice, [0f, 1f, 0f, 0.1f], [onion]);
+            int noise = doc.Emit(DsdfOpcode.DisplaceNoise, [0.03f, 4f, 3f, 7f], [slice]);
             int twisted = doc.Emit(DsdfOpcode.Twist, [0.5f], [noise]);
             int elongated = doc.Emit(DsdfOpcode.Elongate, [0.2f, 0f, 0f], [twisted]);
             int repeated = doc.Emit(DsdfOpcode.RepeatCartesian, [2f, 2f, 2f], [elongated]);

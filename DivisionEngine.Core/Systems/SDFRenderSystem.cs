@@ -435,6 +435,35 @@ namespace DivisionEngine.Systems
                     curSDF.bounds = Bounds(curSDF.position, math.max(cone.height, cone.cone.x) * 1.5f, transform.scaling);
                     sdfObjects.Add(curSDF);
                 }
+                if (W.HasComponent<SDFEllipsoid>(id)) // Check ellipsoid primitive
+                {
+                    SDFEllipsoid ellipsoid = W.GetComponent<SDFEllipsoid>(id)!;
+                    curSDF.type = 13; // Ellipsoid type
+                    curSDF.parameters = new float4(ellipsoid.radii.x, ellipsoid.radii.y, ellipsoid.radii.z, 0f);
+                    curSDF.bounds = Bounds(curSDF.position,
+                        math.max(ellipsoid.radii.x, math.max(ellipsoid.radii.y, ellipsoid.radii.z)),
+                        transform.scaling);
+                    sdfObjects.Add(curSDF);
+                }
+                if (W.HasComponent<SDFHexPrism>(id)) // Check hexagonal prism primitive
+                {
+                    SDFHexPrism prism = W.GetComponent<SDFHexPrism>(id)!;
+                    curSDF.type = 14; // Hex prism type
+                    curSDF.parameters = new float4(prism.radius, prism.height, 0f, 0f);
+                    curSDF.bounds = Bounds(curSDF.position,
+                        math.sqrt(prism.radius * prism.radius + prism.height * prism.height),
+                        transform.scaling);
+                    sdfObjects.Add(curSDF);
+                }
+                if (W.HasComponent<SDFLink>(id)) // Check chain-link primitive
+                {
+                    SDFLink link = W.GetComponent<SDFLink>(id)!;
+                    curSDF.type = 15; // Link type
+                    curSDF.parameters = new float4(link.length, link.radius1, link.radius2, 0f);
+                    curSDF.bounds = Bounds(curSDF.position,
+                        link.length + link.radius1 + link.radius2, transform.scaling);
+                    sdfObjects.Add(curSDF);
+                }
 
                 // Fractals
                 if (W.HasComponent<SDFMandelbulb>(id))
@@ -520,7 +549,6 @@ namespace DivisionEngine.Systems
         }
     }
 }
-
 
 
 

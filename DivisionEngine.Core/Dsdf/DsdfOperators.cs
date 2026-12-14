@@ -35,7 +35,7 @@ namespace DivisionEngine.Dsdf
         public const uint Pyramid = 0x000A;
         /// <summary>Hexagonal prism: radius and half height.</summary>
         public const uint HexPrism = 0x000B;
-        /// <summary>Link primitive: length and two radii.</summary>
+        /// <summary>Chain-link primitive: length and two radii.</summary>
         public const uint Link = 0x000C;
         /// <summary>Translate wrapper: offset.</summary>
         public const uint Translate = 0x0101;
@@ -73,6 +73,10 @@ namespace DivisionEngine.Dsdf
         public const uint Twist = 0x0304;
         /// <summary>Elongate by clamping the evaluation point.</summary>
         public const uint Elongate = 0x0305;
+        /// <summary>Onion modifier: repeats the child's shell inward and outward.</summary>
+        public const uint Onion = 0x0306;
+        /// <summary>Slice modifier: keeps the half-space opposite a plane normal.</summary>
+        public const uint Slice = 0x0307;
         /// <summary>Cartesian domain repetition.</summary>
         public const uint RepeatCartesian = 0x0401;
         /// <summary>Radial domain repetition.</summary>
@@ -216,9 +220,9 @@ namespace DivisionEngine.Dsdf
     }
 
     /// <summary>
-    /// The published DSDF v0.1 operator table. Opcoded numbers are permanent; operators
-    /// that are added later get new numbers and older readers degrade them to a union of
-    /// their inputs.
+    /// The published DSDF v0.1 operator table plus the Geometry Editor's onion and slice
+    /// modifiers. Opcoded numbers are permanent; operators that are added later get new
+    /// numbers and older readers degrade them to a union of their inputs.
     /// </summary>
     public static class DsdfOperators
     {
@@ -268,10 +272,13 @@ namespace DivisionEngine.Dsdf
                     Float("Radius", 0, 0.5, 0.001, 10000, 0.01),
                     Float("Half Height", 1, 0.5, 0.001, 10000, 0.01)),
                 Leaf(DsdfOpcode.Link, "link", "Link", "Primitives", "Shape",
-                    "Two capsules joined along the Y axis.",
-                    Float("Length", 0, 0.6, 0.001, 10000, 0.01),
-                    Float("Radius 1", 1, 0.2, 0.001, 10000, 0.01),
-                    Float("Radius 2", 2, 0.2, 0.001, 10000, 0.01)),
+                    "A chain link lying in the XY plane: a tube swept around a rounded slot.",
+                    Float("Length", 0, 0.6, 0.001, 10000, 0.01,
+                        "Half-length of the straight part of the slot."),
+                    Float("Radius 1", 1, 0.3, 0.001, 10000, 0.01,
+                        "Distance from the slot centreline to the centre of the tube."),
+                    Float("Radius 2", 2, 0.1, 0.001, 10000, 0.01,
+                        "Tube radius. Keep it below Radius 1 so the link has a hole.")),
 
                 Unary(DsdfOpcode.Translate, "translate", "Translate", "Transforms", "Move",
                     "Moves the child by an offset.", Vector3("Offset", 0, 0, 0, 0, -10000, 10000)),
@@ -312,6 +319,20 @@ namespace DivisionEngine.Dsdf
                 Unary(DsdfOpcode.Shell, "shell", "Shell", "Modifiers", "Tune",
                     "Turns the child into a shell of the given thickness.",
                     Float("Thickness", 0, 0.05, 0, 10000, 0.005)),
+                Unary(DsdfOpcode.Onion, "onion", "Onion", "Modifiers", "Layers",
+                    "Repeats the child's shell inward and outward, like the layers of an onion.",
+                    Float("Thickness", 0, 0.05, 0, 10000, 0.005,
+                        "Total wall thickness of each shell."),
+                    Float("Spacing", 1, 0.2, 0.001, 10000, 0.005,
+                        "Distance between the centres of neighbouring shells."),
+                    Float("Count", 2, 0, 0, 1024, 1,
+                        "Shells on each side of the surface. 0 repeats the pattern without limit.")),
+                Unary(DsdfOpcode.Slice, "slice", "Slice", "Modifiers", "ContentCut",
+                    "Cuts the child with a plane, keeping the side the normal points away from.",
+                    Vector3("Plane Normal", 0, 0, 1, 0, -1, 1,
+                        "Direction of the plane normal. The half-space it points into is removed."),
+                    Float("Offset", 3, 0, -10000, 10000, 0.01,
+                        "Signed distance from the origin to the cutting plane.")),
                 Unary(DsdfOpcode.DisplaceNoise, "displace_noise", "Displace Noise", "Modifiers", "Tune",
                     "Displaces the child with value noise.",
                     Float("Amplitude", 0, 0.05, -10000, 10000, 0.005),
