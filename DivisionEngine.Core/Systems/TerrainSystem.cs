@@ -401,7 +401,7 @@ namespace DivisionEngine.Systems
                     if (state.ChunkInfo[i].z != 0) LoadedChunkCount++;
             }
 
-            if (structureChanged || AllTerrainData == null || AllTerrainData.Length == 0)
+            if (structureChanged)
             {
                 RebuildGlobalBuffers();
                 pendingUploads.Clear();

@@ -103,6 +103,10 @@ namespace DivisionEngine.Audio
         {
             lock (gate)
             {
+                // Voice disposal touches OpenAL objects, so the context must be
+                // current on whichever thread initiates shutdown (window close can
+                // run on the render thread rather than the audio pump's thread).
+                backend.MakeCurrent();
                 foreach (AudioVoice voice in voices) voice.Dispose();
                 voices.Clear();
                 backend.Shutdown();
@@ -179,6 +183,31 @@ namespace DivisionEngine.Audio
         }
 
         /// <summary>
+        /// Releases a voice created by <see cref="CreateVoice"/> under the engine's
+        /// ownership and while its backend context is current. ECS systems must use this
+        /// instead of disposing the voice directly: the audio pump updates voices under the
+        /// same gate, and OpenAL calls require a current context on the calling thread.
+        /// </summary>
+        /// <param name="voice">Voice to stop and dispose.</param>
+        public static void ReleaseVoice(AudioVoice voice)
+        {
+            ArgumentNullException.ThrowIfNull(voice);
+            lock (gate)
+            {
+                voices.Remove(voice);
+                try
+                {
+                    backend.MakeCurrent();
+                    voice.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    Debug.Warning("Audio: failed to release a voice", ex);
+                }
+            }
+        }
+
+        /// <summary>
         /// Plays a decoded clip as a non-positional sound.
         /// </summary>
         public static AudioVoice Play(AudioClip clip, float volume = 1f, float pitch = 1f, bool loop = false)
@@ -248,10 +277,10 @@ namespace DivisionEngine.Audio
         {
             lock (gate)
             {
+                backend.MakeCurrent();
                 foreach (AudioVoice voice in voices) voice.Dispose();
                 voices.Clear();
             }
         }
     }
 }
-

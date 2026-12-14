@@ -66,7 +66,8 @@ namespace DivisionEngine.Serialization
                     continue;
                 }
 
-                FieldInfo? field = componentType.GetField(kvp.Key);
+                FieldInfo? field = componentType.GetField(kvp.Key,
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
                 if (field == null)
                 {
                     Debug.Warning($"Field {kvp.Key} not found in {componentType.Name}");
@@ -215,7 +216,7 @@ namespace DivisionEngine.Serialization
                 return value;
             }
             else if (targetType == typeof(bool)) return bool.Parse(value);
-            else if (targetType == typeof(float)) return float.Parse(value);
+            else if (targetType == typeof(float)) return ParseFloat(value);
             else if (targetType == typeof(int)) return int.Parse(value);
             else if (targetType == typeof(uint)) return uint.Parse(value);
             else if (targetType.IsEnum)

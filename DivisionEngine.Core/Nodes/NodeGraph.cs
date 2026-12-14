@@ -84,6 +84,10 @@ namespace DivisionEngine.Nodes
     /// </summary>
     public sealed class NodeGraph
     {
+        // Node evaluation is recursive; stop a pathological chain before it can exhaust
+        // the CLR stack. The graph API reports the limit as a normal evaluation error.
+        private const int MaxEvaluationDepth = 512;
+
         private readonly List<Node> nodes = [];
         private readonly List<NodeConnection> connections = [];
 
@@ -544,6 +548,13 @@ namespace DivisionEngine.Nodes
 
             try
             {
+                if (visiting.Count > MaxEvaluationDepth)
+                {
+                    errors.Add($"{node.Name}: evaluation depth limit exceeded.");
+                    nodeCache[cacheKey] = null;
+                    return null;
+                }
+
                 Dictionary<string, IReadOnlyList<object?>> inputValues = [];
                 HashSet<string> connected = [];
                 foreach (NodePort input in node.Inputs)

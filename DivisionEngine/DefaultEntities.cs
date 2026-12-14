@@ -61,6 +61,7 @@ namespace DivisionEngine.Editor
             }
             uint camera = W.CreateTransformEntity(name);
             W.AddComponent(camera, new Camera());
+            W.AddComponent(camera, new PostProcessing());
             if (hasPlayerControls) W.AddComponent(camera, new Player());
             var components = WorldManager.CurrentWorld!.GetClonedComponents(camera);
             AddEntityCommand command = new AddEntityCommand(camera, components, name);
@@ -396,5 +397,4 @@ namespace DivisionEngine.Editor
         }
     }
 }
-
 

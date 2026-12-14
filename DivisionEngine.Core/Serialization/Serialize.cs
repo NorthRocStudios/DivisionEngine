@@ -99,6 +99,12 @@ namespace DivisionEngine.Serialization
                         float4x4 matrix = (float4x4)fieldVal;
                         serializedField = Serialize4x4Matrix(matrix);
                     }
+                    else if (fieldType == typeof(float))
+                    {
+                        // Scalar float fields use the same invariant format as vectors:
+                        // project files must round-trip across decimal separators.
+                        serializedField = ((float)fieldVal).ToString(CultureInfo.InvariantCulture);
+                    }
                     else if (fieldType == typeof(Curve))
                     {
                         // Curve has its own compact text format so keys, tangents and wrap

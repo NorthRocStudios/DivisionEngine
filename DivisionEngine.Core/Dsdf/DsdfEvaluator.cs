@@ -31,6 +31,14 @@ namespace DivisionEngine.Dsdf
     /// </remarks>
     public sealed class DsdfEvaluator
     {
+        // Absolute guard rails for hostile-but-legal documents. The safe evaluator is
+        // iterative, but a shared subgraph reached through distinct domain transforms can
+        // still create exponentially many (slot, point) evaluations.
+        private const int MaxFastShapeDepth = 256;
+        private const int MaxEvaluationVisitFloor = 16_384;
+        private const int MaxEvaluationVisitCeiling = 1_000_000;
+        private const int EvaluationVisitsPerNode = 32;
+
         private readonly DsdfDocument document;
         private readonly int[] nodeToSlot;
         private readonly uint[] slotOpcodes;
@@ -39,6 +47,7 @@ namespace DivisionEngine.Dsdf
         private readonly int[] slotMaterialIndex;
         private readonly int rootSlot;
         private readonly int graphDepth;
+        private readonly int evaluationVisitLimit;
         private readonly ThreadLocal<EvaluationState> state = new(() => new EvaluationState());
 
         /// <summary>
@@ -92,6 +101,10 @@ namespace DivisionEngine.Dsdf
             slotMaterialIndex = [.. materials];
             rootSlot = document.Root >= 0 ? nodeToSlot[document.Root] : -1;
             graphDepth = ComputeGraphDepth();
+            evaluationVisitLimit = Math.Clamp(
+                slotOpcodes.Length * EvaluationVisitsPerNode,
+                MaxEvaluationVisitFloor,
+                MaxEvaluationVisitCeiling);
         }
 
         /// <summary>The document this evaluator was built from.</summary>
@@ -129,7 +142,7 @@ namespace DivisionEngine.Dsdf
         public bool TryCreateFastShape(out SdfShape? shape, int maxExpansion = 200_000)
         {
             shape = null;
-            if (rootSlot < 0 || slotOpcodes.Length > 16_384) return false;
+            if (rootSlot < 0 || slotOpcodes.Length > 16_384 || graphDepth > MaxFastShapeDepth) return false;
 
             // Expansion counts how many node visits a single sample costs before CSE.
             long[] expansion = new long[slotOpcodes.Length];
@@ -179,10 +192,15 @@ namespace DivisionEngine.Dsdf
             EvaluationState eval = state.Value!;
             eval.Memo.Clear();
             eval.Frames.Clear();
+            eval.Visits = 0;
             eval.Frames.Add(new Frame(rootSlot, point, isExit: false));
 
             while (eval.Frames.Count > 0)
             {
+                if (++eval.Visits > evaluationVisitLimit)
+                    throw new DsdfFormatException(
+                        $"DSDF evaluation exceeded the host complexity limit ({evaluationVisitLimit} visits).");
+
                 int last = eval.Frames.Count - 1;
                 Frame frame = eval.Frames[last];
                 eval.Frames.RemoveAt(last);
@@ -366,6 +384,7 @@ namespace DivisionEngine.Dsdf
         {
             public readonly Dictionary<MemoKey, DsdfSample> Memo = [];
             public readonly List<Frame> Frames = [];
+            public int Visits;
         }
 
         private readonly struct Frame(int slot, float3 point, bool isExit)

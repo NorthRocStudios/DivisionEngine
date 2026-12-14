@@ -84,7 +84,7 @@ namespace DivisionEngine.Systems
 
         public override void Unload()
         {
-            foreach (AudioVoice voice in voices.Values) voice.Dispose();
+            foreach (AudioVoice voice in voices.Values) AudioEngine.ReleaseVoice(voice);
             voices.Clear();
             lastPositions.Clear();
             started.Clear();
@@ -102,8 +102,7 @@ namespace DivisionEngine.Systems
         {
             foreach (AudioVoice voice in voices.Values)
             {
-                try { voice.Dispose(); }
-                catch (Exception ex) { Debug.Warning("Audio: failed to release a voice while silencing a world", ex); }
+                AudioEngine.ReleaseVoice(voice);
             }
             voices.Clear();
             lastPositions.Clear();
@@ -151,7 +150,7 @@ namespace DivisionEngine.Systems
         {
             if (voices.TryGetValue(entityId, out AudioVoice? voice))
             {
-                voice.Dispose();
+                AudioEngine.ReleaseVoice(voice);
                 voices.Remove(entityId);
             }
             lastPositions.Remove(entityId);
@@ -290,7 +289,7 @@ namespace DivisionEngine.Systems
 
                 if (voice.IsFinished)
                 {
-                    voice.Dispose();
+                    AudioEngine.ReleaseVoice(voice);
                     voices.Remove(id);
                     lastPositions.Remove(id);
                     continue;
@@ -305,7 +304,7 @@ namespace DivisionEngine.Systems
                 foreach (uint id in voices.Keys.ToList())
                 {
                     if (world.EntityExists(id)) continue;
-                    voices[id].Dispose();
+                    AudioEngine.ReleaseVoice(voices[id]);
                     voices.Remove(id);
                     lastPositions.Remove(id);
                 }

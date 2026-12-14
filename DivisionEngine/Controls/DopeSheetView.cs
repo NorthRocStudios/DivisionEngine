@@ -669,6 +669,7 @@ namespace DivisionEngine.Editor
 
         private void BeginKeyDrag(Point point)
         {
+            if (selectedKeys.Count == 0) return;
             dragSelection.Clear();
             foreach (KeyRef key in selectedKeys) dragSelection.Add(key);
             dragCurves.Clear();
@@ -701,7 +702,8 @@ namespace DivisionEngine.Editor
 
             float pointerTime = State.XToTime(point.X);
             float delta = pointerTime - dragStartTime;
-            if ((e.KeyModifiers & KeyModifiers.None) == KeyModifiers.None && Math.Abs(delta) > 0f)
+            if (dragSelection.Count > 0 &&
+                (e.KeyModifiers & KeyModifiers.None) == KeyModifiers.None && Math.Abs(delta) > 0f)
             {
                 // Snap the dragged keys to whole frames, matching the timeline ruler.
                 KeyRef first = dragSelection.First();
@@ -924,15 +926,24 @@ namespace DivisionEngine.Editor
                             break;
                         case InterpolationMode.Linear:
                         {
-                            float previous = key.Index > 0 ? curve[key.Index - 1].time : value.time;
-                            float next = key.Index < curve.Length - 1 ? curve[key.Index + 1].time : value.time;
-                            float previousValue = key.Index > 0 ? curve[key.Index - 1].value : value.value;
-                            float nextValue = key.Index < curve.Length - 1 ? curve[key.Index + 1].value : value.value;
-                            float slope = Math.Abs(next - previous) < 1e-5f
-                                ? 0f
-                                : (nextValue - previousValue) / (next - previous);
-                            value.inTangent = slope;
-                            value.outTangent = slope;
+                            float previousSlope = 0f;
+                            float nextSlope = 0f;
+                            if (key.Index > 0)
+                            {
+                                MathUtilities.CurveKey previousKey = curve[key.Index - 1];
+                                float span = value.time - previousKey.time;
+                                if (Math.Abs(span) > 1e-5f)
+                                    previousSlope = (value.value - previousKey.value) / span;
+                            }
+                            if (key.Index < curve.Length - 1)
+                            {
+                                MathUtilities.CurveKey nextKey = curve[key.Index + 1];
+                                float span = nextKey.time - value.time;
+                                if (Math.Abs(span) > 1e-5f)
+                                    nextSlope = (nextKey.value - value.value) / span;
+                            }
+                            value.inTangent = previousSlope;
+                            value.outTangent = nextSlope;
                             break;
                         }
                         default:

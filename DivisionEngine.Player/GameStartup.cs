@@ -48,6 +48,9 @@ public class GameStartup
         // Run render pipeline
         Renderer = new RenderPipeline();
         Renderer.InputContextCreated += SetupInputHandlers; // Subscribe input handling at correct time!
+        // Stop the simulation task before world teardown so audio/voice disposal and
+        // other system cleanup cannot race an in-flight RunFrame on another thread.
+        Renderer.Close += StopEngineLoopBeforeShutdown;
         Renderer.Close += EngineCore.Stop; // Stop engine loop
         Renderer.Close += () => WorldManager.CurrentWorld?.CallAppExit(); // Invoke application exit callback
 
@@ -59,6 +62,20 @@ public class GameStartup
         engineCoreTask?.Wait(1000);
         engineCancellationTokenSource.Dispose();
         AppSystems.Shutdown();
+    }
+
+    private static void StopEngineLoopBeforeShutdown()
+    {
+        engineCancellationTokenSource?.Cancel();
+        try
+        {
+            engineCoreTask?.Wait(1000);
+        }
+        catch (AggregateException)
+        {
+            // The renderer is already closing. The main path reports the engine task's
+            // failure if it is still observable; do not let it abort world teardown.
+        }
     }
 
     /// <summary>

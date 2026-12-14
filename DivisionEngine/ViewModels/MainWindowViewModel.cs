@@ -478,12 +478,19 @@ namespace DivisionEngine.Editor.ViewModels
         {
             try
             {
+                if (EngineCore.IsInPlayMode)
+                {
+                    RecentControlsText = "Save is disabled while play mode is running.";
+                    return;
+                }
+
                 if (ProjectManager.IsCurrentLoaded)
                 {
                     // Keep the dock tree and floating-window bounds in step with the
                     // project file when the user saves manually, not only on close.
                     if (mainWindow is MainWindow editorWindow) editorWindow.SaveEditorLayoutToProject();
-                    ProjectManager.SaveCurrentProject();
+                    bool saved = ProjectManager.SaveCurrentProject();
+                    RecentControlsText = saved ? "Project saved." : "The project could not be saved.";
                 }
                 else await SaveProjectAs();
             }
@@ -492,6 +499,11 @@ namespace DivisionEngine.Editor.ViewModels
                 Debug.Error($"Error saving project", ex);
             }
         }
+
+        /// <summary>
+        /// Invokes the same guarded save path as File &gt; Save for the global Ctrl+S shortcut.
+        /// </summary>
+        public void SaveProjectFromShortcut() => _ = SaveProject();
 
         [RelayCommand]
         private async Task SaveProjectAs()

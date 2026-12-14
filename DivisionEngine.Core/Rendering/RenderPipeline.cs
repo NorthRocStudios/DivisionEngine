@@ -1904,7 +1904,13 @@ namespace DivisionEngine.Rendering
                 // temporal anti-aliasing jitter, so it is resolved once and shared by the
                 // SDF pass (which applies the offset) and the resolve (which undoes it).
                 int frameIndex = FrameCountOverride ?? TimeSystem.FrameCount;
-                float2 cameraJitter = renderCamera is { enableTaa: true }
+                // The post-process stage, which owns the TAA resolve, is skipped when
+                // there is no PostProcessing component or a debug view replaces the final
+                // image. Applying jitter in those cases leaves an unresolved, shimmering
+                // frame, so only jitter when the resolve will actually run.
+                bool taaResolveAvailable = renderPostProcess is not null &&
+                    CurrentDebugMode == DebugMode.None;
+                float2 cameraJitter = renderCamera is { enableTaa: true } && taaResolveAvailable
                     ? TaaJitter.Compute(frameIndex, renderCamera.taaJitterScale)
                     : float2.zero;
 

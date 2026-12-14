@@ -126,7 +126,7 @@ namespace DivisionEngine.Rendering.AntiAliasing
                 LoadBlend(new int2(pixel.x + 1, pixel.y)).w,
                 LoadBlend(new int2(pixel.x, pixel.y + 1)).y,
                 center.z,
-                center.w);
+                center.x);
 
             if (a.x + a.y + a.z + a.w < 1e-5f)
             {

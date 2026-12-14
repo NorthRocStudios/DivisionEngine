@@ -35,9 +35,6 @@ namespace DivisionEngine.Rendering.Effects
         /// <summary>Radius of the bloom blur.</summary>
         public float blurRadius;
 
-        /// <summary>Number of blur passes.</summary>
-        public int blurPasses;
-
         /// <summary>Input render texture.</summary>
         [ShaderResource] public RWTexture2D<float4> inputTexture;
 
@@ -64,7 +61,10 @@ namespace DivisionEngine.Rendering.Effects
             float knee2 = knee * 2f;
             float bright = luminance - threshold;
             bright = math.max(bright, 0f);
-            bright = (bright * bright) / (bright + knee2);
+            // knee == 0 is a valid hard threshold. When bright is also zero the
+            // original expression is 0/0; keep that case at zero instead of NaN.
+            float denominator = bright + knee2;
+            bright = denominator > 1e-6f ? (bright * bright) / denominator : 0f;
             bright = math.clamp(bright, 0f, 1f);
 
             return new float4(rgb * bright, color.w);
@@ -118,33 +118,47 @@ namespace DivisionEngine.Rendering.Effects
             return 1f / math.sqrt(2f * 3.141592654f * sigma2) * math.exp(-(x * x) / (2f * sigma2));
         }
 
-        /// <summary>Blooms one texel per thread.</summary>
+        /// <summary>Extracts the bright pass into <see cref="brightTexture"/>.</summary>
         [Kernel(8, 8, 1)]
-        public void Execute(uint3 id)
+        public void ExecuteBright(uint3 id)
+        {
+            int2 pixel = new int2((int)id.x, (int)id.y);
+            if (pixel.x >= width || pixel.y >= height) return;
+
+            brightTexture[pixel] = BrightPass(inputTexture[pixel]);
+        }
+
+        /// <summary>Horizontal pass, reading <see cref="brightTexture"/> into the scratch texture.</summary>
+        [Kernel(8, 8, 1)]
+        public void ExecuteBlurHorizontal(uint3 id)
+        {
+            int2 pixel = new int2((int)id.x, (int)id.y);
+            if (pixel.x >= width || pixel.y >= height) return;
+
+            float sigma = math.max(blurRadius * 0.5f, 0.5f);
+            blurTempTexture[pixel] = BlurHorizontal(pixel, sigma);
+        }
+
+        /// <summary>Vertical pass, writing the result back into <see cref="brightTexture"/>.</summary>
+        [Kernel(8, 8, 1)]
+        public void ExecuteBlurVertical(uint3 id)
+        {
+            int2 pixel = new int2((int)id.x, (int)id.y);
+            if (pixel.x >= width || pixel.y >= height) return;
+
+            float sigma = math.max(blurRadius * 0.5f, 0.5f);
+            brightTexture[pixel] = BlurVertical(pixel, sigma);
+        }
+
+        /// <summary>Adds the final blurred bright texture back over the input image.</summary>
+        [Kernel(8, 8, 1)]
+        public void ExecuteCombine(uint3 id)
         {
             int2 pixel = new int2((int)id.x, (int)id.y);
             if (pixel.x >= width || pixel.y >= height) return;
 
             float4 originalColor = inputTexture[pixel];
-            float4 brightColor = BrightPass(originalColor); // Extract bright regions
-            brightTexture[pixel] = brightColor;
-            float sigma = math.max(blurRadius * 0.5f, 0.5f); // Blur the bright texture
-            float4 blurred = brightColor;
-
-            // Blur passes
-            for (int blurPass = 0; blurPass < blurPasses; blurPass++)
-            {
-                float4 horizontal = BlurHorizontal(pixel, sigma);
-                blurTempTexture[pixel] = horizontal;
-                float4 vertical = BlurVertical(pixel, sigma);
-                blurred = vertical;
-
-                // Update brightTexture for next pass
-                brightTexture[pixel] = blurred;
-            }
-
-            // Combine with original
-            float3 combined = originalColor.xyz + (blurred.xyz * intensity);
+            float3 combined = originalColor.xyz + (brightTexture[pixel].xyz * intensity);
             outputTexture[pixel] = new float4(combined, originalColor.w);
         }
     }

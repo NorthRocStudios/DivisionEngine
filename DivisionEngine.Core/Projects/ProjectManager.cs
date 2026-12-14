@@ -69,6 +69,18 @@ namespace DivisionEngine.Projects
 		// overwrite the on-disk world with a stripped copy, so saves are refused instead.
 		private static bool pendingReloadBlocksSave = false;
 
+		// A script compile can finish while play mode is running. Rebuilding the world
+		// then would stop the engine and destroy the pre-play snapshot, so defer the
+		// reload until play mode ends and apply it to the restored live worlds.
+		private static bool deferredPlayReload = false;
+		private static bool deferredPlayReloadWasFirstCompile = false;
+		private static bool compileStartedDuringPlay = false;
+
+		// Save As reloads the copied project asynchronously through the script pipeline.
+		// Its first successful compile frees the save guard; persist the editor's layout
+		// then if the caller's immediate save was still blocked.
+		private static bool saveProjectWhenCompileCompletes = false;
+
 		/// <summary>
 		/// Searches project directory to find the project file (ex. NewProject.divp).
 		/// </summary>
@@ -151,6 +163,8 @@ namespace DivisionEngine.Projects
 				ScriptCompilationPipeline.CompilationStarted += OnCompilationStarted;
 				ScriptCompilationPipeline.ScriptsLoaded += OnScriptsLoaded;
 				ScriptCompilationPipeline.CompilationCompleted += OnCompilationCompleted;
+				EngineCore.PlayModeChanged -= OnPlayModeChanged;
+				EngineCore.PlayModeChanged += OnPlayModeChanged;
 				_ = ScriptCompilationPipeline.RefreshAndCompileAsync();
 
 				// Load project file
@@ -269,16 +283,16 @@ namespace DivisionEngine.Projects
 		/// </summary>
 		private static void OnCompilationStarted()
 		{
+			// Never disturb a running play session. OnScriptsLoaded defers the rebuild
+			// until play mode exits, when the pre-play state has been restored.
+			if (EngineCore.IsInPlayMode)
+			{
+				compileStartedDuringPlay = true;
+				return;
+			}
 			if (!firstCompileHandled) return;
 
-			List<PendingWorld> snapshots = [];
-			foreach (World world in WorldManager.LoadedWorlds)
-				snapshots.Add(new PendingWorld(world.File?.RelativePath, new WorldData(world), world.Enabled));
-
-			if (snapshots.Count == 0 && WorldManager.CurrentWorld is { } current)
-				snapshots.Add(new PendingWorld(current.File?.RelativePath, new WorldData(current), current.Enabled));
-
-			pendingWorldReloads = snapshots;
+			pendingWorldReloads = SnapshotLiveWorlds();
 			pendingActiveWorld = WorldManager.CurrentWorld?.File?.RelativePath;
 			pendingReloadBlocksSave = false;
 		}
@@ -290,6 +304,7 @@ namespace DivisionEngine.Projects
 		/// </summary>
 		private static void OnCompilationCompleted(ScriptCompileResult result)
 		{
+			if (!result.Success) compileStartedDuringPlay = false;
 			if (!result.Success && !pendingReloadBlocksSave)
 				pendingWorldReloads = null;
 		}
@@ -301,9 +316,30 @@ namespace DivisionEngine.Projects
 		/// data so any custom components that failed to deserialize before the
 		/// assembly was available are restored.
 		/// </summary>
-		private static void OnScriptsLoaded(ScriptLoadContext context)
-		{
+        private static void OnScriptsLoaded(ScriptLoadContext context)
+        {
             bool isFirstCompile = !firstCompileHandled;
+            bool compiledAcrossPlayExit = compileStartedDuringPlay;
+            compileStartedDuringPlay = false;
+
+            if (EngineCore.IsInPlayMode)
+            {
+                // Rebuilding now would stop the engine, replace every world mid-play,
+                // and invalidate the pre-play snapshot ExitPlayMode needs to restore.
+                // Keep the loaded assembly and apply it after the play session ends.
+                deferredPlayReload = true;
+                deferredPlayReloadWasFirstCompile = isFirstCompile;
+                return;
+            }
+
+            if (compiledAcrossPlayExit && pendingWorldReloads == null)
+            {
+                // A compile that began while play was running has no live snapshot yet.
+                // ExitPlayMode has restored the pre-play state, so take it now.
+                pendingWorldReloads = SnapshotLiveWorlds();
+                pendingActiveWorld = WorldManager.CurrentWorld?.File?.RelativePath;
+            }
+
             bool shouldReload = isFirstCompile || EngineSettings.Instance.ReloadWorldOnRecompile;
 
             if (shouldReload && pendingWorldReloads != null)
@@ -312,6 +348,20 @@ namespace DivisionEngine.Projects
                 string? activePath = pendingActiveWorld;
                 pendingWorldReloads = null;
                 pendingActiveWorld = null;
+
+                if (isFirstCompile)
+                {
+                    // LoadProject replays the on-disk snapshot so custom components that
+                    // could not be resolved at load time come back. Preserve any live
+                    // world edits made while the scripts were compiling, restoring only
+                    // the project-script components that were missing from the live world.
+                    List<PendingWorld> live = SnapshotLiveWorlds();
+                    if (live.Count > 0)
+                    {
+                        snapshots = MergeMissingScriptComponents(live, snapshots);
+                        activePath = WorldManager.CurrentWorld?.File?.RelativePath ?? activePath;
+                    }
+                }
 
                 RebuildLoadedWorlds(snapshots, activePath);
                 ResolveAssetReferencesInWorld(WorldManager.CurrentWorld);
@@ -331,6 +381,129 @@ namespace DivisionEngine.Projects
 
             firstCompileHandled = true;
             pendingReloadBlocksSave = false;
+            CompleteDeferredSaveAfterCompile();
+        }
+
+        /// <summary>
+        /// Snapshots every live loaded world (or the current world for tools that do not
+        /// use the loaded-world set) for a script reload.
+        /// </summary>
+        private static List<PendingWorld> SnapshotLiveWorlds()
+        {
+            List<PendingWorld> snapshots = [];
+            foreach (World world in WorldManager.LoadedWorlds)
+                snapshots.Add(new PendingWorld(world.File?.RelativePath, new WorldData(world), world.Enabled));
+
+            if (snapshots.Count == 0 && WorldManager.CurrentWorld is { } current)
+                snapshots.Add(new PendingWorld(current.File?.RelativePath, new WorldData(current), current.Enabled));
+
+            return snapshots;
+        }
+
+        /// <summary>
+        /// Adds project-script components that are present in <paramref name="disk"/>
+        /// but missing from <paramref name="live"/> at first-compile time. Those are the
+        /// components LoadProject had to drop because the project scripts had not compiled
+        /// yet; engine components removed by the user are deliberately not restored.
+        /// </summary>
+        private static List<PendingWorld> MergeMissingScriptComponents(
+            List<PendingWorld> live, List<PendingWorld> disk)
+        {
+            Dictionary<string, PendingWorld> diskByPath = new(StringComparer.OrdinalIgnoreCase);
+            foreach (PendingWorld candidate in disk)
+            {
+                if (!string.IsNullOrWhiteSpace(candidate.RelativePath))
+                    diskByPath.TryAdd(candidate.RelativePath!, candidate);
+            }
+
+            foreach (PendingWorld world in live)
+            {
+                if (string.IsNullOrWhiteSpace(world.RelativePath) ||
+                    !diskByPath.TryGetValue(world.RelativePath!, out PendingWorld? original))
+                    continue;
+
+                Dictionary<uint, EntityData> originalEntities = [];
+                foreach (EntityData entityData in original.Data.Entities ?? [])
+                    originalEntities[entityData.Id] = entityData;
+
+                foreach (EntityData entityData in world.Data.Entities ?? [])
+                {
+                    if (!originalEntities.TryGetValue(entityData.Id, out EntityData? sourceEntity))
+                        continue;
+
+                    HashSet<(string TypeName, string AssemblyName)> present = [];
+                    foreach (ComponentData component in entityData.Components)
+                        present.Add((component.TypeName, component.AssemblyName));
+
+                    foreach (ComponentData component in sourceEntity.Components)
+                    {
+                        (string TypeName, string AssemblyName) key = (component.TypeName, component.AssemblyName);
+                        if (present.Contains(key)) continue;
+
+                        Type? type = ScriptAssemblyScope.ResolveType(component.TypeName, component.AssemblyName);
+                        if (type == null || !ScriptAssemblyScope.IsCurrentScriptAssembly(type.Assembly))
+                            continue;
+
+                        entityData.Components.Add(component);
+                        present.Add(key);
+                    }
+                }
+            }
+
+            return live;
+        }
+
+        /// <summary>
+        /// Applies a script rebuild that finished while play mode was running. The
+        /// PlayModeChanged handler runs after ExitPlayMode has restored the pre-play worlds.
+        /// </summary>
+        private static void OnPlayModeChanged(bool inPlayMode)
+        {
+            if (inPlayMode || !deferredPlayReload) return;
+
+            deferredPlayReload = false;
+            bool firstCompile = deferredPlayReloadWasFirstCompile;
+            deferredPlayReloadWasFirstCompile = false;
+
+            List<PendingWorld> snapshots = SnapshotLiveWorlds();
+            if (firstCompile && pendingWorldReloads != null)
+            {
+                snapshots = snapshots.Count > 0
+                    ? MergeMissingScriptComponents(snapshots, pendingWorldReloads)
+                    : pendingWorldReloads;
+            }
+
+            string? activePath = WorldManager.CurrentWorld?.File?.RelativePath ?? pendingActiveWorld;
+            pendingWorldReloads = null;
+            pendingActiveWorld = null;
+            pendingReloadBlocksSave = false;
+
+            if (snapshots.Count > 0)
+            {
+                RebuildLoadedWorlds(snapshots, activePath);
+                ResolveAssetReferencesInWorld(WorldManager.CurrentWorld);
+            }
+            else if (WorldManager.LoadedWorlds.Count > 0)
+            {
+                foreach (World world in WorldManager.LoadedWorlds)
+                    world.RegisterNewSystems();
+            }
+            else WorldManager.CurrentWorld?.RegisterNewSystems();
+
+            firstCompileHandled = true;
+            CompleteDeferredSaveAfterCompile();
+        }
+
+        /// <summary>
+        /// Persists the project once a Save As reload frees its first-compile save guard,
+        /// in case the caller's immediate save was refused while scripts were loading.
+        /// </summary>
+        private static void CompleteDeferredSaveAfterCompile()
+        {
+            if (!saveProjectWhenCompileCompletes) return;
+            saveProjectWhenCompileCompletes = false;
+            if (IsCurrentLoaded && !EngineCore.IsInPlayMode)
+                SaveCurrentProject();
         }
 
 		/// <summary>
@@ -589,8 +762,16 @@ namespace DivisionEngine.Projects
 				return false;
 			}
 
-			// Ensure any existing project is fully torn down first
-			if (IsCurrentLoaded) CloseProject();
+			if (EngineCore.IsInPlayMode)
+			{
+				Debug.Warning("Project Manager: Save As is disabled while play mode is running.");
+				return false;
+			}
+
+			// Save As with an open project copies the live project into the new location,
+			// closes the old project, and loads the copy. The project-less path below
+			// turns the startup world into a new project instead.
+			if (IsCurrentLoaded) return SaveCurrentProjectAs(projName, projDir);
 
 			CurrentProjectName = projName;
 			CurrentProjectPath = projDir;
@@ -613,11 +794,17 @@ namespace DivisionEngine.Projects
 			pendingWorldReloads = null;
 			pendingActiveWorld = null;
 			firstCompileHandled = false;
+			deferredPlayReload = false;
+			deferredPlayReloadWasFirstCompile = false;
+			compileStartedDuringPlay = false;
+			saveProjectWhenCompileCompletes = false;
 
 			ScriptCompilationPipeline.Initialize();
 			ScriptCompilationPipeline.CompilationStarted += OnCompilationStarted;
 			ScriptCompilationPipeline.ScriptsLoaded += OnScriptsLoaded;
 			ScriptCompilationPipeline.CompilationCompleted += OnCompilationCompleted;
+			EngineCore.PlayModeChanged -= OnPlayModeChanged;
+			EngineCore.PlayModeChanged += OnPlayModeChanged;
 			_ = ScriptCompilationPipeline.RefreshAndCompileAsync();
 
 			ProjectLoaded?.Invoke();
@@ -625,11 +812,123 @@ namespace DivisionEngine.Projects
 		}
 
         /// <summary>
+        /// Saves the open project as a copy in a new directory, preserving its assets,
+        /// scripts, worlds, sequences and settings, then switches the editor to the copy.
+        /// </summary>
+        private static bool SaveCurrentProjectAs(string projName, string projDir)
+        {
+            if (string.IsNullOrWhiteSpace(CurrentProjectPath) ||
+                string.IsNullOrWhiteSpace(CurrentProjectName))
+                return false;
+
+            string sourceDir;
+            string targetDir;
+            try
+            {
+                sourceDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(CurrentProjectPath));
+                targetDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projDir));
+            }
+            catch (Exception ex)
+            {
+                Debug.Error("Project Manager: Save As path is invalid", ex);
+                return false;
+            }
+
+            if (string.Equals(sourceDir, targetDir, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.Equals(projName, CurrentProjectName, StringComparison.OrdinalIgnoreCase))
+                {
+                    Debug.Warning("Project Manager: Save As needs a different directory to change the project name.");
+                    return false;
+                }
+                return SaveCurrentProject();
+            }
+
+            if (IsSubPath(sourceDir, targetDir) || IsSubPath(targetDir, sourceDir))
+            {
+                Debug.Warning("Project Manager: Save As target must not be inside the current project (or vice versa).");
+                return false;
+            }
+
+            try
+            {
+                // Flush whatever is currently live to the old project before copying it.
+                if (!SaveCurrentProject()) return false;
+
+                string sourceProjectFile = GetProjectPath(sourceDir, CurrentProjectName);
+                if (!File.Exists(sourceProjectFile))
+                {
+                    Debug.Error($"Project Manager: Save As could not find '{sourceProjectFile}'.");
+                    return false;
+                }
+
+                DivisionProject? projectData =
+                    Deserialize.Default<DivisionProject>(File.ReadAllText(sourceProjectFile));
+                if (projectData == null) return false;
+                projectData.Name = projName;
+                projectData.LastSaved = DateTime.Now;
+
+                if (!ForceValidateProjectDirectory(projName, targetDir)) return false;
+
+                string sourceAssets = Path.Combine(sourceDir, "Assets");
+                if (Directory.Exists(sourceAssets))
+                    CopyDirectory(sourceAssets, Path.Combine(targetDir, "Assets"));
+
+                // A not-yet-clean target may contain an older project file. The caller has
+                // already confirmed an overwrite when one exists; keep only the new file so
+                // LoadProject cannot pick up an unrelated project.
+                foreach (string staleProject in Directory.EnumerateFiles(
+                    targetDir, "*.divp", SearchOption.TopDirectoryOnly))
+                    File.Delete(staleProject);
+
+                WriteFileAtomic(GetProjectPath(targetDir, projName), Serialize.Default(projectData));
+
+                CloseProject();
+                if (!LoadProject(targetDir))
+                {
+                    Debug.Error($"Project Manager: Save As wrote '{targetDir}' but could not reload it.");
+                    // Best effort: put the user back in the snapshot the old project still
+                    // has on disk rather than leaving the editor project-less.
+                    if (Directory.Exists(sourceDir)) LoadProject(sourceDir);
+                    return false;
+                }
+
+                // The copied project's first script compile can briefly block saves while
+                // custom components are restored. Persist the layout once that guard lifts.
+                if (!firstCompileHandled) saveProjectWhenCompileCompletes = true;
+                Debug.Info($"Project Manager: saved project as '{projName}' at '{targetDir}'");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.Error($"Project Manager: Save As failed for '{projDir}'", ex);
+                return false;
+            }
+        }
+
+        private static bool IsSubPath(string parent, string child) =>
+            child.StartsWith(parent + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
+        private static void CopyDirectory(string sourceDirectory, string targetDirectory)
+        {
+            Directory.CreateDirectory(targetDirectory);
+            foreach (string file in Directory.EnumerateFiles(sourceDirectory))
+                File.Copy(file, Path.Combine(targetDirectory, Path.GetFileName(file)), overwrite: true);
+            foreach (string directory in Directory.EnumerateDirectories(sourceDirectory))
+                CopyDirectory(directory, Path.Combine(targetDirectory, Path.GetFileName(directory)));
+        }
+
+        /// <summary>
         /// Saves the current project.
         /// </summary>
         /// <returns>If a project is loaded</returns>
         public static bool SaveCurrentProject()
         {
+            if (EngineCore.IsInPlayMode)
+            {
+                Debug.Warning("Project Manager: save skipped - stop play mode before saving the live world.");
+                return false;
+            }
             if (IsCurrentLoaded) return SaveProject(CurrentProjectName!, CurrentProjectPath!);
             return false;
         }
@@ -792,6 +1091,7 @@ namespace DivisionEngine.Projects
 
             // The project is closing; do not restore the pre-play snapshots into worlds
             // that are about to be destroyed.
+            EngineCore.PlayModeChanged -= OnPlayModeChanged;
             if (EngineCore.IsInPlayMode) EngineCore.ResetPlayMode();
 
             List<World> outgoingWorlds = [.. WorldManager.LoadedWorlds];
@@ -836,6 +1136,10 @@ namespace DivisionEngine.Projects
             pendingActiveWorld = null;
             firstCompileHandled = false;
             pendingReloadBlocksSave = false;
+            deferredPlayReload = false;
+            deferredPlayReloadWasFirstCompile = false;
+            compileStartedDuringPlay = false;
+            saveProjectWhenCompileCompletes = false;
 
             AssetManager = null;
             CurrentProjectName = null;

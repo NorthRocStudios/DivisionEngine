@@ -655,17 +655,22 @@ namespace DivisionEngine
                     distance = math.max(distance, meta.heightFloor - curPoint.y);
                 }
 
-                return distance;
+                // curPoint was scaled into local space, so convert the local distance
+                // back to world units conservatively before the raymarch can step with it.
+                float terrainScale = math.max(obj.scaling.x,
+                    math.max(obj.scaling.y, obj.scaling.z));
+                return distance / math.max(terrainScale, EPSILON);
             }
             else
             {
-                // Ported 1:1 from the ComputeSharp build. This local-space scale is what the
-                // shadow march steps with, so the penumbra width depends on it. Correcting it to
-                // a true world-space distance (dividing instead of multiplying) shrinks the
-                // penetration depth and visibly lightens every shadow, so it is intentionally
-                // left as it was.
-                float dist = math.min(obj.scaling.x, math.min(obj.scaling.y, obj.scaling.z));
-                dist *= EvaluatePrimitiveDistanceFast(obj.type, obj.parameters, curPoint);
+                // curPoint is in local space. The true world distance is the local
+                // distance divided by the applied local scale, not multiplied by it:
+                // multiplying made scaled-down objects return distances that were too
+                // large and let the ray march step through their surfaces.
+                float localScale = math.max(obj.scaling.x,
+                    math.max(obj.scaling.y, obj.scaling.z));
+                float dist = EvaluatePrimitiveDistanceFast(obj.type, obj.parameters, curPoint)
+                    / math.max(localScale, EPSILON);
                 return dist * obj.stepBias;
             }
         }
@@ -916,6 +921,21 @@ namespace DivisionEngine
                               k3 * ObjectSDF(pos + k3 * h, sdf, 0));
         }
 
+        /// <summary>Converts a local-space normal to world space, including object scale.</summary>
+        private static float3 LocalNormalToWorld(float3 localNormal, SDFObjectDTO sdf)
+        {
+            // scaling = 1 / worldScale. A normal transforms with the inverse transpose
+            // of the point transform, which multiplies by scaling before the rotation.
+            return math.normalize(ShaderMath.RotateVector(localNormal * sdf.scaling, sdf.rotation));
+        }
+
+        /// <summary>Converts a world-space normal to local space, including object scale.</summary>
+        private static float3 WorldNormalToLocal(float3 worldNormal, SDFObjectDTO sdf)
+        {
+            float3 unrotated = ShaderMath.InverseRotateVector(worldNormal, sdf.rotation);
+            return math.normalize(unrotated / math.max(sdf.scaling, new float3(EPSILON)));
+        }
+
         /// <summary>
         /// Priority of a hit when choosing which of a CTSS edge pixel's samples the G-buffer
         /// should describe.
@@ -999,7 +1019,7 @@ namespace DivisionEngine
                     float3 wallNormal = math.abs(sideX) < math.abs(sideZ)
                         ? new float3(math.sign(localPos.x), 0f, 0f)
                         : new float3(0f, 0f, math.sign(localPos.z));
-                    normal = math.normalize(ShaderMath.RotateVector(wallNormal, sdf.rotation));
+                    normal = LocalNormalToWorld(wallNormal, sdf);
                     shadeNormal = normal;
 
                     // Wavy sedimentary bands: a slow horizontal warp on the layer
@@ -1031,7 +1051,7 @@ namespace DivisionEngine
                         float4 wallNormalMap = SampleTextureTrilinear(meta.cliffNormalTex, wallUV, wallMip,
                             new float4(0.5f, 0.5f, 1f, 1f));
                         float3 mappedWall = TerrainRendering.TerrainCliffNormal(wallNormal, wallNormalMap, meta.cliffParams.y);
-                        shadeNormal = math.normalize(ShaderMath.RotateVector(mappedWall, sdf.rotation));
+                        shadeNormal = LocalNormalToWorld(mappedWall, sdf);
                     }
 
                     ambientOcclusion = 0.8f;
@@ -1051,7 +1071,7 @@ namespace DivisionEngine
             }
 
             float3 localGeoNormal = TerrainRendering.HeightfieldNormal(terrainSample);
-            normal = ShaderMath.RotateVector(localGeoNormal, sdf.rotation);
+            normal = LocalNormalToWorld(localGeoNormal, sdf);
             shadeNormal = normal;
 
             float2 slope = new float2(terrainSample.y, terrainSample.z);
@@ -1180,7 +1200,7 @@ namespace DivisionEngine
                         albedo = grass * (0.62f + 0.38f * bladeOcclusion)
                             + sheen * (rim * math.saturate(meta.grassMask.z))
                             + grass * (transmission * 0.8f);
-                        normal = ShaderMath.RotateVector(bladeNormal, sdf.rotation);
+                        normal = LocalNormalToWorld(bladeNormal, sdf);
                         shadeNormal = normal;
                         roughness = math.saturate(meta.groundParams.z * 1.05f);
                         // The occlusion channel is also the transmission gain: values above 1
@@ -1331,7 +1351,7 @@ namespace DivisionEngine
                 mappedNormal = math.lerp(mappedNormal,
                     TerrainRendering.TerrainPlanarNormal(localGeoNormal, map, meta.snowParams.y), weights.z);
             }
-            shadeNormal = ShaderMath.RotateVector(math.normalize(mappedNormal), sdf.rotation);
+            shadeNormal = LocalNormalToWorld(math.normalize(mappedNormal), sdf);
 
             // Terrain self-occlusion. The engine's screen-space AO estimates the
             // second-closest object and therefore cannot occlude an object with
@@ -1369,12 +1389,13 @@ namespace DivisionEngine
             if (sdf.type != 9 || sdf.terrainDataIndex < 0 || sdf.terrainDataIndex >= terrainMetadata.Length) return;
 
             TerrainDTO meta = terrainMetadata[sdf.terrainDataIndex];
-            float3 localNormal = ShaderMath.InverseRotateVector(depthNormals[pixel].gba, sdf.rotation);
+            float3 localNormal = WorldNormalToLocal(depthNormals[pixel].gba, sdf);
             float normalY = math.saturate(math.abs(localNormal.y));
 
             float depth = depthNormals[pixel].r * (worldData[0].farPlane - worldData[0].nearPlane);
             float3 hitPoint = rayOrigin + rayDir * depth;
-            float3 localPos = ShaderMath.InverseRotateVector(hitPoint - sdf.position, sdf.rotation);
+            float3 localPos = ShaderMath.WorldToLocalPoint(
+                hitPoint, sdf.position, sdf.rotation, sdf.scaling);
             float altitude = TerrainRendering.TerrainAltitude(localPos.y, meta.heightScale);
 
             masks = new float3(1.0f - normalY, altitude, normalY);
@@ -1402,8 +1423,8 @@ namespace DivisionEngine
 
             TerrainDTO meta = terrainMetadata[sdf.terrainDataIndex];
             float3 hitPoint = primaryPosition[pixel].xyz;
-            float3 localPos = ShaderMath.InverseRotateVector(hitPoint - sdf.position, sdf.rotation)
-                / sdf.scaling;
+            float3 localPos = ShaderMath.WorldToLocalPoint(
+                hitPoint, sdf.position, sdf.rotation, sdf.scaling);
             float4 terrainSample = SampleTerrainData(meta, localPos.xz, out int found);
             if (found == 0) return;
 
@@ -2069,8 +2090,8 @@ namespace DivisionEngine
             out float3 localPos, out float3 blend, out float3 albedo,
             out float metallic, out float roughness, out float3 finalNormal)
         {
-            localPos = ShaderMath.InverseRotateVector(hitPoint - sdf.position, sdf.rotation);
-            float3 localGeoNormal = math.normalize(ShaderMath.InverseRotateVector(geoNormal, sdf.rotation));
+            localPos = ShaderMath.WorldToLocalPoint(hitPoint, sdf.position, sdf.rotation, sdf.scaling);
+            float3 localGeoNormal = WorldNormalToLocal(geoNormal, sdf);
             blend = TriplanarWeights(localGeoNormal, sdf.triplanarBlend);
             float scale = math.rcp(math.max(sdf.texTilingOffset.x, EPSILON));
 
@@ -2083,7 +2104,7 @@ namespace DivisionEngine
             roughness = math.max(SampleTriplanarScalarMip(sdf.roughTexMetaID, localPos, blend, scale, mipLevel, sdf.roughness), 0.045f);
 
             float3 localFinalNormal = SampleNormalTriplanarMip(sdf.normalTexMetaID, localPos, localGeoNormal, blend, scale, sdf.normalStrength, mipLevel);
-            finalNormal = math.normalize(ShaderMath.RotateVector(localFinalNormal, sdf.rotation));
+            finalNormal = LocalNormalToWorld(localFinalNormal, sdf);
         }
 
         #endregion pbr_workflow
@@ -2698,7 +2719,8 @@ namespace DivisionEngine
             if (sdf.type == 9 && sdf.terrainDataIndex >= 0 && sdf.terrainDataIndex < terrainMetadata.Length)
             {
                 TerrainDTO meta = terrainMetadata[sdf.terrainDataIndex];
-                float3 localPoint = ShaderMath.InverseRotateVector(hitPoint - sdf.position, sdf.rotation);
+                float3 localPoint = ShaderMath.WorldToLocalPoint(
+                    hitPoint, sdf.position, sdf.rotation, sdf.scaling);
                 TerrainSurface(sdf, meta, localPoint, viewDistance, -rayDir, out albedo,
                     out float3 geoNormal, out finalNormal, out roughness, out float terrainAO);
                 normal = geoNormal;
@@ -2761,7 +2783,8 @@ namespace DivisionEngine
                 // Terrain reads its height field once and derives both the normal
                 // and the material from that sample.
                 TerrainDTO terrainMeta = terrainMetadata[sdf.terrainDataIndex];
-                float3 localPoint = ShaderMath.InverseRotateVector(hitPoint - sdf.position, sdf.rotation);
+                float3 localPoint = ShaderMath.WorldToLocalPoint(
+                    hitPoint, sdf.position, sdf.rotation, sdf.scaling);
                 TerrainSurface(sdf, terrainMeta, localPoint, depth, -rayDir, out albedo,
                     out float3 geoNormal, out finalNormal, out roughness, out terrainAO);
                 metallic = 0f;
@@ -3108,7 +3131,8 @@ namespace DivisionEngine
             if (sdf.type == 9 && sdf.terrainDataIndex >= 0 && sdf.terrainDataIndex < terrainMetadata.Length)
             {
                 TerrainDTO terrainMeta = terrainMetadata[sdf.terrainDataIndex];
-                float3 localPoint = ShaderMath.InverseRotateVector(hitPoint - sdf.position, sdf.rotation);
+                float3 localPoint = ShaderMath.WorldToLocalPoint(
+                    hitPoint, sdf.position, sdf.rotation, sdf.scaling);
                 TerrainSurface(sdf, terrainMeta, localPoint, depth, -rayDir, out albedo,
                     out float3 terrainNormal, out finalNormal, out roughness, out terrainAO);
                 metallic = 0f;
@@ -4083,6 +4107,3 @@ namespace DivisionEngine
         #endregion main
     }
 }
-
-
-

@@ -83,10 +83,7 @@ namespace DivisionEngine.Editor.Systems
                         break;
                     case KeyCode.S:
                         if (InputSystem.IsCtrlPressed())
-                        {
-                            ProjectManager.SaveCurrentProject();
-                            MainWindowViewModel.vm!.RecentControlsText = "(Ctrl + S) : Saved Project";
-                        }
+                            MainWindowViewModel.vm?.SaveProjectFromShortcut();
                         break;
                 }
             }

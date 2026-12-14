@@ -294,10 +294,14 @@ namespace DivisionEngine
                     distance = math.max(distance, meta.heightFloor - curPoint.y);
                 }
 
-                return distance;
+                float terrainScale = math.max(obj.scaling.x,
+                    math.max(obj.scaling.y, obj.scaling.z));
+                return distance / math.max(terrainScale, EPSILON);
             }
-            float dist = math.min(obj.scaling.x, math.min(obj.scaling.y, obj.scaling.z));
-            dist *= EvaluatePrimitiveDistanceFast(obj.type, obj.parameters, curPoint);
+            float localScale = math.max(obj.scaling.x,
+                math.max(obj.scaling.y, obj.scaling.z));
+            float dist = EvaluatePrimitiveDistanceFast(obj.type, obj.parameters, curPoint)
+                / math.max(localScale, EPSILON);
             return dist * obj.stepBias;
         }
 
@@ -940,8 +944,11 @@ namespace DivisionEngine
         private void SampleSurfaceMaterial(float3 hitPoint, float3 geoNormal, SDFObjectDTO sdf,
             out float3 albedo, out float metallic, out float roughness, out float3 finalNormal)
         {
-            float3 localPos = ShaderMath.InverseRotateVector(hitPoint - sdf.position, sdf.rotation);
-            float3 localGeoNormal = math.normalize(ShaderMath.InverseRotateVector(geoNormal, sdf.rotation));
+            float3 localPos = ShaderMath.WorldToLocalPoint(
+                hitPoint, sdf.position, sdf.rotation, sdf.scaling);
+            float3 unrotatedNormal = ShaderMath.InverseRotateVector(geoNormal, sdf.rotation);
+            float3 localGeoNormal = math.normalize(
+                unrotatedNormal / math.max(sdf.scaling, new float3(EPSILON)));
             float3 blend = TriplanarWeights(localGeoNormal, sdf.triplanarBlend);
             float scale = math.rcp(math.max(sdf.texTilingOffset.x, EPSILON));
 

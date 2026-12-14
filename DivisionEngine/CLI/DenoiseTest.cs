@@ -210,9 +210,17 @@ namespace DivisionEngine.Editor
             string outputDirectory = GetString(args, "--out", "artifacts/denoisetest")!;
             bool visualOnly = HasFlag(args, "--no-gates");
             if (HasFlag(args, "--nan-test"))
-                return RunNaNTest(width, height, outputDirectory);
+            {
+                bool ok = RunNaNTest(width, height, outputDirectory);
+                DivisionCLI.SetExitCode(ok ? 0 : 1);
+                return true;
+            }
             if (HasFlag(args, "--donut-test"))
-                return RunNaNTest(width, height, outputDirectory, donut: true);
+            {
+                bool ok = RunNaNTest(width, height, outputDirectory, donut: true);
+                DivisionCLI.SetExitCode(ok ? 0 : 1);
+                return true;
+            }
             if (width < 64 || height < 64 || frames < 1)
                 throw new ArgumentException("--width/--height must be at least 64 and --fixed-frame at least 1.");
             if (referenceSpp < 4 || referenceSpp > 64)

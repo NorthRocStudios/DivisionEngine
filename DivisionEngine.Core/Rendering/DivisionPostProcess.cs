@@ -426,12 +426,21 @@ namespace DivisionEngine.Rendering
                 shader.SetFloat("knee", settings.bloomKnee);
                 shader.SetFloat("intensity", settings.bloomIntensity);
                 shader.SetFloat("blurRadius", settings.bloomRadius);
-                shader.SetInt("blurPasses", math.max(1, settings.bloomPasses));
                 shader.SetRWTexture2D("inputTexture", current);
                 shader.SetRWTexture2D("outputTexture", target);
                 shader.SetRWTexture2D("brightTexture", bloomBright!);
                 shader.SetRWTexture2D("blurTempTexture", bloomTemp!);
-                shader.Dispatch2D(shader.FindKernel("Execute"), frameWidth, frameHeight);
+                int brightKernel = shader.FindKernel("ExecuteBright");
+                int horizontalKernel = shader.FindKernel("ExecuteBlurHorizontal");
+                int verticalKernel = shader.FindKernel("ExecuteBlurVertical");
+                shader.Dispatch2D(brightKernel, frameWidth, frameHeight);
+                int blurPasses = math.max(1, settings.bloomPasses);
+                for (int blurPass = 0; blurPass < blurPasses; blurPass++)
+                {
+                    shader.Dispatch2D(horizontalKernel, frameWidth, frameHeight);
+                    shader.Dispatch2D(verticalKernel, frameWidth, frameHeight);
+                }
+                shader.Dispatch2D(shader.FindKernel("ExecuteCombine"), frameWidth, frameHeight);
                 current = target;
             }
 

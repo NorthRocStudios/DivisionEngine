@@ -162,7 +162,8 @@ namespace DivisionEngine.Editor
                 case DragMode.RangeIn:
                     {
                         float time = SnapValue(state.XToTime(point.X));
-                        sequence.InPoint = Math.Clamp(time, 0f, sequence.OutPoint - sequence.FrameDuration);
+                        float maxIn = Math.Max(0f, sequence.OutPoint - sequence.FrameDuration);
+                        sequence.InPoint = Math.Clamp(time, 0f, maxIn);
                         PlayheadChanged?.Invoke();
                         InvalidateVisual();
                         break;
@@ -171,7 +172,8 @@ namespace DivisionEngine.Editor
                 case DragMode.RangeOut:
                     {
                         float time = SnapValue(state.XToTime(point.X));
-                        sequence.OutPoint = Math.Clamp(time, sequence.InPoint + sequence.FrameDuration, sequence.Duration);
+                        float minOut = Math.Min(sequence.InPoint + sequence.FrameDuration, sequence.Duration);
+                        sequence.OutPoint = Math.Clamp(time, minOut, sequence.Duration);
                         PlayheadChanged?.Invoke();
                         InvalidateVisual();
                         break;

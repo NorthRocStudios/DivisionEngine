@@ -239,10 +239,14 @@ namespace DivisionEngine
                     distance = math.max(distance, meta.heightFloor - curPoint.y);
                 }
 
-                return distance;
+                float terrainScale = math.max(obj.scaling.x,
+                    math.max(obj.scaling.y, obj.scaling.z));
+                return distance / math.max(terrainScale, EPSILON);
             }
-            float dist = math.min(obj.scaling.x, math.min(obj.scaling.y, obj.scaling.z));
-            dist *= EvaluatePrimitiveDistanceFast(obj.type, obj.parameters, curPoint);
+            float localScale = math.max(obj.scaling.x,
+                math.max(obj.scaling.y, obj.scaling.z));
+            float dist = EvaluatePrimitiveDistanceFast(obj.type, obj.parameters, curPoint)
+                / math.max(localScale, EPSILON);
             return dist * obj.stepBias;
         }
 

@@ -290,10 +290,11 @@ namespace DivisionEngine.Animations
             OutputWidth = Math.Max(16, OutputWidth);
             OutputHeight = Math.Max(16, OutputHeight);
 
-            InPoint = Math.Clamp(InPoint, 0f, Duration);
-            OutPoint = Math.Clamp(OutPoint, InPoint, Duration);
-            if (OutPoint - InPoint < FrameDuration)
-                OutPoint = Math.Min(Duration, InPoint + FrameDuration);
+            // Keep at least one frame between the in and out points. Clamping InPoint
+            // all the way to Duration used to leave a zero-length range, which made the
+            // playback clamp (InPoint + FrameDuration > Duration) throw on every frame.
+            InPoint = Math.Clamp(InPoint, 0f, Math.Max(0f, Duration - FrameDuration));
+            OutPoint = Math.Clamp(OutPoint, InPoint + FrameDuration, Duration);
 
             Playhead = Math.Clamp(Playhead, 0f, Duration);
 

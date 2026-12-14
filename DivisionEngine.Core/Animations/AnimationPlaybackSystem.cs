@@ -104,9 +104,12 @@ namespace DivisionEngine.Animations
             ArgumentNullException.ThrowIfNull(sequence);
             if (deltaSeconds <= 0f) return;
 
-            float inPoint = Math.Clamp(sequence.InPoint, 0f, sequence.Duration);
-            float outPoint = Math.Clamp(sequence.OutPoint, inPoint + sequence.FrameDuration, sequence.Duration);
-            float range = Math.Max(sequence.FrameDuration, outPoint - inPoint);
+            float frameDuration = Math.Max(sequence.FrameDuration, 0f);
+            float duration = Math.Max(sequence.Duration, frameDuration);
+            float inPoint = Math.Clamp(sequence.InPoint, 0f, Math.Max(0f, duration - frameDuration));
+            float outPoint = Math.Clamp(sequence.OutPoint,
+                Math.Min(inPoint + frameDuration, duration), duration);
+            float range = Math.Max(frameDuration, outPoint - inPoint);
 
             float time = sequence.Playhead;
             if (time < inPoint || time >= outPoint)

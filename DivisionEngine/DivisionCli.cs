@@ -812,8 +812,8 @@ namespace DivisionEngine.Editor
                 postProcess.hueShift = 10f;
                 postProcess.saturation = 1.1f;
 
-                // Bloom is opt-in: its shader races (it reads texels it writes in the
-                // same dispatch), so it makes frame-to-frame comparisons noisy.
+                // Bloom stays opt-in for frame-to-frame comparisons because it is an
+                // intentionally visible, multi-pass effect.
                 postProcess.enableBloom = HasFlag(args, "--bloom");
                 break;
             }
