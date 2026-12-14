@@ -294,8 +294,10 @@ namespace DivisionEngine.Rendering.VoxelSDF
 
             for (int i = 0; i < LevelCount; i++)
             {
-                VoxelClipmapLevel level = new(i, resolution);
-                level.CellSize = CellSizeFor(i);
+                VoxelClipmapLevel level = new(i, resolution)
+                {
+                    CellSize = CellSizeFor(i)
+                };
                 level.MaxDistance = math.max(level.CellSize * 6f, 0.5f);
                 level.ClearReady();
                 levels[i] = level;

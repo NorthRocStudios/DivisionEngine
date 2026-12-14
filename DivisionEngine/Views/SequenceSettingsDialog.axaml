@@ -1,0 +1,54 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DesignWidth="440" d:DesignHeight="430"
+        x:Class="DivisionEngine.Editor.SequenceSettingsDialog"
+        Title="Sequence Settings"
+        Width="440" Height="430"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource Div.Surface.Window}">
+  <StackPanel Margin="20" Spacing="10">
+    <TextBlock Text="Name" Classes="editor-label"/>
+    <TextBox x:Name="NameBox" Classes="field-editor" FontSize="13"/>
+
+    <Grid ColumnDefinitions="*,120" Margin="0,4,0,0">
+      <TextBlock Grid.Column="0" Text="Frame rate" Classes="editor-label"/>
+      <NumericUpDown Grid.Column="1" x:Name="FpsBox" Classes="field-editor"
+                     Minimum="1" Maximum="240" Increment="1" FormatString="0.##"/>
+    </Grid>
+
+    <Grid ColumnDefinitions="*,120">
+      <TextBlock Grid.Column="0" Text="Duration (seconds)" Classes="editor-label"/>
+      <NumericUpDown Grid.Column="1" x:Name="DurationBox" Classes="field-editor"
+                     Minimum="0.1" Maximum="3600" Increment="1" FormatString="0.##"/>
+    </Grid>
+
+    <Grid ColumnDefinitions="*,120">
+      <TextBlock Grid.Column="0" Text="Time display" Classes="editor-label"/>
+      <ComboBox Grid.Column="1" x:Name="TimeDisplayBox" Classes="field-editor" Height="24"/>
+    </Grid>
+
+    <CheckBox x:Name="LoopBox" Content="Loop playback inside the in/out range"
+              Foreground="{DynamicResource Div.Text.Primary}" FontSize="12"/>
+
+    <TextBlock Text="Output size" Classes="editor-label" Margin="0,4,0,0"/>
+    <Grid ColumnDefinitions="*,10,*">
+      <NumericUpDown Grid.Column="0" x:Name="WidthBox" Classes="field-editor"
+                     Minimum="16" Maximum="16384" Increment="16" FormatString="0"/>
+      <NumericUpDown Grid.Column="2" x:Name="HeightBox" Classes="field-editor"
+                     Minimum="16" Maximum="16384" Increment="16" FormatString="0"/>
+    </Grid>
+    <TextBlock Text="Output size is used by the compositing and video-encoding passes; the viewport still renders at its own size."
+               Foreground="{DynamicResource Div.Text.Muted}" FontSize="10" TextWrapping="Wrap"/>
+
+    <TextBlock x:Name="ErrorText" Foreground="#e06c6c" FontSize="11"
+               TextWrapping="Wrap" IsVisible="False"/>
+
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,8,0,0">
+      <Button Content="Cancel" Click="Cancel_Click" Width="90"/>
+      <Button x:Name="ApplyButton" Content="Apply" Click="Ok_Click" Width="90" IsDefault="True"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

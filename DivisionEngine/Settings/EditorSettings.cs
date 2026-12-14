@@ -116,6 +116,17 @@ namespace DivisionEngine.Editor.Settings
             set => Set(nameof(OptimizeSdfShaderInBackground), value);
         }
 
+        /// <summary>
+        /// Return the animation playhead to the sequence's in point when playback stops.
+        /// This is the conventional NLE behaviour: Stop rewinds, Pause keeps the position.
+        /// </summary>
+        [JsonIgnore]
+        public bool ResetPlayheadOnStop
+        {
+            get => Get(nameof(ResetPlayheadOnStop), true);
+            set => Set(nameof(ResetPlayheadOnStop), value);
+        }
+
         // Implement for editor later:
 
         //[JsonIgnore]

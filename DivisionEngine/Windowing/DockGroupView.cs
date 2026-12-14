@@ -427,16 +427,16 @@ namespace DivisionEngine.Editor.Windowing
                 Background = TabSheenBrush,
                 Opacity = 0,
                 IsHitTestVisible = false,
+                Transitions =
+                [
+                    new DoubleTransition
+                    {
+                        Property = OpacityProperty,
+                        Duration = TimeSpan.FromMilliseconds(240),
+                        Easing = new CubicEaseOut(),
+                    },
+                ]
             };
-            sheen.Transitions =
-            [
-                new DoubleTransition
-                {
-                    Property = OpacityProperty,
-                    Duration = TimeSpan.FromMilliseconds(240),
-                    Easing = new CubicEaseOut(),
-                },
-            ];
 
             Grid layout = new();
             layout.Children.Add(sheen);
@@ -452,16 +452,16 @@ namespace DivisionEngine.Editor.Windowing
                 ClipToBounds = true,
                 Child = layout,
                 Cursor = new Cursor(StandardCursorType.Hand),
+                Transitions =
+                [
+                    new BrushTransition
+                    {
+                        Property = Border.BackgroundProperty,
+                        Duration = TimeSpan.FromMilliseconds(190),
+                        Easing = new CubicEaseOut(),
+                    },
+                ]
             };
-            container.Transitions =
-            [
-                new BrushTransition
-                {
-                    Property = Border.BackgroundProperty,
-                    Duration = TimeSpan.FromMilliseconds(190),
-                    Easing = new CubicEaseOut(),
-                },
-            ];
 
             // Hover is deliberately restrained: the tab surface lightens a little so the
             // strip stays calm under the pointer, selected or not.

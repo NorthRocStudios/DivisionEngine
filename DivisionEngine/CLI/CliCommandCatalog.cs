@@ -69,6 +69,16 @@ internal static class CliCommandCatalog
     public static IReadOnlyList<CliCommandInfo> All { get; } =
     [
         new(
+            "animationtest",
+            "animationtest [--ui] [--out <dir>]",
+            "Animation timeline checks: field catalog, keying, binding, preview, playback and serialization.",
+            [
+                "Options: --ui          also build and screenshot the real Animation window",
+                "         --out <dir>   artifact directory (default artifacts/animation)",
+                "Exits 1 on failure.",
+            ],
+            AnimationTest.Run),
+        new(
             "arealighttest",
             "arealighttest [--scene all|sphere|rect|mix|demo] [--width N] [--height N]",
             "Area-light checks: spherical shadows, rectangular lights and light-rig additivity.",

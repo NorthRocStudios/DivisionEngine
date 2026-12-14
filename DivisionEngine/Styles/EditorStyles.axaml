@@ -47,6 +47,11 @@
   <!-- Environment panel chrome (25px render toolbar, its captions and overlay toggles). -->
   <StyleInclude Source="/Styles/Environment.axaml"/>
 
+  <!-- Animation window chrome (transport, toolbar toggles, key pane tabs, status bar).
+       Timeline/clip/key colours are Div.Timeline.* tokens in Theme.axaml because those
+       surfaces are custom drawn. -->
+  <StyleInclude Source="/Styles/Animation.axaml"/>
+
   <!-- Window chrome. -->
   <StyleInclude Source="/Styles/MainWindow.axaml"/>
 

@@ -165,6 +165,12 @@ namespace DivisionEngine.Projects
                 if (CurrentProjectData != null) Debug.Info("Project Manager: Loaded project settings.");
                 else CurrentProjectData = new DivisionProject(CurrentProjectName!); // Create new project data if none exists
 
+                // Animation sequences are plain data edited by the animation window; clamp
+                // their ranges and clip windows against their own duration so a hand-edited
+                // or older project file cannot put the timeline in an invalid state.
+                foreach (Animations.AnimationSequence sequence in CurrentProjectData.Sequences)
+                    sequence.Normalize();
+
 				// Worlds are project assets. Projects written by older builds kept one
 				// next to the project file, so move those into Assets/Worlds first.
 				WorldStore.MigrateLegacyWorlds();
@@ -192,8 +198,7 @@ namespace DivisionEngine.Projects
 					// A project without world files starts from the default world; it shows
 					// up unsaved in the World window until the project is saved.
 					WorldManager.EnsureDefaultWorld();
-					if (CurrentProjectData != null)
-						CurrentProjectData.ActiveWorld = WorldManager.CurrentWorld?.File?.RelativePath;
+					CurrentProjectData?.ActiveWorld = WorldManager.CurrentWorld?.File?.RelativePath;
 					Debug.Info("Project Manager: project has no world files; opened the default world.");
 				}
 				else
@@ -212,8 +217,7 @@ namespace DivisionEngine.Projects
 						pendingReloadBlocksSave = true;
 					}
 
-					if (CurrentProjectData != null)
-						CurrentProjectData.ActiveWorld = active.File?.RelativePath;
+					CurrentProjectData?.ActiveWorld = active.File?.RelativePath;
 				}
 
 				ProjectLoaded?.Invoke(); // Notify that a project was loaded
@@ -425,8 +429,7 @@ namespace DivisionEngine.Projects
 						   ?? rebuilt[0];
 			WorldManager.SetActiveWorld(active);
 
-			if (CurrentProjectData != null)
-				CurrentProjectData.ActiveWorld = active.File?.RelativePath;
+			CurrentProjectData?.ActiveWorld = active.File?.RelativePath;
 
 			WorldsRebuilt?.Invoke();
 		}
@@ -465,7 +468,7 @@ namespace DivisionEngine.Projects
                 if (!existing.Enabled) WorldManager.SetWorldEnabled(existing, true);
                 WorldManager.SetActiveWorld(existing);
 
-                if (CurrentProjectData != null) CurrentProjectData.ActiveWorld = relativePath;
+                CurrentProjectData?.ActiveWorld = relativePath;
                 if (!SaveProject(CurrentProjectName!, CurrentProjectPath!))
                     Debug.Warning("Project Manager: the world was activated but the project file could not be updated.");
 
@@ -498,7 +501,7 @@ namespace DivisionEngine.Projects
             World newWorld = CreateWorldFromData(worldData, relativePath, editorCamera, enabled: true);
             WorldManager.LoadWorld(newWorld);
 
-            if (CurrentProjectData != null) CurrentProjectData.ActiveWorld = relativePath;
+            CurrentProjectData?.ActiveWorld = relativePath;
 
             // Persist which world is open so reopening the project starts here.
             if (!SaveProject(CurrentProjectName!, CurrentProjectPath!))
@@ -560,8 +563,7 @@ namespace DivisionEngine.Projects
 
             WorldManager.UnloadWorld(world);
 
-            if (CurrentProjectData != null)
-                CurrentProjectData.ActiveWorld = WorldManager.CurrentWorld?.File?.RelativePath;
+            CurrentProjectData?.ActiveWorld = WorldManager.CurrentWorld?.File?.RelativePath;
 
             if (!SaveProject(CurrentProjectName!, CurrentProjectPath!))
                 Debug.Warning("Project Manager: the world was closed but the project file could not be updated.");

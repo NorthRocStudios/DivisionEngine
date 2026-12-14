@@ -5,6 +5,8 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
+using DivisionEngine.Animations;
+
 namespace DivisionEngine.Projects
 {
     /// <summary>
@@ -28,6 +30,17 @@ namespace DivisionEngine.Projects
         /// then used as the single-world fallback.
         /// </summary>
         public List<ProjectWorldEntry> LoadedWorlds { get; set; } = [];
+
+        /// <summary>
+        /// Animation sequences authored in this project. Sequences live in the project file
+        /// rather than as separate assets so they can reference world entities by id without a
+        /// cross-file binding pass; the animation window edits them directly and the Play
+        /// control plays the active one.
+        /// </summary>
+        public List<AnimationSequence> Sequences { get; set; } = [];
+
+        /// <summary>Id of the sequence the animation window had open when the project was saved.</summary>
+        public string? ActiveSequenceId { get; set; }
 
         private EditorLayoutData? editorLayout;
 

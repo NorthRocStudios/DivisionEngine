@@ -17,6 +17,7 @@
     Div.Text.*      foreground colours
     Div.Accent.*    semantic (non-neutral) colours
     Div.Node.*      node editor graph vocabulary
+    Div.Timeline.*  animation timeline vocabulary (custom-drawn ruler, clips, keys)
     Div.FontSize.*  type scale
     Div.Radius.*    corner radii
 
@@ -120,6 +121,49 @@
       <SolidColorBrush x:Key="Div.Node.TextDim" Color="#777777"/>
       <SolidColorBrush x:Key="Div.Node.Toolbar" Color="#3A3A3A"/>
       <SolidColorBrush x:Key="Div.Node.ToolbarBorder" Color="#222222"/>
+
+      <!-- =========================== Animation timeline ====================== -->
+      <!-- The timeline, ruler, clip strips and keys are custom drawn, so these
+           tokens are resolved in code through EditorPalette rather than by style
+           selectors. Layout/typography for the window chrome lives in
+           Styles/Animation.axaml. -->
+
+      <SolidColorBrush x:Key="Div.Timeline.Background" Color="#101010"/>
+      <SolidColorBrush x:Key="Div.Timeline.RulerBackground" Color="#1B1B1B"/>
+      <SolidColorBrush x:Key="Div.Timeline.RulerTick" Color="#3A3A3A"/>
+      <SolidColorBrush x:Key="Div.Timeline.RulerTickMajor" Color="#5A5A5A"/>
+      <SolidColorBrush x:Key="Div.Timeline.RulerText" Color="#9A9A9A"/>
+      <SolidColorBrush x:Key="Div.Timeline.HeaderBackground" Color="#1A1A1A"/>
+      <SolidColorBrush x:Key="Div.Timeline.HeaderTrack" Color="#222222"/>
+      <SolidColorBrush x:Key="Div.Timeline.HeaderTrackSelected" Color="#2C2C2C"/>
+      <SolidColorBrush x:Key="Div.Timeline.Lane" Color="#141414"/>
+      <SolidColorBrush x:Key="Div.Timeline.LaneAlternate" Color="#171717"/>
+      <SolidColorBrush x:Key="Div.Timeline.LaneGrid" Color="#242424"/>
+      <SolidColorBrush x:Key="Div.Timeline.Playhead" Color="#D96C4F"/>
+      <SolidColorBrush x:Key="Div.Timeline.PlayheadHandle" Color="#E8886A"/>
+      <SolidColorBrush x:Key="Div.Timeline.OutOfRange" Color="#66000000"/>
+      <SolidColorBrush x:Key="Div.Timeline.InOutHandle" Color="#5B7FA6"/>
+      <SolidColorBrush x:Key="Div.Timeline.ClipBorder" Color="#0A0A0A"/>
+      <SolidColorBrush x:Key="Div.Timeline.ClipSelected" Color="#FFFFFF"/>
+      <SolidColorBrush x:Key="Div.Timeline.ClipText" Color="#F2F2F2"/>
+      <SolidColorBrush x:Key="Div.Timeline.Key" Color="#D8D8D8"/>
+      <SolidColorBrush x:Key="Div.Timeline.KeySelected" Color="#FFC654"/>
+      <SolidColorBrush x:Key="Div.Timeline.SnapLine" Color="#7FA870"/>
+      <SolidColorBrush x:Key="Div.Timeline.EmptyText" Color="#8A8A8A"/>
+      <SolidColorBrush x:Key="Div.Timeline.TrackMuted" Color="#7A7A7A"/>
+      <SolidColorBrush x:Key="Div.Timeline.DopeBackground" Color="#111111"/>
+      <SolidColorBrush x:Key="Div.Timeline.DopeText" Color="#D6D6D6"/>
+      <SolidColorBrush x:Key="Div.Timeline.GroupRow" Color="#1D1D1D"/>
+      <SolidColorBrush x:Key="Div.Timeline.RowSelected" Color="#25313A"/>
+      <!-- Track colour slots, in draw order. Clips tint from the same slot. -->
+      <SolidColorBrush x:Key="Div.Timeline.Track1" Color="#2E8B8B"/>
+      <SolidColorBrush x:Key="Div.Timeline.Track2" Color="#3F6E9E"/>
+      <SolidColorBrush x:Key="Div.Timeline.Track3" Color="#7A5A9E"/>
+      <SolidColorBrush x:Key="Div.Timeline.Track4" Color="#B06A35"/>
+      <SolidColorBrush x:Key="Div.Timeline.Track5" Color="#5A8B4A"/>
+      <SolidColorBrush x:Key="Div.Timeline.Track6" Color="#A04E5A"/>
+      <SolidColorBrush x:Key="Div.Timeline.Track7" Color="#3C7E8C"/>
+      <SolidColorBrush x:Key="Div.Timeline.Track8" Color="#8C8C4A"/>
 
       <!-- =========================== Type scale =========================== -->
 

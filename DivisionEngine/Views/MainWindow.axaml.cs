@@ -566,13 +566,20 @@ namespace DivisionEngine.Editor
         /// <summary>
         /// Subscribes to engine core events.
         /// </summary>
-        private void SubscribeToEngineEvents() => EngineCore.PlayModeChanged += OnPlayModeChanged;
+        private void SubscribeToEngineEvents()
+        {
+            EngineCore.PlayModeChanged += OnPlayModeChanged;
+            EngineCore.PauseChanged += OnPauseChanged;
+        }
 
         /// <summary>
         /// Called when play mode changes.
         /// </summary>
         /// <param name="inPlayMode">Is the engine in play mode or no</param>
         private void OnPlayModeChanged(bool inPlayMode) => Dispatcher.UIThread.Post(UpdatePlayControlsUI);
+
+        /// <summary>Pause and resume do not change play mode, so refresh the pill separately.</summary>
+        private void OnPauseChanged(bool isPaused) => Dispatcher.UIThread.Post(UpdatePlayControlsUI);
 
         /// <summary>
         /// Updates the play controls UI based on current engine state.

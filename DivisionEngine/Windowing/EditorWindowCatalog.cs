@@ -65,6 +65,7 @@ namespace DivisionEngine.Editor.Windowing
                 Entry<SettingsWindowViewModel>(AnyZone, "right"),
                 Entry<DeveloperWindowViewModel>(AnyZone, "bottom"),
                 Entry<SystemsWindowViewModel>(AnyZone, "bottom"),
+                Entry<AnimationWindowViewModel>(AnyZone, "bottom"),
                 Entry<GeometryEditorViewModel>(AnyZone, "center"),
                 Entry<NodeEditorExampleViewModel>(["center"], "center", isExample: true),
             ];

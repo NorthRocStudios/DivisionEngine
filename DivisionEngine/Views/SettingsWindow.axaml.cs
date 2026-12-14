@@ -97,6 +97,8 @@ public partial class SettingsWindow : EditorWindow
         settingsPanel.Children.Clear();
         AddSectionHeader("Editor Settings", MaterialIconKind.Cog); // Editor Settings
         LoadEditorSettings();
+        AddSectionHeader("Animation Settings", MaterialIconKind.Animation);
+        LoadAnimationSettings();
         AddSectionHeader("Engine Settings", MaterialIconKind.Engine); // Engine Settings
         LoadEngineSettings();
         AddSectionHeader("Input Settings", MaterialIconKind.Keyboard); // Input Settings
@@ -124,6 +126,16 @@ public partial class SettingsWindow : EditorWindow
             settings.OptimizeSdfShaderInBackground = val;
             App.ApplyShaderCacheSetting();
         });
+    }
+
+    /// <summary>
+    /// Builds the animation playback settings.
+    /// </summary>
+    private void LoadAnimationSettings()
+    {
+        EditorSettings settings = EditorSettings.Instance;
+        AddBoolSetting("Reset Playhead On Stop", settings.ResetPlayheadOnStop, val =>
+            settings.ResetPlayheadOnStop = val);
     }
     
     /// <summary>

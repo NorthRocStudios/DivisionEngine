@@ -40,6 +40,20 @@ namespace DivisionEngine
         public static event Action<bool>? PlayModeChanged;
 
         /// <summary>
+        /// Event fired when play mode is paused or resumed. Play mode itself does not change
+        /// when Pause is pressed, so UI that shows "Playing" versus "Paused" (the main
+        /// toolbar pill and the animation transport) needs its own signal.
+        /// </summary>
+        public static event Action<bool>? PauseChanged;
+
+        /// <summary>
+        /// Event fired just before play mode saves the world and starts simulating. Editor
+        /// preview features use it to put the scene back the way it was before play mode took
+        /// its snapshot; the snapshot itself must not capture preview animation values.
+        /// </summary>
+        public static event Action? PlayModeEntering;
+
+        /// <summary>
         /// Start the engine.
         /// </summary>
         public static void Start()
@@ -47,7 +61,7 @@ namespace DivisionEngine
             if (IsRunning) return;
 
             IsRunning = true;
-            IsPaused = false;
+            SetPaused(false);
             Debug.Info("Engine Core: Starting");
 
             List<World> worlds = [];
@@ -63,7 +77,7 @@ namespace DivisionEngine
             if (!IsRunning) return;
 
             IsRunning = false;
-            IsPaused = false;
+            SetPaused(false);
             Debug.Info("Engine Core: Stopping");
 
             List<World> worlds = [];
@@ -77,7 +91,7 @@ namespace DivisionEngine
         public static void Pause()
         {
             if (!IsRunning) return;
-            IsPaused = true;
+            SetPaused(true);
             Debug.Info("Engine Core: Paused");
             
         }
@@ -88,8 +102,15 @@ namespace DivisionEngine
         public static void Resume()
         {
             if (!IsRunning) return;
-            IsPaused = false;
+            SetPaused(false);
             Debug.Info("Engine Core: Resumed");
+        }
+
+        private static void SetPaused(bool paused)
+        {
+            if (IsPaused == paused) return;
+            IsPaused = paused;
+            PauseChanged?.Invoke(paused);
         }
 
         /// <summary>
@@ -178,6 +199,8 @@ namespace DivisionEngine
                 Debug.Warning("Already in play mode");
                 return;
             }
+
+            PlayModeEntering?.Invoke();
 
             // Save current world state
             SaveWorldState();

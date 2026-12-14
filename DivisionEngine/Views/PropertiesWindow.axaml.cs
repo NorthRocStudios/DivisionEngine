@@ -1990,6 +1990,17 @@ public partial class PropertiesWindow : EditorWindow
         field.SetValue(component, newValue);
         UndoManager.Execute(new ModifyFieldCommand(entityId, component.GetType(), field.Name,
             oldValue, newValue, world));
+
+        // Auto-key: the animation window may be armed to record this field's new value at its
+        // playhead. Kept out of the undo command path so the scene edit stays one undo entry.
+        try
+        {
+            AnimationRecordService.OnFieldEdited(world, entityId, component, field, newValue);
+        }
+        catch (Exception ex)
+        {
+            Debug.Warning($"Animation auto-key failed for {component.GetType().Name}.{field.Name}: {ex.Message}");
+        }
     }
 
     private static Control? CreateFieldEditor(World? world, FieldInfo field, IComponent component,

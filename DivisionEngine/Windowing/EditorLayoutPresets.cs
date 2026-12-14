@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -60,6 +60,7 @@ namespace DivisionEngine.Editor.Windowing
         private static readonly string Settings = TypeName<SettingsWindowViewModel>();
         private static readonly string Developer = TypeName<DeveloperWindowViewModel>();
         private static readonly string Systems = TypeName<SystemsWindowViewModel>();
+        private static readonly string Animation = TypeName<AnimationWindowViewModel>();
 
         /// <summary>Every built-in layout, in menu order.</summary>
         public static IReadOnlyList<EditorLayoutPreset> All { get; } =
@@ -78,6 +79,10 @@ namespace DivisionEngine.Editor.Windowing
             new("wide-viewport", "Wide Viewport",
                 "Collapses everything except the hierarchy, viewport and properties.",
                 WideViewport),
+            new("animation", "Animation",
+                "A video-production layout: World and viewport above a tall Animation timeline, " +
+                "with Properties on the right for keyed component fields.",
+                AnimationLayout),
             new("minimal", "Minimal",
                 "A single full-window viewport and nothing else.",
                 Minimal, startsSection: true),
@@ -144,6 +149,16 @@ namespace DivisionEngine.Editor.Windowing
         /// <summary>A single full-window viewport.</summary>
         private static EditorLayoutData Minimal() =>
             Create(Group("center", 1, pixel: false, Environment));
+
+        /// <summary>Animation authoring and video-production arrangement.</summary>
+        private static EditorLayoutData AnimationLayout() => Create(
+            H(
+                V(
+                    H(
+                        Group("left", 220, pixel: true, World),
+                        Group("center", 1, pixel: false, Environment)),
+                    Group("bottom", 340, pixel: true, Animation, Assets, Console)),
+                Group("right", 320, pixel: true, Properties)));
 
         /// <summary>Large console and systems view for debugging.</summary>
         private static EditorLayoutData DebugLayout() => Create(

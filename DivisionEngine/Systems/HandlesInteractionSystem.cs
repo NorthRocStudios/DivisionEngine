@@ -12,6 +12,7 @@ using DivisionEngine.Input;
 using DivisionEngine.MathLib;
 using DivisionEngine.MathUtilities;
 using DivisionEngine.Rendering;
+using System;
 
 namespace DivisionEngine.Editor.Systems
 {
@@ -410,6 +411,17 @@ namespace DivisionEngine.Editor.Systems
                             dragStartPosition, dragStartRotation, dragStartScaling,
                             transform.position, transform.rotation, transform.scaling,
                             draggedWorld));
+
+                        // Auto-key: if the animation window is recording, the finished handle
+                        // drag becomes a keyed transform at its playhead.
+                        try
+                        {
+                            AnimationRecordService.OnTransformEdited(draggedWorld, draggedEntity);
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.Warning($"Animation auto-key failed for transform drag: {ex.Message}");
+                        }
                     }
 
                     dragSnapshotValid = false;

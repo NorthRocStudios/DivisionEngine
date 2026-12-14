@@ -700,8 +700,8 @@ namespace DivisionEngine.Editor
                 reflectionCutoff = 0.35f,
                 uvScale = new float2(5f, 5f),
                 triplanarBlend = 1f,
+                roughnessMap = new AssetRef<TextureAsset>(RoughnessTextureId)
             };
-            slabMaterial.roughnessMap = new AssetRef<TextureAsset>(RoughnessTextureId);
             world.AddComponent(slab, slabMaterial);
             world.AddComponent(slab, new Shadows());
             world.AddComponent(slab, new Reflections());

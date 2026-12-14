@@ -33,6 +33,9 @@
       <DataTemplate DataType="{x:Type vm:SystemsWindowViewModel}">
         <local:SystemsWindow/>
       </DataTemplate>
+      <DataTemplate DataType="{x:Type vm:AnimationWindowViewModel}">
+        <local:AnimationWindow/>
+      </DataTemplate>
       <DataTemplate DataType="{x:Type vm:GeometryEditorViewModel}">
         <local:NodeEditorWindow/>
       </DataTemplate>

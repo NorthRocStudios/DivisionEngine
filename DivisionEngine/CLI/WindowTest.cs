@@ -114,8 +114,10 @@ namespace DivisionEngine.Editor
 
         private static string? NodeGraphZoomRange()
         {
-            NodeEditorExampleViewModel example = new();
-            example.Zoom = 0.01;
+            NodeEditorExampleViewModel example = new()
+            {
+                Zoom = 0.01
+            };
             if (Math.Abs(example.Zoom - 0.05) > 1e-9)
                 return ($"zoom clamped to {example.Zoom:0.###} instead of the 5% minimum");
             if (example.ZoomText != "5%")
@@ -1278,8 +1280,10 @@ namespace DivisionEngine.Editor
             if (!store.TrySave("JSON Layout", captured, false, out string? saveError))
                 return $"saving failed: {saveError}";
 
-            LayoutSettings settings = new();
-            settings.CustomLayouts = store.Snapshot();
+            LayoutSettings settings = new()
+            {
+                CustomLayouts = store.Snapshot()
+            };
             string json = Serialize.Default(settings);
 
             LayoutSettings? reloaded = Deserialize.Default<LayoutSettings>(json);

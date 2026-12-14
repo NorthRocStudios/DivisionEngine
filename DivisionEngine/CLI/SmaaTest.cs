@@ -313,8 +313,10 @@ namespace DivisionEngine.Editor
             }
 
             // The legacy single-mode property still maps onto the toggles.
-            Camera legacy = new();
-            legacy.antiAliasing = Camera.AntiAliasingMode.FXAA;
+            Camera legacy = new()
+            {
+                antiAliasing = Camera.AntiAliasingMode.FXAA
+            };
             if (!legacy.enableFxaa || legacy.enableCtss || legacy.enableSmaa)
             {
                 detail = "legacy antiAliasing selector did not map to the FXAA toggle";

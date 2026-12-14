@@ -24,6 +24,7 @@ namespace DivisionEngine.Serialization
         private static JsonSerializerOptions DefaultSerializationSettings => new JsonSerializerOptions
         {
             WriteIndented = true,
+            Converters = { new CurveJsonConverter() },
         };
 
         /// <summary>

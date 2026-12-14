@@ -8,8 +8,6 @@
 // Ported from the MIT-licensed SMAA reference generators, Copyright (c) 2013
 // Jorge Jimenez et al. See THIRD_PARTY_NOTICES.md.
 //
-using DivisionEngine.MathLib;
-
 namespace DivisionEngine.Rendering.AntiAliasing
 {
     /// <summary>

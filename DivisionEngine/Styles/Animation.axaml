@@ -1,0 +1,171 @@
+<!--
+  Division Engine editor: Animation window styles.
+
+  The Animation window builds its chrome in code (toolbar, transport buttons, key-pane
+  tabs), so this sheet gives those controls their look without repeating setters in the
+  window. The timeline, clip strips, playhead and keys are custom drawn by TimelineView
+  and DopeSheetView; their colours are design tokens declared in Theme.axaml under
+  Div.Timeline.* and resolved through EditorPalette, because DrawingContext has no style
+  classes to target.
+
+  Everything here reuses the shared tokens and the existing toolbar/button metrics; only
+  the Animation-specific vocabulary (anim- prefix) lives in this file.
+-->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:materialIcons="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia">
+
+  <!-- ============================== Window toolbar ============================ -->
+
+  <Style Selector="DockPanel.anim-toolbar">
+    <Setter Property="Height" Value="30"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Toolbar}"/>
+  </Style>
+
+  <!-- Transport buttons keep the shared editor tool-button look; only the tap target and
+       the play button's emphasis are Animation-specific. -->
+  <Style Selector="Button.anim-transport-button">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Window}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Primary}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="Padding" Value="4,2"/>
+    <Setter Property="MinWidth" Value="26"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="Button.anim-transport-button:pointerover">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlHover}"/>
+  </Style>
+  <Style Selector="Button.anim-transport-button:pressed">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlPressed}"/>
+  </Style>
+  <Style Selector="Button.anim-transport-button:disabled">
+    <Setter Property="Opacity" Value="0.35"/>
+  </Style>
+  <Style Selector="Button.anim-play-button">
+    <Setter Property="MinWidth" Value="32"/>
+  </Style>
+
+  <!-- Toolbar toggles (record, snap, loop). Checked state is the accent, so the active
+       modes read at a glance without adding another control. -->
+  <Style Selector="ToggleButton.anim-toggle">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Window}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Primary}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="Padding" Value="4,2"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="ToggleButton.anim-toggle:pointerover">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlHover}"/>
+  </Style>
+  <Style Selector="ToggleButton.anim-toggle:checked">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlPressed}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+  </Style>
+  <!-- Record is the one toggle that is semantically destructive: on means every edit
+       writes keys, so its checked state is red rather than the neutral accent. -->
+  <Style Selector="ToggleButton.anim-record-toggle:checked">
+    <Setter Property="Background" Value="#4A2020"/>
+    <Setter Property="Foreground" Value="#F09080"/>
+  </Style>
+
+  <Style Selector="ComboBox.anim-sequence-combo">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Window}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="0,2,4,2"/>
+  </Style>
+  <Style Selector="ComboBox.anim-channel-combo">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Window}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Height" Value="22"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="6,2,4,2"/>
+  </Style>
+
+  <Style Selector="TextBlock.anim-timecode">
+    <Setter Property="FontFamily" Value="Consolas"/>
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="TextBlock.anim-fps">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- ================================ Status bar ============================= -->
+
+  <Style Selector="Border.anim-status">
+    <Setter Property="Height" Value="20"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.CommandBar}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Border.CommandBar}"/>
+    <Setter Property="BorderThickness" Value="0,1,0,0"/>
+  </Style>
+  <Style Selector="TextBlock.anim-status-text">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="8,0"/>
+  </Style>
+
+  <!-- =============================== Key pane header ========================= -->
+
+  <Style Selector="DockPanel.anim-pane-header">
+    <Setter Property="Height" Value="28"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Toolbar}"/>
+  </Style>
+
+  <!-- Dope Sheet / Curves tabs: a pair of toggle buttons where the checked one gets the
+       same darker raised surface the main tab strip uses for its selected tab. -->
+  <Style Selector="ToggleButton.anim-tab">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="Padding" Value="7,3"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="ToggleButton.anim-tab:pointerover">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlHover}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Body}"/>
+  </Style>
+  <Style Selector="ToggleButton.anim-tab:checked">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Panel}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
+  </Style>
+
+  <Style Selector="TextBlock.anim-clip-label">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    <Setter Property="MaxWidth" Value="260"/>
+    <Setter Property="Margin" Value="10,0,0,0"/>
+  </Style>
+
+  <!-- ============================== Curve pane =============================== -->
+
+  <Style Selector="Border.anim-curve-host">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Deepest}"/>
+  </Style>
+  <Style Selector="TextBlock.anim-curve-empty">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+  </Style>
+
+  <!-- ============================== Splitter ================================= -->
+
+  <Style Selector="GridSplitter.anim-splitter-row">
+    <Setter Property="Background" Value="{DynamicResource Div.Border.Divider}"/>
+    <Setter Property="Height" Value="4"/>
+  </Style>
+
+</Styles>
