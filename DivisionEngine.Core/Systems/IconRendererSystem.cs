@@ -16,9 +16,9 @@ namespace DivisionEngine.Systems
     /// </summary>
     public class IconRendererSystem : SystemBase
     {
-        public static bool Enabled { get; set; } = true;
+        public override SystemScope Scope => SystemScope.App;
 
-        private static readonly Dictionary<uint, (float3 pos, IconType icon, float3 dir)> iconsToRender = [];
+        public static bool Enabled { get; set; } = true;
 
         public override void Awake()
         {
@@ -38,33 +38,41 @@ namespace DivisionEngine.Systems
 
         public override void EditorUpdate()
         {
-            iconsToRender.Clear();
-            if (!Enabled || RenderPipeline.Instance == null || EngineCore.IsInPlayMode || WorldManager.CurrentWorld == null)
+            RenderPipeline? pipeline = RenderPipeline.Instance;
+            pipeline?.BeginIconFrame();
+
+            if (!Enabled || pipeline == null || EngineCore.IsInPlayMode || WorldManager.CurrentWorld == null)
             {
-                RenderPipeline.Instance?.ClearIcons();
+                pipeline?.ClearIcons();
                 return;
             }
 
-            foreach (var entityId in W.Query<Transform>())
+            // Icons are editor overlays for every enabled world, not just the active one:
+            // background worlds still render and can be edited.
+            List<World> worlds = [];
+            WorldManager.CollectWorlds(worlds);
+
+            foreach (World world in worlds)
             {
-                // Icons are editor overlays for things in the scene, so a switched-off entity
-                // loses its icon with everything else.
-                if (!W.IsEntityEnabled(entityId)) continue;
-
-                var transform = W.GetComponent<Transform>(entityId);
-                if (transform == null) continue;
-
-                IconType icon = IconDefinitions.GetIconForEntity(entityId, WorldManager.CurrentWorld);
-                if (icon != IconType.None)
+                foreach (uint entityId in world.Query<Transform>())
                 {
+                    // Icons are editor overlays for things in the scene, so a switched-off
+                    // entity loses its icon with everything else.
+                    if (!world.IsEntityEnabled(entityId)) continue;
+
+                    Transform? transform = world.GetComponent<Transform>(entityId);
+                    if (transform == null) continue;
+
+                    IconType icon = IconDefinitions.GetIconForEntity(entityId, world);
+                    if (icon == IconType.None) continue;
+
                     float3 direction = float3.zero;
 
                     // Get direction for directional lights
-                    if (W.HasComponent<Components.Lights.DirectionalLight>(entityId))
+                    if (world.HasComponent<Components.Lights.DirectionalLight>(entityId))
                         direction = transform.Forward;
 
-                    iconsToRender[entityId] = (transform.position, icon, direction);
-                    RenderPipeline.Instance?.ShowIcon(transform.position, icon, direction, entityId);
+                    pipeline.ShowIcon(transform.position, icon, direction, entityId, world);
                 }
             }
         }

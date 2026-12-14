@@ -56,7 +56,7 @@ namespace DivisionEngine.Editor
                 else
                     Console.Error.WriteLine($"--project: '{candidate}' is not a Division Engine project");
 
-                return args.Take(projectIndex).ToArray();
+                return [.. args.Take(projectIndex)];
             }
             return args;
         }

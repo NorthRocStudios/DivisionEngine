@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -14,6 +14,8 @@ namespace DivisionEngine.Systems
     /// </summary>
     internal class SettingsSystem : SystemBase
     {
+        public override SystemScope Scope => SystemScope.App;
+
         private int saveTimer;
         private const int SAVE_INTERVAL = 120; // Save every 120 frames (at 60 fps about 2 seconds; 30fps, 4s)
         private static bool hasChanges;

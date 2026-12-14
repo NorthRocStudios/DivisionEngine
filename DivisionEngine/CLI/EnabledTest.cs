@@ -805,9 +805,7 @@ namespace DivisionEngine.Editor
                 Pump();
                 LayOut(worldWindow, 420, 660);
 
-                List<Button> eyes = FindDescendants<Button>(worldWindow)
-                    .Where(button => button.Classes.Contains("world-row-toggle"))
-                    .ToList();
+                List<Button> eyes = [.. FindDescendants<Button>(worldWindow).Where(button => button.Classes.Contains("world-row-toggle"))];
                 if (eyes.Count == 0) return Fail("world window rows have no eye button");
                 if (eyes.Count(button => button.IsVisible) != 1)
                     return Fail($"{eyes.Count(button => button.IsVisible)} eye buttons are visible, expected 1");

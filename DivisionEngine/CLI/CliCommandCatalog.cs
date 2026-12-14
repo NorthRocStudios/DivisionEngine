@@ -334,6 +334,16 @@ internal static class CliCommandCatalog
             ],
             WorldTest.Run),
         new(
+            "multiworldtest",
+            "multiworldtest [--ui] [--out <dir>]",
+            "Additive multi-world checks (loaded set, scoped systems, combined renderer, play mode).",
+            [
+                "Options: --ui          also render the World window with two worlds offscreen",
+                "         --out <dir>   artifact directory (default artifacts/multiworld)",
+                "Exits 1 on failure.",
+            ],
+            MultiWorldTest.Run),
+        new(
             "newprojecttest",
             "newprojecttest",
             "File > New checks (saves the project, resets the editor and rebinds the renderer).",

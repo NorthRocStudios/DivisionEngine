@@ -31,6 +31,8 @@ namespace DivisionEngine.Editor.Systems
     /// </remarks>
     internal class ShaderCompileTaskSystem : SystemBase
     {
+        public override SystemScope Scope => SystemScope.App;
+
         /// <summary>
         /// Tasks by shader and kernel, shared by every instance.
         /// </summary>

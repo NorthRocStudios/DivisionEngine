@@ -18,6 +18,8 @@ namespace DivisionEngine.Editor.Systems
     /// </summary>
     internal class EditorControlsSystem : SystemBase
     {
+        public override SystemScope Scope => SystemScope.App;
+
         private readonly Dictionary<KeyCode, bool> previousKeyStates = [];
 
         public override void EditorUpdate()
@@ -40,13 +42,14 @@ namespace DivisionEngine.Editor.Systems
                     case KeyCode.Delete:
                         // Only ever act on an explicitly selected entity: Selection.Entity
                         // defaults to uint.MaxValue and an entity selection sets the type.
-                        if (Selection.SelectedType == SelectionType.Entity && W.EntityExists(Selection.Entity))
+                        World? deleteWorld = Selection.EntityWorld;
+                        if (Selection.SelectedType == SelectionType.Entity &&
+                            deleteWorld != null && deleteWorld.EntityExists(Selection.Entity))
                         {
-                            var w = WorldManager.CurrentWorld;
-                            if (w != null)
+                            if (WorldManager.IsWorldLoaded(deleteWorld))
                             {
                                 uint id = Selection.Entity;
-                                UndoManager.Execute(new RemoveEntityCommand(id, w));
+                                UndoManager.Execute(new RemoveEntityCommand(id, deleteWorld));
                                 Selection.Clear();
                                 MainWindowViewModel.vm!.RecentControlsText = $"(Delete) : Removed Entity {id}";
                             }
@@ -54,12 +57,12 @@ namespace DivisionEngine.Editor.Systems
                         break;
                     case KeyCode.D:
                         if (InputSystem.IsCtrlPressed() && Selection.SelectedType == SelectionType.Entity &&
-                            Selection.Entity != uint.MaxValue)
+                            Selection.Entity != uint.MaxValue && Selection.EntityWorld is { } duplicateWorld &&
+                            duplicateWorld.EntityExists(Selection.Entity))
                         {
-                            var w = WorldManager.CurrentWorld;
-                            if (w != null && w.EntityExists(Selection.Entity))
+                            if (WorldManager.IsWorldLoaded(duplicateWorld))
                             {
-                                UndoManager.Execute(new DuplicateEntityCommand(Selection.Entity, w));
+                                UndoManager.Execute(new DuplicateEntityCommand(Selection.Entity, duplicateWorld));
                                 MainWindowViewModel.vm!.RecentControlsText = $"(Ctrl + D) : Duplicate Entity {Selection.Entity}";
                             }
                         }

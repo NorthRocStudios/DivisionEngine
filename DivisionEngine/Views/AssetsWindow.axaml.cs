@@ -120,10 +120,15 @@ public partial class AssetsWindow : EditorWindow
     private AssetType currentFilter = AssetType.None;
     private static bool subscribedProjectEvents;
     private bool subscribedToFolderEvents;
+    private bool subscribedToWorlds;
     private AssetManager? subscribedAssetManager;
 
     // Asset tint
     private readonly Dictionary<string, Action<IBrush>> assetTintSetters = [];
+    // World assets are not owned by the AssetManager (they have no importer), but their
+    // cards use the same tint path as every other asset. These IDs are the ones whose
+    // load state is derived from the loaded-world set instead of AssetManager.
+    private readonly HashSet<string> worldAssetTintIds = [];
     private static readonly IBrush TintLoaded = EditorColor.FromRGB(24, 48, 28);
     private static readonly IBrush TintLoading = EditorColor.FromRGB(22, 34, 58);
     private static readonly IBrush TintUnloaded = EditorColor.FromRGB(46, 24, 24);
@@ -542,6 +547,7 @@ public partial class AssetsWindow : EditorWindow
             SubscribeToFolderEventsIfNeeded();
             SyncAssetManagerSubscription();
         }
+        SyncWorldSubscription();
 
         Selection.OnSelectionChanged += OnGlobalSelectionChanged; // subscribe to selection
 
@@ -558,6 +564,7 @@ public partial class AssetsWindow : EditorWindow
 
             SubscribeToFolderEventsIfNeeded();
             SyncAssetManagerSubscription();
+            SyncWorldSubscription();
             if (!string.IsNullOrEmpty(currentPath))
                 Dispatcher.UIThread.Post(() => { if (IsLoaded) LoadAssetsAtPathNew(currentPath); });
             if (activeTab == AssetsTab.DemoLibrary) Dispatcher.UIThread.Post(EnsureDemoLibraryBuilt);
@@ -600,10 +607,62 @@ public partial class AssetsWindow : EditorWindow
         subscribedAssetManager = null;
     }
 
+    private void SyncWorldSubscription()
+    {
+        if (subscribedToWorlds) return;
+        WorldManager.WorldsChanged += OnWorldsChanged;
+        subscribedToWorlds = true;
+    }
+
+    private void UnsubscribeWorlds()
+    {
+        if (!subscribedToWorlds) return;
+        WorldManager.WorldsChanged -= OnWorldsChanged;
+        subscribedToWorlds = false;
+    }
+
+    private void OnWorldsChanged() => Dispatcher.UIThread.Post(RefreshWorldAssetStates);
+
+    /// <summary>
+    /// Re-applies the standard loaded/unloaded tint to visible world cards after the loaded
+    /// set changes (load, unload, active switch, project transition). Non-world assets keep
+    /// using their AssetManager load-state event.
+    /// </summary>
+    private void RefreshWorldAssetStates()
+    {
+        foreach (string assetId in worldAssetTintIds)
+        {
+            if (assetTintSetters.TryGetValue(assetId, out Action<IBrush>? setter))
+                setter(GetTintForState(GetAssetLoadState(assetId)));
+        }
+    }
+
+    /// <summary>
+    /// Resolves the tint state for one asset. Worlds do not have an AssetManager importer,
+    /// so their "loaded" state is membership in the editor's loaded-world set; every other
+    /// asset keeps the normal AssetManager state.
+    /// </summary>
+    private static AssetLoadState GetAssetLoadState(string assetId)
+    {
+        AssetMetadata? metadata = AssetDatabase.GetAssetMetadataByID(assetId);
+        if (metadata?.Type == AssetType.World)
+        {
+            return IsWorldAssetLoaded(metadata)
+                ? AssetLoadState.Loaded
+                : AssetLoadState.Unloaded;
+        }
+
+        return ProjectManager.AssetManager?.GetLoadState(assetId) ?? AssetLoadState.Unloaded;
+    }
+
+    private static bool IsWorldAsset(string assetId) =>
+        AssetDatabase.GetAssetMetadataByID(assetId)?.Type == AssetType.World;
+
     private void OnAssetLoadStateChanged(string assetId, AssetLoadState state) =>
         Dispatcher.UIThread.Post(() =>
         {
-            if (assetTintSetters.TryGetValue(assetId, out Action<IBrush>? setter)) setter(GetTintForState(state));
+            if (assetTintSetters.TryGetValue(assetId, out Action<IBrush>? setter))
+                setter(GetTintForState(GetAssetLoadState(assetId)));
         });
 
     private static IBrush GetTintForState(AssetLoadState state) => state switch
@@ -616,7 +675,14 @@ public partial class AssetsWindow : EditorWindow
     private void ApplyAssetTint(string assetId, Action<IBrush> setter)
     {
         assetTintSetters[assetId] = setter;
-        setter(GetTintForState(ProjectManager.AssetManager?.GetLoadState(assetId) ?? AssetLoadState.Unloaded));
+        if (IsWorldAsset(assetId)) worldAssetTintIds.Add(assetId);
+        setter(GetTintForState(GetAssetLoadState(assetId)));
+    }
+
+    private static bool IsWorldAssetLoaded(AssetMetadata asset)
+    {
+        if (asset.Type != AssetType.World) return false;
+        return WorldManager.FindLoadedWorld(asset.ID, asset.RelativePath) != null;
     }
 
     /// <summary>
@@ -1418,6 +1484,7 @@ public partial class AssetsWindow : EditorWindow
             subscribedToFolderEvents = false;
         }
         UnsubscribeAssetManager();
+        UnsubscribeWorlds();
     }
 
     private void SubscribeToFolderEventsIfNeeded()
@@ -1456,6 +1523,7 @@ public partial class AssetsWindow : EditorWindow
         itemCountText.Text = "0 items";
 
         assetTintSetters.Clear();
+        worldAssetTintIds.Clear();
         ReleaseTileThumbnails();
         assetsTileGrid.Children.Clear();
         rowItems.Clear();
@@ -1514,6 +1582,7 @@ public partial class AssetsWindow : EditorWindow
         try
         {
             assetTintSetters.Clear();
+            worldAssetTintIds.Clear();
             // Free the previous tiles' thumbnails before the grid (and their Image
             // controls) are discarded.
             ReleaseTileThumbnails();

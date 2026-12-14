@@ -41,6 +41,7 @@ DivisionEngine.Editor.exe --cli primitivetest # SDF primitive components, includ
 DivisionEngine.Editor.exe --cli geometrytest  # DSDF format + Geometry Editor (nodes, graph import/export, preview)
 DivisionEngine.Editor.exe --cli windowtest    # dock layouts, built-in presets, custom layouts
 DivisionEngine.Editor.exe --cli worldtest     # world assets, save state and the World window
+DivisionEngine.Editor.exe --cli multiworldtest # additive worlds: scoped systems, combined rendering, persistence, play mode
 DivisionEngine.Editor.exe --cli newprojecttest # File > New: save, default world/layout, renderer rebind
 DivisionEngine.Editor.exe --cli environmentdroptest # environment texture drops: material lookup, object ID picking, undo
 DivisionEngine.Editor.exe --cli curvetest     # animation curve evaluation and serialization

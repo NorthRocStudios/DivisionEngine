@@ -42,6 +42,12 @@ namespace DivisionEngine
         public WorldFile? File { get; set; }
 
         /// <summary>
+        /// Whether this world participates in simulation and rendering. A disabled world
+        /// stays loaded and editable; its systems and content are simply skipped.
+        /// </summary>
+        public bool Enabled { get; set; } = true;
+
+        /// <summary>
         /// All componenents in the world organized by component type => entity => component data.
         /// </summary>
         public Dictionary<Type, Dictionary<uint, IComponent>> components;
@@ -290,7 +296,12 @@ namespace DivisionEngine
                     try
                     {
                         if (Activator.CreateInstance(type) is SystemBase system)
+                        {
+                            // App systems are created once by AppSystems; a world must not
+                            // own a second copy of the editor services.
+                            if (system.Scope == SystemScope.App) continue;
                             RegisterSystem(system);
+                        }
                         else
                             AddSystemLoadError($"Could not instantiate system '{fullName}'.");
                     }
@@ -444,6 +455,11 @@ namespace DivisionEngine
             {
                 if (Activator.CreateInstance(type) is SystemBase created)
                 {
+                    // App systems belong to AppSystems, not to individual worlds. This is
+                    // an expected skip, not a load error.
+                    if (created.Scope == SystemScope.App) return false;
+
+                    created.World = this;
                     system = created;
                     return true;
                 }
@@ -495,6 +511,7 @@ namespace DivisionEngine
         /// <param name="system">System to register</param>
         private void RegisterSystem(SystemBase system)
         {
+            system.World = this;
             systems.Add(system);
 
             try
@@ -643,8 +660,14 @@ namespace DivisionEngine
         /// <summary>
         /// Calls all systems that implement "Unload".
         /// </summary>
-        public void CallUnload() =>
+        public void CallUnload()
+        {
             Execute(unloadSystems, SystemCallback.Unload, static system => system.Unload());
+
+            // Drop any per-world render packet; a closed world must not keep contributing
+            // stale geometry if it is still referenced by a render frame.
+            Systems.SDFRenderSystem.ForgetWorld(this);
+        }
 
         /// <summary>
         /// Calls all systems that implement "AppExit".
@@ -663,9 +686,14 @@ namespace DivisionEngine
         /// and isolating exceptions. A throwing system is logged and skipped; the rest of
         /// the world keeps running.
         /// </summary>
-        private static void Execute(
+        private void Execute(
             List<SystemBase> systems, SystemCallback callback, Action<SystemBase> invoke)
         {
+            // Every callback runs with its own world as the ambient world. W and any
+            // engine helper that resolves a world then address this world, never the
+            // editor's currently active one.
+            using WorldContext.Scope context = WorldContext.Enter(this);
+
             for (int i = 0; i < systems.Count; i++)
             {
                 SystemBase system = systems[i];
@@ -1156,6 +1184,7 @@ namespace DivisionEngine
             {
                 NextEntityId = NextEntityId,
                 File = File?.Clone(),
+                Enabled = Enabled,
             };
 
             // Copy all entities, keeping their original IDs. Restoring a snapshot then cannot

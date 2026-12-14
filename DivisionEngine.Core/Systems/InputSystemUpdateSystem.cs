@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -14,12 +14,14 @@ namespace DivisionEngine.Systems
     /// </summary>
     internal class InputSystemUpdateSystem : SystemBase
     {
+        public override SystemScope Scope => SystemScope.App;
+
         public override int Priority => 1000;
 
         public override void FixedUpdate()
         {
             if (EngineCore.IsInPlayMode)
-                InputSystem.Instance!.InvokeInputUpdate();
+                InputSystem.Instance?.InvokeInputUpdate();
         }
 
         public override void EditorUpdate()

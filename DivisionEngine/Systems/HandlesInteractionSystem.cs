@@ -20,12 +20,15 @@ namespace DivisionEngine.Editor.Systems
     /// </summary>
     public class HandleInteractionSystem : SystemBase
     {
+        public override SystemScope Scope => SystemScope.App;
+
         public override int Priority => -10;
 
         public static bool IsDragging { get; private set; } = false;
 
         private static uint selectedHandle = 0;
         private static uint draggedEntity = uint.MaxValue;
+        private static World? draggedWorld;
 
         // Last pointer position the hover picking data was requested for.
         private static int lastHoverPixelX = -1;
@@ -70,11 +73,13 @@ namespace DivisionEngine.Editor.Systems
             if (Selection.SelectedType == SelectionType.Entity && selection is uint entity)
             {
                 draggedEntity = entity;
+                draggedWorld = Selection.EntityWorld;
                 Debug.Info($"HandleInteraction: Entity selected {selection}");
             }
             else
             {
                 draggedEntity = uint.MaxValue;
+                draggedWorld = null;
                 RenderPipeline.Instance?.HideHandles();
                 Debug.Info("HandleInteraction: No entity selected");
             }
@@ -119,7 +124,15 @@ namespace DivisionEngine.Editor.Systems
             // Always update handle position to match selected entity's transform
             if (draggedEntity != uint.MaxValue && !IsDragging)
             {
-                Transform? transform = W.GetComponent<Transform>(draggedEntity);
+                // A disabled world contributes no rendering, so its gizmo has nothing to
+                // sit on. The entity stays selected and editable through the inspector.
+                if (draggedWorld is { Enabled: false })
+                {
+                    RenderPipeline.Instance?.HideHandles();
+                    return;
+                }
+
+                Transform? transform = draggedWorld?.GetComponent<Transform>(draggedEntity);
                 if (transform != null) RenderPipeline.Instance?.ShowHandles(transform.position, EditorSettings.Instance!.EditorHandleScale);
                 else RenderPipeline.Instance?.HideHandles();
             }
@@ -189,7 +202,7 @@ namespace DivisionEngine.Editor.Systems
                 cameraRight = camTransform.Right;
                 cameraUp = camTransform.Up;
 
-                Transform? entityTransform = W.GetComponent<Transform>(draggedEntity);
+                Transform? entityTransform = draggedWorld?.GetComponent<Transform>(draggedEntity);
                 if (entityTransform == null && handleId > 0)
                 {
                     Debug.Error($"HandleInteraction: No Transform component on entity {draggedEntity}");
@@ -284,7 +297,7 @@ namespace DivisionEngine.Editor.Systems
 
                 if ((delta.x != 0 || delta.y != 0) && draggedEntity != uint.MaxValue)
                 {
-                    Transform? transform = W.GetComponent<Transform>(draggedEntity);
+                    Transform? transform = draggedWorld?.GetComponent<Transform>(draggedEntity);
                     if (transform == null) return;
 
                     // Translation
@@ -307,7 +320,7 @@ namespace DivisionEngine.Editor.Systems
                         );
 
                         transform.position = currentPosition;
-                        PropertiesRefreshSystem.OnFieldChanged(draggedEntity, typeof(Transform).FullName);
+                        PropertiesRefreshSystem.OnFieldChanged(draggedWorld, draggedEntity, typeof(Transform).FullName);
                         RenderPipeline.Instance?.ShowHandles(transform.position, EditorSettings.Instance!.EditorHandleScale);
 
                         // Update distance as we move
@@ -339,7 +352,7 @@ namespace DivisionEngine.Editor.Systems
                         }
 
                         transform.scaling = newScale;
-                        PropertiesRefreshSystem.OnFieldChanged(draggedEntity, typeof(Transform).FullName);
+                        PropertiesRefreshSystem.OnFieldChanged(draggedWorld, draggedEntity, typeof(Transform).FullName);
                         currentScale = newScale; // Update current scale for next frame
 
                         if (scaleDelta != 0)
@@ -368,7 +381,7 @@ namespace DivisionEngine.Editor.Systems
                                 float4 deltaRot = Quaternion.CreateFromAxisAngle(rotationAxis, angleDelta);
                                 transform.rotation = Quaternion.Normalize(Quaternion.Multiply(deltaRot, transform.rotation));
 
-                                PropertiesRefreshSystem.OnFieldChanged(draggedEntity, typeof(Transform).FullName);
+                                PropertiesRefreshSystem.OnFieldChanged(draggedWorld, draggedEntity, typeof(Transform).FullName);
                                 lastAngle = currentAngle;
                             }
                         }
@@ -386,7 +399,7 @@ namespace DivisionEngine.Editor.Systems
                 // Record the whole drag as one undoable action (no-op when nothing changed).
                 if (dragSnapshotValid)
                 {
-                    Transform? transform = W.GetComponent<Transform>(draggedEntity);
+                    Transform? transform = draggedWorld?.GetComponent<Transform>(draggedEntity);
                     if (transform != null &&
                         (!transform.position.Equals(dragStartPosition) ||
                          !transform.rotation.Equals(dragStartRotation) ||
@@ -395,7 +408,8 @@ namespace DivisionEngine.Editor.Systems
                         UndoManager.Execute(new TransformCommand(
                             draggedEntity,
                             dragStartPosition, dragStartRotation, dragStartScaling,
-                            transform.position, transform.rotation, transform.scaling));
+                            transform.position, transform.rotation, transform.scaling,
+                            draggedWorld));
                     }
 
                     dragSnapshotValid = false;
@@ -439,7 +453,10 @@ namespace DivisionEngine.Editor.Systems
 
         private static Transform? GetMainCamera()
         {
-            foreach (var (_, transform, camera) in W.QueryData<Transform, Camera>())
+            World? world = RenderPipeline.Instance?.RenderActiveWorld ?? WorldManager.CurrentWorld;
+            if (world == null) return null;
+
+            foreach (var (_, transform, camera) in world.QueryData<Transform, Camera>())
                 if (camera.isActive)
                     return transform;
             return null;

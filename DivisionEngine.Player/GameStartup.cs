@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -36,6 +36,7 @@ public class GameStartup
     public static void Main(string[] args)
     {
         UserInput = new InputSystem();
+        AppSystems.EnsureInitialized();
 
         string projectPath = ParseCommandLineArgs(args); // Parse command line args
         LoadProjectOrDefaultWorld(projectPath);
@@ -57,6 +58,7 @@ public class GameStartup
         engineCancellationTokenSource.Cancel();
         engineCoreTask?.Wait(1000);
         engineCancellationTokenSource.Dispose();
+        AppSystems.Shutdown();
     }
 
     /// <summary>

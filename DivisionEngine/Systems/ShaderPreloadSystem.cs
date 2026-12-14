@@ -34,6 +34,8 @@ namespace DivisionEngine.Editor.Systems
     /// </remarks>
     internal class ShaderPreloadSystem : SystemBase
     {
+        public override SystemScope Scope => SystemScope.App;
+
         private static readonly object sync = new();
 
         private static EditorTask? preloadTask;

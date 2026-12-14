@@ -85,6 +85,7 @@ namespace DivisionEngine.Systems
 
         private sealed class TerrainState
         {
+            public World World = null!;
             public uint EntityId;
             public SDFTerrain Settings = null!;
             public SDFTerrainMaterial? Material;
@@ -118,10 +119,12 @@ namespace DivisionEngine.Systems
             public float4[] Data = [];
         }
 
-        private static readonly Dictionary<uint, TerrainState> terrainStates = [];
+        private static readonly Dictionary<(World World, uint EntityId), TerrainState> terrainStates = [];
         private static readonly List<TerrainState> stateOrder = [];
         private static DivisionShader? bakeShader;
         private static DivisionShader? chunkStreamShader;
+        private static DivisionComputeContext? bakeShaderContext;
+        private static DivisionComputeContext? chunkStreamShaderContext;
 
         // The terrain state is static, so the world's render thread and a project teardown
         // on the UI thread can touch it at the same time. Every access goes through this
@@ -145,9 +148,62 @@ namespace DivisionEngine.Systems
         /// </summary>
         public override void Unload()
         {
+            World? owner = World ?? WorldContext.Current ?? WorldManager.CurrentWorld;
+            if (owner == null) return;
+
             lock (stateLock)
             {
+                ReleaseWorldTerrainState(owner);
+            }
+        }
+
+        /// <summary>
+        /// Removes one world's terrain states and rebuilds the shared GPU-facing arrays from
+        /// the states that remain. Other worlds keep streaming and rendering untouched.
+        /// </summary>
+        private static void ReleaseWorldTerrainState(World world)
+        {
+            int removed = 0;
+            for (int i = stateOrder.Count - 1; i >= 0; i--)
+            {
+                TerrainState state = stateOrder[i];
+                if (!ReferenceEquals(state.World, world)) continue;
+
+                state.Pending.Clear();
+                state.Desired.Clear();
+                while (state.Completed.TryDequeue(out _)) { }
+                stateOrder.RemoveAt(i);
+                terrainStates.Remove((world, state.EntityId));
+                removed++;
+            }
+
+            if (removed == 0) return;
+            if (stateOrder.Count == 0)
+            {
                 ReleaseAllTerrainState();
+                return;
+            }
+
+            pendingUploads.Clear();
+            AssignBufferOffsets();
+            RebuildGlobalBuffers();
+            DataVersion++;
+            ChunkInfoVersion++;
+            RecalculateCounters();
+
+            // The shared buffer layout changed, so the pipeline must rebuild its GPU copies.
+            UpdatedTerrainData?.Invoke();
+        }
+
+        private static void RecalculateCounters()
+        {
+            LoadedChunkCount = 0;
+            PendingChunkCount = 0;
+            foreach (TerrainState state in stateOrder)
+            {
+                PendingChunkCount += state.InFlight;
+                for (int i = 0; i < state.ChunkInfo.Length; i++)
+                    if (state.ChunkInfo[i].z != 0) LoadedChunkCount++;
             }
         }
 
@@ -184,8 +240,10 @@ namespace DivisionEngine.Systems
 
             bakeShader?.Dispose();
             bakeShader = null;
+            bakeShaderContext = null;
             chunkStreamShader?.Dispose();
             chunkStreamShader = null;
+            chunkStreamShaderContext = null;
 
             // The pipeline rebuilds its terrain buffers from these empty arrays, which
             // releases the GPU copies that were sized but now hold nothing.
@@ -206,14 +264,17 @@ namespace DivisionEngine.Systems
 
         private void RenderLocked()
         {
+            World? owner = World ?? WorldContext.Current;
+            if (owner == null) return;
+
             // A switched-off terrain is treated as absent: its heightmap is released instead of
             // streamed, and re-enabling it bakes it again like a freshly added terrain.
             List<(uint Id, SDFTerrain Terrain, Transform? Transform)> terrains = [];
-            foreach ((uint id, SDFTerrain terrain) in W.QueryData<SDFTerrain>())
+            foreach ((uint id, SDFTerrain terrain) in owner.QueryData<SDFTerrain>())
             {
-                if (!W.IsEntityEnabled(id)) continue;
+                if (!owner.IsEntityEnabled(id)) continue;
 
-                terrains.Add((id, terrain, W.GetComponent<Transform>(id)));
+                terrains.Add((id, terrain, owner.GetComponent<Transform>(id)));
             }
 
             float3 cameraPosition = GetCameraPosition();
@@ -222,10 +283,30 @@ namespace DivisionEngine.Systems
             bool structureChanged = false;
             List<(int Offset, int Count)> dirtyRanges = [];
 
+            // Legacy/tool code can replace the current world without unloading it (CLI
+            // scenes do this repeatedly). Those worlds can never become visible again, so
+            // their terrain states must not keep accumulating in the shared buffers.
+            for (int i = stateOrder.Count - 1; i >= 0; i--)
+            {
+                TerrainState orphan = stateOrder[i];
+                if (ReferenceEquals(orphan.World, owner)) continue;
+                if (WorldManager.IsWorldLoaded(orphan.World) ||
+                    ReferenceEquals(orphan.World, WorldManager.CurrentWorld)) continue;
+
+                orphan.Pending.Clear();
+                orphan.Desired.Clear();
+                while (orphan.Completed.TryDequeue(out _)) { }
+                stateOrder.RemoveAt(i);
+                terrainStates.Remove((orphan.World, orphan.EntityId));
+                structureChanged = true;
+            }
+
             // Remove states for destroyed terrains.
             for (int i = stateOrder.Count - 1; i >= 0; i--)
             {
                 TerrainState state = stateOrder[i];
+                if (!ReferenceEquals(state.World, owner)) continue;
+
                 bool present = false;
                 for (int t = 0; t < terrains.Count; t++)
                 {
@@ -234,7 +315,7 @@ namespace DivisionEngine.Systems
                 if (!present)
                 {
                     stateOrder.RemoveAt(i);
-                    terrainStates.Remove(state.EntityId);
+                    terrainStates.Remove((owner, state.EntityId));
                     structureChanged = true;
                 }
             }
@@ -244,10 +325,10 @@ namespace DivisionEngine.Systems
             {
                 float3 position = transform?.position ?? new float3(0f, 0f, 0f);
                 bool added = false;
-                if (!terrainStates.TryGetValue(id, out TerrainState? state))
+                if (!terrainStates.TryGetValue((owner, id), out TerrainState? state))
                 {
-                    state = new TerrainState { EntityId = id };
-                    terrainStates[id] = state;
+                    state = new TerrainState { World = owner, EntityId = id };
+                    terrainStates[(owner, id)] = state;
                     stateOrder.Add(state);
                     added = true;
                 }
@@ -257,8 +338,8 @@ namespace DivisionEngine.Systems
                 // Resolve the terrain's material every frame: an inspector edit (or a
                 // texture finishing loading) must reach the GPU without baking the
                 // heightmap again.
-                state.Material = W.GetComponent<SDFTerrainMaterial>(id);
-                state.LegacyMaterial = state.Material == null ? W.GetComponent<SDFMaterial>(id) : null;
+                state.Material = owner.GetComponent<SDFTerrainMaterial>(id);
+                state.LegacyMaterial = state.Material == null ? owner.GetComponent<SDFMaterial>(id) : null;
                 ApplyTerrainMaterial(state);
 
                 int paramHash = ComputeParamHash(terrain);
@@ -279,6 +360,8 @@ namespace DivisionEngine.Systems
 
             foreach (TerrainState state in stateOrder)
             {
+                if (!ReferenceEquals(state.World, owner)) continue;
+
                 if (state.Settings.infinite)
                 {
                     float2 localCamera = new float2(
@@ -814,7 +897,15 @@ namespace DivisionEngine.Systems
             using StructuredBuffer<TerrainDTO> metaBuffer = context.CreateStructuredBuffer([meta]);
             using RWBuffer<float4> output = context.CreateRWBuffer<float4>(count * stride * stride);
 
-            chunkStreamShader ??= context.CompileShader(typeof(TerrainChunkStreamShader));
+            // GPU shader objects belong to the context/device that compiled them. Headless
+            // tools create a fresh RenderPipeline (and device) per scene, so a cached shader
+            // from the previous pipeline must not be dispatched through the new context.
+            if (chunkStreamShader == null || !ReferenceEquals(chunkStreamShaderContext, context))
+            {
+                chunkStreamShader?.Dispose();
+                chunkStreamShader = context.CompileShader(typeof(TerrainChunkStreamShader));
+                chunkStreamShaderContext = context;
+            }
             chunkStreamShader.SetInt("chunkCount", requests.Count);
             chunkStreamShader.SetInt("resolution", resolution);
             chunkStreamShader.SetInt("stride", stride);
@@ -872,7 +963,12 @@ namespace DivisionEngine.Systems
             using StructuredBuffer<TerrainDTO> metaBuffer = context.CreateStructuredBuffer([meta]);
             using RWBuffer<float4> output = context.CreateRWBuffer<float4>(stride * stride);
 
-            bakeShader ??= context.CompileShader(typeof(TerrainBakeShader));
+            if (bakeShader == null || !ReferenceEquals(bakeShaderContext, context))
+            {
+                bakeShader?.Dispose();
+                bakeShader = context.CompileShader(typeof(TerrainBakeShader));
+                bakeShaderContext = context;
+            }
             bakeShader.SetInt("terrainIndex", 0);
             bakeShader.SetVector("chunkOrigin", chunkOrigin);
             bakeShader.SetFloat("levelSize", levelSize);
@@ -887,6 +983,15 @@ namespace DivisionEngine.Systems
 
         private static float3 GetCameraPosition()
         {
+            // All enabled worlds stream around the same rendered view. Enter the active
+            // (camera-owning) world explicitly: this method runs inside each world's Render
+            // scope, so W would otherwise resolve to the world being streamed.
+            World? viewWorld = RenderPipeline.Instance?.RenderActiveWorld ?? WorldManager.CurrentWorld;
+            WorldContext.Scope viewScope = default;
+            if (viewWorld != null) viewScope = WorldContext.Enter(viewWorld);
+
+            try
+            {
             float3 result = new float3(0f, 0f, 0f);
             bool hasFallback = false;
 
@@ -925,6 +1030,11 @@ namespace DivisionEngine.Systems
                 if (camera.isActive) return transform.position;
 
             return result;
+            }
+            finally
+            {
+                if (viewWorld != null) viewScope.Dispose();
+            }
         }
 
         private static void RebuildGlobalBuffers()
@@ -961,23 +1071,49 @@ namespace DivisionEngine.Systems
         }
 
         /// <summary>
-        /// Get the terrain metadata index for an entity, or -1 when it has no terrain.
+        /// Get the terrain metadata index for an entity in a specific world, or -1 when it
+        /// has no terrain. Entity IDs are world-local.
         /// </summary>
-        public static int GetTerrainMetadataIndex(uint entityId)
-            => terrainStates.TryGetValue(entityId, out TerrainState? state) ? state.Meta.terrainIndex : -1;
+        public static int GetTerrainMetadataIndex(World? world, uint entityId)
+        {
+            if (world == null) return -1;
+            lock (stateLock)
+            {
+                return terrainStates.TryGetValue((world, entityId), out TerrainState? state)
+                    ? state.Meta.terrainIndex
+                    : -1;
+            }
+        }
 
         /// <summary>
-        /// Gets the metadata for a terrain entity.
+        /// Compatibility overload: resolves the entity through the ambient/active world.
+        /// Systems that render a specific world should use the world overload.
         /// </summary>
-        public static bool TryGetTerrainMetadata(uint entityId, out TerrainDTO meta)
+        public static int GetTerrainMetadataIndex(uint entityId)
+            => GetTerrainMetadataIndex(WorldContext.Current ?? WorldManager.CurrentWorld, entityId);
+
+        /// <summary>
+        /// Gets the metadata for a terrain entity in a specific world.
+        /// </summary>
+        public static bool TryGetTerrainMetadata(World? world, uint entityId, out TerrainDTO meta)
         {
-            if (terrainStates.TryGetValue(entityId, out TerrainState? state))
+            if (world != null)
             {
-                meta = state.Meta;
-                return true;
+                lock (stateLock)
+                {
+                    if (terrainStates.TryGetValue((world, entityId), out TerrainState? state))
+                    {
+                        meta = state.Meta;
+                        return true;
+                    }
+                }
             }
             meta = default;
             return false;
         }
+
+        /// <summary>Compatibility overload resolving through the ambient/active world.</summary>
+        public static bool TryGetTerrainMetadata(uint entityId, out TerrainDTO meta)
+            => TryGetTerrainMetadata(WorldContext.Current ?? WorldManager.CurrentWorld, entityId, out meta);
     }
 }

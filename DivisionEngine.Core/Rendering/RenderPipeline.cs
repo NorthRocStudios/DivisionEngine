@@ -110,6 +110,42 @@ namespace DivisionEngine.Rendering
         public uint2[]? ObjectIDs { get; private set; }
 
         /// <summary>
+        /// World/entity behind every entry of the combined SDF object buffer for the frame
+        /// currently in <see cref="ObjectIDs"/>. Entity IDs collide across worlds, so
+        /// picking must resolve the world through this table instead of using the raw ID.
+        /// </summary>
+        public IReadOnlyList<SDFRenderSystem.RenderObjectRef> ObjectRefs =>
+            objectRefs ?? Array.Empty<SDFRenderSystem.RenderObjectRef>();
+
+        /// <summary>
+        /// World whose camera/environment supplied the frame that is currently displayed.
+        /// Picking, DOF and gizmos target this world.
+        /// </summary>
+        public World? RenderActiveWorld { get; private set; }
+
+        private SDFRenderSystem.RenderObjectRef[]? objectRefs;
+
+        /// <summary>
+        /// Resolves a GPU object index (the x component of <see cref="ObjectIDs"/>) to the
+        /// world and entity that produced it. Returns false for background pixels or when
+        /// no frame has been captured.
+        /// </summary>
+        public bool TryGetObjectRef(uint objectIndex, out World? world, out uint entityId)
+        {
+            SDFRenderSystem.RenderObjectRef[]? refs = objectRefs;
+            if (refs == null || objectIndex >= refs.Length)
+            {
+                world = null;
+                entityId = uint.MaxValue;
+                return false;
+            }
+
+            world = refs[objectIndex].World;
+            entityId = refs[objectIndex].EntityId;
+            return true;
+        }
+
+        /// <summary>
         /// Buffer of all the editor handle IDs overlayed per pixel on screen.
         /// </summary>
         public uint[]? HandleIds { get; private set; }
@@ -382,8 +418,13 @@ namespace DivisionEngine.Rendering
         private GridPlane? editorGridPlane = null;
         private float editorGridCellSize = 1.0f;
 
-        // Icons
-        private readonly Dictionary<uint, (float3 position, IconType iconType, float3 direction)> iconsToRender = [];
+        // Icons. The GPU icon ID buffer stores the slot index + 1, not an entity ID:
+        // entity IDs are world-local, so every icon also carries its world here.
+        private readonly record struct IconRecord(
+            World? World, uint EntityId, float3 Position, IconType IconType, float3 Direction);
+
+        private readonly List<IconRecord> iconRecords = [];
+        private readonly Dictionary<(World? World, uint EntityId), int> iconSlots = [];
         private RWBuffer<uint>? iconIdBuffer;
         private bool iconIdsDirty;
 
@@ -475,7 +516,11 @@ namespace DivisionEngine.Rendering
         public bool BindCurrentWorld()
         {
             World? world = WorldManager.CurrentWorld;
-            if (world == null) return false;
+            if (world == null)
+            {
+                boundWorld = null;
+                return false;
+            }
 
             bool changed = !ReferenceEquals(boundWorld, world);
             boundWorld = world;
@@ -606,14 +651,16 @@ namespace DivisionEngine.Rendering
             => TryGetIconAtPosition(screenX, screenY, out uint entityId) ? entityId : 0;
 
         /// <summary>
-        /// Tries to get the entity ID of an editor icon at a specified screen point.
+        /// Tries to get the world and entity of an editor icon at a specified screen point.
         /// </summary>
         /// <param name="screenX">Rendered pixel X coord</param>
         /// <param name="screenY">Rendered pixel Y coord</param>
+        /// <param name="world">World the icon belongs to.</param>
         /// <param name="entityId">Entity the icon belongs to.</param>
         /// <returns>True when an icon covers the point.</returns>
-        public bool TryGetIconAtPosition(int screenX, int screenY, out uint entityId)
+        public bool TryGetIconAtPosition(int screenX, int screenY, out World? world, out uint entityId)
         {
+            world = null;
             entityId = 0;
             int flippedY, index;
 
@@ -641,14 +688,29 @@ namespace DivisionEngine.Rendering
                 if (index < 0 || index >= IconIds.Length) return false;
             }
 
-            // Icons are stored as entityId + 1 so 0 (the zero-initialised buffer) means
-            // "no icon" while entity 0 remains selectable.
+            // Icons are stored as icon slot + 1 so 0 (the zero-initialised buffer) means
+            // "no icon" while slot 0 remains selectable.
             uint packed = IconIds[index];
             if (packed == 0) return false;
 
-            entityId = packed - 1;
-            return true;
+            lock (SyncLock)
+            {
+                int slot = (int)(packed - 1);
+                if (slot < 0 || slot >= iconRecords.Count) return false;
+
+                IconRecord record = iconRecords[slot];
+                world = record.World;
+                entityId = record.EntityId;
+                return true;
+            }
         }
+
+        /// <summary>
+        /// Tries to get the entity ID of an editor icon at a specified screen point. Prefer
+        /// the overload that also returns the owning world: entity IDs collide across worlds.
+        /// </summary>
+        public bool TryGetIconAtPosition(int screenX, int screenY, out uint entityId)
+            => TryGetIconAtPosition(screenX, screenY, out _, out entityId);
 
         /// <summary>
         /// Returns a custom shape index if there is one at a specified screen point.
@@ -735,11 +797,37 @@ namespace DivisionEngine.Rendering
         /// <param name="icon">Icon type to display</param>
         /// <param name="direction">Diretion the icon points in</param>
         /// <param name="entityId">Entity ID icon is attached to</param>
-        public void ShowIcon(float3 position, IconType icon, float3 direction, uint entityId)
+        /// <param name="world">World that owns the entity; defaults to the bound world</param>
+        public void ShowIcon(float3 position, IconType icon, float3 direction, uint entityId,
+            World? world = null)
         {
             lock (SyncLock)
             {
-                iconsToRender[entityId] = (position, icon, direction);
+                World? owner = world ?? boundWorld;
+                (World?, uint) key = (owner, entityId);
+                IconRecord record = new(owner, entityId, position, icon, direction);
+                if (iconSlots.TryGetValue(key, out int slot))
+                {
+                    iconRecords[slot] = record;
+                }
+                else
+                {
+                    iconSlots[key] = iconRecords.Count;
+                    iconRecords.Add(record);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Clears the icon list before the editor rebuilds it for this frame. Without this
+        /// the slot <see cref="IconIds"/> points at could refer to a stale icon.
+        /// </summary>
+        public void BeginIconFrame()
+        {
+            lock (SyncLock)
+            {
+                iconRecords.Clear();
+                iconSlots.Clear();
             }
         }
 
@@ -747,11 +835,21 @@ namespace DivisionEngine.Rendering
         /// Hides an icon from view in the editor.
         /// </summary>
         /// <param name="entityId">Entity ID to hide icon for</param>
-        public void HideIcon(uint entityId)
+        /// <param name="world">World that owns the entity; null removes it in every world</param>
+        public void HideIcon(uint entityId, World? world = null)
         {
             lock (SyncLock)
             {
-                iconsToRender.Remove(entityId);
+                if (world != null)
+                {
+                    iconSlots.Remove((world, entityId));
+                }
+                else
+                {
+                    foreach ((World?, uint) key in iconSlots.Keys
+                                 .Where(key => key.Item2 == entityId).ToList())
+                        iconSlots.Remove(key);
+                }
             }
         }
 
@@ -762,7 +860,8 @@ namespace DivisionEngine.Rendering
         {
             lock (SyncLock)
             {
-                iconsToRender.Clear();
+                iconRecords.Clear();
+                iconSlots.Clear();
             }
         }
 
@@ -1732,7 +1831,20 @@ namespace DivisionEngine.Rendering
             // DivisionCompute exposes device removal as a poll instead of an event.
             Context.CheckDeviceLost();
 
-            if (boundWorld == null) return;
+            // App systems own project-wide render work (texture uploads, frame timing).
+            // They run once per frame, not once per world.
+            AppSystems.CallRender();
+
+            // Every enabled loaded world contributes geometry and lights to the frame.
+            // The active world supplies the camera, environment and post-process chain.
+            List<World> renderWorlds = [];
+            WorldManager.CollectWorlds(renderWorlds);
+            if (renderWorlds.Count == 0)
+            {
+                RenderActiveWorld = null;
+                objectRefs = [];
+                return;
+            }
 
             // Compile the large raymarch shader off the render lock. The editor skips
             // frames until it is ready (keeping the UI responsive); headless renders
@@ -1741,16 +1853,19 @@ namespace DivisionEngine.Rendering
                 ? EnsureShaderReady(typeof(VoxelSDFShader3D), ShaderFlags.OptimizationLevel3)
                 : EnsureShaderReady(typeof(SDFShader3D), ShaderFlags.SkipOptimization);
 
-            try
+            foreach (World world in renderWorlds)
             {
-                boundWorld.CallRender();
-            }
-            catch (Exception ex)
-            {
-                // A system's Render() can race the editor thread mutating the world; an
-                // unhandled exception here would kill the process. Skip this frame instead.
-                Debug.Error("Renderer: a system threw during Render() - skipping this frame", ex);
-                return;
+                try
+                {
+                    world.CallRender();
+                }
+                catch (Exception ex)
+                {
+                    // A system's Render() can race the editor thread mutating the world; an
+                    // unhandled exception here would kill the process. Skip this frame instead.
+                    Debug.Error($"Renderer: a system in world '{world.Name}' threw during Render() - skipping this frame", ex);
+                    return;
+                }
             }
 
             if (!largeShaderReady) return;
@@ -1763,9 +1878,23 @@ namespace DivisionEngine.Rendering
             SDFLightDTO[] sdfLightsDTO;
             lock (SyncLock)
             {
-                worldDTO = SDFRenderSystem.PreparedWorldDTO;
-                sdfObjDTO = SDFRenderSystem.PreparedSDFObjectsDTO;
-                sdfLightsDTO = SDFRenderSystem.PreparedLightsDTO;
+                SDFRenderSystem.CombinedRenderData combined = SDFRenderSystem.GetCombinedRenderData();
+                if (combined.ActiveWorld == null)
+                {
+                    // The world set was changed (or a newly loaded world has not rendered
+                    // yet) between CallRender and this gather. Skip the transitional frame
+                    // instead of feeding empty arrays to the GPU.
+                    RenderActiveWorld = null;
+                    objectRefs = [];
+                    return;
+                }
+
+                RenderActiveWorld = combined.ActiveWorld;
+                objectRefs = combined.ObjectRefs;
+                worldDTO = combined.WorldData;
+                sdfObjDTO = combined.Objects;
+                sdfLightsDTO = combined.Lights;
+                SDFRenderSystem.SetFrameView(combined);
             }
 
             // A world without geometry still has a sky to draw, but the shader reads the
@@ -2001,7 +2130,7 @@ namespace DivisionEngine.Rendering
                     }
 
                     // Quickly update the world data buffer
-                    SDFRenderSystem.UploadWorldData(Context!);
+                    SDFRenderSystem.UploadWorldData(Context!, worldDTO);
 
                     // The voxel path needs non-empty bindings even for scenes without
                     // textures or terrain. The exact path has always relied on these
@@ -2054,14 +2183,14 @@ namespace DivisionEngine.Rendering
                         // CTSS settings live on the camera, like the other AA options. Pick
                         // the same camera the post chain will use.
                         Camera? sdfCamera = null;
-                        foreach (var (_, _, camera, _) in boundWorld?.QueryData<Transform, Camera, PostProcessing>() ?? [])
+                        foreach (var (_, _, camera, _) in (RenderActiveWorld ?? boundWorld)?.QueryData<Transform, Camera, PostProcessing>() ?? [])
                         {
                             sdfCamera = camera;
                             break;
                         }
                         if (sdfCamera is null)
                         {
-                            foreach (var (_, camera) in boundWorld?.QueryData<Camera>() ?? [])
+                            foreach (var (_, camera) in (RenderActiveWorld ?? boundWorld)?.QueryData<Camera>() ?? [])
                             {
                                 sdfCamera = camera;
                                 break;
@@ -2385,7 +2514,7 @@ namespace DivisionEngine.Rendering
                 // camera entity, but they are deliberately presented and ordered inside
                 // the PostProcessing inspector rather than as separate cards.
                 List<CustomPostProcessComponent> customEffects =
-                    CollectCustomPostEffects(boundWorld, renderCameraEntityId);
+                    CollectCustomPostEffects(RenderActiveWorld ?? boundWorld, renderCameraEntityId);
 
                 // Post-processing: depth of field, FXAA and the colour effects all run
                 // on DivisionCompute, in the same order the ComputeSharp pipeline used.
@@ -2494,7 +2623,7 @@ namespace DivisionEngine.Rendering
                 {
                     lock (SyncLock)
                     {
-                        bool hasIcons = iconsToRender.Count > 0;
+                        bool hasIcons = iconRecords.Count > 0;
                         if (hasIcons || iconIdsDirty)
                         {
                             DivisionShader iconClearShader = GetShader(typeof(IconIdClearShader));
@@ -2507,8 +2636,9 @@ namespace DivisionEngine.Rendering
 
                         if (hasIcons)
                         {
-                            foreach (var (entityId, (position, icon, direction)) in iconsToRender)
+                            for (int iconSlot = 0; iconSlot < iconRecords.Count; iconSlot++)
                             {
+                                IconRecord iconRecord = iconRecords[iconSlot];
                                 DivisionShader iconShader = GetShader(typeof(IconShader));
                                 iconShader.SetFloat("width", texWidth);
                                 iconShader.SetFloat("height", texHeight);
@@ -2518,10 +2648,12 @@ namespace DivisionEngine.Rendering
                                 iconShader.SetVector("camForward", worldDTO.camForward);
                                 iconShader.SetVector("camRight", worldDTO.camRight);
                                 iconShader.SetVector("camUp", worldDTO.camUp);
-                                iconShader.SetVector("iconPosition", position);
-                                iconShader.SetUInt("iconType", (uint)icon);
-                                iconShader.SetVector("lightDirection", direction);
-                                iconShader.SetUInt("entityId", entityId);
+                                iconShader.SetVector("iconPosition", iconRecord.Position);
+                                iconShader.SetUInt("iconType", (uint)iconRecord.IconType);
+                                iconShader.SetVector("lightDirection", iconRecord.Direction);
+                                // The shader adds +1 before writing; passing the slot makes
+                                // the readback independent of world-local entity IDs.
+                                iconShader.SetUInt("entityId", (uint)iconSlot);
                                 iconShader.SetRWTexture2D("renderTexture", currentTexture!);
                                 iconShader.SetRWBuffer("iconIdBuffer", iconIdBuffer!);
                                 iconShader.Dispatch2D(iconShader.FindKernel("Execute"), texWidth, texHeight);
@@ -2685,7 +2817,7 @@ namespace DivisionEngine.Rendering
         /// </summary>
         private (Camera? Camera, PostProcessing? PostProcess, uint? EntityId) FindPostProcessCamera()
         {
-            World? world = boundWorld;
+            World? world = RenderActiveWorld ?? boundWorld;
             if (world == null) return (null, null, null);
 
             foreach (var (cameraId, _, camera, postProcess) in world.QueryData<Transform, Camera, PostProcessing>())
@@ -3066,5 +3198,3 @@ namespace DivisionEngine.Rendering
         }
     }
 }
-
-

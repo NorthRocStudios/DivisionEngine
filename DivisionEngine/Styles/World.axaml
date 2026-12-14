@@ -5,7 +5,8 @@
   here and WorldWindow.axaml.cs keeps only structure, content and the colours that
   depend on state: a row's background is swapped for hover, selection and rename, the
   Enabled eye flips between its open and closed glyph, a world's unsaved dot is shown
-  or hidden as its file changes, and the entity menu's Delete entry is red because it
+  or hidden as its file changes, the active world gets an accent bar and a brighter
+  header, a disabled world dims, and the entity menu's Delete entry is red because it
   destroys an entity.
 
   Entity rows are a Border subclass (EntityItemControl), so that class reports Border
@@ -28,13 +29,42 @@
     <Setter Property="Margin" Value="0"/>
   </Style>
 
+  <!-- A disabled world stays loaded and editable, but it contributes nothing to the
+       renderer or the simulation, so it dims instead of disappearing. -->
+  <Style Selector="Border.world-section.disabled">
+    <Setter Property="Opacity" Value="0.55"/>
+  </Style>
+
+  <!-- World header row: the active-world accent bar beside the header itself. -->
+  <Style Selector="Grid.world-section-header-row">
+    <Setter Property="ColumnSpacing" Value="0"/>
+  </Style>
+
+  <!-- Active-world marker: a full-height accent bar down the left edge of the header. Its
+       visibility is per world and stays in the builder. -->
+  <Style Selector="Border.world-section-accent">
+    <Setter Property="Width" Value="2"/>
+    <Setter Property="HorizontalAlignment" Value="Left"/>
+    <Setter Property="Background" Value="{DynamicResource Div.Accent.TabIndicator}"/>
+  </Style>
+
   <!-- Header strip above the entities. The surface and the hairline separate the world
-       from the list below it. -->
+       from the list below it. The header is clickable: it makes its world the active one. -->
   <Style Selector="Border.world-section-header">
     <Setter Property="Background" Value="{DynamicResource Div.Surface.Sunken}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource Div.Border.Subtle}"/>
     <Setter Property="BorderThickness" Value="0,0,0,1"/>
     <Setter Property="Padding" Value="4,2"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+
+  <!-- Hover and active states for the world header. The active look is declared last so it
+       wins over hover on the world the editor is actually editing. -->
+  <Style Selector="Border.world-section-header:pointerover">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.Canvas}"/>
+  </Style>
+  <Style Selector="Border.world-section-header.active">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.PanelDeep}"/>
   </Style>
 
   <Style Selector="Grid.world-section-header-content">
@@ -62,10 +92,62 @@
     <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
   </Style>
 
+  <!-- World-level enable eye: the same flat icon-button treatment as the row eye below. -->
+  <Style Selector="Button.world-section-eye">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Padding" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Sm}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="Button.world-section-eye:pointerover">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlHover}"/>
+  </Style>
+  <Style Selector="Button.world-section-eye:pressed">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlPressed}"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.world-section-eye-icon">
+    <Setter Property="Width" Value="14"/>
+    <Setter Property="Height" Value="14"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.world-section-eye-icon.on">
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Secondary}"/>
+  </Style>
+
+  <!-- World-level close button: hidden while a world is the only one loaded. -->
+  <Style Selector="Button.world-section-close">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Padding" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Sm}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="Button.world-section-close:pointerover">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlHover}"/>
+  </Style>
+  <Style Selector="Button.world-section-close:pressed">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlPressed}"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.world-section-close-icon">
+    <Setter Property="Width" Value="14"/>
+    <Setter Property="Height" Value="14"/>
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+  </Style>
+  <Style Selector="Button.world-section-close:pointerover materialIcons|MaterialIcon.world-section-close-icon">
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Secondary}"/>
+  </Style>
+
   <Style Selector="materialIcons|MaterialIcon.world-section-icon">
     <Setter Property="Width" Value="14"/>
     <Setter Property="Height" Value="14"/>
     <Setter Property="Foreground" Value="{DynamicResource Div.Text.Muted}"/>
+  </Style>
+  <!-- The active world brightens its icon; declared after the base style so it wins. -->
+  <Style Selector="Border.world-section-header.active materialIcons|MaterialIcon.world-section-icon">
+    <Setter Property="Foreground" Value="{DynamicResource Div.Accent.TabIndicator}"/>
   </Style>
 
   <Style Selector="TextBlock.world-section-name">
@@ -74,6 +156,11 @@
     <Setter Property="Foreground" Value="{DynamicResource Div.Text.Secondary}"/>
     <Setter Property="VerticalAlignment" Value="Center"/>
     <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+  </Style>
+  <!-- The active world's name is the brightest text in the list; declared after the base
+       style so it wins. -->
+  <Style Selector="Border.world-section-header.active TextBlock.world-section-name">
+    <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
   </Style>
 
   <!-- Unsaved dot. Visibility is per world and stays in the builder. -->

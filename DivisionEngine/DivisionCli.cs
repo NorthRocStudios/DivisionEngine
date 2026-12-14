@@ -54,6 +54,10 @@ namespace DivisionEngine.Editor
 
             AttachConsole(-1); // GUI subsystem app: attach to the launching terminal
 
+            // CLI commands bypass the editor's startup path but still need the
+            // application-wide systems (textures, timing, settings).
+            AppSystems.EnsureInitialized();
+
             string command = args.Length > 1 ? args[1].ToLowerInvariant() : "help";
 
             try
@@ -694,4 +698,3 @@ namespace DivisionEngine.Editor
         }
     }
 }
-

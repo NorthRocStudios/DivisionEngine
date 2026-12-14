@@ -123,10 +123,69 @@ internal static class EditorWorlds
 
         if (!ProjectManager.OpenWorld(relativePath, out error)) return false;
 
-        // Entity IDs are world-local; carrying them over would point the inspector and undo
-        // stack at unrelated entities in the new world.
-        UndoManager.Clear();
-        Selection.Clear();
+        // Additive: the previous worlds stay loaded, so their selection and undo history
+        // are still valid. No global reset here.
+        return true;
+    }
+
+    /// <summary>
+    /// Makes a loaded world the active one. A disabled world is re-enabled first; the eye
+    /// is the only way to keep a world out of the render/simulation set, not a way to make
+    /// an invisible active world.
+    /// </summary>
+    public static void ActivateWorld(World world)
+    {
+        if (!WorldManager.IsWorldLoaded(world)) return;
+        if (!world.Enabled) WorldManager.SetWorldEnabled(world, true);
+        WorldManager.SetActiveWorld(world);
+
+        if (ProjectManager.IsCurrentLoaded) ProjectManager.SaveCurrentProject();
+    }
+
+    /// <summary>
+    /// Enables or disables a loaded world. Disabling the active world activates the next
+    /// enabled world; a disabled world stays loaded and editable.
+    /// </summary>
+    public static void SetWorldEnabled(World world, bool enabled)
+    {
+        if (!WorldManager.IsWorldLoaded(world)) return;
+        WorldManager.SetWorldEnabled(world, enabled);
+
+        if (ProjectManager.IsCurrentLoaded) ProjectManager.SaveCurrentProject();
+    }
+
+    /// <summary>
+    /// Saves and closes one loaded world, discarding editor state that pointed at it.
+    /// </summary>
+    /// <param name="world">World to close</param>
+    /// <param name="error">Reason it was not closed</param>
+    /// <returns>Whether the world is no longer loaded</returns>
+    public static bool CloseWorld(World world, out string? error)
+    {
+        if (!ProjectManager.CloseWorld(world, out error)) return false;
+
+        UndoManager.DiscardWorld(world);
+        if (ReferenceEquals(Selection.EntityWorld, world)) Selection.Clear();
+
+        // Keep an asset selection intact; the Properties window's WorldsChanged handler
+        // refreshes its world Load/Unload action. Otherwise show the still-selected entity
+        // or the newly active world.
+        if (Selection.SelectedType == SelectionType.Entity)
+        {
+            if (Selection.EntityWorld is { } selectedWorld &&
+                WorldManager.IsWorldLoaded(selectedWorld))
+            {
+                PropertiesWindow.LoadEntityComponents(Selection.Entity);
+            }
+            else
+            {
+                PropertiesWindow.LoadWorldData(WorldManager.CurrentWorld);
+            }
+        }
+        else if (Selection.SelectedType != SelectionType.Asset)
+        {
+            PropertiesWindow.LoadWorldData(WorldManager.CurrentWorld);
+        }
         return true;
     }
 

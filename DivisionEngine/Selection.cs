@@ -45,6 +45,12 @@ namespace DivisionEngine.Editor
         public static uint Entity { get; private set; } = uint.MaxValue;
 
         /// <summary>
+        /// World that owns <see cref="Entity"/>. Entity IDs are world-local, so an entity
+        /// selection is only meaningful together with this world.
+        /// </summary>
+        public static World? EntityWorld { get; private set; }
+
+        /// <summary>
         /// Shortcut to get selected asset, or null if none exists.
         /// </summary>
         public static string? Asset { get; private set; }
@@ -55,6 +61,7 @@ namespace DivisionEngine.Editor
         public static void Clear()
         {
             Entity = uint.MaxValue;
+            EntityWorld = null;
             Asset = null;
 
             SelectedObj = null;
@@ -66,9 +73,10 @@ namespace DivisionEngine.Editor
         /// Selects the uint entity ID.
         /// </summary>
         /// <param name="entityID">ID of an entity</param>
-        public static void SelectEntity(uint entityID)
+        public static void SelectEntity(uint entityID, World? world = null)
         {
             Entity = entityID;
+            EntityWorld = world ?? WorldManager.CurrentWorld;
             Asset = null;
 
             SelectedObj = entityID;
@@ -83,6 +91,7 @@ namespace DivisionEngine.Editor
         public static void SelectAsset(string assetID)
         {
             Entity = uint.MaxValue;
+            EntityWorld = null;
             Asset = assetID;
 
             SelectedObj = assetID;
@@ -97,6 +106,7 @@ namespace DivisionEngine.Editor
         public static void SelectObject(object selection)
         {
             Entity = uint.MaxValue;
+            EntityWorld = null;
             Asset = null;
 
             SelectedObj = selection;

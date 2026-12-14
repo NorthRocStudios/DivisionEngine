@@ -399,7 +399,12 @@ namespace DivisionEngine.Projects.Scripting
             // reload is disabled (or when no snapshot is replayed).
             try
             {
-                WorldManager.CurrentWorld?.RemoveComponentsFromDeletedScripts();
+                List<World> worlds = [.. WorldManager.LoadedWorlds];
+                if (WorldManager.CurrentWorld != null && !worlds.Contains(WorldManager.CurrentWorld))
+                    worlds.Add(WorldManager.CurrentWorld);
+
+                foreach (World world in worlds)
+                    world.RemoveComponentsFromDeletedScripts();
             }
             catch (Exception ex)
             {

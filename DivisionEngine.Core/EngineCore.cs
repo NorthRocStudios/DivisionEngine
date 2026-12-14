@@ -27,10 +27,12 @@ namespace DivisionEngine
         /// </summary>
         public static bool IsInPlayMode { get; private set; }
 
+        private sealed record PlaySnapshot(World World, World Backup, bool Enabled);
+
         /// <summary>
-        /// Saved world state for restoring after play mode.
+        /// Saved state for every loaded world, restored when play mode stops.
         /// </summary>
-        private static World? savedWorld;
+        private static List<PlaySnapshot>? savedWorlds;
 
         /// <summary>
         /// Event fired when play mode changes, true if in play mode, false if not.
@@ -47,7 +49,10 @@ namespace DivisionEngine
             IsRunning = true;
             IsPaused = false;
             Debug.Info("Engine Core: Starting");
-            WorldManager.CurrentWorld?.CallAwake();
+
+            List<World> worlds = [];
+            WorldManager.CollectWorlds(worlds);
+            foreach (World world in worlds) world.CallAwake();
         }
 
         /// <summary>
@@ -60,7 +65,10 @@ namespace DivisionEngine
             IsRunning = false;
             IsPaused = false;
             Debug.Info("Engine Core: Stopping");
-            WorldManager.CurrentWorld?.CallUnload();
+
+            List<World> worlds = [];
+            WorldManager.CollectWorlds(worlds);
+            foreach (World world in worlds) world.CallUnload();
         }
 
         /// <summary>
@@ -94,8 +102,17 @@ namespace DivisionEngine
             if (!IsRunning) return false;
             if (IsPaused && !step) return false;
 
-            WorldManager.CurrentWorld?.CallUpdate();
-            WorldManager.CurrentWorld?.CallFixedUpdate(); // Fixed update loop runs after update loop
+            // Every enabled loaded world gets its own update phases. Worlds run
+            // independently: a system in one world only ever sees that world.
+            List<World> worlds = [];
+            WorldManager.CollectWorlds(worlds);
+
+            for (int i = 0; i < worlds.Count; i++) worlds[i].CallUpdate();
+            for (int i = 0; i < worlds.Count; i++) worlds[i].CallFixedUpdate();
+
+            AppSystems.CallUpdate();
+            AppSystems.CallFixedUpdate();
+            Systems.AudioSystem.AdvanceFrame();
             return true;
         }
 
@@ -104,14 +121,29 @@ namespace DivisionEngine
         /// </summary>
         public static void SaveWorldState()
         {
-            if (WorldManager.CurrentWorld == null)
+            List<World> worlds = [];
+            if (WorldManager.LoadedWorlds.Count > 0 &&
+                WorldManager.CurrentWorld != null &&
+                WorldManager.IsWorldLoaded(WorldManager.CurrentWorld))
+            {
+                worlds.AddRange(WorldManager.LoadedWorlds);
+            }
+            else if (WorldManager.CurrentWorld != null)
+            {
+                worlds.Add(WorldManager.CurrentWorld);
+            }
+
+            if (worlds.Count == 0)
             {
                 Debug.Warning("Cannot save world state: No current world");
                 return;
             }
 
-            savedWorld = WorldManager.CurrentWorld.Clone();
-            Debug.Info($"World state saved: {savedWorld.Name}");
+            savedWorlds = [];
+            foreach (World world in worlds)
+                savedWorlds.Add(new PlaySnapshot(world, world.Clone(), world.Enabled));
+
+            Debug.Info($"World state saved for {savedWorlds.Count} world(s)");
         }
 
         /// <summary>
@@ -119,15 +151,20 @@ namespace DivisionEngine
         /// </summary>
         public static void RestoreWorldState()
         {
-            if (savedWorld == null)
+            if (savedWorlds == null)
             {
                 Debug.Warning("Cannot restore world state: No saved world");
                 return;
             }
 
-            // Replace the current world with the saved one
-            WorldManager.RestoreWorldState(savedWorld);
-            savedWorld = null;
+            foreach (PlaySnapshot snapshot in savedWorlds)
+            {
+                if (!WorldManager.IsWorldLoaded(snapshot.World)) continue;
+                snapshot.World.RestoreFrom(snapshot.Backup);
+                snapshot.World.Enabled = snapshot.Enabled;
+            }
+
+            savedWorlds = null;
             Debug.Info("World state restored");
         }
 

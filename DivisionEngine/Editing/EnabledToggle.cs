@@ -23,7 +23,7 @@ namespace DivisionEngine.Editor.Editing
         /// Raised after an entity's enabled state changed through editor chrome, with the
         /// entity that changed. Listeners refresh their own copy of the value.
         /// </summary>
-        public static event Action<uint>? Changed;
+        public static event Action<World?, uint>? Changed;
 
         /// <summary>
         /// Whether chrome should offer the shortcut for an entity: it has to own the
@@ -52,10 +52,13 @@ namespace DivisionEngine.Editor.Editing
         /// <param name="isEnabled">New state.</param>
         /// <returns>True when the component value changed.</returns>
         public static bool Set(uint entityId, bool isEnabled)
+            => Set(WorldManager.CurrentWorld, entityId, isEnabled);
+
+        /// <summary>
+        /// Applies a new enabled state in the entity's own world.
+        /// </summary>
+        public static bool Set(World? world, uint entityId, bool isEnabled)
         {
-            // ModifyFieldCommand resolves the component through the current world at Do/Undo
-            // time, exactly like an inspector field edit.
-            World? world = WorldManager.CurrentWorld;
             Enabled? component = world?.GetComponent<Enabled>(entityId);
             if (component == null || component.isEnabled == isEnabled) return false;
 
@@ -65,9 +68,9 @@ namespace DivisionEngine.Editor.Editing
             // re-applies the same value, so a later undo restores the previous one.
             component.isEnabled = isEnabled;
             UndoManager.Execute(new ModifyFieldCommand(entityId, typeof(Enabled),
-                nameof(Enabled.isEnabled), previous, isEnabled));
+                nameof(Enabled.isEnabled), previous, isEnabled, world));
 
-            Changed?.Invoke(entityId);
+            Changed?.Invoke(world, entityId);
             return true;
         }
 
@@ -76,6 +79,6 @@ namespace DivisionEngine.Editor.Editing
         /// so the shortcuts in every window catch up with it.
         /// </summary>
         /// <param name="entityId">Entity whose state was edited directly.</param>
-        public static void NotifyEdited(uint entityId) => Changed?.Invoke(entityId);
+        public static void NotifyEdited(World? world, uint entityId) => Changed?.Invoke(world, entityId);
     }
 }

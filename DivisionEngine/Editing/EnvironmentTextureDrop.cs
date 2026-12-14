@@ -23,12 +23,18 @@ internal static class EnvironmentTextureDrop
 {
     /// <summary>
     /// The material field a dropped texture fills, along with the entity and component
-    /// instance it belongs to.
+    /// instance it belongs to. The owning world is carried too, because entity IDs are
+    /// world-local and the assignment must target that world explicitly.
     /// </summary>
+    /// <param name="World">World that owns the entity and material.</param>
     /// <param name="EntityId">Entity whose material is being edited.</param>
     /// <param name="Material">Material component instance on that entity.</param>
     /// <param name="Field">Texture reference field to assign.</param>
-    internal readonly record struct Target(uint EntityId, IComponent Material, FieldInfo Field);
+    internal readonly record struct Target(
+        World? World,
+        uint EntityId,
+        IComponent Material,
+        FieldInfo Field);
 
     private static readonly FieldInfo MaterialAlbedoField =
         typeof(SDFMaterial).GetField(nameof(SDFMaterial.albedoMap))!;
@@ -49,23 +55,33 @@ internal static class EnvironmentTextureDrop
     /// <param name="target">Material field that accepts the texture.</param>
     /// <returns>True when the entity owns a material with a texture field.</returns>
     internal static bool TryResolveTarget(uint entityId, out Target target)
+        => TryResolveTarget(WorldManager.CurrentWorld, entityId, out target);
+
+    /// <summary>
+    /// Finds the texture field a dropped texture should fill on an entity of a specific
+    /// world, or reports that the entity has no material the drop can be applied to.
+    /// </summary>
+    /// <param name="world">World that owns the entity under the drop position.</param>
+    /// <param name="entityId">Entity found under the drop position.</param>
+    /// <param name="target">Material field that accepts the texture.</param>
+    /// <returns>True when the entity owns a material with a texture field.</returns>
+    internal static bool TryResolveTarget(World? world, uint entityId, out Target target)
     {
         target = default;
 
-        World? world = WorldManager.CurrentWorld;
         if (world == null || entityId == uint.MaxValue || !world.EntityExists(entityId)) return false;
 
         SDFTerrainMaterial? terrainMaterial = world.GetComponent<SDFTerrainMaterial>(entityId);
         if (terrainMaterial != null)
         {
-            target = new Target(entityId, terrainMaterial, TerrainGroundAlbedoField);
+            target = new Target(world, entityId, terrainMaterial, TerrainGroundAlbedoField);
             return true;
         }
 
         SDFMaterial? material = world.GetComponent<SDFMaterial>(entityId);
         if (material != null)
         {
-            target = new Target(entityId, material, MaterialAlbedoField);
+            target = new Target(world, entityId, material, MaterialAlbedoField);
             return true;
         }
 
@@ -119,9 +135,9 @@ internal static class EnvironmentTextureDrop
         object? value = Activator.CreateInstance(target.Field.FieldType, assetId);
         if (value == null) return false;
 
-        PropertiesWindow.ApplyFieldEditForCustomEditor(target.EntityId, target.Material,
-            target.Field, value);
-        PropertiesRefreshSystem.OnFieldChanged(target.EntityId,
+        PropertiesWindow.ApplyFieldEditForCustomEditor(target.World, target.EntityId,
+            target.Material, target.Field, value);
+        PropertiesRefreshSystem.OnFieldChanged(target.World, target.EntityId,
             target.Material.GetType().FullName);
         return true;
     }

@@ -19,13 +19,16 @@ namespace DivisionEngine.Systems
     /// voices, keeps the listener in sync and handles the play-on-awake lifetime
     /// of <see cref="AudioSource"/> entities.
     /// </summary>
+    /// <remarks>
+    /// There is one instance per world and every instance owns the voices,
+    /// play-on-awake latches and position history of its own world only, so entity
+    /// ids that collide across worlds cannot collide here. The single global
+    /// <see cref="AudioEngine"/> is pumped once per app frame by
+    /// <see cref="AdvanceFrame"/>, not once per world, and only the active world
+    /// drives the shared listener and master volume.
+    /// </remarks>
     public class AudioSystem : SystemBase
     {
-        /// <summary>
-        /// The audio system of the most recently woken world, for editor tooling.
-        /// </summary>
-        public static AudioSystem? Instance { get; private set; }
-
         private readonly Dictionary<uint, AudioVoice> voices = [];
         private readonly Dictionary<uint, float3> lastPositions = [];
         private readonly HashSet<uint> started = [];
@@ -39,19 +42,43 @@ namespace DivisionEngine.Systems
         /// </summary>
         public override int Priority => 100;
 
+        /// <summary>
+        /// The world this instance works on. World-scoped instances are bound by
+        /// <see cref="World"/>; editor tooling and tests that instantiate the system
+        /// directly work on the active world instead.
+        /// </summary>
+        private World? TargetWorld => World ?? WorldManager.CurrentWorld;
+
         public override void Awake()
         {
-            // World start: this world's audio system is the one editor tooling should query.
-            Instance = this;
             if (!AudioEngine.IsInitialized) AudioEngine.Initialize();
         }
 
+        /// <summary>
+        /// Updates this world's listener (only while it is the active world) and its
+        /// sources. The global engine is not pumped here: see <see cref="AdvanceFrame"/>.
+        /// </summary>
         public override void Update()
         {
             if (!AudioEngine.IsInitialized) AudioEngine.Initialize();
 
-            UpdateListener();
-            UpdateSources();
+            World? world = TargetWorld;
+            if (world == null) return;
+
+            // The listener and master volume are app-global. A world that is loaded but
+            // not active keeps its own voices running, but must not move the shared ear.
+            if (ReferenceEquals(world, WorldManager.CurrentWorld)) UpdateListener(world);
+
+            UpdateSources(world);
+        }
+
+        /// <summary>
+        /// Pumps the single global <see cref="AudioEngine"/> once per app frame. Call
+        /// after every world has run its update phase; never from per-world updates.
+        /// </summary>
+        public static void AdvanceFrame()
+        {
+            if (!AudioEngine.IsInitialized) return;
             AudioEngine.Update();
         }
 
@@ -62,11 +89,31 @@ namespace DivisionEngine.Systems
             lastPositions.Clear();
             started.Clear();
             hasListenerHistory = false;
-
-            if (Instance == this) Instance = null;
         }
 
         public override void AppExit() => AudioEngine.Shutdown();
+
+        /// <summary>
+        /// Stops every voice owned by this world and clears its play-on-awake and
+        /// position latches, so a world switched off mid-play goes silent without
+        /// touching any other world or the shared listener.
+        /// </summary>
+        public void SilenceAll()
+        {
+            foreach (AudioVoice voice in voices.Values)
+            {
+                try { voice.Dispose(); }
+                catch (Exception ex) { Debug.Warning("Audio: failed to release a voice while silencing a world", ex); }
+            }
+            voices.Clear();
+            lastPositions.Clear();
+            started.Clear();
+
+            // Start listener history fresh: after a disabled world is switched back on,
+            // the first frame must not derive a Doppler spike from a position from before
+            // it was switched off.
+            hasListenerHistory = false;
+        }
 
         /// <summary>
         /// Plays the audio source attached to an entity immediately, even if
@@ -74,13 +121,16 @@ namespace DivisionEngine.Systems
         /// </summary>
         public void Play(uint entityId)
         {
-            if (!W.HasComponent<AudioSource>(entityId) || !W.HasComponent<Transform>(entityId)) return;
+            World? world = TargetWorld;
+            if (world == null) return;
+
+            if (!world.HasComponent<AudioSource>(entityId) || !world.HasComponent<Transform>(entityId)) return;
 
             // A switched-off entity stays silent, exactly as it stays invisible.
-            if (!W.IsEntityEnabled(entityId)) return;
+            if (!world.IsEntityEnabled(entityId)) return;
 
-            AudioSource source = W.GetComponent<AudioSource>(entityId)!;
-            Transform transform = W.GetComponent<Transform>(entityId)!;
+            AudioSource source = world.GetComponent<AudioSource>(entityId)!;
+            Transform transform = world.GetComponent<Transform>(entityId)!;
 
             AudioAsset? asset = source.clip.LoadedAsset;
             if (asset?.Clip == null) return;
@@ -126,15 +176,15 @@ namespace DivisionEngine.Systems
             int bands = AudioAnalyzer.DefaultBandCount) =>
             GetVoice(entityId)?.GetSpectrum(fftSize, bands);
 
-        private void UpdateListener()
+        private void UpdateListener(World world)
         {
             Transform? listenerTransform = null;
 
             // 1) An explicit AudioListener component always wins. A switched-off listener
             //    is skipped for the same reason a switched-off entity is not rendered.
-            foreach ((uint id, Transform transform) in W.QueryData<Transform>())
+            foreach ((uint id, Transform transform) in world.QueryData<Transform>())
             {
-                if (W.HasComponent<AudioListener>(id) && W.IsEntityEnabled(id))
+                if (world.HasComponent<AudioListener>(id) && world.IsEntityEnabled(id))
                 {
                     listenerTransform = transform;
                     break;
@@ -147,14 +197,14 @@ namespace DivisionEngine.Systems
             if (listenerTransform == null)
             {
                 Transform? fallback = null;
-                foreach ((uint id, Transform transform, Camera camera) in W.QueryData<Transform, Camera>())
+                foreach ((uint id, Transform transform, Camera camera) in world.QueryData<Transform, Camera>())
                 {
                     if (!camera.isActive) continue;
-                    if (id == EditorCamera.EditorCameraId || W.HasComponent<EditorCamera>(id)) continue;
-                    if (!W.IsEntityEnabled(id)) continue;
+                    if (id == EditorCamera.EditorCameraId || world.HasComponent<EditorCamera>(id)) continue;
+                    if (!world.IsEntityEnabled(id)) continue;
 
                     // Prefer the camera gameplay controls if there are several.
-                    if (W.HasComponent<Player>(id))
+                    if (world.HasComponent<Player>(id))
                     {
                         listenerTransform = transform;
                         break;
@@ -183,11 +233,11 @@ namespace DivisionEngine.Systems
             hasListenerHistory = true;
 
             AudioListener? listener = null;
-            foreach ((uint id, _) in W.QueryData<AudioListener>())
+            foreach ((uint id, _) in world.QueryData<AudioListener>())
             {
-                if (!W.IsEntityEnabled(id)) continue;
+                if (!world.IsEntityEnabled(id)) continue;
 
-                listener = W.GetComponent<AudioListener>(id);
+                listener = world.GetComponent<AudioListener>(id);
                 break;
             }
 
@@ -202,13 +252,13 @@ namespace DivisionEngine.Systems
             });
         }
 
-        private void UpdateSources()
+        private void UpdateSources(World world)
         {
-            foreach ((uint id, Transform transform, AudioSource source) in W.QueryData<Transform, AudioSource>())
+            foreach ((uint id, Transform transform, AudioSource source) in world.QueryData<Transform, AudioSource>())
             {
                 // A switched-off entity is silent. Its voice is released and its play-on-awake
                 // latch is cleared, so switching it back on starts the sound again.
-                if (!W.IsEntityEnabled(id))
+                if (!world.IsEntityEnabled(id))
                 {
                     Stop(id);
                     started.Remove(id);
@@ -254,7 +304,7 @@ namespace DivisionEngine.Systems
             {
                 foreach (uint id in voices.Keys.ToList())
                 {
-                    if (W.EntityExists(id)) continue;
+                    if (world.EntityExists(id)) continue;
                     voices[id].Dispose();
                     voices.Remove(id);
                     lastPositions.Remove(id);
@@ -303,4 +353,3 @@ namespace DivisionEngine.Systems
         }
     }
 }
-

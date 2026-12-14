@@ -26,6 +26,8 @@ namespace DivisionEngine.Editor.Systems
     /// </summary>
     internal class NotificationsSystem : SystemBase
     {
+        public override SystemScope Scope => SystemScope.App;
+
         // How long a finished texture task stays visible before it is cleared. The
         // task list polls every editor frame; keeping the completed state briefly makes
         // the result noticeable without ever leaving a task behind.

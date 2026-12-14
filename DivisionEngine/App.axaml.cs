@@ -143,6 +143,9 @@ namespace DivisionEngine.Editor
                 desktop.MainWindow.DataContext = vm;
                 MainWindow = desktop.MainWindow;
 
+                // Editor services live once for the application, not once per world.
+                AppSystems.EnsureInitialized();
+
                 // Startup editor: always begin with a world, project or not.
                 WorldManager.EnsureDefaultWorld();
                 StartEditorEngineLoop();
@@ -161,12 +164,16 @@ namespace DivisionEngine.Editor
                     // A long-running console CLI child must not outlive the editor.
                     CliProcessRunner.ShutdownShared();
 
-                    WorldManager.CurrentWorld?.CallAppExit(); // Invoke application exit callback
+                    // Project close runs AppExit for the world set exactly once; a
+                    // project-less editor still has the startup world to exit.
+                    if (!ProjectManager.IsCurrentLoaded)
+                        WorldManager.CurrentWorld?.CallAppExit();
                     SettingsManager.SaveSettings(settings); // Save editor settings on editor close
                     Renderer?.RendererWindow?.Close();
 
                     // Close project if open on exit
                     if (ProjectManager.IsCurrentLoaded) ProjectManager.CloseProject();
+                    AppSystems.Shutdown();
                 };
                 desktop.MainWindow.Activated += (_, _) => AppFocused?.Invoke(true);
                 desktop.MainWindow.Deactivated += (_, _) => AppFocused?.Invoke(false);
@@ -209,6 +216,7 @@ namespace DivisionEngine.Editor
         private void EngineTimer_Tick(object? sender, EventArgs e)
         {
             WorldManager.CurrentWorld?.CallEditorUpdate(); // Only called here
+            AppSystems.CallEditorUpdate();
             if (EngineCore.IsRunning && !EngineCore.IsPaused) EngineCore.RunFrame();
         }
 

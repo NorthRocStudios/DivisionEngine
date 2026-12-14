@@ -49,11 +49,19 @@ namespace DivisionEngine.Projects
         public static event Action? ProjectClosing;
         public static event Action? ProjectClosed;
 
-		// On project load we deserialize the world synchronously, but scripts compile
+        /// <summary>
+        /// Raised after script reload replaces the entire world set. Editor state that holds
+        /// world/entity references (selection, undo history, inspector windows) must reset.
+        /// </summary>
+        public static event Action? WorldsRebuilt;
+
+		// On project load we deserialize the worlds synchronously, but scripts compile
 		// asynchronously. If the compile hasn't finished by then, custom components
-		// fail to resolve and get dropped. These two fields let us remember the raw
-		// world data and reload it once the first compile succeeds.
-		private static WorldData? pendingWorldReload = null;
+		// fail to resolve and get dropped. These fields remember the raw world data for
+		// every loaded world and reload the whole set once the first compile succeeds.
+		private sealed record PendingWorld(string? RelativePath, WorldData Data, bool Enabled);
+		private static List<PendingWorld>? pendingWorldReloads = null;
+		private static string? pendingActiveWorld = null;
 		private static bool firstCompileHandled = false;
 
 		// True while the live world is known to be missing components that only exist in
@@ -107,7 +115,17 @@ namespace DivisionEngine.Projects
         public static bool LoadProject(string projDir)
         {
             // If a project is already loaded, close it before getting new path and name
-            if (IsCurrentLoaded) CloseProject();
+            if (IsCurrentLoaded)
+            {
+                CloseProject();
+            }
+            else
+            {
+                // Opening a project replaces the project-less startup world/editor session.
+                // Keep additive behavior only between worlds that already belong to the
+                // project being loaded.
+                DiscardUntitledWorlds();
+            }
 
             CurrentProjectPath = projDir;
             CurrentProjectName = GetProjectFile(projDir)?.Replace(".divp", "");
@@ -125,7 +143,8 @@ namespace DivisionEngine.Projects
 				InitializeAssetSystem();
 
 				// Reset reload tracking for this project
-				pendingWorldReload = null;
+				pendingWorldReloads = null;
+				pendingActiveWorld = null;
 				firstCompileHandled = false;
 
 				ScriptCompilationPipeline.Initialize();
@@ -150,30 +169,51 @@ namespace DivisionEngine.Projects
 				// next to the project file, so move those into Assets/Worlds first.
 				WorldStore.MigrateLegacyWorlds();
 
-				WorldData? tempWorldData = WorldStore.ReadProjectWorld(out string? worldPath);
-				if (tempWorldData != null)
+				List<ProjectWorldEntry> entries = WorldStore.ReadProjectWorldEntries(out string? activePath);
+				List<PendingWorld> snapshots = [];
+				List<World> loaded = [];
+
+				foreach (ProjectWorldEntry entry in entries)
 				{
-					Debug.Info($"Project Manager: World data deserialized from '{worldPath}'.");
+					WorldData? worldData = WorldStore.Read(entry.RelativePath);
+					if (worldData == null) continue;
 
-					// Stash the raw data so OnScriptsLoaded can replay it if the initial
-					// deserialize couldn't resolve custom component types
-					if (!firstCompileHandled)
-					{
-						pendingWorldReload = tempWorldData;
-						pendingReloadBlocksSave = true;
-					}
+					snapshots.Add(new PendingWorld(entry.RelativePath, worldData, entry.Enabled));
 
-					LoadWorldDataIntoCurrent(tempWorldData, worldPath);
-					ResolveAssetReferencesInWorld(WorldManager.CurrentWorld);
-
-					if (CurrentProjectData != null) CurrentProjectData.ActiveWorld = worldPath;
+					World world = CreateWorldFromData(worldData, entry.RelativePath,
+						editorCamera: null, enabled: entry.Enabled);
+					WorldManager.LoadWorld(world, activate: false);
+					loaded.Add(world);
+					ResolveAssetReferencesInWorld(world);
 				}
-				else
+
+				if (loaded.Count == 0)
 				{
 					// A project without world files starts from the default world; it shows
 					// up unsaved in the World window until the project is saved.
 					WorldManager.EnsureDefaultWorld();
+					if (CurrentProjectData != null)
+						CurrentProjectData.ActiveWorld = WorldManager.CurrentWorld?.File?.RelativePath;
 					Debug.Info("Project Manager: project has no world files; opened the default world.");
+				}
+				else
+				{
+					World active = loaded.FirstOrDefault(world =>
+									   world.File != null && string.Equals(world.File.RelativePath,
+										   activePath, StringComparison.OrdinalIgnoreCase))
+								   ?? loaded.FirstOrDefault(world => world.Enabled)
+								   ?? loaded[0];
+					WorldManager.SetActiveWorld(active);
+
+					if (!firstCompileHandled)
+					{
+						pendingWorldReloads = snapshots;
+						pendingActiveWorld = active.File?.RelativePath;
+						pendingReloadBlocksSave = true;
+					}
+
+					if (CurrentProjectData != null)
+						CurrentProjectData.ActiveWorld = active.File?.RelativePath;
 				}
 
 				ProjectLoaded?.Invoke(); // Notify that a project was loaded
@@ -193,20 +233,50 @@ namespace DivisionEngine.Projects
             Debug.Info("Project Manager: Asset references ready for loading");
         }
 
+        /// <summary>
+        /// Drops project-less worlds (the startup default world) when a project is about to
+        /// replace the editor session. Their unsaved state is intentionally discarded, which
+        /// matches the historical behavior of opening a project over the startup scene.
+        /// </summary>
+        private static void DiscardUntitledWorlds()
+        {
+            List<World> worlds = [.. WorldManager.LoadedWorlds];
+            if (WorldManager.CurrentWorld != null && !worlds.Contains(WorldManager.CurrentWorld))
+                worlds.Add(WorldManager.CurrentWorld);
+            if (worlds.Count == 0) return;
+
+            foreach (World world in worlds)
+            {
+                try { world.CallUnload(); }
+                catch (Exception ex) { Debug.Warning($"ProjectManager: CallUnload threw discarding '{world.Name}'", ex); }
+                world.systems.Clear();
+            }
+
+            Rendering.RenderPipeline.Instance?.UnbindWorld();
+            WorldManager.ClearAllWorlds();
+        }
+
 		/// <summary>
 		/// Fires at the start of every compile pass. For the first compile after
 		/// project load, we skip the snapshot - LoadProject has already stashed the
-		/// on-disk WorldData, and that's what should be replayed. For every
-		/// subsequent compile, snapshot the live world so it can be re-materialized
-		/// against the fresh assembly once the compile succeeds.
+		/// on-disk WorldData for every world, and that's what should be replayed. For
+		/// every subsequent compile, snapshot all loaded worlds so they can be
+		/// re-materialized against the fresh assembly once the compile succeeds.
 		/// </summary>
 		private static void OnCompilationStarted()
 		{
-			if (firstCompileHandled && WorldManager.CurrentWorld != null)
-			{
-				pendingWorldReload = WorldData.Current;
-				pendingReloadBlocksSave = false;
-			}
+			if (!firstCompileHandled) return;
+
+			List<PendingWorld> snapshots = [];
+			foreach (World world in WorldManager.LoadedWorlds)
+				snapshots.Add(new PendingWorld(world.File?.RelativePath, new WorldData(world), world.Enabled));
+
+			if (snapshots.Count == 0 && WorldManager.CurrentWorld is { } current)
+				snapshots.Add(new PendingWorld(current.File?.RelativePath, new WorldData(current), current.Enabled));
+
+			pendingWorldReloads = snapshots;
+			pendingActiveWorld = WorldManager.CurrentWorld?.File?.RelativePath;
+			pendingReloadBlocksSave = false;
 		}
 
 		/// <summary>
@@ -217,7 +287,7 @@ namespace DivisionEngine.Projects
 		private static void OnCompilationCompleted(ScriptCompileResult result)
 		{
 			if (!result.Success && !pendingReloadBlocksSave)
-				pendingWorldReload = null;
+				pendingWorldReloads = null;
 		}
 
 		/// <summary>
@@ -232,18 +302,27 @@ namespace DivisionEngine.Projects
             bool isFirstCompile = !firstCompileHandled;
             bool shouldReload = isFirstCompile || EngineSettings.Instance.ReloadWorldOnRecompile;
 
-            if (shouldReload && pendingWorldReload != null)
+            if (shouldReload && pendingWorldReloads != null)
             {
-                WorldData snapshot = pendingWorldReload;
-                pendingWorldReload = null;
+                List<PendingWorld> snapshots = pendingWorldReloads;
+                string? activePath = pendingActiveWorld;
+                pendingWorldReloads = null;
+                pendingActiveWorld = null;
 
-                LoadWorldDataIntoCurrent(snapshot);
+                RebuildLoadedWorlds(snapshots, activePath);
                 ResolveAssetReferencesInWorld(WorldManager.CurrentWorld);
             }
             else
             {
-                pendingWorldReload = null;
-                WorldManager.CurrentWorld?.RegisterNewSystems();
+                pendingWorldReloads = null;
+                pendingActiveWorld = null;
+
+                if (WorldManager.LoadedWorlds.Count > 0)
+                {
+                    foreach (World world in WorldManager.LoadedWorlds)
+                        world.RegisterNewSystems();
+                }
+                else WorldManager.CurrentWorld?.RegisterNewSystems();
             }
 
             firstCompileHandled = true;
@@ -251,89 +330,106 @@ namespace DivisionEngine.Projects
         }
 
 		/// <summary>
-		/// Loads a WorldData object into the current world.
+		/// Builds a live world from serialized data without making it current. The caller
+		/// decides where it belongs in the loaded set.
 		/// </summary>
-		/// <param name="worldData">WorldData to parse and load</param>
-		/// <param name="relativePath">
-		/// World file the data came from, or null when replaying an in-memory snapshot.
-		/// A replay inherits the outgoing world's file.
-		/// </param>
-		/// <param name="preserveEditorCamera">
-		/// Keep the outgoing world's editor camera across the swap. Used for script reloads
-		/// and for opening another world, where the view should not jump.
-		/// </param>
-		/// <returns>The world that is now current</returns>
-		private static World LoadWorldDataIntoCurrent(
-            WorldData worldData, string? relativePath = null, bool preserveEditorCamera = false)
-        {
-            // Tear down the outgoing world's systems first. This releases their event
-            // subscriptions, timers, and any other resources they own, so they can't
-            // fire into a world we're about to replace
-            World? outgoing = WorldManager.CurrentWorld;
-            Dictionary<Type, IComponent>? editorCamera = null;
-            if ((relativePath == null || preserveEditorCamera) &&
-                outgoing != null && outgoing.EntityExists(EditorCamera.EditorCameraId))
-                editorCamera = outgoing.GetClonedComponents(EditorCamera.EditorCameraId);
+		private static World CreateWorldFromData(
+			WorldData worldData, string? relativePath,
+			Dictionary<Type, IComponent>? editorCamera, bool enabled)
+		{
+			string worldName = relativePath != null
+				? Path.GetFileNameWithoutExtension(relativePath)
+				: worldData.Name;
+			if (string.IsNullOrWhiteSpace(worldName)) worldName = "World";
 
-            if (outgoing != null)
-            {
-                try { outgoing.CallUnload(); }
-                catch (Exception ex) { Debug.Warning("ProjectManager: CallUnload threw during world reload", ex); }
+			World world = new(worldName)
+			{
+				entities = [],
+				NextEntityId = worldData.NextEntityId,
+				Enabled = enabled,
+			};
 
-                // AppExit is application-lifetime and runs when the project/editor closes.
-                // Calling it for every script recompile used to shut down audio, save
-                // settings, and cancel background work on each save.
-            }
+			foreach (EntityData entityData in worldData.Entities)
+			{
+				world.entities.Add(entityData.Id);
+				foreach (ComponentData componentData in entityData.Components)
+					world.AddComponentFromData(entityData.Id, componentData);
+			}
 
-            // A loaded world is named after its file, the way a scene is named after its
-            // asset. A replayed snapshot keeps the name it already had.
-            string worldName = relativePath != null
-                ? Path.GetFileNameWithoutExtension(relativePath)
-                : worldData.Name;
+			// The editor camera is viewport state that WorldData deliberately leaves out.
+			if (editorCamera != null)
+			{
+				world.entities.Add(EditorCamera.EditorCameraId);
+				foreach (var kv in editorCamera)
+					world.AddComponent(EditorCamera.EditorCameraId, kv.Value);
+			}
 
-            World newWorld = new World(worldName)
-            {
-                entities = [],
-                NextEntityId = worldData.NextEntityId
-            };
+			world.RegisterAllSystems();
 
-            foreach (EntityData entityData in worldData.Entities)
-            {
-                newWorld.entities.Add(entityData.Id);
-                foreach (ComponentData componentData in entityData.Components)
-                    newWorld.AddComponentFromData(entityData.Id, componentData);
-            }
+			// AppStart is app-lifetime (deduplicated by system type inside World), while
+			// Awake is per-world.
+			world.CallAppStart();
+			world.CallAwake();
 
-            // The editor camera is viewport state that WorldData deliberately leaves out;
-            // put the outgoing one back so a script reload or world switch keeps the view.
-            if (editorCamera != null)
-            {
-                newWorld.entities.Add(EditorCamera.EditorCameraId);
-                foreach (var kv in editorCamera)
-                    newWorld.AddComponent(EditorCamera.EditorCameraId, kv.Value);
-            }
+			if (relativePath != null) WorldStore.Bind(world, relativePath);
+			return world;
+		}
 
-            newWorld.RegisterAllSystems();
+		/// <summary>
+		/// Replaces the entire loaded world set with fresh worlds rebuilt from snapshots.
+		/// Used after a script reload so every world gets the new component/system types.
+		/// </summary>
+		private static void RebuildLoadedWorlds(List<PendingWorld> snapshots, string? activePath)
+		{
+			World? outgoingActive = WorldManager.CurrentWorld;
+			Dictionary<Type, IComponent>? editorCamera = null;
+			if (outgoingActive != null && outgoingActive.EntityExists(EditorCamera.EditorCameraId))
+				editorCamera = outgoingActive.GetClonedComponents(EditorCamera.EditorCameraId);
 
-            // AppStart is app-lifetime (deduplicated by system type inside World), while
-            // Awake is per-world. Both matter after a project load: without AppStart the
-            // new world's notification/selection systems would never subscribe.
-            newWorld.CallAppStart();
-            newWorld.CallAwake();
+			int oldActiveIndex = outgoingActive != null
+				? WorldManager.LoadedWorlds.ToList().IndexOf(outgoingActive)
+				: -1;
 
-            if (relativePath != null) WorldStore.Bind(newWorld, relativePath);
-            else if (outgoing?.File != null) newWorld.File = outgoing.File.Clone();
+			foreach (World world in WorldManager.LoadedWorlds.ToArray())
+			{
+				try { world.CallUnload(); }
+				catch (Exception ex) { Debug.Warning("ProjectManager: CallUnload threw during world rebuild", ex); }
+				world.systems.Clear();
+			}
+			WorldManager.ClearAllWorlds();
 
-            WorldManager.SetWorld(newWorld);
-            WorldManager.SwitchWorld(newWorld.Name);
+			List<World> rebuilt = [];
+			for (int i = 0; i < snapshots.Count; i++)
+			{
+				PendingWorld snapshot = snapshots[i];
+				bool isActive = activePath != null
+					? string.Equals(snapshot.RelativePath, activePath, StringComparison.OrdinalIgnoreCase)
+					: i == oldActiveIndex;
 
-            // The live world instance just changed. Rebind the renderer here rather than
-            // relying on a later script-reload event, otherwise the viewport keeps showing
-            // the previous world until that event happens (or forever, if scripts do not
-            // compile).
-            Rendering.RenderPipeline.Instance?.BindCurrentWorld();
-            return newWorld;
-        }
+				World world = CreateWorldFromData(snapshot.Data, snapshot.RelativePath,
+					isActive ? editorCamera : null, snapshot.Enabled);
+				WorldManager.LoadWorld(world, activate: false);
+				rebuilt.Add(world);
+			}
+
+			if (rebuilt.Count == 0)
+			{
+				WorldManager.EnsureDefaultWorld();
+				return;
+			}
+
+			World active = rebuilt.FirstOrDefault(world =>
+							   world.File != null && string.Equals(world.File.RelativePath,
+								   activePath, StringComparison.OrdinalIgnoreCase))
+						   ?? rebuilt.FirstOrDefault(world => world.Enabled)
+						   ?? rebuilt[0];
+			WorldManager.SetActiveWorld(active);
+
+			if (CurrentProjectData != null)
+				CurrentProjectData.ActiveWorld = active.File?.RelativePath;
+
+			WorldsRebuilt?.Invoke();
+		}
 
         /// <summary>
         /// Opens a world asset in the editor, replacing the current world. The current world
@@ -359,9 +455,22 @@ namespace DivisionEngine.Projects
             }
 
             World? current = WorldManager.CurrentWorld;
-            if (current?.File != null &&
-                string.Equals(current.File.RelativePath, relativePath, StringComparison.OrdinalIgnoreCase))
-                return true; // Already open
+
+            // Already loaded: just activate it.
+            World? existing = WorldManager.LoadedWorlds.FirstOrDefault(world =>
+                world.File != null && string.Equals(world.File.RelativePath, relativePath,
+                    StringComparison.OrdinalIgnoreCase));
+            if (existing != null)
+            {
+                if (!existing.Enabled) WorldManager.SetWorldEnabled(existing, true);
+                WorldManager.SetActiveWorld(existing);
+
+                if (CurrentProjectData != null) CurrentProjectData.ActiveWorld = relativePath;
+                if (!SaveProject(CurrentProjectName!, CurrentProjectPath!))
+                    Debug.Warning("Project Manager: the world was activated but the project file could not be updated.");
+
+                return true;
+            }
 
             if (pendingReloadBlocksSave)
             {
@@ -376,22 +485,18 @@ namespace DivisionEngine.Projects
                 return false;
             }
 
-            // Play-mode changes are throwaway state: leave play mode before deciding whether
-            // the edited world needs saving, so the save captures the authored world.
+            // Play-mode changes are throwaway state: leave play mode before loading more
+            // content into the editor.
             if (EngineCore.IsInPlayMode) EngineCore.ExitPlayMode();
 
-            if (current != null && WorldStore.HasUnsavedChanges(current))
-            {
-                // Save just the world here; the project file is written below with the new
-                // active world, so there is no need for an intermediate project save.
-                if (!WorldStore.Save(current))
-                {
-                    error = "The current world could not be saved, so the world was not opened.";
-                    return false;
-                }
-            }
+            Dictionary<Type, IComponent>? editorCamera = null;
+            if (current != null && current.EntityExists(EditorCamera.EditorCameraId))
+                editorCamera = current.GetClonedComponents(EditorCamera.EditorCameraId);
 
-            LoadWorldDataIntoCurrent(worldData, relativePath, preserveEditorCamera: true);
+            // Additive load: the other worlds stay loaded. Their unsaved edits are not
+            // disturbed; autosave/project save handles them separately.
+            World newWorld = CreateWorldFromData(worldData, relativePath, editorCamera, enabled: true);
+            WorldManager.LoadWorld(newWorld);
 
             if (CurrentProjectData != null) CurrentProjectData.ActiveWorld = relativePath;
 
@@ -400,6 +505,68 @@ namespace DivisionEngine.Projects
                 Debug.Warning("Project Manager: the world was opened but the project file could not be updated.");
 
             Debug.Info($"Project Manager: opened world '{relativePath}'");
+            return true;
+        }
+
+        /// <summary>
+        /// Copies the editor camera view from the old active world into the newly active
+        /// one, so switching or adding worlds does not move the viewport.
+        /// </summary>
+        /// <summary>
+        /// Closes one loaded world, saving it first when it has unsaved changes. The last
+        /// loaded world cannot be closed; the editor always needs a world to edit.
+        /// </summary>
+        /// <param name="world">World to close</param>
+        /// <param name="error">Reason the world was not closed</param>
+        /// <returns>Whether the world is no longer loaded</returns>
+        public static bool CloseWorld(World world, out string? error)
+        {
+            error = null;
+            if (!IsCurrentLoaded)
+            {
+                error = "No project is loaded.";
+                return false;
+            }
+
+            if (!WorldManager.IsWorldLoaded(world))
+            {
+                error = "The world is not loaded.";
+                return false;
+            }
+
+            if (WorldManager.LoadedWorlds.Count <= 1)
+            {
+                error = "The last loaded world cannot be closed. Open or create another world first.";
+                return false;
+            }
+
+            if (pendingReloadBlocksSave)
+            {
+                error = "Wait for the project's scripts to finish loading before closing a world.";
+                return false;
+            }
+
+            if (EngineCore.IsInPlayMode) EngineCore.ExitPlayMode();
+
+            if (WorldStore.HasUnsavedChanges(world) && !WorldStore.Save(world))
+            {
+                error = $"The world '{world.Name}' could not be saved, so it was not closed.";
+                return false;
+            }
+
+            try { world.CallUnload(); }
+            catch (Exception ex) { Debug.Warning($"ProjectManager: CallUnload threw while closing '{world.Name}'", ex); }
+            world.systems.Clear();
+
+            WorldManager.UnloadWorld(world);
+
+            if (CurrentProjectData != null)
+                CurrentProjectData.ActiveWorld = WorldManager.CurrentWorld?.File?.RelativePath;
+
+            if (!SaveProject(CurrentProjectName!, CurrentProjectPath!))
+                Debug.Warning("Project Manager: the world was closed but the project file could not be updated.");
+
+            Debug.Info($"Project Manager: closed world '{world.Name}'");
             return true;
         }
 
@@ -441,7 +608,8 @@ namespace DivisionEngine.Projects
 				return false;
 			}
 
-			pendingWorldReload = null;
+			pendingWorldReloads = null;
+			pendingActiveWorld = null;
 			firstCompileHandled = false;
 
 			ScriptCompilationPipeline.Initialize();
@@ -497,11 +665,43 @@ namespace DivisionEngine.Projects
                 }
                 else CurrentProjectData = new DivisionProject(projName);
 
-                // The world is its own asset. Skipping a world that already matches its
-                // file keeps periodic autosave from rewriting every world on every tick.
-                World world = WorldManager.CurrentWorld!;
-                if (WorldStore.HasUnsavedChanges(world) && !WorldStore.Save(world)) return false;
-                CurrentProjectData.ActiveWorld = world.File?.RelativePath;
+                // Every loaded world is its own asset. Saving only the dirty ones keeps
+                // periodic autosave from rewriting every world on every tick.
+                List<World> worlds = [];
+                if (WorldManager.LoadedWorlds.Count > 0 &&
+                    (WorldManager.CurrentWorld == null ||
+                     WorldManager.IsWorldLoaded(WorldManager.CurrentWorld)))
+                {
+                    worlds.AddRange(WorldManager.LoadedWorlds);
+                }
+                else if (WorldManager.CurrentWorld != null)
+                {
+                    // Compatibility for tools/tests that make one world current without
+                    // loading it: save that world as the project's only world.
+                    worlds.Add(WorldManager.CurrentWorld);
+                }
+
+                if (worlds.Count == 0) return false;
+
+                List<ProjectWorldEntry> entries = [];
+                foreach (World world in worlds)
+                {
+                    if (WorldStore.HasUnsavedChanges(world) && !WorldStore.Save(world))
+                        return false;
+
+                    if (world.File == null || string.IsNullOrWhiteSpace(world.File.RelativePath))
+                        return false;
+
+                    entries.Add(new ProjectWorldEntry
+                    {
+                        RelativePath = world.File.RelativePath,
+                        Enabled = world.Enabled,
+                    });
+                }
+
+                CurrentProjectData.LoadedWorlds = entries;
+                CurrentProjectData.ActiveWorld = WorldManager.CurrentWorld?.File?.RelativePath
+                    ?? entries[0].RelativePath;
 
                 string serializedProjectData = Serialize.Default(CurrentProjectData);
                 WriteFileAtomic(GetProjectPath(projDir, projName), serializedProjectData); // Project file
@@ -587,17 +787,30 @@ namespace DivisionEngine.Projects
             ProjectClosing?.Invoke();
 
             Rendering.RenderPipeline.Instance?.UnbindWorld();
-            World? outgoingWorld = WorldManager.CurrentWorld;
-            if (outgoingWorld != null)
+
+            // The project is closing; do not restore the pre-play snapshots into worlds
+            // that are about to be destroyed.
+            if (EngineCore.IsInPlayMode) EngineCore.ResetPlayMode();
+
+            List<World> outgoingWorlds = [.. WorldManager.LoadedWorlds];
+            if (WorldManager.CurrentWorld != null && !outgoingWorlds.Contains(WorldManager.CurrentWorld))
+                outgoingWorlds.Add(WorldManager.CurrentWorld);
+            World? exitWorld = WorldManager.CurrentWorld ?? outgoingWorlds.FirstOrDefault();
+
+            foreach (World outgoingWorld in outgoingWorlds)
             {
                 try { outgoingWorld.CallUnload(); }
-                catch (Exception ex) { Debug.Warning("Project Manager: CallUnload threw during close", ex); }
-
-                try { outgoingWorld.CallAppExit(); }
-                catch (Exception ex) { Debug.Warning("Project Manager: CallAppExit threw during close", ex); }
+                catch (Exception ex) { Debug.Warning($"Project Manager: CallUnload threw closing '{outgoingWorld.Name}'", ex); }
 
                 // Drop the system instances entirely. Their types still exist, but nothing in this world can reach them
                 outgoingWorld.systems.Clear();
+            }
+
+            // AppExit is application-lifetime and must run once, not once per world.
+            if (exitWorld != null)
+            {
+                try { exitWorld.CallAppExit(); }
+                catch (Exception ex) { Debug.Warning("Project Manager: CallAppExit threw during close", ex); }
             }
 
             ScriptCompilationPipeline.CompilationStarted -= OnCompilationStarted;
@@ -617,7 +830,8 @@ namespace DivisionEngine.Projects
             // their AppStart callbacks must be allowed to run again.
             World.ResetAppStartTracking();
 
-            pendingWorldReload = null;
+            pendingWorldReloads = null;
+            pendingActiveWorld = null;
             firstCompileHandled = false;
             pendingReloadBlocksSave = false;
 

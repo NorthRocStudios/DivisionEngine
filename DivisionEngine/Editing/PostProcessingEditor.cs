@@ -143,7 +143,7 @@ namespace DivisionEngine.Editor.Editing
                 }
             }
 
-            List<CustomPostProcessComponent> effects = GetEffects(context.EntityId);
+            List<CustomPostProcessComponent> effects = GetEffects(context.World, context.EntityId);
             if (effects.Count == 0)
             {
                 section.Children.Add(new TextBlock
@@ -294,7 +294,7 @@ namespace DivisionEngine.Editor.Editing
             CustomPostProcessComponent effect,
             int delta)
         {
-            List<CustomPostProcessComponent> effects = GetEffects(context.EntityId);
+            List<CustomPostProcessComponent> effects = GetEffects(context.World, context.EntityId);
             int index = effects.IndexOf(effect);
             if (index < 0) return;
 
@@ -312,15 +312,14 @@ namespace DivisionEngine.Editor.Editing
             }
 
             if (changes.Count > 0)
-                UndoManager.Execute(new ReorderCustomPostProcessCommand(context.EntityId, changes));
+                UndoManager.Execute(new ReorderCustomPostProcessCommand(context.EntityId, changes, context.World));
 
             context.RefreshEntity();
         }
 
-        private static List<CustomPostProcessComponent> GetEffects(uint entityId)
+        private static List<CustomPostProcessComponent> GetEffects(World? world, uint entityId)
         {
             List<CustomPostProcessComponent> effects = [];
-            World? world = WorldManager.CurrentWorld;
             if (world is null || !world.EntityExists(entityId)) return effects;
 
             foreach (IComponent component in world.GetAllComponents(entityId))
@@ -350,7 +349,7 @@ namespace DivisionEngine.Editor.Editing
                 Margin = new Thickness(8, 4, 8, 4),
             });
 
-            World? world = WorldManager.CurrentWorld;
+            World? world = context.World;
             List<CustomPostProcessEffectInfo> available = [];
             foreach (CustomPostProcessEffectInfo info in CustomPostProcessRegistry.Effects)
             {
@@ -422,7 +421,7 @@ namespace DivisionEngine.Editor.Editing
                             return;
                         }
 
-                        List<CustomPostProcessComponent> existing = GetEffects(context.EntityId);
+                        List<CustomPostProcessComponent> existing = GetEffects(context.World, context.EntityId);
                         effect.sortOrder = existing.Count == 0
                             ? 0
                             : existing.Max(e => e.sortOrder) + 10;

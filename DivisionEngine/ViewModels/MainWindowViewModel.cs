@@ -10,6 +10,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.Input;
 using DivisionEngine.Editor.Settings;
 using DivisionEngine.Editor.Systems;
@@ -97,6 +98,7 @@ namespace DivisionEngine.Editor.ViewModels
             UndoManager.UndoStateRestored += OnUndoStateRestored;
             ProjectManager.ProjectLoaded += ProjectStateChanged;
             ProjectManager.ProjectClosed += ProjectStateChanged;
+            ProjectManager.WorldsRebuilt += OnWorldsRebuilt;
             EngineCore.PlayModeChanged += OnPlayModeChanged;
         }
 
@@ -120,6 +122,9 @@ namespace DivisionEngine.Editor.ViewModels
 
         private void ProjectStateChanged()
         {
+            // Project transitions replace every world instance; old selections and undo
+            // commands refer to worlds that are no longer loaded.
+            ResetEditorStateForNewWorld();
             this.RaisePropertyChanged(nameof(LayoutsEnabled));
             this.RaisePropertyChanged(nameof(HasProject));
         }
@@ -135,12 +140,35 @@ namespace DivisionEngine.Editor.ViewModels
 
         private static void OnUndoStateRestored() => RefreshEditorUI();
 
+        private static void OnWorldsRebuilt()
+        {
+            // Script recompiles replace every world instance; IDs may exist in the new
+            // worlds but the old selection/undo commands point at unloaded instances.
+            // The compile callback can run on a worker thread, so editor state must be
+            // touched on the UI thread.
+            if (Dispatcher.UIThread.CheckAccess())
+            {
+                ResetEditorStateForNewWorld();
+                RefreshEditorUI();
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    ResetEditorStateForNewWorld();
+                    RefreshEditorUI();
+                });
+            }
+        }
+
         private static void RefreshEditorUI()
         {
             if (Selection.SelectedType == SelectionType.Entity && Selection.Entity != uint.MaxValue)
             {
-                // If the entity no longer exists, clear the selection
-                if (WorldManager.CurrentWorld == null || !WorldManager.CurrentWorld.EntityExists(Selection.Entity)) Selection.Clear();
+                // If the entity no longer exists in its own world, clear the selection.
+                World? selectedWorld = Selection.EntityWorld ?? WorldManager.CurrentWorld;
+                if (selectedWorld == null || !WorldManager.IsWorldLoaded(selectedWorld) ||
+                    !selectedWorld.EntityExists(Selection.Entity)) Selection.Clear();
                 else PropertiesWindow.LoadEntityComponents(Selection.Entity);
             }
             else if (Selection.SelectedType == SelectionType.Asset && !string.IsNullOrEmpty(Selection.Asset))

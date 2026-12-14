@@ -18,6 +18,8 @@ namespace DivisionEngine.Editor.Systems
     /// </summary>
     public class EntitySelectionSystem : SystemBase
     {
+        public override SystemScope Scope => SystemScope.App;
+
         /// <summary>
         /// Can perform entity selection.
         /// </summary>
@@ -26,7 +28,7 @@ namespace DivisionEngine.Editor.Systems
         /// <summary>
         /// When an entity is selected, this event is called with its ID.
         /// </summary>
-        public static event Action<uint>? OnEntitySelected;
+        public static event Action<World, uint>? OnEntitySelected;
 
         /// <summary>
         /// Called when no entity was found on select.
@@ -90,15 +92,18 @@ namespace DivisionEngine.Editor.Systems
 
             // Icons are drawn above the scene and the gizmo, so an icon click selects
             // the entity it represents instead of whatever surface is behind it.
-            if (pipeline.TryGetIconAtPosition(pixelX, pixelY, out uint iconEntity))
+            if (pipeline.TryGetIconAtPosition(pixelX, pixelY, out World? iconWorld, out uint iconEntity))
             {
+                iconWorld ??= pipeline.RenderActiveWorld ?? WorldManager.CurrentWorld;
+                if (iconWorld == null) return;
+
                 Debug.Info($"EntitySelectionSystem: Click on icon for entity {iconEntity}");
-                if (W.HasComponent<Transform>(iconEntity))
+                if (iconWorld.HasComponent<Transform>(iconEntity))
                 {
-                    Transform? iconTransform = W.GetComponent<Transform>(iconEntity);
+                    Transform? iconTransform = iconWorld.GetComponent<Transform>(iconEntity);
                     pipeline.ShowHandles(iconTransform!.position, EditorSettings.Instance!.EditorHandleScale);
                 }
-                OnEntitySelected?.Invoke(iconEntity);
+                OnEntitySelected?.Invoke(iconWorld, iconEntity);
                 selectEnabled = false;
                 return;
             }
@@ -114,15 +119,29 @@ namespace DivisionEngine.Editor.Systems
             int bufferIndex = pixelX + (height - 1 - pixelY) * width;
             if (bufferIndex < 0 || bufferIndex >= pipeline.ObjectIDs.Length) return;
 
-            uint entitySelected = pipeline.ObjectIDs[bufferIndex].y;
-            if (entitySelected != uint.MaxValue)
+            uint2 picked = pipeline.ObjectIDs[bufferIndex];
+            World? pickedWorld = null;
+            uint entitySelected = uint.MaxValue;
+            if (pipeline.TryGetObjectRef(picked.x, out World? objectWorld, out uint objectEntity))
             {
-                if (W.HasComponent<Transform>(entitySelected))
+                pickedWorld = objectWorld;
+                entitySelected = objectEntity;
+            }
+            else if (picked.y != uint.MaxValue)
+            {
+                // Compatibility for render paths that do not populate the object table.
+                pickedWorld = pipeline.RenderActiveWorld ?? WorldManager.CurrentWorld;
+                entitySelected = picked.y;
+            }
+
+            if (entitySelected != uint.MaxValue && pickedWorld != null)
+            {
+                if (pickedWorld.HasComponent<Transform>(entitySelected))
                 {
-                    Transform? transform = W.GetComponent<Transform>(entitySelected);
+                    Transform? transform = pickedWorld.GetComponent<Transform>(entitySelected);
                     pipeline.ShowHandles(transform!.position, EditorSettings.Instance!.EditorHandleScale);
                 }
-                OnEntitySelected?.Invoke(entitySelected);
+                OnEntitySelected?.Invoke(pickedWorld, entitySelected);
             }
             else
             {

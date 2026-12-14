@@ -431,24 +431,25 @@ namespace DivisionEngine.Editor
                 Pump();
                 LayOut(window, 380, 560);
 
-                List<Border> sections = FindDescendants<Border>(window)
-                    .Where(border => border.Classes.Contains("world-section"))
-                    .ToList();
-                if (sections.Count != 1) return Fail($"{sections.Count} world sections, expected 1");
+                List<Border> sections = [.. FindDescendants<Border>(window).Where(border => border.Classes.Contains("world-section"))];
+                int expectedSections = Math.Max(1, WorldManager.LoadedWorlds.Count);
+                if (sections.Count != expectedSections)
+                    return Fail($"{sections.Count} world sections, expected {expectedSections}");
 
-                TextBlock? name = FindDescendants<TextBlock>(window)
-                    .FirstOrDefault(block => block.Classes.Contains("world-section-name"));
-                if (name?.Text != world.Name)
-                    return Fail($"world section shows '{name?.Text}' instead of '{world.Name}'");
+                Border? worldSection = sections.FirstOrDefault(section =>
+                    FindDescendants<TextBlock>(section).Any(block =>
+                        block.Classes.Contains("world-section-name") && block.Text == world.Name));
+                if (worldSection == null)
+                    return Fail($"no world section shows '{world.Name}'");
 
-                List<Border> rows = FindDescendants<Border>(window)
-                    .Where(border => border.Classes.Contains("world-row"))
-                    .ToList();
+                List<Border> rows = [.. FindDescendants<Border>(window).Where(border => border.Classes.Contains("world-row"))];
                 if (rows.Count == 0) return Fail("the world section has no entity rows");
                 if (rows.Any(row => !HasAncestorClass(row, "world-section")))
                     return Fail("an entity row is outside the world section");
+                List<Border> worldRows = [.. FindDescendants<Border>(worldSection).Where(border => border.Classes.Contains("world-row"))];
+                if (worldRows.Count == 0) return Fail("the active world section has no entity rows");
 
-                MaterialIcon? dirtyDot = FindDescendants<MaterialIcon>(window)
+                MaterialIcon? dirtyDot = FindDescendants<MaterialIcon>(worldSection)
                     .FirstOrDefault(icon => icon.Classes.Contains("world-dirty"));
                 if (dirtyDot == null) return Fail("the world header has no save-state dot");
                 if (dirtyDot.IsVisible)
@@ -471,20 +472,20 @@ namespace DivisionEngine.Editor
                 if (dirtyDot.IsVisible) return Fail("the save-state dot did not clear after saving");
 
                 // The header chevron collapses the world and its entities.
-                Button? toggle = FindDescendants<Button>(window)
+                Button? toggle = FindDescendants<Button>(worldSection)
                     .FirstOrDefault(button => button.Classes.Contains("world-section-toggle"));
                 if (toggle == null) return Fail("the world header has no collapse button");
-                if (!rows[0].IsEffectivelyVisible) return Fail("entity rows start collapsed");
+                if (!worldRows[0].IsEffectivelyVisible) return Fail("entity rows start collapsed");
 
                 toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Pump();
                 LayOut(window, 380, 560);
-                if (rows[0].IsEffectivelyVisible) return Fail("collapsing the world did not hide its entities");
+                if (worldRows[0].IsEffectivelyVisible) return Fail("collapsing the world did not hide its entities");
 
                 toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Pump();
                 LayOut(window, 380, 560);
-                if (!rows[0].IsEffectivelyVisible) return Fail("expanding the world did not restore its entities");
+                if (!worldRows[0].IsEffectivelyVisible) return Fail("expanding the world did not restore its entities");
 
                 return true;
             }

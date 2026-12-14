@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -15,6 +15,8 @@ namespace DivisionEngine.Systems
     /// </summary>
     public class TimeSystem : SystemBase
     {
+        public override SystemScope Scope => SystemScope.App;
+
         public const int FPSFramesMeasured = 20;
 
         private double timeBetweenFrames; // in seconds

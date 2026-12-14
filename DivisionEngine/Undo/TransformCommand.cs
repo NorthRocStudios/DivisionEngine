@@ -21,8 +21,11 @@ namespace DivisionEngine.Editor.Undo
         float3 oldScaling,
         float3 newPosition,
         float4 newRotation,
-        float3 newScaling) : IUndoCommand
+        float3 newScaling,
+        World? world = null) : IUndoCommand
     {
+        public World? TargetWorld { get; } = world ?? WorldManager.CurrentWorld;
+
         public string Description => $"Transform entity {entityId}";
 
         public void Do() => Apply(newPosition, newRotation, newScaling);
@@ -31,7 +34,7 @@ namespace DivisionEngine.Editor.Undo
 
         private void Apply(float3 position, float4 rotation, float3 scaling)
         {
-            World? world = WorldManager.CurrentWorld;
+            World? world = TargetWorld;
             if (world == null || !world.EntityExists(entityId)) return;
 
             Transform? transform = world.GetComponent<Transform>(entityId);

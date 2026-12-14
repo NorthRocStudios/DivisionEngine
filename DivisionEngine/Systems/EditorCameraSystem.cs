@@ -18,6 +18,8 @@ namespace DivisionEngine.Editor.Systems
     /// </summary>
     public class EditorCameraSystem : SystemBase
     {
+        public override SystemScope Scope => SystemScope.App;
+
         public override void EditorUpdate()
         {
             Camera? editorCamera;

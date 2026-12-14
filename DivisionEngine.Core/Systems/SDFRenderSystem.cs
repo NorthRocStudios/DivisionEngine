@@ -28,6 +28,36 @@ namespace DivisionEngine.Systems
         public const float EPSILON = 0.0001f;
 
         /// <summary>
+        /// One prepared render packet. Each world owns its own packet; the renderer
+        /// combines all enabled packets into a single frame.
+        /// </summary>
+        public sealed record RenderPacket(
+            SDFWorldDTO WorldData,
+            SDFObjectDTO[] Objects,
+            SDFLightDTO[] Lights);
+
+        /// <summary>
+        /// Identifies the world and entity behind one entry of the combined object array.
+        /// Entity IDs are world-local, so the renderer cannot resolve a picked ID without it.
+        /// </summary>
+        public readonly record struct RenderObjectRef(World World, uint EntityId);
+
+        /// <summary>
+        /// Combined per-frame render packet for every enabled loaded world.
+        /// </summary>
+        public sealed class CombinedRenderData
+        {
+            public World? ActiveWorld { get; init; }
+            public SDFWorldDTO WorldData { get; init; }
+            public SDFObjectDTO[] Objects { get; init; } = [];
+            public SDFLightDTO[] Lights { get; init; } = [];
+            public RenderObjectRef[] ObjectRefs { get; init; } = [];
+        }
+
+        private static readonly Dictionary<World, RenderPacket> packets = [];
+        private static readonly Lock packetLock = new();
+
+        /// <summary>
         /// Prepared settings for the world information.
         /// </summary>
         public static SDFWorldDTO PreparedWorldDTO { get; private set; }
@@ -50,7 +80,136 @@ namespace DivisionEngine.Systems
         /// <summary>
         /// Called right before the world is rendered to screen.
         /// </summary>
-        public override void Render() => (PreparedWorldDTO, PreparedSDFObjectsDTO, PreparedLightsDTO) = GetFullWorldSDFData();
+        public override void Render()
+        {
+            World? world = World ?? WorldContext.Current;
+            if (world == null) return;
+
+            (SDFWorldDTO worldData, SDFObjectDTO[] objects, SDFLightDTO[] lights) =
+                GetFullWorldSDFData(world);
+
+            // Compatibility view for single-world callers/tests: the last world to render.
+            PreparedWorldDTO = worldData;
+            PreparedSDFObjectsDTO = objects;
+            PreparedLightsDTO = lights;
+
+            lock (packetLock) packets[world] = new RenderPacket(worldData, objects, lights);
+        }
+
+        /// <summary>Removes a world's prepared packet, e.g. when it is unloaded.</summary>
+        public static void ForgetWorld(World world)
+        {
+            lock (packetLock) packets.Remove(world);
+        }
+
+        /// <summary>
+        /// Publishes the combined frame to the compatibility fields read by editor panels
+        /// and CLI diagnostics. Those fields describe what is actually on screen (the
+        /// active world's camera/environment plus every enabled world's geometry), not
+        /// whichever world happened to render last.
+        /// </summary>
+        public static void SetFrameView(CombinedRenderData combined)
+        {
+            PreparedWorldDTO = combined.WorldData;
+            PreparedSDFObjectsDTO = combined.Objects;
+            PreparedLightsDTO = combined.Lights;
+        }
+
+        /// <summary>
+        /// Concatenates the prepared packets of every enabled loaded world. The active/
+        /// first world supplies camera and environment; all worlds contribute objects and
+        /// lights.
+        /// </summary>
+        public static CombinedRenderData GetCombinedRenderData()
+        {
+            PruneStalePackets();
+
+            List<World> worlds = [];
+            WorldManager.CollectWorlds(worlds);
+
+            List<(World World, RenderPacket Packet)> available = [];
+            lock (packetLock)
+            {
+                foreach (World world in worlds)
+                    if (packets.TryGetValue(world, out RenderPacket? packet))
+                        available.Add((world, packet));
+            }
+
+            if (available.Count == 0) return new CombinedRenderData();
+
+            World? active = WorldManager.CurrentWorld;
+            (World World, RenderPacket Packet) source = available.FirstOrDefault(entry =>
+                ReferenceEquals(entry.World, active));
+            if (source.Packet == null) source = available[0];
+
+            int objectCount = 0;
+            int lightCount = 0;
+            foreach (var entry in available)
+            {
+                objectCount += entry.Packet.Objects.Length;
+                lightCount += entry.Packet.Lights.Length;
+            }
+
+            SDFObjectDTO[] objects = new SDFObjectDTO[objectCount];
+            RenderObjectRef[] refs = new RenderObjectRef[objectCount];
+            if (lightCount == 0) lightCount = 1; // shader buffers cannot be empty
+            SDFLightDTO[] lights = new SDFLightDTO[lightCount];
+
+            int objectOffset = 0;
+            int lightOffset = 0;
+            foreach (var entry in available)
+            {
+                entry.Packet.Objects.CopyTo(objects, objectOffset);
+                for (int i = 0; i < entry.Packet.Objects.Length; i++)
+                    refs[objectOffset + i] = new RenderObjectRef(entry.World, entry.Packet.Objects[i].entityID);
+                objectOffset += entry.Packet.Objects.Length;
+
+                entry.Packet.Lights.CopyTo(lights, lightOffset);
+                lightOffset += entry.Packet.Lights.Length;
+            }
+
+            if (lightOffset == 0)
+            {
+                lights[0] = new SDFLightDTO
+                {
+                    position = float3.zero,
+                    rotation = Quaternion.Identity,
+                    type = 0,
+                    color = ColorPalette.Magenta,
+                    intensity = 0f,
+                };
+            }
+
+            return new CombinedRenderData
+            {
+                ActiveWorld = source.World,
+                WorldData = source.Packet.WorldData,
+                Objects = objects,
+                Lights = lights,
+                ObjectRefs = refs,
+            };
+        }
+
+        /// <summary>
+        /// Drops packets for worlds that legacy/tool code replaced without unloading. They
+        /// can never render again and their arrays would otherwise accumulate for the whole
+        /// process lifetime.
+        /// </summary>
+        private static void PruneStalePackets()
+        {
+            lock (packetLock)
+            {
+                List<World> stale = [];
+                foreach (World world in packets.Keys)
+                {
+                    if (WorldManager.IsWorldLoaded(world) ||
+                        ReferenceEquals(world, WorldManager.CurrentWorld)) continue;
+                    stale.Add(world);
+                }
+
+                foreach (World world in stale) packets.Remove(world);
+            }
+        }
 
         /// <summary>
         /// Translates the world to a GPU-relevant format.
@@ -58,6 +217,19 @@ namespace DivisionEngine.Systems
         /// <returns>ECS world information as data buffers</returns>
         public static (SDFWorldDTO, SDFObjectDTO[], SDFLightDTO[]) GetFullWorldSDFData()
         {
+            World? world = WorldContext.Current ?? WorldManager.CurrentWorld
+                ?? throw new InvalidOperationException("No world is available to prepare render data.");
+            return GetFullWorldSDFData(world);
+        }
+
+        /// <summary>
+        /// Translates one specific world to a GPU-relevant format, regardless of which
+        /// world is currently active in the editor.
+        /// </summary>
+        public static (SDFWorldDTO, SDFObjectDTO[], SDFLightDTO[]) GetFullWorldSDFData(World world)
+        {
+            using WorldContext.Scope scope = WorldContext.Enter(world);
+
             SDFWorldDTO worldData = new SDFWorldDTO();
             List<SDFObjectDTO> sdfObjects = [];
             List<SDFLightDTO> sdfLights = [];
@@ -496,7 +668,7 @@ namespace DivisionEngine.Systems
                 {
                     SDFTerrain terrain = W.GetComponent<SDFTerrain>(id)!;
                     curSDF.type = 9;
-                    curSDF.terrainDataIndex = TerrainSystem.GetTerrainMetadataIndex(id);
+                    curSDF.terrainDataIndex = TerrainSystem.GetTerrainMetadataIndex(world, id);
                     curSDF.parameters = new float4(terrain.size, terrain.height, terrain.frequency, terrain.heightmapSize);
                     curSDF.bounds = Bounds(curSDF.position, 1e9f, transform.scaling);
 
@@ -544,11 +716,18 @@ namespace DivisionEngine.Systems
 
         public static void UploadWorldData(DivisionComputeContext context)
         {
+            UploadWorldData(context, PreparedWorldDTO);
+        }
+
+        /// <summary>
+        /// Uploads the combined frame's camera/environment packet. With several worlds the
+        /// static compatibility packet is not necessarily the active world's, so the
+        /// renderer passes the packet explicitly.
+        /// </summary>
+        public static void UploadWorldData(DivisionComputeContext context, SDFWorldDTO worldData)
+        {
             WorldDataBuffer?.Dispose();
-            WorldDataBuffer = context.CreateStructuredBuffer([PreparedWorldDTO]);
+            WorldDataBuffer = context.CreateStructuredBuffer([worldData]);
         }
     }
 }
-
-
-

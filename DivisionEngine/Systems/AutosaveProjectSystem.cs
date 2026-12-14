@@ -15,6 +15,8 @@ namespace DivisionEngine.Editor.Systems
     /// </summary>
     internal class AutosaveProjectSystem : SystemBase
     {
+        public override SystemScope Scope => SystemScope.App;
+
         private int saveProjectTimer;
 
         public override void Awake()

@@ -18,6 +18,8 @@ namespace DivisionEngine.Systems
     /// </summary>
     public class TextureSystem : SystemBase
     {
+        public override SystemScope Scope => SystemScope.App;
+
         // A project open and an asset scan raise several AssetsUpdated events in a
         // burst. Starting the reload for every one of them rebuilt the buffer while
         // the asset database was still being populated, and let several reloads run

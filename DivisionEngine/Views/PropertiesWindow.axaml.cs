@@ -88,6 +88,11 @@ public partial class PropertiesWindow : EditorWindow
 
     private object? currentSelection;
 
+    // World that owns the entity currently displayed (and edited) by this window. Entity
+    // IDs are world-local, so every entity-specific read/write goes through this cached
+    // world instead of the active world; it is refreshed on each entity rebuild.
+    private World? displayedEntityWorld;
+
     // Keyed by (entity, component type) so a field's "Reset to Default" can rebuild exactly
     // the card it lives in - whether that's the selected entity's panel or a World-view tab
     private readonly Dictionary<(uint EntityId, Type CompType), StackPanel> componentFieldPanels = [];
@@ -283,6 +288,7 @@ public partial class PropertiesWindow : EditorWindow
         AssetDatabase.AssetMoved += OnAssetPathChanged;
         AssetDatabase.AssetRenamed += OnAssetPathChanged;
         ScriptCompilationPipeline.CompilationCompleted += OnScriptCompilationCompleted;
+        WorldManager.WorldsChanged += OnWorldsChanged;
     }
 
     private void UnsubscribeEvents()
@@ -298,6 +304,19 @@ public partial class PropertiesWindow : EditorWindow
         AssetDatabase.AssetMoved -= OnAssetPathChanged;
         AssetDatabase.AssetRenamed -= OnAssetPathChanged;
         ScriptCompilationPipeline.CompilationCompleted -= OnScriptCompilationCompleted;
+        WorldManager.WorldsChanged -= OnWorldsChanged;
+    }
+
+    private void OnWorldsChanged()
+        => Dispatcher.UIThread.Post(RefreshSelectedWorldAsset);
+
+    private void RefreshSelectedWorldAsset()
+    {
+        if (currentSelection is string assetId &&
+            AssetDatabase.GetAssetMetadataByID(assetId) is { Type: AssetType.World })
+        {
+            DisplayAssetProperties(assetId);
+        }
     }
 
     /// <summary>
@@ -357,8 +376,11 @@ public partial class PropertiesWindow : EditorWindow
         {
             entityRefreshQueued = false;
             if (!IsLoaded) return;
-            if (currentSelection is uint entityId && W.EntityExists(entityId))
-                DisplayEntityComponents(entityId);
+            if (currentSelection is uint entityId &&
+                displayedEntityWorld is { } world && world.EntityExists(entityId))
+            {
+                DisplayEntityComponents(world, entityId);
+            }
         }, DispatcherPriority.Background);
     }
 
@@ -390,8 +412,11 @@ public partial class PropertiesWindow : EditorWindow
     private void ReloadSelectionForRegistryChange()
     {
         if (!IsLoaded) return;
-        if (currentSelection is uint entityId && W.EntityExists(entityId))
-            DisplayEntityComponents(entityId);
+        if (currentSelection is uint entityId &&
+            displayedEntityWorld is { } world && world.EntityExists(entityId))
+        {
+            DisplayEntityComponents(world, entityId);
+        }
     }
 
     /// <summary>
@@ -416,7 +441,12 @@ public partial class PropertiesWindow : EditorWindow
         }
 
         if (Selection.SelectedType == SelectionType.Entity && selection is uint entityId)
-            DisplayEntityComponents(entityId);
+        {
+            // The selection carries its own world; only a legacy selection without one falls
+            // back to the active world.
+            if (ResolveSelectedEntityWorld() is { } world) DisplayEntityComponents(world, entityId);
+            else CreateWorldEditor(WorldManager.CurrentWorld);
+        }
         else if (Selection.SelectedType == SelectionType.Asset && selection is string assetId)
             DisplayAssetProperties(assetId);
         else if (selection is AssetMetadata assetMeta)
@@ -424,6 +454,22 @@ public partial class PropertiesWindow : EditorWindow
         else
             CreateWorldEditor(WorldManager.CurrentWorld);
     }
+
+    /// <summary>
+    /// World that owns the current entity selection. The selected entity can live in a
+    /// loaded world that is not active, and entity IDs collide across worlds, so the
+    /// active world is only a fallback for selections made before worlds were tracked.
+    /// </summary>
+    private static World? ResolveSelectedEntityWorld()
+        => Selection.SelectedType == SelectionType.Entity
+            ? Selection.EntityWorld ?? WorldManager.CurrentWorld
+            : null;
+
+    /// <summary>World that owns an arbitrary entity, preferring the current selection's world.</summary>
+    private static World? ResolveEntityWorld(uint entityId)
+        => Selection.SelectedType == SelectionType.Entity && Selection.Entity == entityId
+            ? Selection.EntityWorld ?? WorldManager.CurrentWorld
+            : WorldManager.CurrentWorld;
 
     #region inspectorLock
 
@@ -445,13 +491,17 @@ public partial class PropertiesWindow : EditorWindow
 
         switch (currentSelection)
         {
-            case uint entityId when WorldManager.CurrentWorld != null &&
-                                   entityId != uint.MaxValue && W.EntityExists(entityId):
+            case uint entityId when entityId != uint.MaxValue:
             {
-                string name = W.TryGetEntityName(entityId);
+                // Pin the world that owns the displayed entity, not the active world: the
+                // lock has to keep resolving after another world is activated.
+                World? world = displayedEntityWorld ?? ResolveEntityWorld(entityId);
+                if (world == null || !world.EntityExists(entityId)) return;
+
+                string name = world.TryGetEntityName(entityId);
                 viewModel.LockEntity(entityId, string.IsNullOrWhiteSpace(name)
                     ? $"Entity_{entityId}"
-                    : name);
+                    : name, world);
                 break;
             }
             case string assetId when !string.IsNullOrWhiteSpace(assetId):
@@ -480,17 +530,22 @@ public partial class PropertiesWindow : EditorWindow
             case PropertiesLockKind.Entity:
             {
                 uint entityId = viewModel.LockedEntityId;
-                if (WorldManager.CurrentWorld != null && W.EntityExists(entityId))
+                // A lock restored from a layout predates world-aware locks; adopt the world
+                // that resolves the target so later activation changes cannot retarget it.
+                World? world = viewModel.LockedEntityWorld ?? WorldManager.CurrentWorld;
+                if (world != null && world.EntityExists(entityId))
                 {
-                    viewModel.SetLockTargetName(string.IsNullOrWhiteSpace(W.TryGetEntityName(entityId))
+                    viewModel.SetLockedEntityWorld(world);
+                    string name = world.TryGetEntityName(entityId);
+                    viewModel.SetLockTargetName(string.IsNullOrWhiteSpace(name)
                         ? $"Entity_{entityId}"
-                        : W.TryGetEntityName(entityId));
-                    DisplayEntityComponents(entityId);
+                        : name);
+                    DisplayEntityComponents(world, entityId);
                 }
                 else
                 {
                     DisplayMissingLockedTarget(entityId,
-                        $"Entity {entityId} no longer exists in this world.");
+                        $"Entity {entityId} no longer exists in its world.");
                 }
                 break;
             }
@@ -534,6 +589,7 @@ public partial class PropertiesWindow : EditorWindow
         StopRenderInfoRefresh();
         worldTabs.IsVisible = false;
         scrollViewer.IsVisible = true;
+        displayedEntityWorld = missingEntityId.HasValue ? viewModel?.LockedEntityWorld : null;
 
         ReleasePreviewBitmaps();
         propertiesPanel.Children.Clear();
@@ -547,7 +603,7 @@ public partial class PropertiesWindow : EditorWindow
         SetAddComponentAvailable(false);
         headerText.Text = missingEntityId.HasValue ? "Missing Entity" : "Missing Asset";
         viewModel?.SetLockTargetName(missingEntityId.HasValue ? "Missing Entity" : "Missing Asset");
-        UpdateEnabledToggle(null);
+        UpdateEnabledToggle(null, null);
 
         StackPanel fields = new() { Margin = new Thickness(8, 4, 4, 8), Spacing = 6 };
         fields.Children.Add(new TextBlock
@@ -609,11 +665,12 @@ public partial class PropertiesWindow : EditorWindow
     /// Shows the header's Enabled checkbox only while the window displays an entity that owns
     /// an <see cref="Enabled"/> component, and mirrors the live value onto it.
     /// </summary>
+    /// <param name="world">World that owns the displayed entity, or null when anything else is shown.</param>
     /// <param name="entityId">Displayed entity, or null when the window shows anything else.</param>
-    private void UpdateEnabledToggle(uint? entityId)
+    private void UpdateEnabledToggle(World? world, uint? entityId)
     {
         bool show = entityId.HasValue &&
-            EnabledToggle.CanToggle(WorldManager.CurrentWorld, entityId.Value);
+            EnabledToggle.CanToggle(world, entityId.Value);
         enabledToggle.IsVisible = show;
         if (!show) return;
 
@@ -621,7 +678,7 @@ public partial class PropertiesWindow : EditorWindow
         suppressEnabledToggle = true;
         try
         {
-            enabledToggle.IsChecked = EnabledToggle.IsEnabled(WorldManager.CurrentWorld, entityId!.Value);
+            enabledToggle.IsChecked = EnabledToggle.IsEnabled(world, entityId!.Value);
         }
         finally
         {
@@ -649,7 +706,10 @@ public partial class PropertiesWindow : EditorWindow
         if (suppressEnabledToggle) return;
         if (currentSelection is not uint entityId) return;
 
-        EnabledToggle.Set(entityId, enabledToggle.IsChecked == true);
+        // The displayed entity may live in a non-active world; toggle it there.
+        World? world = displayedEntityWorld ?? ResolveEntityWorld(entityId);
+        if (world == null || !world.HasComponent<Enabled>(entityId)) return;
+        EnabledToggle.Set(world, entityId, enabledToggle.IsChecked == true);
     }
 
     /// <summary>
@@ -657,18 +717,27 @@ public partial class PropertiesWindow : EditorWindow
     /// edit of the component's field row. Posted so a card rebuild can never happen inside the
     /// event that is currently being dispatched.
     /// </summary>
+    /// <param name="world">World that owns the entity whose enabled state changed.</param>
     /// <param name="entityId">Entity whose enabled state changed.</param>
-    private void OnEntityEnabledChanged(uint entityId)
+    private void OnEntityEnabledChanged(World? world, uint entityId)
     {
         Dispatcher.UIThread.Post(() =>
         {
             if (!IsLoaded) return;
 
-            if (currentSelection is uint current && current == entityId) UpdateEnabledToggle(entityId);
+            World? targetWorld = world ?? displayedEntityWorld;
+            if (targetWorld == null) return;
+
+            // Entity IDs are world-local: a same-ID entity in another world is unrelated, so
+            // it must neither move this window's header checkbox nor rebuild its cards.
+            if (displayedEntityWorld != null && !ReferenceEquals(targetWorld, displayedEntityWorld)) return;
+
+            if (currentSelection is uint current && current == entityId)
+                UpdateEnabledToggle(targetWorld, entityId);
 
             // Only the card that is actually on screen in this window is affected; the call is
             // a no-op everywhere else.
-            RefreshComponent(entityId, typeof(Enabled));
+            RefreshComponent(targetWorld, entityId, typeof(Enabled));
         }, DispatcherPriority.Background);
     }
 
@@ -723,7 +792,7 @@ public partial class PropertiesWindow : EditorWindow
         string searchLower = searchText.ToLowerInvariant().Replace(" ", "");
         bool hasFilter = !string.IsNullOrWhiteSpace(searchText);
 
-        if (currentSelection is uint curEntityId)
+        if (currentSelection is uint curEntityId && displayedEntityWorld is { } entityWorld)
         {
             // Custom post-process components are added from the PostProcessing
             // inspector's "Add Effect" menu, which keeps them grouped and ordered
@@ -748,11 +817,11 @@ public partial class PropertiesWindow : EditorWindow
                 compTypeButton.Click += (sender, _) =>
                 {
                     if (sender is not Button { Tag: Type type } || curEntityId == uint.MaxValue) return;
-                    if (W.HasComponent(curEntityId, type)) return;
+                    if (entityWorld.HasComponent(curEntityId, type)) return;
                     if (Activator.CreateInstance(type) is IComponent instance)
                     {
-                        UndoManager.Execute(new AddComponentCommand(curEntityId, instance));
-                        ReloadEntity(curEntityId);
+                        UndoManager.Execute(new AddComponentCommand(curEntityId, instance, entityWorld));
+                        ReloadEntity(entityWorld, curEntityId);
                     }
                     else Debug.Warning($"Failed to add component of type {type.Name}");
                 };
@@ -793,13 +862,23 @@ public partial class PropertiesWindow : EditorWindow
     /// editor selection moves on.
     /// </summary>
     /// <param name="entityId">Entity ID to pull component data from</param>
-    public static void LoadEntityComponents(uint entityId) => LoadEntityComponents(entityId, null);
+    public static void LoadEntityComponents(uint entityId)
+        => LoadEntityComponents(ResolveEntityWorld(entityId), entityId, null);
+
+    /// <summary>
+    /// Load properties for an entity in a specific world in every unlocked Properties
+    /// window. Entity IDs are world-local, so the world is part of the target.
+    /// </summary>
+    /// <param name="world">World that owns the entity; null falls back to the active world.</param>
+    /// <param name="entityId">Entity ID to pull component data from</param>
+    public static void LoadEntityComponents(World? world, uint entityId)
+        => LoadEntityComponents(world ?? WorldManager.CurrentWorld, entityId, null);
 
     /// <summary>
     /// Broadcasts an entity selection to unlocked windows, optionally skipping the
     /// window that initiated the refresh (it rebuilds itself directly).
     /// </summary>
-    private static void LoadEntityComponents(uint entityId, PropertiesWindow? except)
+    private static void LoadEntityComponents(World? world, uint entityId, PropertiesWindow? except)
     {
         ValidatePropertiesWindows();
         foreach (PropertiesWindow? window in currentWindows.ToArray())
@@ -810,7 +889,7 @@ public partial class PropertiesWindow : EditorWindow
             Dispatcher.UIThread.Post(() =>
             {
                 if (target.IsLoaded && !target.IsLocked)
-                    target.DisplayEntityComponents(entityId);
+                    target.DisplayEntityComponents(world, entityId);
             });
         }
     }
@@ -848,27 +927,36 @@ public partial class PropertiesWindow : EditorWindow
     /// Rebuilds this window's panel for an entity regardless of its lock, then refreshes
     /// the other unlocked Properties windows that show the same entity.
     /// </summary>
-    internal void ReloadEntity(uint entityId)
+    internal void ReloadEntity(World? world, uint entityId)
     {
         if (!IsLoaded) return;
-        DisplayEntityComponents(entityId);
-        LoadEntityComponents(entityId, this);
+        World? targetWorld = world ?? displayedEntityWorld ?? ResolveEntityWorld(entityId);
+        DisplayEntityComponents(targetWorld, entityId);
+        LoadEntityComponents(targetWorld, entityId, this);
     }
 
-    private bool DisplayEntityComponents(uint entityId)
+    /// <summary>Compatibility overload using the world this window already displays.</summary>
+    internal void ReloadEntity(uint entityId) => ReloadEntity(displayedEntityWorld, entityId);
+
+    private bool DisplayEntityComponents(World? world, uint entityId)
     {
-        if (WorldManager.CurrentWorld == null || !W.EntityExists(entityId))
+        if (world == null || !world.EntityExists(entityId))
         {
             Debug.Warning("Could not load entity, world is null or entity does not exist");
             return false;
         }
 
         // A locked window only ever shows its pinned entity; an unrelated refresh must
-        // not retarget it.
-        if (IsLocked &&
-            (viewModel?.LockKind != PropertiesLockKind.Entity || viewModel.LockedEntityId != entityId))
+        // not retarget it. The world check keeps a same-ID entity in another world out.
+        if (IsLocked)
         {
-            return false;
+            if (viewModel?.LockKind != PropertiesLockKind.Entity || viewModel.LockedEntityId != entityId)
+                return false;
+            if (viewModel.LockedEntityWorld is { } lockedWorld && !ReferenceEquals(lockedWorld, world))
+                return false;
+
+            // A lock restored from a layout may not know its world yet; adopt the resolved one.
+            if (viewModel.LockedEntityWorld == null) viewModel.SetLockedEntityWorld(world);
         }
 
         StopRenderInfoRefresh();
@@ -876,35 +964,36 @@ public partial class PropertiesWindow : EditorWindow
         scrollViewer.IsVisible = true;
         SetAddComponentAvailable(true);
 
-        if (!IsLocked) PropertiesRefreshSystem.OnEntitySelected(entityId);
+        displayedEntityWorld = world;
+        if (!IsLocked) PropertiesRefreshSystem.OnEntitySelected(world, entityId);
         // Drop the previous panel's preview images (native Skia memory) before the cards
         // that reference them are discarded.
         ReleasePreviewBitmaps();
         propertiesPanel.Children.Clear();
         componentFieldPanels.Clear();
 
-        string entityName = W.TryGetEntityName(entityId);
+        string entityName = world.TryGetEntityName(entityId);
         string displayName = string.IsNullOrEmpty(entityName) ? $"Entity_{entityId}" : entityName;
         headerText.Text = displayName;
         currentSelection = entityId;
         if (IsLocked) viewModel?.SetLockTargetName(displayName);
-        UpdateEnabledToggle(entityId);
+        UpdateEnabledToggle(world, entityId);
 
         // Custom post-process components are drawn inside the PostProcessing card as
         // one ordered effect list, so suppress their standalone cards. If the entity
         // has no PostProcessing component (or its custom editor failed to load), they
         // stay visible as ordinary components and the renderer still ignores them.
         bool mergeCustomPostEffects =
-            W.HasComponent<PostProcessing>(entityId) &&
+            world.HasComponent<PostProcessing>(entityId) &&
             ComponentEditorRegistry.TryGet(typeof(PostProcessing), out _);
 
-        foreach (IComponent component in W.GetAllComponents(entityId))
+        foreach (IComponent component in world.GetAllComponents(entityId))
         {
             Type componentType = component.GetType();
             if (mergeCustomPostEffects && CustomPostProcessRegistry.IsCustomPostProcessComponent(componentType))
                 continue;
 
-            CreateComponentEditor(propertiesPanel, componentType, component, entityId);
+            CreateComponentEditor(propertiesPanel, world, componentType, component, entityId);
         }
         UpdateLockChrome();
         return true;
@@ -933,6 +1022,7 @@ public partial class PropertiesWindow : EditorWindow
         propertiesPanel.Children.Clear();
         componentFieldPanels.Clear();
         currentSelection = assetId;
+        displayedEntityWorld = null;
 
         AssetMetadata? metadata = AssetDatabase.GetAssetMetadataByID(assetId);
         if (metadata == null)
@@ -949,13 +1039,18 @@ public partial class PropertiesWindow : EditorWindow
         }
 
         Asset? loadedAsset = ProjectManager.AssetManager?.Get(metadata.ID);
-        bool isLoaded = loadedAsset != null && loadedAsset.IsLoaded;
+        World? loadedWorld = metadata.Type == AssetType.World
+            ? WorldManager.FindLoadedWorld(metadata.ID, metadata.RelativePath)
+            : null;
+        bool isLoaded = metadata.Type == AssetType.World
+            ? loadedWorld != null
+            : loadedAsset != null && loadedAsset.IsLoaded;
         string? fullPath = AssetDatabase.GetAssetFullPath(metadata.ID);
 
         string assetName = Path.GetFileNameWithoutExtension(metadata.FileName);
         headerText.Text = $"{assetName} (Asset)";
         if (IsLocked) viewModel?.SetLockTargetName(assetName);
-        UpdateEnabledToggle(null);
+        UpdateEnabledToggle(null, null);
 
         StackPanel assetPanel = new() { Margin = new Thickness(8, 4, 4, 8) };
 
@@ -966,6 +1061,13 @@ public partial class PropertiesWindow : EditorWindow
         // ---- Common metadata rows -------------------------------------------
         AddLoadStateRow(assetPanel, metadata, isLoaded);
         AddPropertyRow(assetPanel, "Type", metadata.Type.ToString());
+        if (loadedWorld != null)
+        {
+            AddPropertyRow(assetPanel, "Loaded World",
+                ReferenceEquals(loadedWorld, WorldManager.CurrentWorld)
+                    ? $"{loadedWorld.Name} (active)"
+                    : loadedWorld.Name);
+        }
         AddPropertyRow(assetPanel, "File Size", EditorUI.FormatFileSize(metadata.FileSize));
         AddPropertyRow(assetPanel, "GUID", metadata.ID);
         AddPathPropertyRow(assetPanel, fullPath, metadata.RelativePath);
@@ -1148,6 +1250,12 @@ public partial class PropertiesWindow : EditorWindow
     /// </summary>
     private void AddAssetActionButtons(StackPanel panel, AssetMetadata metadata, bool isLoaded, string assetId)
     {
+        if (metadata.Type == AssetType.World)
+        {
+            AddWorldAssetActionButtons(panel, metadata, assetId);
+            return;
+        }
+
         if (ProjectManager.AssetManager == null) return;
 
         StackPanel actions = new() { Classes = { "props-actions" }, Margin = new Thickness(0, 8, 0, 4) };
@@ -1223,6 +1331,90 @@ public partial class PropertiesWindow : EditorWindow
         if (actions.Children.Count > 0) panel.Children.Add(actions);
     }
 
+    /// <summary>
+    /// Worlds are not imported by the AssetManager; their load state is membership in the
+    /// editor's loaded-world set. Loading adds the world additively (the same operation as
+    /// double-clicking its asset); unloading saves and closes it through the World window
+    /// path.
+    /// </summary>
+    private void AddWorldAssetActionButtons(StackPanel panel, AssetMetadata metadata, string assetId)
+    {
+        if (!ProjectManager.IsCurrentLoaded) return;
+
+        StackPanel actions = new() { Classes = { "props-actions" }, Margin = new Thickness(0, 8, 0, 4) };
+        World? loadedWorld = WorldManager.FindLoadedWorld(metadata.ID, metadata.RelativePath);
+
+        if (loadedWorld != null)
+        {
+            Button unloadButton = new()
+            {
+                Content = "Unload World",
+                Classes = { "props-asset-action" },
+                Background = EditorColor.FromRGB(60, 40, 40),
+            };
+            AutomationProperties.SetName(unloadButton, "Unload World Asset");
+
+            // The editor always keeps one world to edit; match the World window's rule.
+            if (WorldManager.LoadedWorlds.Count <= 1)
+            {
+                unloadButton.IsEnabled = false;
+                ToolTip.SetTip(unloadButton,
+                    "The last loaded world cannot be unloaded. Open or create another world first.");
+            }
+            else
+            {
+                ToolTip.SetTip(unloadButton,
+                    $"Save and unload '{loadedWorld.Name}'. The other loaded worlds stay open.");
+            }
+
+            unloadButton.Click += (_, _) =>
+            {
+                if (!EditorWorlds.CloseWorld(loadedWorld, out string? error))
+                {
+                    unloadButton.Content = "Unload Failed";
+                    unloadButton.Background = EditorColor.FromRGB(80, 30, 30);
+                    Debug.Warning($"Could not unload world '{metadata.FileName}': {error}");
+                    return;
+                }
+
+                DisplayAssetProperties(assetId);
+            };
+            actions.Children.Add(unloadButton);
+        }
+        else
+        {
+            Button loadButton = new()
+            {
+                Content = "Load World",
+                Classes = { "props-asset-action" },
+                Background = EditorColor.FromRGB(40, 40, 40),
+            };
+            AutomationProperties.SetName(loadButton, "Load World Asset");
+            ToolTip.SetTip(loadButton,
+                "Load this world additively. The currently loaded worlds stay open.");
+
+            loadButton.Click += (_, _) =>
+            {
+                loadButton.Content = "Loading...";
+                loadButton.IsEnabled = false;
+
+                if (EditorWorlds.OpenWorld(metadata.RelativePath, out string? error))
+                {
+                    DisplayAssetProperties(assetId);
+                    return;
+                }
+
+                loadButton.Content = "Load Failed";
+                loadButton.Background = EditorColor.FromRGB(80, 30, 30);
+                loadButton.IsEnabled = true;
+                Debug.Warning($"Could not load world '{metadata.FileName}': {error}");
+            };
+            actions.Children.Add(loadButton);
+        }
+
+        panel.Children.Add(actions);
+    }
+
     #endregion
     #region worldEditor
 
@@ -1239,6 +1431,7 @@ public partial class PropertiesWindow : EditorWindow
         }
 
         currentSelection = null;
+        displayedEntityWorld = null;
         componentFieldPanels.Clear();
         StopRenderInfoRefresh();
         SetAddComponentAvailable(false);
@@ -1246,7 +1439,7 @@ public partial class PropertiesWindow : EditorWindow
         scrollViewer.IsVisible = false;
         worldTabs.IsVisible = true;
         headerText.Text = curWorld?.Name ?? "World";
-        UpdateEnabledToggle(null);
+        UpdateEnabledToggle(null, null);
         UpdateLockChrome();
 
         statsPanel.Children.Clear();
@@ -1255,8 +1448,8 @@ public partial class PropertiesWindow : EditorWindow
         if (curWorld == null) return;
 
         BuildStatsTab(curWorld);
-        BuildEnvironmentTab();
-        BuildRenderingTab();
+        BuildEnvironmentTab(curWorld);
+        BuildRenderingTab(curWorld);
         StartRenderInfoRefresh();
     }
 
@@ -1268,22 +1461,22 @@ public partial class PropertiesWindow : EditorWindow
         statsPanel.Children.Add(BuildCard(curWorld.Name, MaterialIconKind.World, fields));
     }
 
-    private void BuildEnvironmentTab()
+    private void BuildEnvironmentTab(World world)
     {
         foreach (var (entityId, env) in W.QueryData<Environment>())
-            CreateComponentEditor(environmentPanel, typeof(Environment), env, entityId, 
+            CreateComponentEditor(environmentPanel, world, typeof(Environment), env, entityId, 
                 CardTitleFor("Environment", entityId), allowRemove: false);
         foreach (var (entityId, fog) in W.QueryData<VolumetricFog>())
-            CreateComponentEditor(environmentPanel, typeof(VolumetricFog), fog, entityId, 
+            CreateComponentEditor(environmentPanel, world, typeof(VolumetricFog), fog, entityId, 
                 CardTitleFor("Volumetric Fog", entityId), allowRemove: false);
         foreach (var (entityId, sun) in W.QueryData<DirectionalLight>())
-            CreateComponentEditor(environmentPanel, typeof(DirectionalLight), sun, entityId, 
+            CreateComponentEditor(environmentPanel, world, typeof(DirectionalLight), sun, entityId, 
                 CardTitleFor("Directional Light", entityId), allowRemove: false);
         foreach (var (entityId, point) in W.QueryData<PointLight>())
-            CreateComponentEditor(environmentPanel, typeof(PointLight), point, entityId, 
+            CreateComponentEditor(environmentPanel, world, typeof(PointLight), point, entityId, 
                 CardTitleFor("Point Light", entityId), allowRemove: false);
         foreach (var (entityId, area) in W.QueryData<AreaLight>())
-            CreateComponentEditor(environmentPanel, typeof(AreaLight), area, entityId, 
+            CreateComponentEditor(environmentPanel, world, typeof(AreaLight), area, entityId, 
                 CardTitleFor("Area Light", entityId), allowRemove: false);
 
         if (environmentPanel.Children.Count == 0)
@@ -1291,13 +1484,13 @@ public partial class PropertiesWindow : EditorWindow
                 Foreground = Brushes.Gray, FontStyle = FontStyle.Italic, Margin = new Thickness(8) });
     }
 
-    private void BuildRenderingTab()
+    private void BuildRenderingTab(World world)
     {
         renderingPanel.Children.Add(BuildRenderInfoCard());
         foreach (var (entityId, _, cam) in W.QueryData<Transform, Camera>())
         {
             if (entityId == EditorCamera.EditorCameraId) continue;
-            CreateComponentEditor(renderingPanel, typeof(Camera), cam, entityId, CardTitleFor("Camera", entityId), allowRemove: false);
+            CreateComponentEditor(renderingPanel, world, typeof(Camera), cam, entityId, CardTitleFor("Camera", entityId), allowRemove: false);
             break; // Use first non-editor camera
         }
     }
@@ -1350,8 +1543,8 @@ public partial class PropertiesWindow : EditorWindow
     /// Builds a foldout card for a component and registers its field panel so
     /// "Reset to Default" (and any other targeted refresh) can rebuild it later.
     /// </summary>
-    private void CreateComponentEditor(StackPanel targetPanel, Type compType, IComponent instance,
-        uint entityId, string? cardTitle = null, bool allowRemove = true)
+    private void CreateComponentEditor(StackPanel targetPanel, World world, Type compType,
+        IComponent instance, uint entityId, string? cardTitle = null, bool allowRemove = true)
     {
         Control content;
         bool hasCustomEditor =
@@ -1360,7 +1553,7 @@ public partial class PropertiesWindow : EditorWindow
 
         if (hasCustomEditor)
         {
-            ComponentEditorContext context = new(this, instance, entityId);
+            ComponentEditorContext context = new(this, instance, entityId, world);
             try
             {
                 content = customEditor!.BuildEditor(context);
@@ -1368,13 +1561,13 @@ public partial class PropertiesWindow : EditorWindow
             catch (Exception ex)
             {
                 Debug.Error($"Custom editor for {compType.Name} failed; using the default fields", ex);
-                content = BuildDefaultFieldsPanel(compType, instance, entityId);
+                content = BuildDefaultFieldsPanel(world, compType, instance, entityId);
                 hasCustomEditor = false;
             }
         }
         else
         {
-            content = BuildDefaultFieldsPanel(compType, instance, entityId);
+            content = BuildDefaultFieldsPanel(world, compType, instance, entityId);
         }
 
         // Only default field panels can be rebuilt in place by RefreshComponent. A
@@ -1384,12 +1577,13 @@ public partial class PropertiesWindow : EditorWindow
 
         Action? onRemove = allowRemove ? () =>
         {
-            IComponent? comp = WorldManager.CurrentWorld?.GetComponent(entityId, compType);
-            if (comp != null) UndoManager.Execute(new RemoveComponentCommand(entityId, compType, comp));
+            IComponent? comp = world.GetComponent(entityId, compType);
+            if (comp != null)
+                UndoManager.Execute(new RemoveComponentCommand(entityId, compType, comp, world));
             componentFieldPanels.Remove((entityId, compType));
             string key = $"{compType.Name}_{entityId}";
             lock (stateLock) { cardExpandedState.Remove(key); }
-            ReloadEntity(entityId);
+            ReloadEntity(world, entityId);
         }
         : null;
 
@@ -1403,11 +1597,11 @@ public partial class PropertiesWindow : EditorWindow
             cardKey));
     }
 
-    private StackPanel BuildDefaultFieldsPanel(Type compType, IComponent instance, uint entityId)
+    private StackPanel BuildDefaultFieldsPanel(World? world, Type compType, IComponent instance, uint entityId)
     {
         StackPanel fieldsPanel = new() { Margin = new Thickness(8, 4, 4, 8) };
-        AddFieldsToPanel(fieldsPanel, GetEditableFields(compType), instance, entityId,
-            () => RefreshComponent(entityId, compType));
+        AddFieldsToPanel(world, fieldsPanel, GetEditableFields(compType), instance, entityId,
+            () => RefreshComponent(world, entityId, compType));
         return fieldsPanel;
     }
 
@@ -1416,6 +1610,7 @@ public partial class PropertiesWindow : EditorWindow
     /// component inspector and custom component editors so both present the same groups.
     /// </summary>
     private void AddFieldsToPanel(
+        World? world,
         StackPanel panel,
         IEnumerable<FieldInfo> fields,
         IComponent component,
@@ -1462,7 +1657,7 @@ public partial class PropertiesWindow : EditorWindow
                 groupKey = $"Foldout_{component.GetType().Name}_{entityId}_{groupIndex++}_{groupTitle}";
             }
 
-            Control? fieldEditor = CreateFieldEditor(field, component, entityId, onReset);
+            Control? fieldEditor = CreateFieldEditor(world, field, component, entityId, onReset);
             if (fieldEditor != null)
             {
                 if (groupContent is not null) groupContent.Children.Add(fieldEditor);
@@ -1497,10 +1692,11 @@ public partial class PropertiesWindow : EditorWindow
     internal Control BuildFieldGroupsForCustomEditor(
         IReadOnlyList<FieldInfo> fields,
         IComponent component,
-        uint entityId)
+        uint entityId,
+        World? world = null)
     {
         StackPanel panel = new() { Spacing = 1 };
-        AddFieldsToPanel(panel, fields, component, entityId, () => ReloadEntity(entityId));
+        AddFieldsToPanel(world, panel, fields, component, entityId, () => ReloadEntity(world, entityId));
         return panel;
     }
 
@@ -1508,10 +1704,10 @@ public partial class PropertiesWindow : EditorWindow
     /// Builds the default reflection-based field list for a component. Used by inspector
     /// previews and tests that need the normal component path without a selected entity.
     /// </summary>
-    internal Control BuildDefaultFieldGroups(IComponent component, uint entityId)
+    internal Control BuildDefaultFieldGroups(IComponent component, uint entityId, World? world = null)
     {
         StackPanel panel = new() { Spacing = 1 };
-        AddFieldsToPanel(panel, GetEditableFields(component.GetType()), component, entityId, () => { });
+        AddFieldsToPanel(world, panel, GetEditableFields(component.GetType()), component, entityId, () => { });
         return panel;
     }
 
@@ -1692,25 +1888,45 @@ public partial class PropertiesWindow : EditorWindow
     /// Rebuilds a single component's field editors from a fresh component instance.
     /// </summary>
     public void RefreshComponent(uint entityId, Type compType)
+        => RefreshComponent(displayedEntityWorld ?? ResolveEntityWorld(entityId), entityId, compType);
+
+    /// <summary>
+    /// Rebuilds a single component's field editors from a fresh instance in the world that
+    /// owns the entity. A window only refreshes its own displayed (world, entity) target.
+    /// </summary>
+    public void RefreshComponent(World? world, uint entityId, Type compType)
     {
-        if (WorldManager.CurrentWorld == null || !W.EntityExists(entityId)) return;
+        if (world == null || !world.EntityExists(entityId)) return;
+
+        if (IsLocked)
+        {
+            if (viewModel?.LockKind != PropertiesLockKind.Entity || viewModel.LockedEntityId != entityId)
+                return;
+            if (viewModel.LockedEntityWorld is { } lockedWorld && !ReferenceEquals(lockedWorld, world))
+                return;
+        }
+        else if (!ReferenceEquals(world, displayedEntityWorld))
+        {
+            // Not the world this window shows, so the matching ID is a different entity.
+            return;
+        }
 
         // A custom editor is not a plain field panel; rebuild the entity so it can
         // re-query the world and recreate its own layout.
         if (ComponentEditorRegistry.TryGet(compType, out _))
         {
-            ReloadEntity(entityId);
+            ReloadEntity(world, entityId);
             return;
         }
 
         if (!componentFieldPanels.TryGetValue((entityId, compType), out StackPanel? fieldsPanel)) return;
 
-        IComponent? fresh = W.GetAllComponents(entityId).FirstOrDefault(c => c.GetType() == compType);
+        IComponent? fresh = world.GetAllComponents(entityId).FirstOrDefault(c => c.GetType() == compType);
         if (fresh == null) return;
 
         fieldsPanel.Children.Clear();
-        AddFieldsToPanel(fieldsPanel, GetEditableFields(compType), fresh, entityId,
-            () => RefreshComponent(entityId, compType));
+        AddFieldsToPanel(world, fieldsPanel, GetEditableFields(compType), fresh, entityId,
+            () => RefreshComponent(world, entityId, compType));
     }
 
     /// <summary>
@@ -1719,7 +1935,8 @@ public partial class PropertiesWindow : EditorWindow
     /// <param name="compType">Component type to refresh</param>
     public void RefreshComponent(Type compType)
     {
-        if (currentSelection is uint curEntityId) RefreshComponent(curEntityId, compType);
+        if (currentSelection is uint curEntityId)
+            RefreshComponent(displayedEntityWorld ?? ResolveEntityWorld(curEntityId), curEntityId, compType);
     }
 
     private static IEnumerable<FieldInfo> GetEditableFields(Type compType)
@@ -1738,8 +1955,9 @@ public partial class PropertiesWindow : EditorWindow
     internal static IReadOnlyList<FieldInfo> GetEditableFieldsForCustomEditor(Type componentType)
         => [.. GetEditableFields(componentType)];
 
-    internal Control? BuildFieldEditorForCustomEditor(FieldInfo field, IComponent component, uint entityId)
-        => CreateFieldEditor(field, component, entityId, () => ReloadEntity(entityId));
+    internal Control? BuildFieldEditorForCustomEditor(FieldInfo field, IComponent component, uint entityId,
+        World? world = null)
+        => CreateFieldEditor(world, field, component, entityId, () => ReloadEntity(world, entityId));
 
     internal Control BuildCardForCustomEditor(string title, MaterialIconKind icon, Control content,
         Action? onRemove, string? cardKey)
@@ -1747,7 +1965,11 @@ public partial class PropertiesWindow : EditorWindow
 
     internal static void ApplyFieldEditForCustomEditor(uint entityId, IComponent component,
         FieldInfo field, object? value)
-        => ApplyFieldEdit(entityId, component, field, value);
+        => ApplyFieldEdit(ResolveEntityWorld(entityId), entityId, component, field, value);
+
+    internal static void ApplyFieldEditForCustomEditor(World? world, uint entityId, IComponent component,
+        FieldInfo field, object? value)
+        => ApplyFieldEdit(world, entityId, component, field, value);
 
     #endregion
     #endregion
@@ -1757,7 +1979,8 @@ public partial class PropertiesWindow : EditorWindow
     /// Applies a property-panel edit and records it on the undo stack, so Ctrl+Z restores the
     /// previous value instead of undoing an older structural action.
     /// </summary>
-    private static void ApplyFieldEdit(uint entityId, IComponent component, FieldInfo field, object? newValue)
+    private static void ApplyFieldEdit(World? world, uint entityId, IComponent component,
+        FieldInfo field, object? newValue)
     {
         object? oldValue = field.GetValue(component);
         if (Equals(oldValue, newValue)) return;
@@ -1765,10 +1988,12 @@ public partial class PropertiesWindow : EditorWindow
         // Update the panel's instance first so its bound editors stay in sync, then record the
         // change; ModifyFieldCommand.Do() re-applies the same value to the live component.
         field.SetValue(component, newValue);
-        UndoManager.Execute(new ModifyFieldCommand(entityId, component.GetType(), field.Name, oldValue, newValue));
+        UndoManager.Execute(new ModifyFieldCommand(entityId, component.GetType(), field.Name,
+            oldValue, newValue, world));
     }
 
-    private static Control? CreateFieldEditor(FieldInfo field, IComponent component, uint entityId, Action onReset)
+    private static Control? CreateFieldEditor(World? world, FieldInfo field, IComponent component,
+        uint entityId, Action onReset)
     {
         Type fieldType = field.FieldType;
         object? fieldValue = field.GetValue(component);
@@ -1837,7 +2062,7 @@ public partial class PropertiesWindow : EditorWindow
         resetMenuItem.Click += (_, _) =>
         {
             if (defaultValue == null) return;
-            ApplyFieldEdit(entityId, component, field, defaultValue);
+            ApplyFieldEdit(world, entityId, component, field, defaultValue);
             onReset();
         };
         fieldContextMenu.Items.Add(resetMenuItem);
@@ -1888,7 +2113,7 @@ public partial class PropertiesWindow : EditorWindow
         Control editorControl = new();
         if (fieldType == typeof(Curve)) // Compact curve thumbnail that opens the curve editor
         {
-            editorControl = CreateCurvePreviewField(field, component, entityId);
+            editorControl = CreateCurvePreviewField(world, field, component, entityId);
         }
         else if (fieldValue != null && fieldType == typeof(float)) // Float fields and sliders
         {
@@ -1896,11 +2121,11 @@ public partial class PropertiesWindow : EditorWindow
             float lo = minAttr?.Min ?? -2000000000f, hi = maxAttr?.Max ?? 2000000000f;
             if (rangeAttr != null)
             {
-                NumericUpDown box = CreateFloatNumericBox(value, f => ApplyFieldEdit(entityId, component, field, f), false, lo, hi);
+                NumericUpDown box = CreateFloatNumericBox(value, f => ApplyFieldEdit(world, entityId, component, field, f), false, lo, hi);
                 editorControl = BuildSliderRow(CreateFloatSlider(value, rangeAttr.Min, rangeAttr.Max, f =>
-                { ApplyFieldEdit(entityId, component, field, f); box.Value = (decimal)f; }), box);
+                { ApplyFieldEdit(world, entityId, component, field, f); box.Value = (decimal)f; }), box);
             }
-            else editorControl = CreateFloatNumericBox(value, f => ApplyFieldEdit(entityId, component, field, f), true, lo, hi);
+            else editorControl = CreateFloatNumericBox(value, f => ApplyFieldEdit(world, entityId, component, field, f), true, lo, hi);
         }
         else if (fieldValue != null && fieldType == typeof(int)) // Integer fields and sliders
         {
@@ -1908,18 +2133,18 @@ public partial class PropertiesWindow : EditorWindow
             int lo = minAttr != null ? (int)minAttr.Min : int.MinValue, hi = maxAttr != null ? (int)maxAttr.Max : int.MaxValue;
             if (rangeAttr != null)
             {
-                NumericUpDown box = CreateIntegerNumericBox(value, f => ApplyFieldEdit(entityId, component, field, f), false, lo, hi);
+                NumericUpDown box = CreateIntegerNumericBox(value, f => ApplyFieldEdit(world, entityId, component, field, f), false, lo, hi);
                 editorControl = BuildSliderRow(CreateIntegerSlider(value, (int)rangeAttr.Min, (int)rangeAttr.Max, i =>
-                { ApplyFieldEdit(entityId, component, field, i); box.Value = i; }), box);
+                { ApplyFieldEdit(world, entityId, component, field, i); box.Value = i; }), box);
             }
-            else editorControl = CreateIntegerNumericBox(value, f => ApplyFieldEdit(entityId, component, field, f), true, lo, hi);
+            else editorControl = CreateIntegerNumericBox(value, f => ApplyFieldEdit(world, entityId, component, field, f), true, lo, hi);
         }
         else if (fieldValue != null && fieldType == typeof(string)) // Text fields
         {
             TextBox textBox = new() { Classes = { "field-editor" }, Text = (string)fieldValue, 
                 AcceptsReturn = field.GetCustomAttribute<MultilineAttribute>() != null };
             textBox.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) 
-                { ApplyFieldEdit(entityId, component, field, textBox.Text); } };
+                { ApplyFieldEdit(world, entityId, component, field, textBox.Text); } };
             editorControl = textBox;
         }
         else if (fieldValue != null && fieldType == typeof(bool)) // Toggle fields
@@ -1927,12 +2152,12 @@ public partial class PropertiesWindow : EditorWindow
             CheckBox checkBox = new() { Classes = { "field-editor" }, IsChecked = (bool)fieldValue, IsDefault = false };
             checkBox.IsCheckedChanged += (_, _) =>
             {
-                ApplyFieldEdit(entityId, component, field, checkBox.IsChecked);
+                ApplyFieldEdit(world, entityId, component, field, checkBox.IsChecked);
 
                 // The Enabled field is mirrored by the windows' own shortcuts (the properties
                 // header checkbox and the world window's eye), so tell them about the edit.
                 if (component is Enabled && field.Name == nameof(Enabled.isEnabled))
-                    EnabledToggle.NotifyEdited(entityId);
+                    EnabledToggle.NotifyEdited(world, entityId);
             };
             editorControl = checkBox;
         }
@@ -1942,7 +2167,7 @@ public partial class PropertiesWindow : EditorWindow
             editorControl = BuildAxisRow(["X", "Y"], [state.x, state.y], (axis, v) =>
             {
                 if (axis == 0) state.x = v; else state.y = v;
-                ApplyFieldEdit(entityId, component, field, state);
+                ApplyFieldEdit(world, entityId, component, field, state);
             }, out _);
         }
         else if (fieldValue != null && fieldType == typeof(float3)) // 3D vector fields and colors (no alpha)
@@ -1951,13 +2176,13 @@ public partial class PropertiesWindow : EditorWindow
             ColorAttribute? colorAttr = field.GetCustomAttribute<ColorAttribute>();
 
             // Can be color or vector field
-            if (colorAttr != null) editorControl = CreateColorFieldEditorF3(field, component, entityId) ?? editorControl;
+            if (colorAttr != null) editorControl = CreateColorFieldEditorF3(world, field, component, entityId) ?? editorControl;
             else
             {
                 editorControl = BuildAxisRow(["X", "Y", "Z"], [state.x, state.y, state.z], (axis, v) =>
                 {
                     if (axis == 0) state.x = v; else if (axis == 1) state.y = v; else state.z = v;
-                    ApplyFieldEdit(entityId, component, field, state);
+                    ApplyFieldEdit(world, entityId, component, field, state);
                 }, out _);
             }
         }
@@ -1968,14 +2193,14 @@ public partial class PropertiesWindow : EditorWindow
             RotationAttribute? rotAttr = field.GetCustomAttribute<RotationAttribute>();
 
             // Can be color, rotation, or vector field
-            if (colorAttr != null) editorControl = CreateColorFieldEditor(field, component, colorAttr, entityId) ?? editorControl;
-            else if (rotAttr != null) editorControl = CreateRotationFieldEditor(field, component, rotAttr, entityId) ?? editorControl;
+            if (colorAttr != null) editorControl = CreateColorFieldEditor(world, field, component, colorAttr, entityId) ?? editorControl;
+            else if (rotAttr != null) editorControl = CreateRotationFieldEditor(world, field, component, rotAttr, entityId) ?? editorControl;
             else
             {
                 editorControl = BuildAxisRow(["X", "Y", "Z", "W"], [state.x, state.y, state.z, state.w], (axis, v) =>
                 {
                     switch (axis) { case 0: state.x = v; break; case 1: state.y = v; break; case 2: state.z = v; break; default: state.w = v; break; }
-                    ApplyFieldEdit(entityId, component, field, state);
+                    ApplyFieldEdit(world, entityId, component, field, state);
                 }, out _);
             }
         }
@@ -1992,15 +2217,15 @@ public partial class PropertiesWindow : EditorWindow
                 VerticalAlignment = VerticalAlignment.Center,
                 VerticalContentAlignment = VerticalAlignment.Center,
             };
-            picker.SelectedDateChanged += (_, _) => { ApplyFieldEdit(entityId, component, field, picker.SelectedDate); };
+            picker.SelectedDateChanged += (_, _) => { ApplyFieldEdit(world, entityId, component, field, picker.SelectedDate); };
             editorControl = picker;
         }
         else if (fieldValue != null && fieldType == typeof(float4x4)) // 4D matrix fields
-            editorControl = CreateMatrixEditor((float4x4)fieldValue, field, component, entityId);
+            editorControl = CreateMatrixEditor(world, (float4x4)fieldValue, field, component, entityId);
         else if (fieldType.IsEnum) // Dropdown enum fields
-            editorControl = CreateEnumEditor(field, component, fieldType, fieldValue, entityId);
+            editorControl = CreateEnumEditor(world, field, component, fieldType, fieldValue, entityId);
         else if (fieldType == typeof(AssetRef) || (fieldType.IsGenericType && fieldType.GetGenericTypeDefinition() == typeof(AssetRef<>))) // Asset fields
-            editorControl = CreateAssetRefEditor(field, component, entityId);
+            editorControl = CreateAssetRefEditor(world, field, component, entityId);
 
         ApplyTooltip(editorControl, field);
         Grid.SetColumn(editorControl, 1);
@@ -2031,13 +2256,14 @@ public partial class PropertiesWindow : EditorWindow
     /// curve editor in a popup. The field row stays the same height as every other
     /// inspector field; authorship happens in the popup.
     /// </summary>
-    private static CurveFieldPreview CreateCurvePreviewField(FieldInfo field, IComponent component, uint entityId)
+    private static CurveFieldPreview CreateCurvePreviewField(World? world, FieldInfo field,
+        IComponent component, uint entityId)
     {
         CurveFieldPreview curveField = new(field.GetValue(component) as Curve)
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
-        curveField.CurveChanged += (_, e) => ApplyFieldEdit(entityId, component, field, e.Curve);
+        curveField.CurveChanged += (_, e) => ApplyFieldEdit(world, entityId, component, field, e.Curve);
         return curveField;
     }
 
@@ -2077,7 +2303,8 @@ public partial class PropertiesWindow : EditorWindow
     #endregion
     #region enumEditor
 
-    private static ComboBox CreateEnumEditor(FieldInfo field, IComponent component, Type enumType, object? currentValue, uint entityId)
+    private static ComboBox CreateEnumEditor(World? world, FieldInfo field, IComponent component,
+        Type enumType, object? currentValue, uint entityId)
     {
         List<EnumItem> items = [];
         int selectedIndex = 0, index = 0;
@@ -2103,7 +2330,7 @@ public partial class PropertiesWindow : EditorWindow
         comboBox.SelectionChanged += (_, _) =>
         {
             if (comboBox.SelectedItem is not EnumItem selected) return;
-            try { ApplyFieldEdit(entityId, component, field, selected.Value); PropertiesRefreshSystem.OnFieldChanged(entityId, component.GetType().FullName); }
+            try { ApplyFieldEdit(world, entityId, component, field, selected.Value); PropertiesRefreshSystem.OnFieldChanged(world, entityId, component.GetType().FullName); }
             catch (Exception ex) { Debug.Error($"Failed to set enum value for {field.Name}", ex); }
         };
         return comboBox;
@@ -2132,7 +2359,8 @@ public partial class PropertiesWindow : EditorWindow
     #endregion
     #region matrixEditor
 
-    private static Button CreateMatrixEditor(float4x4 initialValue, FieldInfo field, IComponent component, uint entityId)
+    private static Button CreateMatrixEditor(World? world, float4x4 initialValue, FieldInfo field,
+        IComponent component, uint entityId)
     {
         Button matrixButton = new()
         {
@@ -2189,8 +2417,8 @@ public partial class PropertiesWindow : EditorWindow
                     float4x4 current = (float4x4)field.GetValue(component)!;
                     // DivisionMath's indexer has a setter, so no home-grown SetVal is needed.
                     current[r, c] = val;
-                    ApplyFieldEdit(entityId, component, field, current);
-                    PropertiesRefreshSystem.OnFieldChanged(entityId, component.GetType().FullName);
+                    ApplyFieldEdit(world, entityId, component, field, current);
+                    PropertiesRefreshSystem.OnFieldChanged(world, entityId, component.GetType().FullName);
                 });
                 numBox.Width = 24; numBox.Height = 20; numBox.Margin = new Thickness(2);
                 rowCells.Children.Add(numBox);
@@ -2228,7 +2456,8 @@ public partial class PropertiesWindow : EditorWindow
     #endregion
     #region colorRotationEditors
 
-    private static ColorPicker? CreateColorFieldEditor(FieldInfo field, IComponent component, ColorAttribute colorAttr, uint entityId)
+    private static ColorPicker? CreateColorFieldEditor(World? world, FieldInfo field,
+        IComponent component, ColorAttribute colorAttr, uint entityId)
     {
         if (field.GetValue(component) is not float4 colorValue) return null;
 
@@ -2242,13 +2471,14 @@ public partial class PropertiesWindow : EditorWindow
         colorPicker.ColorChanged += (_, _) =>
         {
             Color c = colorPicker.Color;
-            ApplyFieldEdit(entityId, component, field, new float4(c.R / 255f, c.G / 255f, c.B / 255f, c.A / 255f));
-            PropertiesRefreshSystem.OnFieldChanged(entityId, component.GetType().FullName);
+            ApplyFieldEdit(world, entityId, component, field, new float4(c.R / 255f, c.G / 255f, c.B / 255f, c.A / 255f));
+            PropertiesRefreshSystem.OnFieldChanged(world, entityId, component.GetType().FullName);
         };
         return colorPicker;
     }
 
-    private static ColorPicker? CreateColorFieldEditorF3(FieldInfo field, IComponent component, uint entityId)
+    private static ColorPicker? CreateColorFieldEditorF3(World? world, FieldInfo field,
+        IComponent component, uint entityId)
     {
         if (field.GetValue(component) is not float3 colorValue) return null;
 
@@ -2262,13 +2492,14 @@ public partial class PropertiesWindow : EditorWindow
         colorPicker.ColorChanged += (_, _) =>
         {
             Color c = colorPicker.Color;
-            ApplyFieldEdit(entityId, component, field, new float3(c.R / 255f, c.G / 255f, c.B / 255f));
-            PropertiesRefreshSystem.OnFieldChanged(entityId, component.GetType().FullName);
+            ApplyFieldEdit(world, entityId, component, field, new float3(c.R / 255f, c.G / 255f, c.B / 255f));
+            PropertiesRefreshSystem.OnFieldChanged(world, entityId, component.GetType().FullName);
         };
         return colorPicker;
     }
 
-    private static Grid? CreateRotationFieldEditor(FieldInfo field, IComponent component, RotationAttribute rotAttr, uint entityId)
+    private static Grid? CreateRotationFieldEditor(World? world, FieldInfo field,
+        IComponent component, RotationAttribute rotAttr, uint entityId)
     {
         if (field.GetValue(component) is not float4 quatValue) return null;
 
@@ -2280,8 +2511,8 @@ public partial class PropertiesWindow : EditorWindow
             switch (axis) { case 0: eulerState.x = v; break; case 1: eulerState.y = v; break; default: eulerState.z = v; break; }
             float3 radians = rotAttr.Degrees ? new float3(eulerState.x * math.Deg2Rad, 
                 eulerState.y * math.Deg2Rad, eulerState.z * math.Deg2Rad) : eulerState;
-            ApplyFieldEdit(entityId, component, field, MathUtilities.Math.EulerToQuaternion(radians));
-            PropertiesRefreshSystem.OnFieldChanged(entityId, component.GetType().Name);
+            ApplyFieldEdit(world, entityId, component, field, MathUtilities.Math.EulerToQuaternion(radians));
+            PropertiesRefreshSystem.OnFieldChanged(world, entityId, component.GetType().Name);
         }, out NumericUpDown[] boxes);
 
         if (rotAttr.Degrees) foreach (NumericUpDown b in boxes) b.Increment = 5;
@@ -2402,7 +2633,8 @@ public partial class PropertiesWindow : EditorWindow
     #endregion
     #region assetReferences
 
-    private static Control CreateAssetRefEditor(FieldInfo field, IComponent component, uint entityId)
+    private static Control CreateAssetRefEditor(World? world, FieldInfo field, IComponent component,
+        uint entityId)
     {
         object? fieldValue = field.GetValue(component);
         if (fieldValue == null) return new TextBlock { Text = "Error" };
@@ -2491,9 +2723,9 @@ public partial class PropertiesWindow : EditorWindow
 
             e.DragEffects = DragDropEffects.Copy;
             e.Handled = true;
-            SetAssetValue(field, component, asset.ID, entityId);
+            SetAssetValue(world, field, component, asset.ID, entityId);
             UpdateAssetDisplay(asset);
-            PropertiesRefreshSystem.OnFieldChanged(entityId, component.GetType().FullName);
+            PropertiesRefreshSystem.OnFieldChanged(world, entityId, component.GetType().FullName);
         });
 
         AssetRefPicker picker = new(
@@ -2506,7 +2738,7 @@ public partial class PropertiesWindow : EditorWindow
             },
             asset =>
             {
-                SetAssetValue(field, component, asset?.ID, entityId);
+                SetAssetValue(world, field, component, asset?.ID, entityId);
                 UpdateAssetDisplay(asset);
             });
         assetRefButton.Click += (_, _) => picker.Toggle();
@@ -2526,16 +2758,17 @@ public partial class PropertiesWindow : EditorWindow
 
     private static string GetAssetId(object fieldValue) => fieldValue.GetType().GetProperty("ID")?.GetValue(fieldValue) as string ?? "";
 
-    private static void SetAssetValue(FieldInfo field, IComponent component, string? assetId, uint entityId)
+    private static void SetAssetValue(World? world, FieldInfo field, IComponent component,
+        string? assetId, uint entityId)
     {
         Type fieldType = field.FieldType;
         if (fieldType.IsGenericType && fieldType.GetGenericTypeDefinition() == typeof(AssetRef<>))
-            ApplyFieldEdit(entityId, component, field, Activator.CreateInstance(fieldType, assetId ?? string.Empty));
+            ApplyFieldEdit(world, entityId, component, field, Activator.CreateInstance(fieldType, assetId ?? string.Empty));
         else if (fieldType == typeof(AssetRef))
         {
             object? current = field.GetValue(component);
             AssetType expectedType = current != null ? (AssetType)(fieldType.GetProperty("ExpectedType")?.GetValue(current) ?? AssetType.None) : AssetType.None;
-            ApplyFieldEdit(entityId, component, field, Activator.CreateInstance(fieldType, assetId ?? string.Empty, expectedType));
+            ApplyFieldEdit(world, entityId, component, field, Activator.CreateInstance(fieldType, assetId ?? string.Empty, expectedType));
         }
     }
 

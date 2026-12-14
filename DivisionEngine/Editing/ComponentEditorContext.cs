@@ -22,10 +22,16 @@ namespace DivisionEngine.Editor.Editing
     public sealed class ComponentEditorContext
     {
         private readonly PropertiesWindow owner;
+        private readonly World? owningWorld;
 
-        internal ComponentEditorContext(PropertiesWindow owner, IComponent component, uint entityId)
+        internal ComponentEditorContext(
+            PropertiesWindow owner,
+            IComponent component,
+            uint entityId,
+            World? world = null)
         {
             this.owner = owner;
+            owningWorld = world;
             Component = component;
             EntityId = entityId;
         }
@@ -39,8 +45,11 @@ namespace DivisionEngine.Editor.Editing
         /// <summary>The entity that owns the component.</summary>
         public uint EntityId { get; }
 
-        /// <summary>The current world, or null during project teardown.</summary>
-        public World? World => WorldManager.CurrentWorld;
+        /// <summary>
+        /// The world that owns the edited entity. Entity IDs are world-local, so custom
+        /// editors must address this world explicitly instead of the active one.
+        /// </summary>
+        public World? World => owningWorld;
 
         /// <summary>
         /// The fields the default inspector would show for this component, in
@@ -64,7 +73,7 @@ namespace DivisionEngine.Editor.Editing
         /// which is how a custom editor embeds the fields of helper components.
         /// </summary>
         public Control? BuildFieldEditor(FieldInfo field, IComponent component)
-            => owner.BuildFieldEditorForCustomEditor(field, component, EntityId);
+            => owner.BuildFieldEditorForCustomEditor(field, component, EntityId, owningWorld);
 
         /// <summary>
         /// Builds a field list that honours <c>[Foldout]</c>/<c>[EndFoldout]</c> groups.
@@ -72,7 +81,7 @@ namespace DivisionEngine.Editor.Editing
         /// grouped fields.
         /// </summary>
         public Control BuildFieldGroups(IReadOnlyList<FieldInfo> fields)
-            => owner.BuildFieldGroupsForCustomEditor(fields, Component, EntityId);
+            => owner.BuildFieldGroupsForCustomEditor(fields, Component, EntityId, owningWorld);
 
         /// <summary>
         /// Builds a collapsible card using the same chrome and saved expand/collapse
@@ -92,7 +101,7 @@ namespace DivisionEngine.Editor.Editing
         /// <see cref="RefreshEntity"/> if the layout must change.
         /// </summary>
         public void SetFieldValue(IComponent component, FieldInfo field, object? value)
-            => PropertiesWindow.ApplyFieldEditForCustomEditor(EntityId, component, field, value);
+            => PropertiesWindow.ApplyFieldEditForCustomEditor(owningWorld, EntityId, component, field, value);
 
         /// <summary>
         /// Adds a component to the selected entity through the undo stack and rebuilds
@@ -102,7 +111,7 @@ namespace DivisionEngine.Editor.Editing
         {
             ArgumentNullException.ThrowIfNull(component);
 
-            UndoManager.Execute(new AddComponentCommand(EntityId, component));
+            UndoManager.Execute(new AddComponentCommand(EntityId, component, owningWorld));
             RefreshEntity();
         }
 
@@ -114,11 +123,11 @@ namespace DivisionEngine.Editor.Editing
         {
             ArgumentNullException.ThrowIfNull(component);
 
-            UndoManager.Execute(new RemoveComponentCommand(EntityId, component.GetType(), component));
+            UndoManager.Execute(new RemoveComponentCommand(EntityId, component.GetType(), component, owningWorld));
             RefreshEntity();
         }
 
         /// <summary>Rebuilds the entire properties panel for the selected entity.</summary>
-        public void RefreshEntity() => owner.ReloadEntity(EntityId);
+        public void RefreshEntity() => owner.ReloadEntity(owningWorld, EntityId);
     }
 }

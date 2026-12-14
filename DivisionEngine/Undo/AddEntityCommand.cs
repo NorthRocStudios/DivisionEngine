@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -16,13 +16,19 @@ namespace DivisionEngine.Editor.Undo
     /// <param name="entityId">Entity ID to add</param>
     /// <param name="components">Components on entity</param>
     /// <param name="name">Name of entity to add</param>
-    public class AddEntityCommand(uint entityId, Dictionary<Type, IComponent> components, string? name = null) : IUndoCommand
+    public class AddEntityCommand(
+        uint entityId,
+        Dictionary<Type, IComponent> components,
+        string? name = null,
+        World? world = null) : IUndoCommand
     {
+        public World? TargetWorld { get; } = world ?? WorldManager.CurrentWorld;
+
         public string Description => $"Add entity {name}_{entityId}";
 
         public void Do()
         {
-            World? w = WorldManager.CurrentWorld;
+            World? w = TargetWorld;
             if (w == null) return;
             if (!w.EntityExists(entityId))
             {
@@ -33,7 +39,7 @@ namespace DivisionEngine.Editor.Undo
 
         public void Undo()
         {
-            World? w = WorldManager.CurrentWorld;
+            World? w = TargetWorld;
             if (w == null) return;
             if (w.EntityExists(entityId)) w.DestroyEntity(entityId);
         }

@@ -21,18 +21,22 @@ namespace DivisionEngine.Editor.Undo
         private readonly string fieldName;
         private readonly object? oldValue;
         private object? newValue;
+        private readonly World? targetWorld;
 
         public ModifyFieldCommand(uint entityId, Type componentType, string fieldName,
-            object? oldValue, object? newValue)
+            object? oldValue, object? newValue, World? world = null)
         {
             this.entityId = entityId;
             this.componentType = componentType;
             this.fieldName = fieldName;
             this.oldValue = oldValue;
             this.newValue = newValue;
+            targetWorld = world ?? WorldManager.CurrentWorld;
         }
 
         public string Description => $"Modify field {fieldName}_{entityId}";
+
+        public World? TargetWorld => targetWorld;
 
         public void Do()
         {
@@ -62,7 +66,7 @@ namespace DivisionEngine.Editor.Undo
 
         private void SetField(object? value)
         {
-            World? w = WorldManager.CurrentWorld;
+            World? w = targetWorld;
             if (w == null || !w.EntityExists(entityId)) return;
             IComponent? comp = w.GetComponent(entityId, componentType);
             if (comp == null) return;

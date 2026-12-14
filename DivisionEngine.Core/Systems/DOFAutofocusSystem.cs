@@ -17,6 +17,8 @@ namespace DivisionEngine.Systems
     /// </summary>
     public class DOFAutofocusSystem : SystemBase
     {
+        public override SystemScope Scope => SystemScope.App;
+
         private int framesSinceUpdate = 0;
 
         /// <summary>

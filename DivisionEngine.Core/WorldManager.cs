@@ -10,6 +10,7 @@ using DivisionEngine.Components.SDFs;
 using DivisionEngine.Components.SDFs.Effects;
 using DivisionEngine.Components.SDFs.Primitives;
 using DivisionEngine.MathUtilities;
+using DivisionEngine.Projects;
 using DivisionEngine.Rendering;
 using Random = DivisionEngine.MathUtilities.Random;
 
@@ -25,6 +26,199 @@ namespace DivisionEngine
         /// </summary>
         public static World? CurrentWorld { get; private set; }
         private static readonly Dictionary<string, World> worlds = [];
+        private static readonly List<World> loadedWorlds = [];
+        private static readonly Lock loadedGate = new();
+        private static World[] loadedSnapshot = [];
+
+        /// <summary>
+        /// Every world currently loaded, in the order they were opened. This is what the
+        /// editor lists, renders and saves; <see cref="CurrentWorld"/> is the active one.
+        /// </summary>
+        public static IReadOnlyList<World> LoadedWorlds => loadedSnapshot;
+
+        /// <summary>Whether <paramref name="world"/> is part of the loaded set.</summary>
+        public static bool IsWorldLoaded(World world) => loadedSnapshot.Contains(world);
+
+        /// <summary>
+        /// Finds the loaded world backed by a project asset. Asset identity is preferred, with
+        /// the relative path as a fallback for worlds whose file was bound before the asset
+        /// database had a GUID. Used by asset cards/inspectors, which have no importer for
+        /// worlds and therefore derive load state from this set.
+        /// </summary>
+        public static World? FindLoadedWorld(string? assetId, string relativePath)
+        {
+            string normalizedPath = (relativePath ?? string.Empty).Replace('/', '\\');
+            foreach (World world in loadedSnapshot)
+            {
+                WorldFile? file = world.File;
+                if (file == null) continue;
+                if (!string.IsNullOrEmpty(assetId) &&
+                    string.Equals(file.AssetId, assetId, StringComparison.Ordinal))
+                {
+                    return world;
+                }
+
+                if (string.Equals(file.RelativePath.Replace('/', '\\'), normalizedPath,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    return world;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Raised when the loaded set, active world or enabled state changes. Editor
+        /// windows use this to refresh world-aware state after additive loads and closes.
+        /// </summary>
+        public static event Action? WorldsChanged;
+
+        private static void NotifyWorldsChanged() => WorldsChanged?.Invoke();
+
+        /// <summary>
+        /// Fills <paramref name="destination"/> with the worlds that should render and
+        /// simulate this frame. In normal editor/project use that is every loaded world
+        /// that is enabled. Legacy callers that make a single world current without
+        /// loading it (CLI tests, tools) keep rendering just that world.
+        /// </summary>
+        public static void CollectWorlds(List<World> destination)
+        {
+            destination.Clear();
+            World[] loaded = loadedSnapshot;
+            World? current = CurrentWorld;
+
+            if (current != null && loaded.Contains(current))
+            {
+                foreach (World world in loaded)
+                    if (world.Enabled) destination.Add(world);
+                return;
+            }
+
+            if (current != null) destination.Add(current);
+        }
+
+        /// <summary>
+        /// Adds a world to the loaded set without disturbing the others, and optionally
+        /// makes it active. Called when a project loads a world or the editor opens one
+        /// additively.
+        /// </summary>
+        public static void LoadWorld(World world, bool activate = true)
+        {
+            lock (loadedGate)
+            {
+                if (!loadedWorlds.Contains(world)) loadedWorlds.Add(world);
+                RefreshLoadedSnapshotLocked();
+            }
+            SetWorld(world);
+
+            if (activate) SetActiveWorld(world);
+            else RenderPipeline.Instance?.BindCurrentWorld();
+            NotifyWorldsChanged();
+        }
+
+        /// <summary>
+        /// Removes a world from the loaded set. The caller runs the world's unload/app-exit
+        /// callbacks first; this only updates manager state and re-targets the active world.
+        /// </summary>
+        public static void UnloadWorld(World world)
+        {
+            bool removed;
+            lock (loadedGate)
+            {
+                removed = loadedWorlds.Remove(world);
+                RefreshLoadedSnapshotLocked();
+            }
+            if (!removed) return;
+
+            foreach (var entry in worlds.Where(pair => ReferenceEquals(pair.Value, world)).ToList())
+                worlds.Remove(entry.Key);
+
+            if (ReferenceEquals(CurrentWorld, world))
+            {
+                World? next = loadedSnapshot.FirstOrDefault(candidate => candidate.Enabled);
+                SetActiveWorld(next);
+            }
+            else
+            {
+                RenderPipeline.Instance?.BindCurrentWorld();
+            }
+            NotifyWorldsChanged();
+        }
+
+        /// <summary>
+        /// Makes a world the active one. The active world supplies the editor camera,
+        /// environment and render settings; every enabled world still renders.
+        /// </summary>
+        public static void SetActiveWorld(World? world)
+        {
+            if (world != null && !loadedSnapshot.Contains(world) && !ReferenceEquals(world, CurrentWorld))
+            {
+                lock (loadedGate)
+                {
+                    if (!loadedWorlds.Contains(world)) loadedWorlds.Add(world);
+                    RefreshLoadedSnapshotLocked();
+                }
+            }
+
+            World? previous = CurrentWorld;
+            if (world != null && previous != null && !ReferenceEquals(previous, world))
+                TransferEditorCameraView(previous, world);
+
+            CurrentWorld = world;
+            RenderPipeline.Instance?.BindCurrentWorld();
+            NotifyWorldsChanged();
+        }
+
+        /// <summary>
+        /// Copies the editor camera view from one world into another, so switching the
+        /// active world does not move the viewport.
+        /// </summary>
+        public static void TransferEditorCameraView(World from, World to)
+        {
+            if (ReferenceEquals(from, to)) return;
+            if (!from.EntityExists(Components.EditorCamera.EditorCameraId)) return;
+
+            Dictionary<Type, IComponent> components =
+                from.GetClonedComponents(Components.EditorCamera.EditorCameraId);
+            if (to.EntityExists(Components.EditorCamera.EditorCameraId))
+                to.DestroyEntity(Components.EditorCamera.EditorCameraId);
+
+            to.entities.Add(Components.EditorCamera.EditorCameraId);
+            foreach (var kv in components)
+                to.AddComponent(Components.EditorCamera.EditorCameraId, kv.Value);
+        }
+
+        /// <summary>
+        /// Enables or disables a loaded world. A disabled world stays loaded and editable
+        /// but contributes no rendering and receives no simulation callbacks. Disabling the
+        /// active world activates the next enabled world (or leaves no active world).
+        /// </summary>
+        public static void SetWorldEnabled(World world, bool enabled)
+        {
+            if (world.Enabled == enabled) return;
+            world.Enabled = enabled;
+
+            // A disabled world stops simulating, so its voices must stop too instead of
+            // being left running by the global audio mixer.
+            if (!enabled) world.GetSystem<Systems.AudioSystem>()?.SilenceAll();
+
+            if (!enabled && ReferenceEquals(CurrentWorld, world))
+            {
+                World? next = loadedSnapshot.FirstOrDefault(candidate =>
+                    !ReferenceEquals(candidate, world) && candidate.Enabled);
+                SetActiveWorld(next);
+            }
+            else if (enabled && CurrentWorld == null)
+            {
+                // Recovering from "all worlds disabled": the first world the user turns
+                // back on becomes the active camera/environment world again.
+                SetActiveWorld(world);
+            }
+
+            RenderPipeline.Instance?.BindCurrentWorld();
+            NotifyWorldsChanged();
+        }
 
         /// <summary>
         /// Creates a new default world.
@@ -162,12 +356,14 @@ namespace DivisionEngine
             if (CurrentWorld is { } current)
             {
                 world = current;
+                if (!IsWorldLoaded(current)) LoadWorld(current, activate: false);
             }
             else
             {
                 world = CreateDefaultWorld(makeCurrent: true);
                 world.CallAppStart();
                 world.CallAwake();
+                LoadWorld(world);
             }
 
             RenderPipeline.Instance?.BindCurrentWorld();
@@ -246,8 +442,17 @@ namespace DivisionEngine
         {
             EngineCore.Stop();
             worlds.Clear();
+            lock (loadedGate)
+            {
+                loadedWorlds.Clear();
+                RefreshLoadedSnapshotLocked();
+            }
             CurrentWorld = null;
+            NotifyWorldsChanged();
         }
+
+        private static void RefreshLoadedSnapshotLocked() =>
+            loadedSnapshot = [.. loadedWorlds];
 
         #region playModeSpecific
 
@@ -271,17 +476,6 @@ namespace DivisionEngine
         #endregion playModeSpecific
     }
 }
-
-
-
-
-
-
-
-
-
-
-
 
 
 

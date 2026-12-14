@@ -23,6 +23,7 @@ namespace DivisionEngine.Editor.Undo
 
         private readonly uint entityId;
         private readonly (Type ComponentType, int OldOrder, int NewOrder)[] changes;
+        private readonly World? targetWorld;
 
         /// <summary>
         /// Creates a reorder command.
@@ -31,14 +32,19 @@ namespace DivisionEngine.Editor.Undo
         /// <param name="changes">One entry per effect whose sort order changes.</param>
         public ReorderCustomPostProcessCommand(
             uint entityId,
-            IReadOnlyList<(Type ComponentType, int OldOrder, int NewOrder)> changes)
+            IReadOnlyList<(Type ComponentType, int OldOrder, int NewOrder)> changes,
+            World? world = null)
         {
             this.entityId = entityId;
             this.changes = [.. changes];
+            targetWorld = world ?? WorldManager.CurrentWorld;
         }
 
         /// <inheritdoc/>
         public string Description => $"Reorder custom post-process effects on entity {entityId}";
+
+        /// <inheritdoc/>
+        public World? TargetWorld => targetWorld;
 
         /// <inheritdoc/>
         public void Do() => Apply(newOrder: true);
@@ -48,7 +54,7 @@ namespace DivisionEngine.Editor.Undo
 
         private void Apply(bool newOrder)
         {
-            World? world = WorldManager.CurrentWorld;
+            World? world = targetWorld;
             if (world is null || !world.EntityExists(entityId)) return;
 
             foreach ((Type componentType, int oldOrder, int newOrderValue) in changes)

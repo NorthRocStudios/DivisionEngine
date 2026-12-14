@@ -111,6 +111,68 @@ namespace DivisionEngine.Projects
         }
 
         /// <summary>
+        /// Reads the project's saved world set. Falls back to the single active/default
+        /// world for projects written before additive worlds existed.
+        /// </summary>
+        /// <param name="activeRelativePath">Path of the world that should be active</param>
+        /// <returns>Entries in load order; empty when the project has no readable worlds</returns>
+        public static List<ProjectWorldEntry> ReadProjectWorldEntries(out string? activeRelativePath)
+        {
+            activeRelativePath = null;
+            if (!ProjectManager.IsCurrentLoaded) return [];
+
+            List<ProjectWorldEntry> entries = [];
+            foreach (ProjectWorldEntry saved in ProjectManager.CurrentProjectData?.LoadedWorlds ?? [])
+            {
+                if (string.IsNullOrWhiteSpace(saved.RelativePath)) continue;
+
+                string fullPath = Path.Combine(ProjectManager.CurrentProjectPath!, saved.RelativePath);
+                if (!File.Exists(fullPath))
+                {
+                    Debug.Warning($"World Store: loaded world '{saved.RelativePath}' is missing; skipping it.");
+                    continue;
+                }
+
+                entries.Add(new ProjectWorldEntry
+                {
+                    RelativePath = saved.RelativePath,
+                    Enabled = saved.Enabled,
+                });
+            }
+
+            if (entries.Count == 0)
+            {
+                WorldData? fallback = ReadProjectWorld(out string? fallbackPath);
+                if (fallback != null && fallbackPath != null)
+                {
+                    entries.Add(new ProjectWorldEntry
+                    {
+                        RelativePath = fallbackPath,
+                        Enabled = true,
+                    });
+                }
+
+                activeRelativePath = fallbackPath;
+                return entries;
+            }
+
+            string? savedActive = ProjectManager.CurrentProjectData?.ActiveWorld;
+            if (!string.IsNullOrWhiteSpace(savedActive) &&
+                entries.Any(entry => string.Equals(entry.RelativePath, savedActive,
+                    StringComparison.OrdinalIgnoreCase)))
+            {
+                activeRelativePath = savedActive;
+            }
+            else
+            {
+                activeRelativePath = entries.FirstOrDefault(entry => entry.Enabled)?.RelativePath;
+                activeRelativePath ??= entries[0].RelativePath;
+            }
+
+            return entries;
+        }
+
+        /// <summary>
         /// Records the file a freshly loaded world came from and marks it as saved.
         /// </summary>
         /// <param name="world">World that was loaded</param>
@@ -330,25 +392,48 @@ namespace DivisionEngine.Projects
             if (asset.Type != AssetType.World) return;
             if (kind is not (AssetChangeKind.Moved or AssetChangeKind.Renamed)) return;
 
-            World? world = WorldManager.CurrentWorld;
-            if (world?.File == null) return;
-            if (!string.Equals(world.File.AssetId, asset.ID, StringComparison.Ordinal)) return;
+            List<World> worlds = [.. WorldManager.LoadedWorlds];
+            if (WorldManager.CurrentWorld != null && !worlds.Contains(WorldManager.CurrentWorld))
+                worlds.Add(WorldManager.CurrentWorld);
 
-            // A move or rename is metadata, not an edit: when the world matched its file
-            // before the change, it must still match afterwards. The stored Name field in
-            // the file follows the file name, so the fingerprint is refreshed after the
-            // world takes its new name.
-            bool matchedSavedVersion = MatchesSavedVersion(world);
+            foreach (World world in worlds)
+            {
+                if (world.File == null) continue;
+                if (!string.Equals(world.File.AssetId, asset.ID, StringComparison.Ordinal)) continue;
 
-            world.File.RelativePath = asset.RelativePath;
+                // A move or rename is metadata, not an edit: when the world matched its file
+                // before the change, it must still match afterwards. The stored Name field in
+                // the file follows the file name, so the fingerprint is refreshed after the
+                // world takes its new name.
+                bool matchedSavedVersion = MatchesSavedVersion(world);
+                string oldRelativePath = world.File.RelativePath;
 
-            string newName = Path.GetFileNameWithoutExtension(asset.FileName);
-            if (!string.Equals(world.Name, newName, StringComparison.Ordinal))
-                WorldManager.RenameWorld(world, newName);
+                world.File.RelativePath = asset.RelativePath;
 
-            if (matchedSavedVersion) world.File.SavedVersion = ComputeVersion(world);
+                string newName = Path.GetFileNameWithoutExtension(asset.FileName);
+                if (!string.Equals(world.Name, newName, StringComparison.Ordinal))
+                    WorldManager.RenameWorld(world, newName);
 
-            Debug.Info($"World Store: world '{world.Name}' follows its asset to '{asset.RelativePath}'");
+                if (matchedSavedVersion) world.File.SavedVersion = ComputeVersion(world);
+
+                FollowProjectEntry(oldRelativePath, asset.RelativePath);
+                Debug.Info($"World Store: world '{world.Name}' follows its asset to '{asset.RelativePath}'");
+            }
+        }
+
+        private static void FollowProjectEntry(string oldRelativePath, string newRelativePath)
+        {
+            DivisionProject? project = ProjectManager.CurrentProjectData;
+            if (project == null) return;
+
+            foreach (ProjectWorldEntry entry in project.LoadedWorlds)
+            {
+                if (string.Equals(entry.RelativePath, oldRelativePath, StringComparison.OrdinalIgnoreCase))
+                    entry.RelativePath = newRelativePath;
+            }
+
+            if (string.Equals(project.ActiveWorld, oldRelativePath, StringComparison.OrdinalIgnoreCase))
+                project.ActiveWorld = newRelativePath;
         }
 
         private static string ResolvePath(World world)

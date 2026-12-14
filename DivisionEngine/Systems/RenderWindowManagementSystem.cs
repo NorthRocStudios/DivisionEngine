@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -12,6 +12,8 @@ namespace DivisionEngine.Editor.Systems
     /// </summary>
     public class RenderWindowManagementSystem : SystemBase
     {
+        public override SystemScope Scope => SystemScope.App;
+
         /// <summary>
         /// Editor window is in focus.
         /// </summary>
@@ -31,7 +33,7 @@ namespace DivisionEngine.Editor.Systems
 
             App.AppFocused += OnAppFocused;
             EntitySelectionSystem.CanSelect = true;
-            EntitySelectionSystem.OnEntitySelected += Selection.SelectEntity;
+            EntitySelectionSystem.OnEntitySelected += OnEntitySelected;
             EntitySelectionSystem.OnNoEntityFound += OnNoEntityFound;
         }
 
@@ -41,11 +43,14 @@ namespace DivisionEngine.Editor.Systems
             subscribed = false;
 
             App.AppFocused -= OnAppFocused;
-            EntitySelectionSystem.OnEntitySelected -= Selection.SelectEntity;
+            EntitySelectionSystem.OnEntitySelected -= OnEntitySelected;
             EntitySelectionSystem.OnNoEntityFound -= OnNoEntityFound;
         }
 
         private static void OnAppFocused(bool focused) => EditorFocused = focused;
+
+        private static void OnEntitySelected(World world, uint entityId) =>
+            Selection.SelectEntity(entityId, world);
 
         private static void OnNoEntityFound()
         {

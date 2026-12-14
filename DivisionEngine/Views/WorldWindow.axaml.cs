@@ -44,6 +44,7 @@ public partial class WorldWindow : EditorWindow
 
     private string searchFilter = string.Empty;
     private int saveStateTicks;
+    private bool subscribedToEvents;
 
     /// <summary>
     /// Represents an item in the entity display list used by this window's stack panel, internal only.
@@ -64,6 +65,7 @@ public partial class WorldWindow : EditorWindow
         private bool isPointerOver = false;
 
         public uint EntityId => entityId;
+        public World World => world;
         public string? CurrentName => nameText.Text;
 
         /// <summary>
@@ -160,7 +162,9 @@ public partial class WorldWindow : EditorWindow
             // Add handlers
             PointerPressed += (s, e) => 
             {
-                if (!isRenaming) Selection.SelectEntity(entityId);
+                // Entity IDs are world-local, so the row selects the entity in its own world;
+                // the properties panel and undo stack follow that world.
+                if (!isRenaming) Selection.SelectEntity(entityId, world);
             };
             ContextRequested += (s, e) =>
             {
@@ -217,6 +221,8 @@ public partial class WorldWindow : EditorWindow
             };
             duplicateItem.Click += (s, e) =>
             {
+                // The row's world, not the active one: a duplicate must land beside its
+                // source even while another world is active.
                 if (world.EntityExists(entityId))
                     UndoManager.Execute(new DuplicateEntityCommand(entityId, world));
             };
@@ -281,7 +287,7 @@ public partial class WorldWindow : EditorWindow
             string? newName = renameTextBox.Text?.Trim();
             if (string.IsNullOrWhiteSpace(newName)) newName = $"Entity_{entityId}";
 
-            // Update the entity name in the world
+            // Update the entity name in the row's own world
             if (world.HasComponent<Name>(entityId))
             {
                 Name? nameComp = world.GetComponent<Name>(entityId);
@@ -349,27 +355,18 @@ public partial class WorldWindow : EditorWindow
 
         /// <summary>
         /// Switches the entity on or off from the row's eye button. Deliberately leaves the
-        /// selection alone: the click is a state shortcut, not a selection.
+        /// selection alone: the click is a state shortcut, not a selection. The toggle is
+        /// applied in the row's world, because entity IDs are world-local.
         /// </summary>
         private void ToggleEnabled()
         {
             if (!EnabledToggle.CanToggle(world, entityId)) return;
 
-            EnabledToggle.Set(entityId, !EnabledToggle.IsEnabled(world, entityId));
+            EnabledToggle.Set(world, entityId, !EnabledToggle.IsEnabled(world, entityId));
 
             // The change is broadcast to every window; refresh this row immediately so the eye
             // flips under the pointer instead of on the next tick.
             UpdateDisplay();
-        }
-
-        /// <summary>Adds or removes a style class. Avalonia has no boolean class setter.</summary>
-        private static void SetClass(StyledElement element, string name, bool present)
-        {
-            if (present)
-            {
-                if (!element.Classes.Contains(name)) element.Classes.Add(name);
-            }
-            else element.Classes.Remove(name);
         }
 
         /// <summary>
@@ -388,17 +385,21 @@ public partial class WorldWindow : EditorWindow
     }
 
     /// <summary>
-    /// One world in the window's list: a header row with the world name and save state, and
-    /// the world's entities underneath it.
+    /// One world in the window's list: a header row with the world's name, active state and
+    /// save state, its enable/close shortcuts, and the world's entities underneath it.
     /// </summary>
     private class WorldItemControl : Border
     {
         private readonly World world;
+        private readonly Border accentBar;
         private readonly Border header;
         private readonly TextBlock nameText;
         private readonly Button expandButton;
         private readonly MaterialIcon chevronIcon;
         private readonly MaterialIcon dirtyIcon;
+        private readonly Button enabledButton;
+        private readonly MaterialIcon enabledIcon;
+        private readonly Button closeButton;
         private readonly StackPanel entityPanel;
         private readonly Dictionary<uint, EntityItemControl> entityControls;
         private readonly HashSet<uint> knownEntities;
@@ -436,15 +437,53 @@ public partial class WorldWindow : EditorWindow
             expandButton.PointerPressed += (s, e) => e.Handled = true;
             expandButton.Click += (s, e) => SetExpanded(!isExpanded);
 
+            // The world-level eye is the world counterpart of the per-entity eye on the rows
+            // below: it keeps the world loaded and editable but takes it out of rendering and
+            // simulation, or puts it back.
+            enabledIcon = new MaterialIcon
+            {
+                Kind = MaterialIconKind.EyeOutline,
+                Classes = { "world-section-eye-icon" },
+            };
+            enabledButton = new Button
+            {
+                Content = enabledIcon,
+                Classes = { "world-section-eye" },
+            };
+            AutomationProperties.SetName(enabledButton, "Toggle world enabled state");
+            // Like the row eye, this is a state shortcut, not a way to activate the world.
+            enabledButton.PointerPressed += (s, e) => e.Handled = true;
+            enabledButton.Click += (s, e) => ToggleWorldEnabled();
+
+            MaterialIcon closeIcon = new()
+            {
+                Kind = MaterialIconKind.Close,
+                Classes = { "world-section-close-icon" },
+            };
+            closeButton = new Button
+            {
+                Content = closeIcon,
+                Classes = { "world-section-close" },
+                // The last loaded world cannot be closed; the button only exists while another
+                // world is there to keep the editor populated.
+                IsVisible = false,
+            };
+            AutomationProperties.SetName(closeButton, "Close world");
+            ToolTip.SetTip(closeButton, "Close this world");
+            closeButton.PointerPressed += (s, e) => e.Handled = true;
+            closeButton.Click += (s, e) => RequestClose();
+
             Grid headerContent = new()
             {
                 Classes = { "world-section-header-content" },
                 ColumnDefinitions =
                 {
-                    new ColumnDefinition(GridLength.Auto),
-                    new ColumnDefinition(GridLength.Auto),
-                    new ColumnDefinition(GridLength.Star),
-                    new ColumnDefinition(GridLength.Auto),
+                    new ColumnDefinition(GridLength.Auto), // expand chevron
+                    new ColumnDefinition(GridLength.Auto), // world icon
+                    new ColumnDefinition(GridLength.Star), // world name
+                    new ColumnDefinition(GridLength.Auto), // unsaved dot
+                    new ColumnDefinition(GridLength.Auto), // enable eye
+                    new ColumnDefinition(GridLength.Auto), // close
                 },
             };
             MaterialIcon worldIcon = new()
@@ -468,16 +507,49 @@ public partial class WorldWindow : EditorWindow
             Grid.SetColumn(worldIcon, 1);
             Grid.SetColumn(nameText, 2);
             Grid.SetColumn(dirtyIcon, 3);
+            Grid.SetColumn(enabledButton, 4);
+            Grid.SetColumn(closeButton, 5);
             headerContent.Children.Add(expandButton);
             headerContent.Children.Add(worldIcon);
             headerContent.Children.Add(nameText);
             headerContent.Children.Add(dirtyIcon);
+            headerContent.Children.Add(enabledButton);
+            headerContent.Children.Add(closeButton);
 
             header = new Border
             {
                 Classes = { "world-section-header" },
                 Child = headerContent,
             };
+            // Clicking the header anywhere outside the chevron and the two shortcuts makes this
+            // world active. Those controls mark their own presses handled, so this does not fire.
+            header.PointerPressed += (s, e) =>
+            {
+                if (e.Handled) return;
+                e.Handled = true;
+                Activate();
+            };
+
+            // The accent bar marks the active world. It sits outside the header border so it
+            // runs the full height of the world row instead of inside the header's padding.
+            accentBar = new Border
+            {
+                Classes = { "world-section-accent" },
+                IsVisible = false,
+            };
+            Grid headerRow = new()
+            {
+                Classes = { "world-section-header-row" },
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition(GridLength.Auto),
+                    new ColumnDefinition(GridLength.Star),
+                },
+            };
+            Grid.SetColumn(accentBar, 0);
+            Grid.SetColumn(header, 1);
+            headerRow.Children.Add(accentBar);
+            headerRow.Children.Add(header);
 
             entityPanel = new StackPanel
             {
@@ -485,11 +557,12 @@ public partial class WorldWindow : EditorWindow
             };
 
             StackPanel section = new();
-            section.Children.Add(header);
+            section.Children.Add(headerRow);
             section.Children.Add(entityPanel);
             Child = section;
 
             UpdateSaveState(WorldStore.HasUnsavedChanges(world));
+            UpdateWorldState(isActive: false, canClose: false);
             SetExpanded(true);
         }
 
@@ -502,6 +575,56 @@ public partial class WorldWindow : EditorWindow
             AutomationProperties.SetName(expandButton,
                 expanded ? $"Collapse world {world.Name}" : $"Expand world {world.Name}");
             ToolTip.SetTip(expandButton, expanded ? "Collapse world" : "Expand world");
+        }
+
+        /// <summary>
+        /// Mirrors the world's active, enabled and closable state in the header: the accent
+        /// bar and the brighter surface mark the active world, the eye and the dimming mark an
+        /// enabled or disabled one, and the close button only exists while another world is
+        /// loaded to fall back to.
+        /// </summary>
+        /// <param name="isActive">Whether this is the world the editor is editing.</param>
+        /// <param name="canClose">Whether another loaded world exists.</param>
+        public void UpdateWorldState(bool isActive, bool canClose)
+        {
+            SetClass(header, "active", isActive);
+            accentBar.IsVisible = isActive;
+
+            // A disabled world stays listed and editable; it only dims.
+            bool isEnabled = world.Enabled;
+            SetClass(this, "disabled", !isEnabled);
+
+            enabledIcon.Kind = isEnabled ? MaterialIconKind.EyeOutline : MaterialIconKind.EyeOffOutline;
+            SetClass(enabledIcon, "on", isEnabled);
+            ToolTip.SetTip(enabledButton, isEnabled ? "Disable this world" : "Enable this world");
+
+            closeButton.IsVisible = canClose;
+        }
+
+        /// <summary>
+        /// Makes this the active world. Activation runs through the editor helper so the
+        /// project remembers which world is open.
+        /// </summary>
+        private void Activate()
+        {
+            if (ReferenceEquals(WorldManager.CurrentWorld, world)) return;
+            EditorWorlds.ActivateWorld(world);
+        }
+
+        /// <summary>
+        /// Flips the world's enabled state through the editor helper, which also persists the
+        /// project. The world stays loaded and editable either way.
+        /// </summary>
+        private void ToggleWorldEnabled() => EditorWorlds.SetWorldEnabled(world, !world.Enabled);
+
+        /// <summary>
+        /// Saves and closes this world, logging the reason when it cannot be closed (for
+        /// example while it is the last loaded world).
+        /// </summary>
+        private void RequestClose()
+        {
+            if (EditorWorlds.CloseWorld(world, out string? error)) return;
+            Debug.Warning(error ?? $"The world '{world.Name}' could not be closed.");
         }
 
         /// <summary>
@@ -647,48 +770,110 @@ public partial class WorldWindow : EditorWindow
         mainGrid.Children.Add(scrollViewer);
         this.FindControl<Border>("MainBorder")!.Child = mainGrid;
 
-        Selection.OnSelectionChanged += OnSelectionChanged;
-        EnabledToggle.Changed += OnEntityEnabledChanged;
-        Unloaded += (s, e) =>
-        {
-            Selection.OnSelectionChanged -= OnSelectionChanged;
-            EnabledToggle.Changed -= OnEntityEnabledChanged;
-        };
-
         worldWinUpdater = new DispatcherTimer
         {
             Interval = TimeSpan.FromMilliseconds(20),
         };
         worldWinUpdater.Tick += WorldWinUpdater_Tick;
         worldWinUpdater.Start();
+
+        SubscribeToEvents();
+        Loaded += (s, e) =>
+        {
+            // A docked window is unloaded while its tab is hidden, so re-subscribe and catch
+            // up when it comes back instead of only doing that once in the constructor.
+            SubscribeToEvents();
+            worldWinUpdater.Start();
+            RefreshEntityList();
+        };
+        Unloaded += (s, e) =>
+        {
+            UnsubscribeFromEvents();
+            worldWinUpdater.Stop();
+        };
+
+    }
+
+    /// <summary>
+    /// Starts listening for the editor state the window mirrors: the selection, entity enabled
+    /// changes and the loaded-world set. Safe to call more than once.
+    /// </summary>
+    private void SubscribeToEvents()
+    {
+        if (subscribedToEvents) return;
+        subscribedToEvents = true;
+
+        Selection.OnSelectionChanged += OnSelectionChanged;
+        EnabledToggle.Changed += OnEntityEnabledChanged;
+        WorldManager.WorldsChanged += OnWorldsChanged;
+    }
+
+    /// <summary>Stops listening again when the window leaves the visual tree.</summary>
+    private void UnsubscribeFromEvents()
+    {
+        if (!subscribedToEvents) return;
+        subscribedToEvents = false;
+
+        Selection.OnSelectionChanged -= OnSelectionChanged;
+        EnabledToggle.Changed -= OnEntityEnabledChanged;
+        WorldManager.WorldsChanged -= OnWorldsChanged;
     }
 
     private void OnSelectionChanged(object? selection) => UpdateEntityHighlight();
 
     /// <summary>
+    /// Refreshes straight away when a world is added, closed, activated or enabled, since
+    /// those changes are what this window presents. Script compiles can raise the event from a
+    /// worker thread, so it is marshalled onto the UI thread when needed.
+    /// </summary>
+    private void OnWorldsChanged()
+    {
+        if (!subscribedToEvents) return;
+
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (subscribedToEvents) RefreshEntityList();
+            }, DispatcherPriority.Background);
+            return;
+        }
+
+        RefreshEntityList();
+    }
+
+    /// <summary>
     /// Keeps a row's eye in step when the state is changed from another window (the
     /// properties header checkbox, or the component's own field row).
     /// </summary>
+    /// <param name="world">World that owns the entity; null for legacy callers.</param>
     /// <param name="entityId">Entity whose enabled state changed.</param>
-    private void OnEntityEnabledChanged(uint entityId)
+    private void OnEntityEnabledChanged(World? world, uint entityId)
     {
-        foreach (WorldItemControl worldControl in worldControls.Values)
+        // Entity IDs are world-local, so only the row in the reported world may be refreshed.
+        World? target = world ?? WorldManager.CurrentWorld;
+        if (target == null) return;
+
+        if (worldControls.TryGetValue(target, out WorldItemControl? worldControl) &&
+            worldControl.TryGetEntity(entityId, out EntityItemControl? control) && control != null)
         {
-            if (worldControl.TryGetEntity(entityId, out EntityItemControl? control) && control != null)
-                control.UpdateDisplay();
+            control.UpdateDisplay();
         }
     }
 
     private void UpdateEntityHighlight()
     {
-        uint selectedId = Selection.SelectedType == SelectionType.Entity
-            ? Selection.Entity
-            : uint.MaxValue;
+        bool hasEntity = Selection.SelectedType == SelectionType.Entity;
+        uint selectedId = hasEntity ? Selection.Entity : uint.MaxValue;
+        World? selectedWorld = hasEntity ? Selection.EntityWorld : null;
 
         foreach (WorldItemControl worldControl in worldControls.Values)
         {
+            // The same entity ID can exist in several loaded worlds, so the row only lights up
+            // when the selection names both the ID and the world it belongs to.
+            bool worldMatches = ReferenceEquals(selectedWorld, worldControl.World);
             foreach (EntityItemControl control in worldControl.Entities)
-                control.SetSelected(control.EntityId == selectedId);
+                control.SetSelected(worldMatches && control.EntityId == selectedId);
         }
     }
 
@@ -765,38 +950,78 @@ public partial class WorldWindow : EditorWindow
     {
         SyncWorlds();
 
+        bool canClose = WorldManager.LoadedWorlds.Count > 1;
+        World? activeWorld = WorldManager.CurrentWorld;
+
         foreach (WorldItemControl worldControl in worldControls.Values)
+        {
             worldControl.RefreshEntities(searchFilter);
+            worldControl.UpdateWorldState(
+                isActive: ReferenceEquals(worldControl.World, activeWorld),
+                canClose: canClose);
+        }
 
         UpdateEntityCount();
         UpdateEntityHighlight();
     }
 
     /// <summary>
-    /// Keeps the window's world sections in step with the worlds that are loaded. Only live
-    /// worlds are listed: the editor has one current world today, and stacked worlds will
-    /// join it here when WorldManager gains them.
+    /// Keeps the window's world sections in step with the worlds that are loaded: one section
+    /// per <see cref="WorldManager.LoadedWorlds"/> entry, in load order. The single current
+    /// world is only used when no world was loaded through the manager, which is how the
+    /// headless CLI paths (and legacy tooling) make a world current.
     /// </summary>
     private void SyncWorlds()
     {
         List<World> live = [];
-        if (WorldManager.CurrentWorld != null) live.Add(WorldManager.CurrentWorld);
+        if (WorldManager.LoadedWorlds.Count > 0)
+        {
+            live.AddRange(WorldManager.LoadedWorlds);
+        }
+        else if (WorldManager.CurrentWorld != null)
+        {
+            live.Add(WorldManager.CurrentWorld);
+        }
+
+        bool changed = false;
 
         foreach (World world in worldControls.Keys.ToList())
         {
             if (live.Contains(world)) continue;
             worldsPanel.Children.Remove(worldControls[world]);
             worldControls.Remove(world);
+            changed = true;
         }
 
+        List<WorldItemControl> ordered = new(live.Count);
         foreach (World world in live)
         {
-            if (worldControls.ContainsKey(world)) continue;
-
-            WorldItemControl control = new(world);
-            worldControls[world] = control;
-            worldsPanel.Children.Add(control);
+            if (!worldControls.TryGetValue(world, out WorldItemControl? control))
+            {
+                control = new WorldItemControl(world);
+                worldControls[world] = control;
+                changed = true;
+            }
+            ordered.Add(control);
         }
+
+        bool orderMatches = !changed && worldsPanel.Children.Count == ordered.Count;
+        if (orderMatches)
+        {
+            for (int i = 0; i < ordered.Count; i++)
+            {
+                if (ReferenceEquals(worldsPanel.Children[i], ordered[i])) continue;
+                orderMatches = false;
+                break;
+            }
+        }
+
+        if (orderMatches) return;
+
+        // Only touch the visual tree when the set or order actually changed: clearing and
+        // re-adding the sections every tick would detach and rebuild their visuals.
+        worldsPanel.Children.Clear();
+        foreach (WorldItemControl control in ordered) worldsPanel.Children.Add(control);
     }
 
     private void RefreshSaveStates()
@@ -816,5 +1041,15 @@ public partial class WorldWindow : EditorWindow
         }
 
         entitiesHeader.Text = $"{visible} / {total}";
+    }
+
+    /// <summary>Adds or removes a style class. Avalonia has no boolean class setter.</summary>
+    private static void SetClass(StyledElement element, string name, bool present)
+    {
+        if (present)
+        {
+            if (!element.Classes.Contains(name)) element.Classes.Add(name);
+        }
+        else element.Classes.Remove(name);
     }
 }

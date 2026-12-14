@@ -346,7 +346,9 @@ namespace DivisionEngine.Editor
                 return;
             }
 
-            List<SystemBase> systems = [.. world.systems];
+            // World systems are per world; app systems exist once and are not part of
+            // any world's system list. Show both in one view so the split is visible.
+            List<SystemBase> systems = [.. world.systems, .. AppSystems.All];
             if (!ReferenceEquals(world, renderedWorld) || !SameSystems(systems, renderedSystems))
                 Rebuild(world, systems);
 
@@ -392,10 +394,12 @@ namespace DivisionEngine.Editor
         {
             Type type = system.GetType();
             string assemblyName = type.Assembly.GetName().Name ?? "unknown";
-            string category = ClassifyAssembly(assemblyName);
+            bool appSystem = system.Scope == SystemScope.App;
+            string category = appSystem ? "APP" : ClassifyAssembly(assemblyName);
             Color accent = category switch
             {
                 "EDITOR" => Color.FromRgb(120, 160, 235),
+                "APP" => Color.FromRgb(90, 205, 195),
                 "SCRIPT" => Color.FromRgb(120, 205, 160),
                 "SCRIPT (EDITOR)" => Color.FromRgb(190, 150, 235),
                 _ => Color.FromRgb(160, 160, 160),
@@ -576,13 +580,15 @@ namespace DivisionEngine.Editor
             string mode = EngineCore.IsInPlayMode
                 ? (EngineCore.IsPaused ? "Paused" : "Playing")
                 : "Editing";
-            summaryText.Text = $"{renderedSystems.Count} systems - {world.Name} - {mode} - " +
+            int appCount = renderedSystems.Count(system => system.Scope == SystemScope.App);
+            summaryText.Text = $"{renderedSystems.Count} systems ({appCount} app) - {world.Name} - {mode} - " +
                                $"{callbackCount} callbacks - {updateMilliseconds:F2} ms/frame";
         }
 
         private void UpdateIssues(World world)
         {
-            IReadOnlyList<string> issues = world.SystemLoadErrors;
+            IReadOnlyList<string> issues =
+                [.. world.SystemLoadErrors, .. AppSystems.SystemLoadErrors];
             issuesBanner.IsVisible = issues.Count > 0;
             if (issues.Count == 0) return;
 

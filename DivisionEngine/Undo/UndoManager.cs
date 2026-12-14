@@ -126,5 +126,27 @@ namespace DivisionEngine.Editor.Undo
             redoStack.Clear();
             UndoStackChanged?.Invoke();
         }
+
+        /// <summary>
+        /// Drops history entries that target a world that is no longer loaded, so undo
+        /// cannot act on a stale world instance after a close or script reload.
+        /// </summary>
+        public static void DiscardWorld(World world)
+        {
+            // A Stack enumerates newest->oldest. Reverse the kept entries before pushing
+            // them into a new stack so the newest command stays on top.
+            List<IUndoCommand> keptUndo =
+                [.. undoStack.Where(command => !ReferenceEquals(command.TargetWorld, world))];
+            keptUndo.Reverse();
+            undoStack = new Stack<IUndoCommand>(keptUndo);
+
+            List<IUndoCommand> keptRedo =
+                [.. redoStack.Where(command => !ReferenceEquals(command.TargetWorld, world))];
+            redoStack.Clear();
+            keptRedo.Reverse();
+            foreach (IUndoCommand command in keptRedo) redoStack.Push(command);
+
+            UndoStackChanged?.Invoke();
+        }
     }
 }

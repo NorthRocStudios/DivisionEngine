@@ -22,6 +22,13 @@ namespace DivisionEngine.Projects
         /// </summary>
         public string? ActiveWorld { get; set; }
 
+        /// <summary>
+        /// Worlds that were loaded when the project was saved, in load order. Empty for
+        /// projects written before additive worlds existed; <see cref="ActiveWorld"/> is
+        /// then used as the single-world fallback.
+        /// </summary>
+        public List<ProjectWorldEntry> LoadedWorlds { get; set; } = [];
+
         private EditorLayoutData? editorLayout;
 
         public EditorLayoutData EditorLayout
@@ -44,6 +51,19 @@ namespace DivisionEngine.Projects
             LastSaved = DateTime.Now;
             editorLayout = new EditorLayoutData();
         }
+    }
+
+    /// <summary>
+    /// One world in a project's loaded set. The file path identifies the world; the
+    /// enabled flag is the editor's scene-visibility/simulation state.
+    /// </summary>
+    public class ProjectWorldEntry
+    {
+        /// <summary>Path of the world file, relative to the project folder.</summary>
+        public string RelativePath { get; set; } = string.Empty;
+
+        /// <summary>Whether the world was enabled when the project was saved.</summary>
+        public bool Enabled { get; set; } = true;
     }
 
     /// <summary>
