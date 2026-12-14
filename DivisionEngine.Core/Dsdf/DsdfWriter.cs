@@ -77,10 +77,30 @@ namespace DivisionEngine.Dsdf
                         writer.WriteString("name", material.Name);
                         writer.WritePropertyName("base_color");
                         WriteColor(writer, material.BaseColor);
-                        writer.WriteNumber("metallic", material.Metallic);
-                        writer.WriteNumber("roughness", material.Roughness);
-                        writer.WritePropertyName("emission");
-                        WriteColor(writer, material.Emission);
+                        WriteOptionalNumber(writer, "metallic", material.Metallic, 0f);
+                        WriteOptionalNumber(writer, "roughness", material.Roughness, 1f);
+                        WriteOptionalNumber(writer, "specular", material.Specular, 1f);
+                        WriteOptionalNumber(writer, "ior", material.Ior, 1.5f);
+                        WriteOptionalNumber(writer, "transmission", material.Transmission, 0f);
+                        if (material.AbsorptionColor.x != 1f || material.AbsorptionColor.y != 1f ||
+                            material.AbsorptionColor.z != 1f || material.AbsorptionColor.w != 1f)
+                        {
+                            writer.WritePropertyName("absorption_color");
+                            WriteColor(writer, material.AbsorptionColor);
+                        }
+                        WriteOptionalNumber(writer, "absorption_distance", material.AbsorptionDistance, 1f);
+                        if (material.Emission.x != 0f || material.Emission.y != 0f || material.Emission.z != 0f)
+                        {
+                            writer.WritePropertyName("emission");
+                            writer.WriteStartArray();
+                            writer.WriteNumberValue(material.Emission.x);
+                            writer.WriteNumberValue(material.Emission.y);
+                            writer.WriteNumberValue(material.Emission.z);
+                            writer.WriteEndArray();
+                        }
+                        WriteOptionalNumber(writer, "emission_strength", material.EmissionStrength, 1f);
+                        WriteOptionalNumber(writer, "normal_strength", material.NormalStrength, 1f);
+                        WriteOptionalNumber(writer, "occlusion", material.Occlusion, 1f);
                         writer.WriteEndObject();
                     }
                     writer.WriteEndArray();
@@ -174,6 +194,13 @@ namespace DivisionEngine.Dsdf
             writer.WriteNumberValue(value.z);
             writer.WriteNumberValue(value.w);
             writer.WriteEndArray();
+        }
+
+        private static void WriteOptionalNumber(Utf8JsonWriter writer, string name, float value,
+            float defaultValue)
+        {
+            if (value == defaultValue) return;
+            writer.WriteNumber(name, value);
         }
     }
 }

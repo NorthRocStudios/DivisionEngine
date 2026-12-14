@@ -36,8 +36,8 @@ public readonly record struct DsdfAssetImportResult(bool Success, bool Copied, s
 /// Imports DSDF model files into the current project's Assets folder.
 /// </summary>
 /// <remarks>
-/// The asset database already classifies <c>.dsdf</c> as <see cref="AssetType.SDF"/>,
-/// and <see cref="SDFAsset"/> parses the document on load. This importer adds the part
+/// The asset database already classifies <c>.dsdf</c> as <see cref="AssetType.DSDF"/>,
+/// and <see cref="DSDFAsset"/> parses the document on load. This importer adds the part
 /// users actually need: validate before copying, never overwrite an asset, refresh the
 /// database so the new file gets GUID metadata immediately, and report a useful error
 /// instead of leaving a broken asset in the project. It is the single entry point for

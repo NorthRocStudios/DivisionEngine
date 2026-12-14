@@ -62,6 +62,7 @@ namespace DivisionEngine.Editor
             Check("imported graph evaluates to the same field", ImportedGraphEvaluates);
             Check("graph exports back to a conforming .dsdf", GraphExportsConformingDocument);
             Check("materials and controls survive graph round trips", MaterialsAndControlsRoundTrip);
+            Check("spec material fields round-trip", SpecMaterialFieldsRoundTrip);
             Check("numeric upstream nodes are baked into constants", NumericNodesAreBaked);
             Check("node closure formulas agree with the document evaluator", ClosureAgreesWithEvaluator);
             Check("link matches the published sdLink formula", LinkMatchesPublishedFormula);
@@ -504,6 +505,45 @@ namespace DivisionEngine.Editor
             if (reimported.Graph.Nodes.OfType<GeometryParameterNode>().Count() != 1)
                 return (false, "control node was lost on re-import");
             return (true, null);
+        }
+
+        private static (bool, string?) SpecMaterialFieldsRoundTrip()
+        {
+            DsdfDocument document = new();
+            document.Materials.Add(new DsdfMaterial
+            {
+                Name = "glass",
+                BaseColor = new float4(0.2f, 0.4f, 0.6f, 0.8f),
+                Metallic = 0.1f,
+                Roughness = 0.2f,
+                Specular = 0.7f,
+                Ior = 1.7f,
+                Transmission = 0.85f,
+                AbsorptionColor = new float4(0.9f, 0.8f, 0.7f, 0.6f),
+                AbsorptionDistance = 2.5f,
+                Emission = new float4(0.1f, 0.2f, 0.3f, 1f),
+                EmissionStrength = 2f,
+                NormalStrength = 0.75f,
+                Occlusion = 0.4f,
+            });
+            document.Nodes.Add(new DsdfNode(DsdfOpcode.Sphere, [1f], []));
+            document.Root = 0;
+
+            string json = DsdfWriter.WriteJson(document);
+            DsdfReadResult read = DsdfReader.Read(System.Text.Encoding.UTF8.GetBytes(json));
+            DsdfMaterial restored = read.Document.Materials[0];
+            bool same = restored.Specular == 0.7f && restored.Ior == 1.7f &&
+                        restored.Transmission == 0.85f &&
+                        restored.AbsorptionColor.x == 0.9f &&
+                        restored.AbsorptionColor.y == 0.8f &&
+                        restored.AbsorptionColor.z == 0.7f &&
+                        restored.AbsorptionColor.w == 0.6f &&
+                        restored.AbsorptionDistance == 2.5f &&
+                        restored.EmissionStrength == 2f &&
+                        restored.NormalStrength == 0.75f && restored.Occlusion == 0.4f &&
+                        restored.Emission.x == 0.1f && restored.Emission.y == 0.2f &&
+                        restored.Emission.z == 0.3f;
+            return (same, "a spec material field changed through the codec");
         }
 
         private static (bool, string?) NumericNodesAreBaked()

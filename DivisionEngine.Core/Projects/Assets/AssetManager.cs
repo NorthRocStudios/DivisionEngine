@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -152,7 +152,7 @@ namespace DivisionEngine.Projects.Assets
             AssetType.Texture => new TextureAsset(metadata),
             AssetType.Material => new MaterialAsset(metadata),
             AssetType.Script => new ScriptAsset(metadata),
-            AssetType.SDF => new SDFAsset(metadata),
+            AssetType.DSDF => new DSDFAsset(metadata),
             AssetType.Audio => new AudioAsset(metadata),
             _ => null
         };

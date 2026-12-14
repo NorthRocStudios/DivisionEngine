@@ -10,12 +10,12 @@ using DivisionEngine.Dsdf;
 namespace DivisionEngine.Projects.Assets
 {
     /// <summary>
-    /// Asset for a signed-distance shape. <c>.dsdf</c> files are parsed into a validated
-    /// <see cref="DsdfDocument"/>; other SDF extensions are kept as raw bytes for tools
-    /// that consume the model data directly.
+    /// Asset for a DSDF signed-distance scene. The file is parsed into a validated
+    /// <see cref="DsdfDocument"/>, which the Geometry Editor and the scene renderer
+    /// both consume.
     /// </summary>
-    [AssetType(AssetType.SDF)]
-    public class SDFAsset(AssetMetadata metadata) : Asset(metadata)
+    [AssetType(AssetType.DSDF)]
+    public class DSDFAsset(AssetMetadata metadata) : Asset(metadata)
     {
         private byte[]? modelData;
 
@@ -42,19 +42,12 @@ namespace DivisionEngine.Projects.Assets
                 string fullPath = Path.Combine(AssetDatabase.ProjectPath, RelativePath);
                 modelData = await File.ReadAllBytesAsync(fullPath);
 
-                if (string.Equals(Path.GetExtension(Metadata.FileName), ".dsdf", StringComparison.OrdinalIgnoreCase))
-                {
-                    DsdfReadResult result = DsdfReader.Read(modelData);
-                    Document = result.Document;
-                    DocumentWarnings = result.Warnings;
-                    Debug.Info($"DSDF asset loaded: {Metadata.FileName} " +
-                               $"({Document.Nodes.Count} nodes, {Document.Materials.Count} materials, " +
-                               $"{Document.Controls.Count} controls, form {result.Form})");
-                }
-                else
-                {
-                    Debug.Info($"SDF model loaded: {Metadata.FileName} ({modelData.Length} bytes)");
-                }
+                DsdfReadResult result = DsdfReader.Read(modelData);
+                Document = result.Document;
+                DocumentWarnings = result.Warnings;
+                Debug.Info($"DSDF asset loaded: {Metadata.FileName} " +
+                           $"({Document.Nodes.Count} nodes, {Document.Materials.Count} materials, " +
+                           $"{Document.Controls.Count} controls, form {result.Form})");
 
                 IsLoaded = true;
                 return true;
@@ -70,7 +63,7 @@ namespace DivisionEngine.Projects.Assets
             }
             catch (Exception ex)
             {
-                Debug.Error($"Failed to load SDF model {Metadata.FileName}: {ex.Message}");
+                Debug.Error($"Failed to load DSDF model {Metadata.FileName}: {ex.Message}");
                 IsLoaded = false;
                 return false;
             }
@@ -82,7 +75,7 @@ namespace DivisionEngine.Projects.Assets
             Document = null;
             DocumentWarnings = [];
             IsLoaded = false;
-            Debug.Info($"SDF model unloaded: {Metadata.FileName}");
+            Debug.Info($"DSDF model unloaded: {Metadata.FileName}");
         }
     }
 }

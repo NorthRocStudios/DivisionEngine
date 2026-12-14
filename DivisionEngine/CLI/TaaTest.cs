@@ -16,7 +16,6 @@
 //
 using DivisionEngine.Components;
 using DivisionEngine.Components.SDFs.Effects;
-using DivisionEngine.MathLib;
 using DivisionEngine.MathUtilities;
 using DivisionEngine.Rendering;
 using DivisionEngine.Serialization;

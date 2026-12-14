@@ -571,14 +571,13 @@ namespace DivisionEngine.Projects.Assets
             return ext switch 
             {
                 ".png" or ".jpg" or ".jpeg" or ".bmp" or ".tga" => AssetType.Texture,
-                ".obj" or ".fbx" or ".gltf" => AssetType.SDF,
                 ".mat" => AssetType.Material,
                 // Roslyn only ever compiles .cs files: HLSL sources are their own asset type so
                 // dropping one into the project can never break the script compilation.
                 ".cs" => AssetType.Script,
                 ".shader" or ".hlsl" => AssetType.Shader,
                 // The extension is lower-cased above, so this case must be lower-case too.
-                ".sdf" or ".sdflib" or ".dsdf" => AssetType.SDF,
+                ".dsdf" => AssetType.DSDF,
                 ".wav" or ".mp3" or ".ogg" => AssetType.Audio,
                 ".ttf" or ".otf" => AssetType.Font,
                 ".wld" => AssetType.World,

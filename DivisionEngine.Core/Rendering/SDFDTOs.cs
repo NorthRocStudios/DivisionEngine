@@ -140,6 +140,40 @@ namespace DivisionEngine.Rendering
         /// the smoother parts of its roughness map.
         /// </summary>
         public float reflectionCutoff; // 4b
+
+        // DSDF-instanced geometry. Only meaningful when type == 16; a DSDF object
+        // evaluates the flattened instruction stream in <see cref="dsdfNodes"/> starting
+        // at dsdfInstructionOffset. Its transform chains and material table are addressed
+        // through dsdfChainOffset and dsdfMaterialOffset.
+        public int dsdfInstructionOffset;
+        public int dsdfInstructionCount;
+        public int dsdfChainOffset;
+        public int dsdfMaterialOffset;
+        public int dsdfMaterialCount;
+    }
+
+    /// <summary>
+    /// One DSDF material row for the scene renderer. Field order and count match the
+    /// HLSL struct in SDFShader3D; the three trailing floats keep the element 16-byte
+    /// aligned so the CPU and GPU layouts agree.
+    /// </summary>
+    public struct DSDFMaterialDTO
+    {
+        public float4 BaseColor;
+        public float4 AbsorptionColor;
+        public float4 Emission;
+        public float Metallic;
+        public float Roughness;
+        public float Specular;
+        public float Ior;
+        public float Transmission;
+        public float AbsorptionDistance;
+        public float EmissionStrength;
+        public float Occlusion;
+        public float NormalStrength;
+        public float Pad0;
+        public float Pad1;
+        public float Pad2;
     }
 
     /// <summary>
@@ -336,6 +370,5 @@ namespace DivisionEngine.Rendering
         public float heightFloor;
     }
 }
-
 
 

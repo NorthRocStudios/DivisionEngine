@@ -134,7 +134,9 @@ public static class DsdfThumbnailRenderer
         try
         {
             DsdfReadResult read = DsdfReader.ReadFile(path);
-            DsdfDocument document = read.Document;
+            // Match the Geometry Editor and scene renderer: a control's default is the
+            // value the host uses unless it overrides it.
+            DsdfDocument document = DsdfControls.ApplyDefaults(read.Document);
             GeometryPreviewCamera camera = CameraFor(document);
             Stopwatch timer = Stopwatch.StartNew();
 

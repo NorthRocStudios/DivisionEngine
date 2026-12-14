@@ -8,7 +8,6 @@
 using DivisionEngine.Editor.Undo;
 using DivisionEngine.Editor.ViewModels;
 using DivisionEngine.Input;
-using DivisionEngine.Projects;
 using System.Collections.Generic;
 
 namespace DivisionEngine.Editor.Systems

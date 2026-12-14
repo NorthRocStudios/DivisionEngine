@@ -7,7 +7,9 @@
 //
 using DivisionEngine.Graphics;
 using DivisionEngine.Components;
+using DivisionEngine.Components.SDFs;
 using DivisionEngine.Components.SDFs.Effects;
+using DivisionEngine.Dsdf;
 using DivisionEngine.MathLib;
 using DivisionEngine.Rendering.AntiAliasing;
 using DivisionEngine.Rendering.Denoising;
@@ -237,6 +239,13 @@ namespace DivisionEngine.Rendering
         private StructuredBuffer<TerrainDTO>? terrainMetadataBuffer;
         private bool rebuildTerrainBuffer = true;
         private readonly List<(int Offset, int Count)> terrainUploadScratch = [];
+
+        // DSDF scene programs. The tables are shared by every instance and only rebuilt
+        // when a new asset program is registered.
+        private StructuredBuffer<DsdfPreviewNode>? dsdfNodeBuffer;
+        private StructuredBuffer<DsdfPreviewChainOp>? dsdfChainBuffer;
+        private StructuredBuffer<DSDFMaterialDTO>? dsdfMaterialBuffer;
+        private int dsdfProgramVersion = -1;
 
         // Voxelized SDF path
         private VoxelClipmapRenderer? voxelClipmap;
@@ -1802,6 +1811,35 @@ namespace DivisionEngine.Rendering
 
         }
 
+        /// <summary>
+        /// Uploads the shared DSDF instruction, chain and material tables when a new model
+        /// program was registered. Empty tables get a one-element dummy so every kernel has
+        /// a valid binding even in scenes without DSDF instances.
+        /// </summary>
+        private void EnsureDsdfBuffers()
+        {
+            if (Context == null) return;
+            int programVersion = DsdfScenePrograms.Version;
+            if (dsdfProgramVersion == programVersion &&
+                dsdfNodeBuffer != null && dsdfChainBuffer != null && dsdfMaterialBuffer != null)
+                return;
+
+            DsdfSceneSnapshot snapshot = DsdfScenePrograms.Snapshot();
+            dsdfNodeBuffer?.Dispose();
+            dsdfChainBuffer?.Dispose();
+            dsdfMaterialBuffer?.Dispose();
+            dsdfNodeBuffer = Context.CreateStructuredBuffer(snapshot.Instructions.Length > 0
+                ? snapshot.Instructions
+                : new DsdfPreviewNode[1]);
+            dsdfChainBuffer = Context.CreateStructuredBuffer(snapshot.Chains.Length > 0
+                ? snapshot.Chains
+                : new DsdfPreviewChainOp[1]);
+            dsdfMaterialBuffer = Context.CreateStructuredBuffer(snapshot.Materials.Length > 0
+                ? snapshot.Materials
+                : new DSDFMaterialDTO[1]);
+            dsdfProgramVersion = snapshot.Version;
+        }
+
         private void RenderFrame(double delta, int texWidth, int texHeight, bool presentToGL)
         {
             DeltaTime = delta; // Track frame time
@@ -1836,7 +1874,22 @@ namespace DivisionEngine.Rendering
             // Compile the large raymarch shader off the render lock. The editor skips
             // frames until it is ready (keeping the UI responsive); headless renders
             // wait for it. Voxel mode compiles its own (opt-in) shader the same way.
-            bool largeShaderReady = VoxelRenderingEnabled
+            // The voxel path does not evaluate DSDF graphs; a scene with a DSDF instance
+            // renders through the exact shader, which does.
+            bool hasDsdfInstances = false;
+            foreach (World world in renderWorlds)
+            {
+                using IEnumerator<(uint, DSDFInstance)> query =
+                    world.QueryData<DSDFInstance>().GetEnumerator();
+                if (query.MoveNext())
+                {
+                    hasDsdfInstances = true;
+                    break;
+                }
+            }
+            bool useVoxelPath = VoxelRenderingEnabled && !hasDsdfInstances;
+
+            bool largeShaderReady = useVoxelPath
                 ? EnsureShaderReady(typeof(VoxelSDFShader3D), ShaderFlags.OptimizationLevel3)
                 : EnsureShaderReady(typeof(SDFShader3D), ShaderFlags.SkipOptimization);
 
@@ -2141,8 +2194,9 @@ namespace DivisionEngine.Rendering
                     terrainHeightBuffer ??= Context!.CreateBuffer(new float4[1]);
                     terrainChunkInfoBuffer ??= Context!.CreateBuffer(new int4[1]);
                     terrainMetadataBuffer ??= Context!.CreateStructuredBuffer(new TerrainDTO[1]);
+                    EnsureDsdfBuffers();
 
-                    bool voxelFrame = VoxelRenderingEnabled;
+                    bool voxelFrame = useVoxelPath;
                     if (voxelFrame)
                     {
                         voxelClipmap ??= new VoxelClipmapRenderer();
@@ -2239,6 +2293,9 @@ namespace DivisionEngine.Rendering
                         sdfShader.SetBuffer("terrainHeightData", terrainHeightBuffer!);
                         sdfShader.SetBuffer("terrainChunkInfo", terrainChunkInfoBuffer!);
                         sdfShader.SetStructuredBuffer("terrainMetadata", terrainMetadataBuffer!);
+                        sdfShader.SetStructuredBuffer("dsdfNodes", dsdfNodeBuffer!);
+                        sdfShader.SetStructuredBuffer("dsdfChains", dsdfChainBuffer!);
+                        sdfShader.SetStructuredBuffer("dsdfMaterials", dsdfMaterialBuffer!);
                         if (ctssEnabled)
                         {
                             sdfShader.Dispatch2D(sdfShader.FindKernel("ExecuteEdge"), dispatchWidth, dispatchHeight);
@@ -2401,7 +2458,7 @@ namespace DivisionEngine.Rendering
 
                         // Switching render paths or cameras invalidates the accumulated
                         // radiance even when the depth buffer happens to line up.
-                        bool voxelPath = VoxelRenderingEnabled;
+                        bool voxelPath = useVoxelPath;
                         if (voxelPath != lastFrameWasVoxel || !ReferenceEquals(renderCamera, lastRenderCamera))
                             ResetDenoiseHistory();
                         lastFrameWasVoxel = voxelPath;
@@ -3145,6 +3202,9 @@ namespace DivisionEngine.Rendering
             terrainHeightBuffer?.Dispose();
             terrainChunkInfoBuffer?.Dispose();
             terrainMetadataBuffer?.Dispose();
+            dsdfNodeBuffer?.Dispose();
+            dsdfChainBuffer?.Dispose();
+            dsdfMaterialBuffer?.Dispose();
             voxelClipmap?.Dispose();
             voxelClipmap = null;
             if (disposeInputContext)
@@ -3210,6 +3270,10 @@ namespace DivisionEngine.Rendering
             terrainHeightBuffer = null;
             terrainChunkInfoBuffer = null;
             terrainMetadataBuffer = null;
+            dsdfNodeBuffer = null;
+            dsdfChainBuffer = null;
+            dsdfMaterialBuffer = null;
+            dsdfProgramVersion = -1;
             fxaaInputTex = null;
             customShapeBuffer = null;
             divisionPostProcess = null;

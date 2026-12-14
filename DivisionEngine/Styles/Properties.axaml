@@ -247,10 +247,10 @@
     <Setter Property="TextWrapping" Value="NoWrap"/>
   </Style>
 
-  <!-- ============================ Texture inspector ========================== -->
+  <!-- ====================== Texture / DSDF asset inspector =================== -->
 
   <!-- Thumbnail frame. The hover border colour is applied in the builder. -->
-  <Style Selector="Border.props-texture-preview">
+  <Style Selector="Border.props-texture-preview, Border.props-dsdf-preview">
     <Setter Property="Background" Value="{DynamicResource Div.Surface.Input}"/>
     <Setter Property="BorderBrush" Value="#404040"/>
     <Setter Property="BorderThickness" Value="1"/>
@@ -260,13 +260,33 @@
     <Setter Property="HorizontalAlignment" Value="Center"/>
     <Setter Property="MaxWidth" Value="300"/>
     <Setter Property="MaxHeight" Value="200"/>
+    <Setter Property="Cursor" Value="Hand"/>
   </Style>
-  <Style Selector="Image.props-texture-image">
+  <Style Selector="Image.props-texture-image, Image.props-dsdf-image">
     <Setter Property="Stretch" Value="Uniform"/>
     <Setter Property="MaxWidth" Value="290"/>
     <Setter Property="MaxHeight" Value="190"/>
     <Setter Property="HorizontalAlignment" Value="Center"/>
     <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="Border.props-dsdf-preview:pointerover">
+    <Setter Property="BorderBrush" Value="#64B4FF"/>
+  </Style>
+  <!-- DSDF preview loading and failure states. -->
+  <Style Selector="StackPanel.props-preview-loading">
+    <Setter Property="Orientation" Value="Horizontal"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="0,4,0,8"/>
+  </Style>
+  <Style Selector="TextBlock.props-preview-status.loading">
+    <Setter Property="Foreground" Value="#808080"/>
+  </Style>
+  <Style Selector="TextBlock.props-preview-error">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Foreground" Value="#C85050"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
   </Style>
   <!-- "Loading preview..." and its failure text: the colour says which state it is. -->
   <Style Selector="TextBlock.props-preview-status">

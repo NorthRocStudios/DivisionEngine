@@ -136,6 +136,15 @@ namespace DivisionEngine
         /// <summary>Metadata for each terrain.</summary>
         [ShaderResource] public StructuredBuffer<TerrainDTO> terrainMetadata;
 
+        /// <summary>Flattened DSDF postfix instructions for every instanced model.</summary>
+        [ShaderResource] public StructuredBuffer<DsdfPreviewNode> dsdfNodes;
+
+        /// <summary>DSDF domain-transform chains referenced by the instruction stream.</summary>
+        [ShaderResource] public StructuredBuffer<DsdfPreviewChainOp> dsdfChains;
+
+        /// <summary>DSDF surface materials referenced by set_material instructions.</summary>
+        [ShaderResource] public StructuredBuffer<DSDFMaterialDTO> dsdfMaterials;
+
         // Main constants
         const float EPSILON = 0.0001f;
         const float PI = 3.141592654f;
@@ -661,6 +670,13 @@ namespace DivisionEngine
                     math.max(obj.scaling.y, obj.scaling.z));
                 return distance / math.max(terrainScale, EPSILON);
             }
+            else if (obj.type == 16) // DSDF graph
+            {
+                int material;
+                float dist = DsdfField(curPoint, obj, out material);
+                float dsdfScale = math.max(obj.scaling.x, math.max(obj.scaling.y, obj.scaling.z));
+                return dist / math.max(dsdfScale, EPSILON) * obj.stepBias;
+            }
             else
             {
                 // curPoint is in local space. The true world distance is the local
@@ -836,6 +852,246 @@ namespace DivisionEngine
             else if (type == 14) return SDFPrimitives.HexPrism(localPt, parameters.x, parameters.y);
             else if (type == 15) return SDFPrimitives.Link(localPt, parameters.x, parameters.y, parameters.z);
             else return SDFPrimitives.Sphere(localPt, parameters.x);
+        }
+
+        /// <summary>
+        /// Applies one flattened DSDF domain chain to a point. The chain holds the
+        /// transform and repetition operators between the document root and one leaf.
+        /// </summary>
+        private float3 DsdfApplyChain(float3 source, int start, int count)
+        {
+            float3 p = source;
+            for (int i = 0; i < count; i++)
+            {
+                DsdfPreviewChainOp op = dsdfChains[start + i];
+                p = DsdfShader.ChainPoint(p, op.Op, op.Parameters);
+            }
+            return p;
+        }
+
+        /// <summary>
+        /// Evaluates a flattened DSDF program at a local-space point and returns the
+        /// signed distance together with the material chosen by the graph's combine rules.
+        /// The stack lives in sixteen scalar register slots split over four float4s; HLSL
+        /// allows reading a dynamically indexed vector but not writing one, so pushes and
+        /// pops go through the explicit slot branches below.
+        /// </summary>
+        private float DsdfField(float3 localPoint, SDFObjectDTO obj, out int materialOut)
+        {
+            float4 d0 = new float4(0f, 0f, 0f, 0f);
+            float4 d1 = new float4(0f, 0f, 0f, 0f);
+            float4 d2 = new float4(0f, 0f, 0f, 0f);
+            float4 d3 = new float4(0f, 0f, 0f, 0f);
+            float4 m0 = new float4(0f, 0f, 0f, 0f);
+            float4 m1 = new float4(0f, 0f, 0f, 0f);
+            float4 m2 = new float4(0f, 0f, 0f, 0f);
+            float4 m3 = new float4(0f, 0f, 0f, 0f);
+            int sp = 0;
+            int start = obj.dsdfInstructionOffset;
+            int count = obj.dsdfInstructionCount;
+
+            for (int n = 0; n < count; n++)
+            {
+                DsdfPreviewNode node = dsdfNodes[start + n];
+                int op = node.Op;
+                if ((op >= 0x0001 && op <= 0x000C) || (op >= 0x0501 && op <= 0x0503))
+                {
+                    float3 local = DsdfApplyChain(localPoint,
+                        obj.dsdfChainOffset + node.ChainStart, node.ChainCount);
+                    float distance = op <= 0x000C
+                        ? DsdfShader.Primitive(op, local, node.Parameters)
+                        : DsdfShader.Fractal(op, local, node.Parameters);
+                    DsdfWriteStack(ref d0, ref d1, ref d2, ref d3,
+                        ref m0, ref m1, ref m2, ref m3, sp, distance, -1f);
+                    sp++;
+                }
+                else if (op == 0x0201 || op == 0x0202)
+                {
+                    sp--;
+                    float b = DsdfReadDistance(d0, d1, d2, d3, sp);
+                    float mb = DsdfReadMaterial(m0, m1, m2, m3, sp);
+                    float a = DsdfReadDistance(d0, d1, d2, d3, sp - 1);
+                    float ma = DsdfReadMaterial(m0, m1, m2, m3, sp - 1);
+                    float distance = op == 0x0201 ? math.min(a, b)
+                        : DsdfShader.Smin(a, b, node.Parameters.x);
+                    float material = a <= b ? ma : mb;
+                    DsdfWriteStack(ref d0, ref d1, ref d2, ref d3,
+                        ref m0, ref m1, ref m2, ref m3, sp - 1, distance, material);
+                }
+                else if (op == 0x0203 || op == 0x0204)
+                {
+                    sp--;
+                    float b = DsdfReadDistance(d0, d1, d2, d3, sp);
+                    float a = DsdfReadDistance(d0, d1, d2, d3, sp - 1);
+                    float ma = DsdfReadMaterial(m0, m1, m2, m3, sp - 1);
+                    float distance = op == 0x0203 ? math.max(a, -b)
+                        : DsdfShader.Smax(a, -b, node.Parameters.x);
+                    DsdfWriteStack(ref d0, ref d1, ref d2, ref d3,
+                        ref m0, ref m1, ref m2, ref m3, sp - 1, distance, ma);
+                }
+                else if (op == 0x0205 || op == 0x0206)
+                {
+                    sp--;
+                    float b = DsdfReadDistance(d0, d1, d2, d3, sp);
+                    float mb = DsdfReadMaterial(m0, m1, m2, m3, sp);
+                    float a = DsdfReadDistance(d0, d1, d2, d3, sp - 1);
+                    float ma = DsdfReadMaterial(m0, m1, m2, m3, sp - 1);
+                    float distance = op == 0x0205 ? math.max(a, b)
+                        : DsdfShader.Smax(a, b, node.Parameters.x);
+                    float material = b > a ? mb : ma;
+                    DsdfWriteStack(ref d0, ref d1, ref d2, ref d3,
+                        ref m0, ref m1, ref m2, ref m3, sp - 1, distance, material);
+                }
+                else if (op == 0x0301 || op == 0x0302 || op == 0x0306)
+                {
+                    float a = DsdfReadDistance(d0, d1, d2, d3, sp - 1);
+                    float ma = DsdfReadMaterial(m0, m1, m2, m3, sp - 1);
+                    float distance = a;
+                    if (op == 0x0301) distance = a - node.Parameters.x;
+                    else if (op == 0x0302) distance = math.abs(a) - node.Parameters.x;
+                    else distance = DsdfShader.Onion(a, node.Parameters);
+                    DsdfWriteStack(ref d0, ref d1, ref d2, ref d3,
+                        ref m0, ref m1, ref m2, ref m3, sp - 1, distance, ma);
+                }
+                else if (op == 0x0303)
+                {
+                    float a = DsdfReadDistance(d0, d1, d2, d3, sp - 1);
+                    float ma = DsdfReadMaterial(m0, m1, m2, m3, sp - 1);
+                    float3 local = DsdfApplyChain(localPoint,
+                        obj.dsdfChainOffset + node.ChainStart, node.ChainCount);
+                    float noise = DsdfShader.Noise3(local * node.Parameters.y, (int)node.Parameters.w);
+                    DsdfWriteStack(ref d0, ref d1, ref d2, ref d3,
+                        ref m0, ref m1, ref m2, ref m3, sp - 1,
+                        a + node.Parameters.x * noise, ma);
+                }
+                else if (op == 0x0307)
+                {
+                    float a = DsdfReadDistance(d0, d1, d2, d3, sp - 1);
+                    float ma = DsdfReadMaterial(m0, m1, m2, m3, sp - 1);
+                    float3 local = DsdfApplyChain(localPoint,
+                        obj.dsdfChainOffset + node.ChainStart, node.ChainCount);
+                    DsdfWriteStack(ref d0, ref d1, ref d2, ref d3,
+                        ref m0, ref m1, ref m2, ref m3, sp - 1,
+                        DsdfShader.Slice(a, local, node.Parameters), ma);
+                }
+                else if (op == 0x0601)
+                {
+                    float a = DsdfReadDistance(d0, d1, d2, d3, sp - 1);
+                    int index = (int)node.Parameters.x;
+                    float material = index < 0 ? -1f : (float)(index + obj.dsdfMaterialOffset);
+                    DsdfWriteStack(ref d0, ref d1, ref d2, ref d3,
+                        ref m0, ref m1, ref m2, ref m3, sp - 1, a, material);
+                }
+            }
+
+            if (sp <= 0)
+            {
+                materialOut = -1;
+                return 1e6f;
+            }
+            materialOut = (int)DsdfReadMaterial(m0, m1, m2, m3, 0);
+            return DsdfReadDistance(d0, d1, d2, d3, 0);
+        }
+
+        private static float DsdfReadDistance(float4 d0, float4 d1, float4 d2, float4 d3, int index)
+        {
+            if (index < 0) return 0f;
+            if (index < 4) return d0[index];
+            if (index < 8) return d1[index - 4];
+            if (index < 12) return d2[index - 8];
+            return d3[index - 12];
+        }
+
+        private static float DsdfReadMaterial(float4 m0, float4 m1, float4 m2, float4 m3, int index)
+        {
+            if (index < 0) return -1f;
+            if (index < 4) return m0[index];
+            if (index < 8) return m1[index - 4];
+            if (index < 12) return m2[index - 8];
+            return m3[index - 12];
+        }
+
+        private static void DsdfWriteStack(ref float4 d0, ref float4 d1, ref float4 d2, ref float4 d3,
+            ref float4 m0, ref float4 m1, ref float4 m2, ref float4 m3,
+            int index, float distance, float material)
+        {
+            if (index < 0 || index >= 16) return;
+            if (index < 4)
+            {
+                if (index == 0) { d0.x = distance; m0.x = material; }
+                else if (index == 1) { d0.y = distance; m0.y = material; }
+                else if (index == 2) { d0.z = distance; m0.z = material; }
+                else { d0.w = distance; m0.w = material; }
+            }
+            else if (index < 8)
+            {
+                int local = index - 4;
+                if (local == 0) { d1.x = distance; m1.x = material; }
+                else if (local == 1) { d1.y = distance; m1.y = material; }
+                else if (local == 2) { d1.z = distance; m1.z = material; }
+                else { d1.w = distance; m1.w = material; }
+            }
+            else if (index < 12)
+            {
+                int local = index - 8;
+                if (local == 0) { d2.x = distance; m2.x = material; }
+                else if (local == 1) { d2.y = distance; m2.y = material; }
+                else if (local == 2) { d2.z = distance; m2.z = material; }
+                else { d2.w = distance; m2.w = material; }
+            }
+            else
+            {
+                int local = index - 12;
+                if (local == 0) { d3.x = distance; m3.x = material; }
+                else if (local == 1) { d3.y = distance; m3.y = material; }
+                else if (local == 2) { d3.z = distance; m3.z = material; }
+                else { d3.w = distance; m3.w = material; }
+            }
+        }
+
+        /// <summary>
+        /// Resolves the DSDF material at a hit point and returns a copy of the object with
+        /// that material's surface properties. Unbound or out-of-range materials keep the
+        /// entity's SDFMaterial fallback.
+        /// </summary>
+        private SDFObjectDTO ResolveDsdfMaterial(SDFObjectDTO sdf, float3 hitPoint)
+        {
+            if (sdf.type != 16) return sdf;
+
+            float3 local = ShaderMath.WorldToLocalPoint(hitPoint, sdf.position, sdf.rotation, sdf.scaling);
+            int materialIndex;
+            DsdfField(local, sdf, out materialIndex);
+            if (materialIndex < sdf.dsdfMaterialOffset ||
+                materialIndex >= sdf.dsdfMaterialOffset + sdf.dsdfMaterialCount)
+                return sdf;
+
+            DSDFMaterialDTO material = dsdfMaterials[materialIndex];
+            SDFObjectDTO result = sdf;
+            result.color = material.BaseColor;
+            result.metallic = math.clamp(material.Metallic, 0f, 1f);
+            result.roughness = math.clamp(material.Roughness, 0.045f, 1f);
+            float ior = math.clamp(material.Ior, 1f, 3f);
+            float specular = math.clamp(material.Specular, 0f, 1f);
+            float dielectric = math.min(math.pow((ior - 1f) / (ior + 1f), 2f), 1f) * specular;
+            result.ior = ior;
+            result.specular = math.sqrt(math.max(dielectric, 0f) / 0.16f);
+            result.f0_dielectric = dielectric;
+            result.f0_reflectance = math.lerp(
+                new float3(dielectric, dielectric, dielectric), material.BaseColor.rgb,
+                new float3(result.metallic, result.metallic, result.metallic));
+            result.aoValues = new float3(
+                sdf.aoValues.x * math.clamp(material.Occlusion, 0f, 1f),
+                sdf.aoValues.y, sdf.aoValues.z);
+            if (result.hasRefraction == 1 && material.Transmission > 0.001f)
+            {
+                result.absorptionColor = material.AbsorptionColor;
+                result.absorptionDistance = math.max(material.AbsorptionDistance, 0.001f);
+            }
+            else
+            {
+                result.hasRefraction = 0;
+            }
+            return result;
         }
 
         /// <summary>
@@ -2703,6 +2959,7 @@ namespace DivisionEngine
         /// </summary>
         private float3 ShadeOpaqueHit(float3 hitPoint, float depth, SDFObjectDTO sdf, float3 rayDir)
         {
+            sdf = ResolveDsdfMaterial(sdf, hitPoint);
             // Distance from the camera, not from where the transmission ray started: mip
             // selection (and anything else distance driven) has to match the primary view,
             // otherwise a large glass surface samples the far terrain at full texture
@@ -2989,6 +3246,7 @@ namespace DivisionEngine
             }
 
             SDFObjectDTO sdf = sdfObjects[closestObjIndex];
+            sdf = ResolveDsdfMaterial(sdf, hitPoint);
             ShadeHit(sdf, hitPoint, rayDir, depth, out float3 normal, out float3 finalNormal,
                 out float3 albedo, out float metallic, out float roughness, out float terrainAO);
             float roughAlpha = roughness * roughness;
@@ -3128,6 +3386,7 @@ namespace DivisionEngine
             if (!loaded) return false;
 
             SDFObjectDTO sdf = sdfObjects[objectIndex];
+            sdf = ResolveDsdfMaterial(sdf, hitPoint);
             if (sdf.type == 9 && sdf.terrainDataIndex >= 0 && sdf.terrainDataIndex < terrainMetadata.Length)
             {
                 TerrainDTO terrainMeta = terrainMetadata[sdf.terrainDataIndex];
@@ -3211,6 +3470,7 @@ namespace DivisionEngine
             if (!loaded) return new float3(0f);
 
             SDFObjectDTO sdf = sdfObjects[objectIndex];
+            sdf = ResolveDsdfMaterial(sdf, hitPoint);
             float3 viewDir = -rayDir;
             float roughAlpha = roughness * roughness;
             float cosTheta = math.max(math.dot(normal, viewDir), 0f);
@@ -3266,6 +3526,7 @@ namespace DivisionEngine
                 }
 
                 SDFObjectDTO hitSdf = sdfObjects[closestObjIndex];
+                hitSdf = ResolveDsdfMaterial(hitSdf, bounceHit);
                 ShadeHit(hitSdf, bounceHit, rayDir, bounceDepth, out float3 hitNormal, out float3 hitFinalNormal,
                     out float3 hitAlbedo, out float hitMetallic, out float hitRoughness, out float hitTerrainAO);
                 float hitRoughAlpha = hitRoughness * hitRoughness;
@@ -3327,6 +3588,7 @@ namespace DivisionEngine
             if (!loaded) return new float3(0f);
 
             SDFObjectDTO sdf = sdfObjects[objectIndex];
+            sdf = ResolveDsdfMaterial(sdf, hitPoint);
             float cosTheta = math.max(math.dot(normal, -rayDir), 0f);
             // Proper Fresnel using Schlick on the primary hit's angle: the split must not
             // depend on the stochastic reflection direction.
@@ -3361,7 +3623,7 @@ namespace DivisionEngine
             if (objectIndex < 0 || objectIndex >= sdfObjects.Length) return true;
 
             SDFObjectDTO obj = sdfObjects[objectIndex];
-            if (obj.type == 10 || obj.type == 11 || obj.type == 12) return true;
+            if (obj.type == 10 || obj.type == 11 || obj.type == 12 || obj.type == 16) return true;
 
             // Non-uniform object scaling turns the local distance into a conservative
             // estimate too. Uniform scaling (including the terrain's unit scale) is exact.
@@ -3505,6 +3767,7 @@ namespace DivisionEngine
             if (!loaded) return;
 
             SDFObjectDTO sdf = sdfObjects[objectIndex];
+            sdf = ResolveDsdfMaterial(sdf, hitPoint);
             // The base colour of a refractive surface is not what the pixel shows: the
             // transmitted light comes from the refraction channel, traced once from the
             // G-buffer. Blending a second base sample there only darkens the limb.

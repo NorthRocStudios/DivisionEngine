@@ -567,6 +567,14 @@ namespace DivisionEngine.Editor.ViewModels
             Metallic = material.Metallic,
             Roughness = material.Roughness,
             Emission = material.Emission,
+            Specular = material.Specular,
+            Ior = material.Ior,
+            Transmission = material.Transmission,
+            AbsorptionColor = material.AbsorptionColor,
+            AbsorptionDistance = material.AbsorptionDistance,
+            EmissionStrength = material.EmissionStrength,
+            NormalStrength = material.NormalStrength,
+            Occlusion = material.Occlusion,
         };
 
         private static string FirstLine(string message)

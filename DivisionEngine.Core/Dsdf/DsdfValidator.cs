@@ -76,7 +76,13 @@ namespace DivisionEngine.Dsdf
             foreach (DsdfMaterial material in document.Materials)
             {
                 if (!IsFinite(material.BaseColor) || !IsFinite(material.Emission) ||
-                    !float.IsFinite(material.Metallic) || !float.IsFinite(material.Roughness))
+                    !IsFinite(material.AbsorptionColor) ||
+                    !float.IsFinite(material.Metallic) || !float.IsFinite(material.Roughness) ||
+                    !float.IsFinite(material.Specular) || !float.IsFinite(material.Ior) ||
+                    !float.IsFinite(material.Transmission) ||
+                    !float.IsFinite(material.AbsorptionDistance) ||
+                    !float.IsFinite(material.EmissionStrength) ||
+                    !float.IsFinite(material.NormalStrength) || !float.IsFinite(material.Occlusion))
                     errors.Add($"Material '{material.Name}' contains a non-finite value.");
             }
 

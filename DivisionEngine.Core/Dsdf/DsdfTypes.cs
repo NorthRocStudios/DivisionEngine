@@ -169,16 +169,40 @@ namespace DivisionEngine.Dsdf
         public string Name { get; set; } = "Material";
 
         /// <summary>Linear RGBA base colour.</summary>
-        public float4 BaseColor { get; set; } = new(0.8f, 0.8f, 0.8f, 1f);
+        public float4 BaseColor { get; set; } = new(1f, 1f, 1f, 1f);
 
         /// <summary>Metallic response, 0 for dielectric.</summary>
         public float Metallic { get; set; }
 
         /// <summary>Roughness, 0 for mirror smooth.</summary>
-        public float Roughness { get; set; } = 0.5f;
+        public float Roughness { get; set; } = 1f;
 
-        /// <summary>Linear RGBA emission.</summary>
+        /// <summary>Scale on the dielectric F0 derived from <see cref="Ior"/>.</summary>
+        public float Specular { get; set; } = 1f;
+
+        /// <summary>Index of refraction, which drives dielectric F0 and refraction bending.</summary>
+        public float Ior { get; set; } = 1.5f;
+
+        /// <summary>Fraction of light that refracts instead of being shaded as a surface.</summary>
+        public float Transmission { get; set; }
+
+        /// <summary>Linear RGBA Beer-Lambert tint of transmitted light.</summary>
+        public float4 AbsorptionColor { get; set; } = new(1f, 1f, 1f, 1f);
+
+        /// <summary>Distance at which <see cref="AbsorptionColor"/> is the transmitted colour.</summary>
+        public float AbsorptionDistance { get; set; } = 1f;
+
+        /// <summary>Linear RGBA emission colour. Alpha is kept for the editor's colour field.</summary>
         public float4 Emission { get; set; } = new(0f, 0f, 0f, 1f);
+
+        /// <summary>Multiplier on <see cref="Emission"/>.</summary>
+        public float EmissionStrength { get; set; } = 1f;
+
+        /// <summary>Scale on normal perturbation from a normal or height texture.</summary>
+        public float NormalStrength { get; set; } = 1f;
+
+        /// <summary>Blend between the host's computed ambient occlusion and none.</summary>
+        public float Occlusion { get; set; } = 1f;
     }
 
     /// <summary>

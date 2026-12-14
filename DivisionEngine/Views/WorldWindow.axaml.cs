@@ -8,12 +8,14 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Threading;
 using DivisionEngine.Components;
 using DivisionEngine.Editor.Editing;
 using DivisionEngine.Editor.Undo;
 using DivisionEngine.Projects;
+using DivisionEngine.Projects.Assets;
 using Material.Icons;
 using Material.Icons.Avalonia;
 using System;
@@ -564,6 +566,57 @@ public partial class WorldWindow : EditorWindow
             UpdateSaveState(WorldStore.HasUnsavedChanges(world));
             UpdateWorldState(isActive: false, canClose: false);
             SetExpanded(true);
+
+            // Dropping a DSDF asset on a world section instances it in that world, even
+            // when a different world is currently active.
+            DragDrop.SetAllowDrop(this, true);
+            DragDrop.AddDragEnterHandler(this, OnDsdfDragEnter);
+            DragDrop.AddDragOverHandler(this, OnDsdfDragOver);
+            DragDrop.AddDragLeaveHandler(this, (_, _) => SetDropTargetState(false));
+            DragDrop.AddDropHandler(this, OnDsdfDrop);
+        }
+
+        /// <summary>Highlights the world header while a DSDF asset is dragged over it.</summary>
+        private void SetDropTargetState(bool active)
+        {
+            if (active)
+            {
+                if (!header.Classes.Contains("drop-target")) header.Classes.Add("drop-target");
+            }
+            else
+            {
+                header.Classes.Remove("drop-target");
+            }
+        }
+
+        private void OnDsdfDragEnter(object? sender, DragEventArgs e) => OnDsdfDragOver(sender, e);
+
+        private void OnDsdfDragOver(object? sender, DragEventArgs e)
+        {
+            if (!TryGetDsdfAsset(e.DataTransfer, out _))
+            {
+                SetDropTargetState(false);
+                e.DragEffects = DragDropEffects.None;
+                return;
+            }
+
+            SetDropTargetState(true);
+            e.DragEffects = DragDropEffects.Copy;
+            e.Handled = true;
+        }
+
+        private async void OnDsdfDrop(object? sender, DragEventArgs e)
+        {
+            SetDropTargetState(false);
+            if (!TryGetDsdfAsset(e.DataTransfer, out AssetMetadata? asset) || asset == null)
+            {
+                e.DragEffects = DragDropEffects.None;
+                return;
+            }
+
+            e.DragEffects = DragDropEffects.Copy;
+            e.Handled = true;
+            await DSDFInstancing.InstantiateAsync(asset.ID, world);
         }
 
         /// <summary>Shows or hides the entities below the world header.</summary>
@@ -770,6 +823,13 @@ public partial class WorldWindow : EditorWindow
         mainGrid.Children.Add(scrollViewer);
         this.FindControl<Border>("MainBorder")!.Child = mainGrid;
 
+        // Dropping outside a world section falls back to the active world. Sections
+        // handle their own drops first so they can target a different loaded world.
+        DragDrop.SetAllowDrop(mainGrid, true);
+        DragDrop.AddDragEnterHandler(mainGrid, OnWindowDsdfDragOver);
+        DragDrop.AddDragOverHandler(mainGrid, OnWindowDsdfDragOver);
+        DragDrop.AddDropHandler(mainGrid, OnWindowDsdfDrop);
+
         worldWinUpdater = new DispatcherTimer
         {
             Interval = TimeSpan.FromMilliseconds(20),
@@ -792,6 +852,40 @@ public partial class WorldWindow : EditorWindow
             worldWinUpdater.Stop();
         };
 
+    }
+
+    private static bool TryGetDsdfAsset(IDataTransfer? dataTransfer, out AssetMetadata? asset)
+    {
+        asset = null;
+        if (!AssetDragDrop.TryGetCompatibleAsset(dataTransfer, AssetType.DSDF, out AssetMetadata? found) ||
+            found == null)
+            return false;
+        asset = found;
+        return true;
+    }
+
+    private void OnWindowDsdfDragOver(object? sender, DragEventArgs e)
+    {
+        if (!TryGetDsdfAsset(e.DataTransfer, out _))
+        {
+            e.DragEffects = DragDropEffects.None;
+            return;
+        }
+        e.DragEffects = DragDropEffects.Copy;
+        e.Handled = true;
+    }
+
+    private async void OnWindowDsdfDrop(object? sender, DragEventArgs e)
+    {
+        if (!TryGetDsdfAsset(e.DataTransfer, out AssetMetadata? asset) || asset == null)
+        {
+            e.DragEffects = DragDropEffects.None;
+            return;
+        }
+
+        e.DragEffects = DragDropEffects.Copy;
+        e.Handled = true;
+        await DSDFInstancing.InstantiateAsync(asset.ID, WorldManager.CurrentWorld);
     }
 
     /// <summary>

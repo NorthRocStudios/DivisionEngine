@@ -12,6 +12,7 @@ using DivisionEngine.Components.SDFs;
 using DivisionEngine.Components.SDFs.Effects;
 using DivisionEngine.Components.SDFs.Fractals;
 using DivisionEngine.Components.SDFs.Primitives;
+using DivisionEngine.Dsdf;
 using DivisionEngine.MathLib;
 using DivisionEngine.MathUtilities;
 using DivisionEngine.Projects.Assets;
@@ -637,6 +638,36 @@ namespace DivisionEngine.Systems
                     sdfObjects.Add(curSDF);
                 }
 
+                // DSDF model instances. The flattened graph lives in shared GPU tables;
+                // the object only carries the offsets and the declared bounds.
+                if (W.HasComponent<DSDFInstance>(id))
+                {
+                    DSDFInstance instance = W.GetComponent<DSDFInstance>(id)!;
+                    if (DsdfScenePrograms.TryGet(instance.asset.ID, out DsdfSceneProgram? program) &&
+                        program != null)
+                    {
+                        curSDF.type = 16; // DSDF graph
+                        curSDF.parameters = new float4(0f, 0f, 0f, 0f);
+                        curSDF.dsdfInstructionOffset = program.InstructionOffset;
+                        curSDF.dsdfInstructionCount = program.InstructionCount;
+                        curSDF.dsdfChainOffset = program.ChainOffset;
+                        curSDF.dsdfMaterialOffset = program.MaterialOffset;
+                        curSDF.dsdfMaterialCount = program.MaterialCount;
+                        curSDF.bounds = DsdfBounds(position: curSDF.position, program.Bounds,
+                            transform.rotation, transform.scaling);
+
+                        // A DSDF object is only refractive when one of its surface
+                        // materials actually transmits light. Per-hit material resolution
+                        // refines this further for models that mix glass and opaque parts.
+                        if (curSDF.hasRefraction == 1 &&
+                            !(program.Asset.Document?.Materials.Exists(material =>
+                                material.Transmission > 0.001f) ?? false))
+                            curSDF.hasRefraction = 0;
+
+                        sdfObjects.Add(curSDF);
+                    }
+                }
+
                 // Fractals
                 if (W.HasComponent<SDFMandelbulb>(id))
                 {
@@ -705,6 +736,34 @@ namespace DivisionEngine.Systems
         {
             float maxScale = math.max(scaling.x, math.max(scaling.y, scaling.z));
             return new float4(position.x, position.y, position.z, radius * maxScale * 1.05f + 0.01f);
+        }
+
+        /// <summary>
+        /// Builds the world-space bounding sphere for a DSDF instance. The declared AABB is
+        /// in the model's local space; it is rotated and scaled into the entity's space.
+        /// Models without bounds use a huge sphere so they are never culled.
+        /// </summary>
+        private static float4 DsdfBounds(float3 position, DsdfBounds? bounds, float4 rotation,
+            float3 scaling)
+        {
+            if (bounds is null || !bounds.IsFinite || !bounds.IsOrdered)
+                return new float4(position.x, position.y, position.z, 1e9f);
+
+            float3 localCenter = new(
+                (bounds.Min.x + bounds.Max.x) * 0.5f,
+                (bounds.Min.y + bounds.Max.y) * 0.5f,
+                (bounds.Min.z + bounds.Max.z) * 0.5f);
+            float dx = bounds.Max.x - bounds.Min.x;
+            float dy = bounds.Max.y - bounds.Min.y;
+            float dz = bounds.Max.z - bounds.Min.z;
+            float radius = 0.5f * math.sqrt(dx * dx + dy * dy + dz * dz);
+            float3 worldCenter = position + rotation.RotateVector(new float3(
+                localCenter.x * scaling.x,
+                localCenter.y * scaling.y,
+                localCenter.z * scaling.z));
+            float maxScale = math.max(scaling.x, math.max(scaling.y, scaling.z));
+            return new float4(worldCenter.x, worldCenter.y, worldCenter.z,
+                radius * maxScale * 1.05f + 0.01f);
         }
         /// <summary>
         /// Resolves a material texture reference to its metadata index. The texture

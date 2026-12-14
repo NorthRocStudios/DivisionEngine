@@ -416,9 +416,9 @@ namespace DivisionEngine.Editor
 
             AssetType cs = (AssetType)determine.Invoke(null, ["Player.cs"])!;
             AssetType hlsl = (AssetType)determine.Invoke(null, ["Sky.hlsl"])!;
-            AssetType sdfLib = (AssetType)determine.Invoke(null, ["Lib.sdfLib"])!;
+            AssetType sdf = (AssetType)determine.Invoke(null, ["Model.dsdf"])!;
 
-            return cs == AssetType.Script && hlsl == AssetType.Shader && sdfLib == AssetType.SDF;
+            return cs == AssetType.Script && hlsl == AssetType.Shader && sdf == AssetType.DSDF;
         }
 
         /// <summary>
@@ -516,4 +516,3 @@ namespace DivisionEngine.Editor
         }
     }
 }
-

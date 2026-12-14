@@ -278,12 +278,45 @@ namespace DivisionEngine.Nodes.Geometry
 
         /// <summary>Roughness of the material.</summary>
         [NodeProperty(Min = 0, Max = 1, Step = 0.01)]
-        public float Roughness { get; set; } = 0.5f;
+        public float Roughness { get; set; } = 1f;
 
         /// <summary>Linear RGBA emission colour.</summary>
         [NodeProperty(DisplayName = "Emission")]
         [Color]
         public float4 Emission { get; set; }
+
+        /// <summary>Scale on the dielectric F0 derived from the index of refraction.</summary>
+        [NodeProperty(Min = 0, Max = 1, Step = 0.01)]
+        public float Specular { get; set; } = 1f;
+
+        /// <summary>Index of refraction, driving dielectric F0 and refraction bending.</summary>
+        [NodeProperty(Min = 1, Max = 3, Step = 0.01)]
+        public float Ior { get; set; } = 1.5f;
+
+        /// <summary>Fraction of light that refracts instead of being shaded as a surface.</summary>
+        [NodeProperty(Min = 0, Max = 1, Step = 0.01)]
+        public float Transmission { get; set; }
+
+        /// <summary>Beer-Lambert tint of transmitted light.</summary>
+        [NodeProperty(DisplayName = "Absorption Color")]
+        [Color]
+        public float4 AbsorptionColor { get; set; } = new(1f, 1f, 1f, 1f);
+
+        /// <summary>Distance at which the absorption colour is the transmitted colour.</summary>
+        [NodeProperty(DisplayName = "Absorption Distance", Min = 0.01, Max = 1000, Step = 0.01)]
+        public float AbsorptionDistance { get; set; } = 1f;
+
+        /// <summary>Multiplier on the emission colour.</summary>
+        [NodeProperty(DisplayName = "Emission Strength", Min = 0, Max = 100, Step = 0.01)]
+        public float EmissionStrength { get; set; } = 1f;
+
+        /// <summary>Scale on normal perturbation from a normal or height texture.</summary>
+        [NodeProperty(DisplayName = "Normal Strength", Min = 0, Max = 10, Step = 0.01)]
+        public float NormalStrength { get; set; } = 1f;
+
+        /// <summary>Blend between computed ambient occlusion and none.</summary>
+        [NodeProperty(Min = 0, Max = 1, Step = 0.01)]
+        public float Occlusion { get; set; } = 1f;
 
         /// <inheritdoc />
         public uint Opcode => DsdfOpcode.SetMaterial;
@@ -330,6 +363,14 @@ namespace DivisionEngine.Nodes.Geometry
             Metallic = material.Metallic;
             Roughness = material.Roughness;
             Emission = material.Emission;
+            Specular = material.Specular;
+            Ior = material.Ior;
+            Transmission = material.Transmission;
+            AbsorptionColor = material.AbsorptionColor;
+            AbsorptionDistance = material.AbsorptionDistance;
+            EmissionStrength = material.EmissionStrength;
+            NormalStrength = material.NormalStrength;
+            Occlusion = material.Occlusion;
         }
 
         private static SdfShape EmptyShape { get; } =

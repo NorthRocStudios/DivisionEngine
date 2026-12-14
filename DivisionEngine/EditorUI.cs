@@ -226,7 +226,7 @@ namespace DivisionEngine.Editor
         public static MaterialIconKind GetIconForAssetType(AssetType type) => type switch
         {
             AssetType.Texture => MaterialIconKind.Image,
-            AssetType.SDF => MaterialIconKind.CubeOutline,
+            AssetType.DSDF => MaterialIconKind.CubeOutline,
             AssetType.Material => MaterialIconKind.Palette,
             AssetType.Script => MaterialIconKind.CodeBraces,
             AssetType.Audio => MaterialIconKind.Audio,
@@ -246,7 +246,7 @@ namespace DivisionEngine.Editor
             MaterialIconKind iconKind = type switch
             {
                 AssetType.Texture => MaterialIconKind.Image,
-                AssetType.SDF => MaterialIconKind.CubeOutline,
+                AssetType.DSDF => MaterialIconKind.CubeOutline,
                 AssetType.Material => MaterialIconKind.Palette,
                 AssetType.Script => MaterialIconKind.CodeBraces,
                 AssetType.Audio => MaterialIconKind.Audio,
@@ -257,7 +257,7 @@ namespace DivisionEngine.Editor
             float4 iconColor = type switch
             {
                 AssetType.Texture => ColorPalette.SkyBlue,
-                AssetType.SDF => ColorPalette.LightSeaGreen,
+                AssetType.DSDF => ColorPalette.LightSeaGreen,
                 AssetType.Material => ColorPalette.Orange,
                 AssetType.Script => ColorPalette.Khaki,
                 AssetType.Audio => ColorPalette.Coral,

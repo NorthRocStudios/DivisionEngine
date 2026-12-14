@@ -18,7 +18,7 @@ namespace DivisionEngine.Projects.Assets
     /// </remarks>
     public enum AssetType
     {
-        None, Texture, Script, SDF, Material, Audio, Font, Shader, World,
+        None, Texture, Script, DSDF, Material, Audio, Font, Shader, World,
     }
 
     /// <summary>

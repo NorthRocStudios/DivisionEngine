@@ -458,8 +458,9 @@ namespace DivisionEngine.Rendering
                     float hole = max(prm.y, 2.0f);
                     int iterations = (int)prm.z;
                     float3 q = p / size;
-                    float d = length(max(abs(q) - 1.0f, 0.0f)) +
-                              min(max(q.x, max(q.y, q.z)) - 1.0f, 0.0f);
+                    float3 qb = abs(q) - 1.0f;
+                    float d = length(max(qb, 0.0f)) +
+                              min(max(qb.x, max(qb.y, qb.z)), 0.0f);
                     float s = 1.0f;
                     [loop]
                     for (int i = 0; i < iterations; i++)

@@ -230,6 +230,17 @@ internal static class CliCommandCatalog
             ],
             GeometryTest.Run),
         new(
+            "dsdfscenetest",
+            "dsdfscenetest [--width N] [--height N] [--out <dir>]",
+            "DSDF scene import, instancing and exact-path rendering checks.",
+            [
+                "Imports a demo DSDF into a temporary project, instances it in a scene,",
+                "checks the flattened GPU program and renders before/after frames.",
+                "Options: --width N --height N --out <dir>",
+                "Exits 1 on failure.",
+            ],
+            DSDFSceneTest.Run),
+        new(
             "minmaxtest",
             "minmaxtest [--ui] [--out <dir>]",
             "MinMaxRange vector-field checks: attributes, clamping, all five types and the Properties window.",

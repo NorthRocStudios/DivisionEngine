@@ -66,6 +66,11 @@
   <Style Selector="Border.world-section-header.active">
     <Setter Property="Background" Value="{DynamicResource Div.Surface.PanelDeep}"/>
   </Style>
+  <!-- A DSDF asset dragged over a world targets that world; the header carries the cue. -->
+  <Style Selector="Border.world-section-header.drop-target">
+    <Setter Property="Background" Value="{DynamicResource Div.Surface.ControlHover}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Div.Accent.TabIndicator}"/>
+  </Style>
 
   <Style Selector="Grid.world-section-header-content">
     <Setter Property="ColumnSpacing" Value="3"/>

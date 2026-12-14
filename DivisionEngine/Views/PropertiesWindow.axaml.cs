@@ -21,6 +21,7 @@ using DivisionEngine.Components;
 using DivisionEngine.Components.FieldAttributes;
 using DivisionEngine.Components.Lights;
 using DivisionEngine.Components.SDFs.Effects;
+using DivisionEngine.Dsdf;
 using DivisionEngine.Editor.Controls;
 using DivisionEngine.Editor.Editing;
 using DivisionEngine.Editor.Systems;
@@ -1058,6 +1059,8 @@ public partial class PropertiesWindow : EditorWindow
         // ---- Type-specific top section (preview, dimensions, etc.) -----------
         if (metadata.Type == AssetType.Texture)
             await BuildTextureSectionAsync(assetPanel, metadata, fullPath);
+        else if (metadata.Type == AssetType.DSDF)
+            await BuildDsdfSectionAsync(assetPanel, metadata, fullPath);
 
         // ---- Common metadata rows -------------------------------------------
         AddLoadStateRow(assetPanel, metadata, isLoaded);
@@ -1127,17 +1130,11 @@ public partial class PropertiesWindow : EditorWindow
         }
 
         // Preview with loading indicator
-        StackPanel loadingPanel = new()
-        {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 4, 0, 8),
-        };
+        StackPanel loadingPanel = new() { Classes = { "props-preview-loading" } };
         loadingPanel.Children.Add(new TextBlock
         {
             Text = "Loading preview...",
-            Classes = { "props-preview-status" },
-            Foreground = Brushes.Gray,
+            Classes = { "props-preview-status", "loading" },
         });
         panel.Children.Add(loadingPanel);
 
@@ -1167,8 +1164,7 @@ public partial class PropertiesWindow : EditorWindow
                 loadingPanel.Children.Add(new TextBlock
                 {
                     Text = "Failed to load preview",
-                    Classes = { "props-preview-status" },
-                    Foreground = EditorColor.FromRGB(200, 80, 80),
+                    Classes = { "props-preview-error" },
                 });
             }
         }
@@ -1179,8 +1175,91 @@ public partial class PropertiesWindow : EditorWindow
             loadingPanel.Children.Add(new TextBlock
             {
                 Text = "Error loading preview",
-                Classes = { "props-preview-status" },
-                Foreground = EditorColor.FromRGB(200, 80, 80),
+                Classes = { "props-preview-error" },
+            });
+        }
+    }
+
+    /// <summary>
+    /// Builds the top section of a DSDF asset's properties panel: document counts and a
+    /// rendered preview of the model. The document is read directly so the preview shows
+    /// even before the asset has been loaded into the AssetManager.
+    /// </summary>
+    private async Task BuildDsdfSectionAsync(StackPanel panel, AssetMetadata metadata, string? fullPath)
+    {
+        if (string.IsNullOrEmpty(fullPath) || !File.Exists(fullPath))
+        {
+            AddPropertyRow(panel, "Source", "File missing");
+            return;
+        }
+
+        StackPanel loadingPanel = new() { Classes = { "props-preview-loading" } };
+        loadingPanel.Children.Add(new TextBlock
+        {
+            Text = "Loading preview...",
+            Classes = { "props-preview-status", "loading" },
+        });
+        panel.Children.Add(loadingPanel);
+
+        try
+        {
+            Task<DsdfReadResult> readTask = Task.Run(() => DsdfReader.ReadFile(fullPath));
+            Task<Bitmap?> renderTask = DsdfThumbnailRenderer.RenderAsync(fullPath, PreviewDecodeWidth, 420);
+            DsdfReadResult read = await readTask;
+            Bitmap? preview = await renderTask;
+
+            int index = panel.Children.IndexOf(loadingPanel);
+            if (index < 0)
+            {
+                preview?.Dispose();
+                return;
+            }
+
+            panel.Children.RemoveAt(index);
+            AddPropertyRow(panel, "Version", $"{read.Document.VersionMajor}.{read.Document.VersionMinor}");
+            AddPropertyRow(panel, "Encoding", read.Form == DsdfPayloadForm.Json ? "JSON" : "Binary CBOR");
+            AddPropertyRow(panel, "Nodes", read.Document.Nodes.Count.ToString(CultureInfo.InvariantCulture));
+            AddPropertyRow(panel, "Materials", read.Document.Materials.Count.ToString(CultureInfo.InvariantCulture));
+            AddPropertyRow(panel, "Controls", read.Document.Controls.Count.ToString(CultureInfo.InvariantCulture));
+            if (read.Warnings.Count > 0)
+            {
+                string warning = read.Warnings.Count == 1
+                    ? read.Warnings[0]
+                    : $"{read.Warnings[0]} (+{read.Warnings.Count - 1} more)";
+                AddPropertyRow(panel, "Warnings", warning);
+            }
+
+            if (preview != null)
+            {
+                previewBitmaps.Add(preview);
+                AddDsdfPreview(panel, preview, metadata);
+            }
+            else
+            {
+                panel.Children.Add(new TextBlock
+                {
+                    Text = "Failed to render preview",
+                    Classes = { "props-preview-error" },
+                });
+            }
+        }
+        catch (DsdfFormatException ex)
+        {
+            panel.Children.Remove(loadingPanel);
+            panel.Children.Add(new TextBlock
+            {
+                Text = $"Invalid DSDF: {ex.Message}",
+                Classes = { "props-preview-error" },
+            });
+        }
+        catch (Exception ex)
+        {
+            Debug.Error($"Failed to load DSDF preview: {ex.Message}");
+            panel.Children.Remove(loadingPanel);
+            panel.Children.Add(new TextBlock
+            {
+                Text = "Error loading preview",
+                Classes = { "props-preview-error" },
             });
         }
     }
@@ -1310,7 +1389,7 @@ public partial class PropertiesWindow : EditorWindow
                 Asset? loaded = metadata.Type switch
                 {
                     AssetType.Script => await ProjectManager.AssetManager!.LoadAssetAsync<ScriptAsset>(assetId),
-                    AssetType.SDF => await ProjectManager.AssetManager!.LoadAssetAsync<SDFAsset>(assetId),
+                    AssetType.DSDF => await ProjectManager.AssetManager!.LoadAssetAsync<DSDFAsset>(assetId),
                     AssetType.Material => await ProjectManager.AssetManager!.LoadAssetAsync<MaterialAsset>(assetId),
                     AssetType.Audio => await ProjectManager.AssetManager!.LoadAssetAsync<AudioAsset>(assetId),
                     AssetType.Texture => await ProjectManager.AssetManager!.LoadAssetAsync<TextureAsset>(assetId),
@@ -3192,7 +3271,6 @@ public partial class PropertiesWindow : EditorWindow
         Border previewBorder = new Border // Create border with preview
         {
             Classes = { "props-texture-preview" },
-            Cursor = new Cursor(StandardCursorType.Hand),
         };
         Image image = new Image // Create image control
         {
@@ -3216,6 +3294,34 @@ public partial class PropertiesWindow : EditorWindow
             previewBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(64, 64, 64));
         };
         previewBorder.PointerPressed += (s, e) =>
+        {
+            if (!e.GetCurrentPoint(previewBorder).Properties.IsRightButtonPressed) return;
+            e.Handled = true;
+            OpenTexturePreview(bitmap, metadata);
+        };
+        previewBorder.Child = image;
+        panel.Children.Add(previewBorder);
+    }
+
+    /// <summary>
+    /// Adds a rendered DSDF model preview to the asset panel. Right-clicking the image
+    /// opens the same borderless full-screen preview used by textures.
+    /// </summary>
+    private void AddDsdfPreview(StackPanel panel, Bitmap bitmap, AssetMetadata metadata)
+    {
+        Border previewBorder = new()
+        {
+            Classes = { "props-dsdf-preview" },
+        };
+        Image image = new()
+        {
+            Source = bitmap,
+            Classes = { "props-dsdf-image" },
+        };
+        ToolTip.SetTip(image,
+            $"{Path.GetFileName(metadata.FileName)}\nDSDF model preview\n" +
+            "Right-click to open the full preview");
+        previewBorder.PointerPressed += (_, e) =>
         {
             if (!e.GetCurrentPoint(previewBorder).Properties.IsRightButtonPressed) return;
             e.Handled = true;

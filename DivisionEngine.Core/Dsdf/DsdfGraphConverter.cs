@@ -466,7 +466,18 @@ namespace DivisionEngine.Dsdf
                                target.Emission.x != node.Emission.x ||
                                target.Emission.y != node.Emission.y ||
                                target.Emission.z != node.Emission.z ||
-                               target.Emission.w != node.Emission.w;
+                               target.Emission.w != node.Emission.w ||
+                               target.Specular != node.Specular ||
+                               target.Ior != node.Ior ||
+                               target.Transmission != node.Transmission ||
+                               target.AbsorptionColor.x != node.AbsorptionColor.x ||
+                               target.AbsorptionColor.y != node.AbsorptionColor.y ||
+                               target.AbsorptionColor.z != node.AbsorptionColor.z ||
+                               target.AbsorptionColor.w != node.AbsorptionColor.w ||
+                               target.AbsorptionDistance != node.AbsorptionDistance ||
+                               target.EmissionStrength != node.EmissionStrength ||
+                               target.NormalStrength != node.NormalStrength ||
+                               target.Occlusion != node.Occlusion;
                 if (!writtenSlots.Add(materialIndex) && differs)
                 {
                     warnings.Add($"Material slot {materialIndex} is written by more than one node with " +
@@ -476,6 +487,14 @@ namespace DivisionEngine.Dsdf
                 target.Metallic = node.Metallic;
                 target.Roughness = node.Roughness;
                 target.Emission = node.Emission;
+                target.Specular = node.Specular;
+                target.Ior = node.Ior;
+                target.Transmission = node.Transmission;
+                target.AbsorptionColor = node.AbsorptionColor;
+                target.AbsorptionDistance = node.AbsorptionDistance;
+                target.EmissionStrength = node.EmissionStrength;
+                target.NormalStrength = node.NormalStrength;
+                target.Occlusion = node.Occlusion;
                 if (string.IsNullOrWhiteSpace(target.Name) || target.Name.StartsWith("Material ",
                         StringComparison.Ordinal))
                     target.Name = $"Material {materialIndex}";
@@ -494,6 +513,14 @@ namespace DivisionEngine.Dsdf
             Metallic = material.Metallic,
             Roughness = material.Roughness,
             Emission = material.Emission,
+            Specular = material.Specular,
+            Ior = material.Ior,
+            Transmission = material.Transmission,
+            AbsorptionColor = material.AbsorptionColor,
+            AbsorptionDistance = material.AbsorptionDistance,
+            EmissionStrength = material.EmissionStrength,
+            NormalStrength = material.NormalStrength,
+            Occlusion = material.Occlusion,
         };
 
         private static void Layout(NodeGraph graph, Node[] created, GeometryOutputNode output)

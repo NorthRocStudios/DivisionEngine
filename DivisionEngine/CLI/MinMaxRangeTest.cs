@@ -14,7 +14,6 @@ using Avalonia.VisualTree;
 using DivisionEngine.Components.FieldAttributes;
 using DivisionEngine.Editor.Controls;
 using DivisionEngine.Editor.Undo;
-using DivisionEngine.Projects;
 using DivisionEngine.Serialization;
 using System;
 using System.Collections.Generic;

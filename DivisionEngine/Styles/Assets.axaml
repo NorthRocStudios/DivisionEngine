@@ -2,10 +2,10 @@
   Division Engine editor: assets panel styles.
 
   Both views of the panel are built imperatively in AssetsWindow.axaml.cs, so every look
-  that does not depend on an item's state lives here: the header strip, the file cards and
-  their icon/label stack, the inline create/rename card, the script badges and the empty
-  state. The code keeps structure, content, layout that varies per item, and the brushes
-  that come from an item's load state, selection or drop highlighting.
+  that does not depend on an item's state lives here: the header strip, the card cover and
+  caption layout, the inline create/rename card, the script badges and the empty state.
+  The code keeps structure, content, layout that varies per item, and the brushes that
+  come from an item's load state, selection or drop highlighting.
 
   The asset table is a TableView whose rows are data-bound to AssetRowItem, so the
   row look is expressed here as a style over the row control rather than configured
@@ -152,29 +152,16 @@
     <Setter Property="ClipToBounds" Value="True"/>
   </Style>
 
-  <!-- Icon + name stack inside a card. -->
-  <Style Selector="StackPanel.asset-tile-content">
-    <Setter Property="Orientation" Value="Vertical"/>
-    <Setter Property="HorizontalAlignment" Value="Center"/>
-    <Setter Property="VerticalAlignment" Value="Center"/>
-    <Setter Property="Margin" Value="6,8,6,8"/>
-  </Style>
-
-  <!-- The same stack inside an inline create/rename card, where the card's padding
-       already spaces the content, so there is no margin. -->
-  <Style Selector="StackPanel.asset-tile-stack">
+  <!-- Icon + name-box stack inside an inline create/rename card. Its border already
+       supplies the padding, so the stack itself has no margin. -->
+  <Style Selector="StackPanel.asset-tile-editor-stack">
     <Setter Property="Orientation" Value="Vertical"/>
     <Setter Property="HorizontalAlignment" Value="Center"/>
     <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
 
-  <!-- Card type icon: the bottom margin lifts the name off the glyph. -->
-  <Style Selector="materialIcons|MaterialIcon.asset-tile-icon">
-    <Setter Property="Margin" Value="0,0,0,5"/>
-  </Style>
-
-  <!-- Card name. Names are clipped to 12 characters in code, so the wrap is only a
-       safety net; MaxWidth keeps it inside the card. -->
+  <!-- Card name in the caption strip. Names are clipped to 12 characters in code, so
+       the wrap is only a safety net; MaxWidth keeps it inside the card. -->
   <Style Selector="TextBlock.asset-tile-label">
     <Setter Property="Foreground" Value="{DynamicResource Div.Text.Strong}"/>
     <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
@@ -191,12 +178,42 @@
     <Setter Property="HorizontalAlignment" Value="Center"/>
   </Style>
 
-  <!-- Decoded texture thumbnail that replaces a card's icon once it has loaded. Its
-       margin is copied from the icon it replaces, so it stays in code. -->
-  <Style Selector="Image.asset-tile-thumbnail">
-    <Setter Property="Width" Value="48"/>
-    <Setter Property="Height" Value="48"/>
+  <!-- Cover layout used by every card: the thumbnail or type icon fills the card from
+       the top edge and the caption sits in a strip below it. -->
+  <Style Selector="Grid.asset-tile-cover-host">
+    <Setter Property="Background" Value="#0E0E0E"/>
+  </Style>
+  <Style Selector="Image.asset-tile-cover-image">
     <Setter Property="Stretch" Value="UniformToFill"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+    <Setter Property="VerticalAlignment" Value="Stretch"/>
+  </Style>
+  <Style Selector="Border.asset-tile-caption">
+    <!-- Transparent so the tile Border's state tint (loaded/unloaded/loading, hover,
+         selection) shows through on the text strip. The preview above is opaque and
+         keeps load-state tints off the image. -->
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="#0B0B0B"/>
+    <Setter Property="BorderThickness" Value="0,1,0,0"/>
+    <Setter Property="Padding" Value="3,2"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+  </Style>
+  <!-- Hover tint over the preview area, matching the caption's hover tint. Selected
+       cards keep their selection background instead of taking a second hover tint. -->
+  <Style Selector="Border.asset-tile-cover-hover">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="IsHitTestVisible" Value="False"/>
+  </Style>
+  <Style Selector="Border.asset-tile:pointerover Border.asset-tile-cover-hover">
+    <Setter Property="Background" Value="#1AFFFFFF"/>
+  </Style>
+  <Style Selector="Border.asset-tile.selected:pointerover Border.asset-tile-cover-hover">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="StackPanel.asset-tile-caption-text">
+    <Setter Property="Orientation" Value="Vertical"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
 
   <!-- Inline create/rename card that replaces a card's content while a name is typed. -->

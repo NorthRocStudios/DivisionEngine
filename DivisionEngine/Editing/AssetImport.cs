@@ -134,6 +134,17 @@ internal static class AssetImport
         string? localPath = TryGetLocalPath(file);
         if (localPath != null && File.Exists(localPath))
         {
+            // DSDF models go through the validating importer so a malformed file never
+            // becomes project content; it also reuses an identical existing copy.
+            if (fileName.EndsWith(".dsdf", StringComparison.OrdinalIgnoreCase))
+            {
+                DsdfAssetImportResult result = await DsdfAssetImport.ImportToFolderAsync(
+                    localPath, destinationFolder, refreshDatabase: false);
+                if (!result.Success)
+                    throw new IOException(result.Error ?? "The DSDF model could not be imported.");
+                return result.Copied;
+            }
+
             await Task.Run(() => File.Copy(localPath, targetPath, overwrite: false));
         }
         else

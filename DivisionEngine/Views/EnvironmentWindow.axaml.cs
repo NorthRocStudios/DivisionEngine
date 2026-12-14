@@ -12,6 +12,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Threading;
+using DivisionEngine.Components;
 using DivisionEngine.Editor.Controls;
 using DivisionEngine.Editor.Settings;
 using DivisionEngine.Editor.Systems;
@@ -316,6 +317,11 @@ public partial class EnvironmentWindow : EditorWindow
     /// </summary>
     private void OnTextureDragEnter(object? sender, DragEventArgs e)
     {
+        if (TryGetDsdfAsset(e.DataTransfer, out _))
+        {
+            OnTextureDragOver(sender, e);
+            return;
+        }
         // Picking buffers are copied back only on request. Refresh them as soon as the
         // drag enters so the first drag-over is not resolved against an old frame.
         App.Renderer?.RequestIdReadback();
@@ -328,6 +334,16 @@ public partial class EnvironmentWindow : EditorWindow
     /// </summary>
     private void OnTextureDragOver(object? sender, DragEventArgs e)
     {
+        if (TryGetDsdfAsset(e.DataTransfer, out _))
+        {
+            hoveredTarget = null;
+            hoveredAssetId = null;
+            dropHighlight.IsVisible = true;
+            e.DragEffects = DragDropEffects.Copy;
+            e.Handled = true;
+            return;
+        }
+
         if (!AssetDragDrop.TryGetCompatibleAsset(e.DataTransfer, AssetType.Texture,
                 out AssetMetadata? asset) || asset == null)
         {
@@ -373,11 +389,20 @@ public partial class EnvironmentWindow : EditorWindow
     /// <summary>
     /// Applies the dragged texture to the material field the preview was highlighting.
     /// </summary>
-    private void OnTextureDrop(object? sender, DragEventArgs e)
+    private async void OnTextureDrop(object? sender, DragEventArgs e)
     {
         EnvironmentTextureDrop.Target? target = hoveredTarget;
         string? assetId = hoveredAssetId;
         HideDropPreview();
+
+        if (TryGetDsdfAsset(e.DataTransfer, out AssetMetadata? dsdfAsset) && dsdfAsset != null)
+        {
+            e.DragEffects = DragDropEffects.Copy;
+            e.Handled = true;
+            float3 position = ComputeDsdfDropPosition(e);
+            await DSDFInstancing.InstantiateAsync(dsdfAsset.ID, WorldManager.CurrentWorld, position);
+            return;
+        }
 
         if (target == null || assetId == null ||
             !string.Equals(AssetDragDrop.GetAssetId(e.DataTransfer), assetId, StringComparison.Ordinal) ||
@@ -420,6 +445,48 @@ public partial class EnvironmentWindow : EditorWindow
         hoveredTarget = null;
         hoveredAssetId = null;
         dropHighlight.IsVisible = false;
+    }
+
+    private static bool TryGetDsdfAsset(IDataTransfer? dataTransfer, out AssetMetadata? asset) =>
+        AssetDragDrop.TryGetCompatibleAsset(dataTransfer, AssetType.DSDF, out asset) && asset != null;
+
+    /// <summary>
+    /// Finds where a DSDF dropped on the render view should spawn. The pointer is cast as
+    /// the editor camera ray and intersected with the y = 0 ground plane; when the ray
+    /// misses it (looking up, camera below ground) the model lands in front of the camera.
+    /// </summary>
+    private float3 ComputeDsdfDropPosition(DragEventArgs e)
+    {
+        World? world = WorldManager.CurrentWorld;
+        if (world == null) return new float3(0f, 0f, 0f);
+
+        Transform? cameraTransform = world.GetComponent<Transform>(EditorCamera.EditorCameraId);
+        Camera? camera = world.GetComponent<Camera>(EditorCamera.EditorCameraId);
+        if (cameraTransform == null || camera == null) return new float3(0f, 0f, 0f);
+
+        double viewWidth = renderVisualizerFrame.Bounds.Width;
+        double viewHeight = renderVisualizerFrame.Bounds.Height;
+        if (viewWidth <= 0 || viewHeight <= 0) return new float3(0f, 0f, 0f);
+
+        Point point = e.GetPosition(renderVisualizerFrame);
+        float ndcX = (float)(point.X / viewWidth * 2.0 - 1.0);
+        float ndcY = (float)(1.0 - point.Y / viewHeight * 2.0);
+        float aspect = (float)(viewWidth / viewHeight);
+        float screenDistance = CameraSystem.FovToScreenDistance(camera);
+        float3 rayDirection = math.normalize(cameraTransform.Forward +
+                               cameraTransform.Right * (ndcX * aspect * screenDistance) +
+                               cameraTransform.Up * (ndcY * screenDistance));
+
+        float3 origin = cameraTransform.position;
+        if (math.abs(rayDirection.y) > 1e-4f)
+        {
+            float distance = -origin.y / rayDirection.y;
+            if (distance > 0f && distance < 10000f)
+                return origin + rayDirection * distance;
+        }
+
+        float3 ahead = origin + cameraTransform.Forward * 5f;
+        return new float3(ahead.x, 0f, ahead.z);
     }
 
     /// <summary>

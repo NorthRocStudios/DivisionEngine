@@ -279,12 +279,21 @@ namespace DivisionEngine.Dsdf
             {
                 Name = OptionalString(element, "name", "Material"),
                 Metallic = OptionalNumber(element, "metallic", 0f),
-                Roughness = OptionalNumber(element, "roughness", 0.5f),
+                Roughness = OptionalNumber(element, "roughness", 1f),
+                Specular = OptionalNumber(element, "specular", 1f),
+                Ior = OptionalNumber(element, "ior", 1.5f),
+                Transmission = OptionalNumber(element, "transmission", 0f),
+                AbsorptionDistance = OptionalNumber(element, "absorption_distance", 1f),
+                EmissionStrength = OptionalNumber(element, "emission_strength", 1f),
+                NormalStrength = OptionalNumber(element, "normal_strength", 1f),
+                Occlusion = OptionalNumber(element, "occlusion", 1f),
             };
             if (element.TryGetProperty("base_color", out JsonElement baseColor))
                 material.BaseColor = ReadColor(baseColor, "base_color");
+            if (element.TryGetProperty("absorption_color", out JsonElement absorption))
+                material.AbsorptionColor = ReadColor(absorption, "absorption_color");
             if (element.TryGetProperty("emission", out JsonElement emission))
-                material.Emission = ReadColor(emission, "emission");
+                material.Emission = ReadColor(emission, "emission", allowRgb: true);
             return material;
         }
 
@@ -311,13 +320,18 @@ namespace DivisionEngine.Dsdf
             return control;
         }
 
-        private static float4 ReadColor(JsonElement element, string name)
+        private static float4 ReadColor(JsonElement element, string name, bool allowRgb = false)
         {
-            if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() != 4)
-                throw new DsdfFormatException($"\"{name}\" must be an array of four numbers (RGBA).");
+            int count = element.ValueKind == JsonValueKind.Array ? element.GetArrayLength() : 0;
+            bool valid = count == 4 || (allowRgb && count == 3);
+            if (!valid)
+                throw new DsdfFormatException(allowRgb
+                    ? $"\"{name}\" must be an array of three numbers (RGB)."
+                    : $"\"{name}\" must be an array of four numbers (RGBA).");
+            float alpha = count == 4 ? ReadFloat(element[3], name + "[3]") : 1f;
             return new float4(
                 ReadFloat(element[0], name + "[0]"), ReadFloat(element[1], name + "[1]"),
-                ReadFloat(element[2], name + "[2]"), ReadFloat(element[3], name + "[3]"));
+                ReadFloat(element[2], name + "[2]"), alpha);
         }
 
         private static float3 ReadVector3(JsonElement element, string name)

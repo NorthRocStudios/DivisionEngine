@@ -58,10 +58,11 @@ public partial class AssetsWindow : EditorWindow
 
     private static readonly List<AssetsWindow?> currentWindows = [];
 
-    // Tile thumbnails are decoded straight to this width (the tiles draw them at 48 px,
-    // so 96 covers high-DPI displays). Decoding the source at full resolution for every
-    // tile used to cost 16-48 MB per texture; a 2048px texture now costs ~24 KB here.
-    private const int ThumbnailDecodeWidth = 96;
+    // Tile thumbnails cover the full card width (~80 px); 160 covers high-DPI displays
+    // and the 124px height matches the cover area's aspect. Decoding the source at full
+    // resolution for every tile used to cost 16-48 MB per texture.
+    private const int ThumbnailDecodeWidth = 160;
+    private const int ThumbnailCoverHeight = 124;
 
     // Decoded thumbnails for the tiles currently on screen, tracked so their native Skia
     // memory is released as soon as the grid is rebuilt or the window is closed instead of
@@ -342,7 +343,7 @@ public partial class AssetsWindow : EditorWindow
         };
         filterDropdown.Items.Add(new ComboBoxItem { Content = "All Assets", Tag = AssetType.None });
         filterDropdown.Items.Add(new ComboBoxItem { Content = "Textures", Tag = AssetType.Texture });
-        filterDropdown.Items.Add(new ComboBoxItem { Content = "Models/SDF", Tag = AssetType.SDF });
+        filterDropdown.Items.Add(new ComboBoxItem { Content = "DSDF", Tag = AssetType.DSDF });
         filterDropdown.Items.Add(new ComboBoxItem { Content = "Materials", Tag = AssetType.Material });
         filterDropdown.Items.Add(new ComboBoxItem { Content = "Scripts", Tag = AssetType.Script });
         filterDropdown.Items.Add(new ComboBoxItem { Content = "Audio", Tag = AssetType.Audio });
@@ -1172,7 +1173,7 @@ public partial class AssetsWindow : EditorWindow
         string targetPath = currentPath;
 
         Border tempItem = new Border { Classes = { "asset-tile-editor" } };
-        StackPanel itemStack = new() { Classes = { "asset-tile-stack" } };
+        StackPanel itemStack = new() { Classes = { "asset-tile-editor-stack" } };
         itemStack.Children.Add(isFolder
             ? new MaterialIcon { Kind = MaterialIconKind.Folder, Width = 48, Height = 48, Foreground = EditorColor.FromColor(ColorPalette.Mint) }
             : CreateFileIcon($".{extension}", 48));
@@ -2311,21 +2312,33 @@ public partial class AssetsWindow : EditorWindow
             UpdateTileBackground(border);
         };
 
-        // Base content - icon, name, subtitle.
+        // Every card uses the same cover layout: a preview icon or thumbnail fills the
+        // card width from the top edge and the name/type caption sits in a strip below it.
         string display = name.Length > 12 ? string.Concat(name.AsSpan(0, 10), "..") : name;
-        MaterialIcon icon = iconFactory(48);
-        // Icon factories may set their own margin, so the card overrides it here instead of
-        // relying on the asset-tile-icon style.
-        icon.Margin = new Thickness(0, 0, 0, 5);
-
-        StackPanel stack = new() { Classes = { "asset-tile-content" } };
-        stack.Children.Add(icon);
         TextBlock nameLabel = new() { Text = display, Classes = { "asset-tile-label" } };
-        stack.Children.Add(nameLabel);
-        if (subtitle != null) stack.Children.Add(new TextBlock { Text = subtitle, Classes = { "asset-tile-subtitle" } });
-
         Grid contentGrid = new();
-        contentGrid.Children.Add(stack);
+        MaterialIcon coverIcon = iconFactory(40);
+        Grid coverHost = new() { Classes = { "asset-tile-cover-host" } };
+        coverHost.Children.Add(coverIcon);
+        // Sits above the icon or decoded thumbnail so hovering the preview still gives
+        // the same tint cue as the rest of the card. The loader replaces the icon at
+        // index 0, so this overlay stays the last child.
+        coverHost.Children.Add(new Border { Classes = { "asset-tile-cover-hover" } });
+
+        StackPanel captionText = new() { Classes = { "asset-tile-caption-text" } };
+        captionText.Children.Add(nameLabel);
+        if (subtitle != null)
+            captionText.Children.Add(new TextBlock { Text = subtitle, Classes = { "asset-tile-subtitle" } });
+        Border caption = new() { Classes = { "asset-tile-caption" }, Child = captionText };
+
+        DockPanel cover = new();
+        DockPanel.SetDock(caption, Dock.Bottom);
+        cover.Children.Add(caption);
+        cover.Children.Add(coverHost);
+        contentGrid.Children.Add(cover);
+
+        if (thumbnailLoader != null)
+            _ = LoadAndApplyCoverThumbnailAsync(thumbnailLoader, coverHost, coverIcon);
 
         if (!string.IsNullOrEmpty(badgeText))
         {
@@ -2353,17 +2366,15 @@ public partial class AssetsWindow : EditorWindow
         border.DoubleTapped += (_, _) => onDoubleTap();
         border.ContextMenu = contextMenu;
 
-        if (thumbnailLoader != null) _ = LoadAndApplyThumbnailAsync(thumbnailLoader, stack, icon);
-
         return border;
     }
 
     /// <summary>
-    /// Loads a tile's thumbnail asynchronously and swaps it in for the placeholder icon
-    /// once ready. If the tile has since been discarded (folder navigated away from before
-    /// the load finished), the icon is no longer in the panel and the swap is silently skipped.
+    /// Loads a cover thumbnail and swaps it in for the placeholder icon, filling the grid
+    /// that owns the top of the asset card.
     /// </summary>
-    private async Task LoadAndApplyThumbnailAsync(Func<Task<Bitmap?>> loader, StackPanel stack, MaterialIcon icon)
+    private async Task LoadAndApplyCoverThumbnailAsync(Func<Task<Bitmap?>> loader, Grid coverHost,
+        MaterialIcon icon)
     {
         Bitmap? bitmap;
         try { bitmap = await loader(); }
@@ -2372,21 +2383,18 @@ public partial class AssetsWindow : EditorWindow
 
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            int index = stack.Children.IndexOf(icon);
+            int index = coverHost.Children.IndexOf(icon);
             if (index < 0)
             {
-                // Tile discarded before the load finished: release the decoded thumbnail
-                // instead of leaving it for the finalizer.
                 bitmap.Dispose();
                 return;
             }
 
             tileThumbnails.Add(bitmap);
-            stack.Children[index] = new Image
+            coverHost.Children[index] = new Image
             {
                 Source = bitmap,
-                Classes = { "asset-tile-thumbnail" },
-                Margin = icon.Margin,
+                Classes = { "asset-tile-cover-image" },
             };
         });
     }
@@ -2415,6 +2423,12 @@ public partial class AssetsWindow : EditorWindow
         else if (isHovered) background = TintHover;
         else background = (IBrush)border.Tag!; // base background (tint or default)
         border.Background = background;
+
+        if (isSelected)
+        {
+            if (!border.Classes.Contains("selected")) border.Classes.Add("selected");
+        }
+        else border.Classes.Remove("selected");
     }
 
     private void CreateFolderTile(DirectoryInfo folder)
@@ -2468,10 +2482,10 @@ public partial class AssetsWindow : EditorWindow
         Func<Task<Bitmap?>>? thumbnailLoader = null;
         if (asset.Type == AssetType.Texture && File.Exists(fullPath))
             thumbnailLoader = () => LoadTexturePreviewAsync(fullPath);
-        else if (asset.Type == AssetType.SDF &&
-                 Path.GetExtension(asset.FileName).Equals(".dsdf", StringComparison.OrdinalIgnoreCase) &&
+        else if (asset.Type == AssetType.DSDF &&
                  File.Exists(fullPath))
-            thumbnailLoader = () => DsdfThumbnailRenderer.RenderAsync(fullPath, 128, 128);
+            thumbnailLoader = () => DsdfThumbnailRenderer.RenderAsync(fullPath,
+                ThumbnailDecodeWidth, ThumbnailCoverHeight);
 
         // Script assets get an accent border + corner badge showing their target
         string? badgeText = null;
@@ -2543,8 +2557,7 @@ public partial class AssetsWindow : EditorWindow
             return;
         }
 
-        if (asset.Type == AssetType.SDF &&
-            Path.GetExtension(asset.FileName).Equals(".dsdf", StringComparison.OrdinalIgnoreCase) &&
+        if (asset.Type == AssetType.DSDF &&
             ProjectManager.IsCurrentLoaded)
         {
             string fullPath = Path.Combine(ProjectManager.CurrentProjectPath!, asset.RelativePath);
@@ -2745,8 +2758,7 @@ public partial class AssetsWindow : EditorWindow
             string fullPath = Path.Combine(ProjectManager.CurrentProjectPath!, item.AssetMetadata.RelativePath);
             VisualStudioLauncher.OpenSolution(ProjectManager.CurrentProjectPath!, fullPath);
         }
-        else if (item.AssetMetadata?.Type == AssetType.SDF &&
-                 Path.GetExtension(item.FullPath).Equals(".dsdf", StringComparison.OrdinalIgnoreCase) &&
+        else if (item.AssetMetadata?.Type == AssetType.DSDF &&
                  GeometryEditorLauncher.OpenDocument(item.FullPath) is not null)
         {
             // DSDF models open in the Geometry Editor instead of the shell.
@@ -2870,8 +2882,7 @@ public partial class AssetsWindow : EditorWindow
     private ContextMenu BuildAssetContextMenu(AssetMetadata asset, Action requestRename)
     {
         string fullPath = Path.Combine(ProjectManager.CurrentProjectPath ?? "", asset.RelativePath);
-        bool isDsdf = asset.Type == AssetType.SDF &&
-                      Path.GetExtension(asset.FileName).Equals(".dsdf", StringComparison.OrdinalIgnoreCase);
+        bool isDsdf = asset.Type == AssetType.DSDF;
         ContextMenu menu = EditorMenus.Create();
         menu.Items.Add(EditorMenus.HeaderItem("Open", MaterialIconKind.FileDocument, () => 
         {
@@ -2934,14 +2945,13 @@ public partial class AssetsWindow : EditorWindow
             Classes = { "asset-rename-box" },
         };
 
-        StackPanel editStack = new() { Classes = { "asset-tile-stack" } };
+        StackPanel editStack = new() { Classes = { "asset-tile-editor-stack" } };
         editStack.Children.Add(isFolder ? new MaterialIcon
             {
                 Kind = MaterialIconKind.Folder,
                 Width = 48,
                 Height = 48,
                 Foreground = EditorColor.FromColor(ColorPalette.Mint),
-                Classes = { "asset-tile-icon" },
             } : CreateFileIcon(extension, 48));
         editStack.Children.Add(nameBox);
         if (!isFolder && !string.IsNullOrEmpty(extension))
@@ -3089,14 +3099,13 @@ public partial class AssetsWindow : EditorWindow
             Width = size,
             Height = size,
             Foreground = EditorColor.FromColor(iconColor),
-            Classes = { "asset-tile-icon" },
         };
     }
 
     private static string GetAssetTypeDisplayName(AssetType type) => type switch
     {
         AssetType.Texture => "Texture",
-        AssetType.SDF => "SDF",
+        AssetType.DSDF => "DSDF",
         AssetType.Material => "Material",
         AssetType.Script => "Script",
         AssetType.Audio => "Audio",
