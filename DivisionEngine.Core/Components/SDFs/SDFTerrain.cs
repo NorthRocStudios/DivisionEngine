@@ -89,7 +89,7 @@ namespace DivisionEngine.Components.SDFs
 
         [Foldout("Heightmap")]
         [Tooltip("Filtering used between heightmap texels")]
-        public Interpolation interpolation = Interpolation.Hermite;
+        public Interpolation interpolation = Interpolation.Bilinear;
 
         [Tooltip("Texels per side of a fixed terrain heightmap")]
         [Range(32, 4096)]
