@@ -6,6 +6,7 @@
 // for full license terms.
 //
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -59,6 +60,9 @@ namespace DivisionEngine.Editor
             SubscribeToEngineEvents();
             UpdatePlayControlsUI();
             SubscribeToProjectEvents();
+            SetupWelcomeScreen();
+            Opened += OnWindowOpened;
+            KeyDown += OnWindowKeyDown;
         }
 
         /// <inheritdoc/>
@@ -453,6 +457,67 @@ namespace DivisionEngine.Editor
         }
 
         #endregion layouts
+
+        #region welcome
+
+        /// <summary>
+        /// Connects the welcome panel to the editor commands. The panel is a plain view:
+        /// it reports what was chosen, and the window performs it.
+        /// </summary>
+        private void SetupWelcomeScreen()
+        {
+            WelcomeOverlay.NewProjectRequested += async (_, _) =>
+            {
+                WelcomeOverlay.Dismiss();
+                if (DataContext is MainWindowViewModel vm) await vm.NewProjectCommand.ExecuteAsync(null);
+            };
+
+            WelcomeOverlay.OpenProjectRequested += async (_, _) =>
+            {
+                WelcomeOverlay.Dismiss();
+                if (DataContext is MainWindowViewModel vm) await vm.OpenProjectCommand.ExecuteAsync(null);
+            };
+
+            WelcomeOverlay.ExitRequested += (_, _) =>
+            {
+                WelcomeOverlay.Dismiss();
+                if (DataContext is MainWindowViewModel vm) vm.ExitCommand.Execute(null);
+            };
+
+            WelcomeOverlay.RecentProjectRequested += path =>
+            {
+                WelcomeOverlay.Dismiss();
+                if (DataContext is MainWindowViewModel vm) vm.OpenRecentProjectCommand.Execute(path);
+            };
+        }
+
+        /// <summary>
+        /// Shows the welcome panel over the editor. Called at startup and from
+        /// Help &gt; Welcome Screen.
+        /// </summary>
+        public void ShowWelcomeScreen()
+        {
+            if (DataContext is not MainWindowViewModel vm) return;
+            WelcomeOverlay.Open(vm.RecentProjects);
+        }
+
+        private void OnWindowOpened(object? sender, EventArgs e)
+        {
+            // `--project` asks to go straight into a project (the interactive UI tests and
+            // file associations use it), so that path deliberately skips the welcome.
+            if (EditorProgram.StartupProjectPath is not null) return;
+            ShowWelcomeScreen();
+        }
+
+        /// <summary>Escape closes the welcome panel, like the dialogs elsewhere in the editor.</summary>
+        private void OnWindowKeyDown(object? sender, KeyEventArgs e)
+        {
+            if (WelcomeOverlay.HandleKey(e.Key)) e.Handled = true;
+        }
+
+        private void WelcomeMenuItem_Click(object? sender, RoutedEventArgs e) => ShowWelcomeScreen();
+
+        #endregion
         #region playMode
 
         /// <summary>
@@ -517,6 +582,9 @@ namespace DivisionEngine.Editor
             if (EngineCore.IsInPlayMode)
             {
                 FileMenu.IsEnabled = false;
+                // The welcome screen offers the same project actions as the File menu, so
+                // it is not offered while play mode is running either.
+                WelcomeMenuItem.IsEnabled = false;
 
                 if (EngineCore.IsPaused)
                 {
@@ -562,6 +630,7 @@ namespace DivisionEngine.Editor
                 PauseButton.IsEnabled = false;
 
                 FileMenu.IsEnabled = true;
+                WelcomeMenuItem.IsEnabled = true;
             }
         }
 

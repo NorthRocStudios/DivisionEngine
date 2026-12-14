@@ -354,6 +354,17 @@ internal static class CliCommandCatalog
             ],
             NewProjectTest.Run),
         new(
+            "welcometest",
+            "welcometest [--out <dir>]",
+            "Startup welcome checks (banner, version, links, recent projects and dismissal).",
+            [
+                "Options: --out <dir>   artifact directory (default artifacts/welcome)",
+                "Builds the real welcome panel offscreen, verifies a click inside the panel",
+                "does not close it while a click outside does, and checks the dimmed layer.",
+                "Writes screenshots; exits 1 on failure.",
+            ],
+            WelcomeTest.Run),
+        new(
             "recompile",
             "recompile [--project <dir>] [--verbose]",
             "Compile a Division project's scripts and report diagnostics.",

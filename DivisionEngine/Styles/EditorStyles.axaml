@@ -1,4 +1,4 @@
-﻿<!--
+<!--
   Division Engine editor: stylesheet entry point.
 
   App.axaml includes only this file, so this list is the editor's styling table of
@@ -49,6 +49,9 @@
 
   <!-- Window chrome. -->
   <StyleInclude Source="/Styles/MainWindow.axaml"/>
+
+  <!-- Startup welcome overlay (dimmed layer, panel, recent-project rows). -->
+  <StyleInclude Source="/Styles/WelcomeScreen.axaml"/>
 
   <!-- Tool windows. -->
   <StyleInclude Source="/Styles/Settings.axaml"/>

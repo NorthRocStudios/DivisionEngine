@@ -167,6 +167,20 @@ $pidCondition = New-Object System.Windows.Automation.PropertyCondition(
 $script:window = $autoRoot.FindFirst([System.Windows.Automation.TreeScope]::Children, $pidCondition)
 if ($null -eq $script:window) { throw 'UI Automation window element not found' }
 
+# 2b. This launch has no --project, so the startup welcome panel is over the editor.
+#     Dismiss it (a click outside the panel closes it) so the rest of the script can
+#     reach the menus.
+if ($null -ne (Wait-ForText 'Click anywhere outside to close' 30)) {
+    Click-InWindow 60 500
+    $closed = $false
+    for ($attempt = 0; $attempt -lt 40; $attempt++) {
+        if ($null -eq (Wait-ForText 'Click anywhere outside to close' 1)) { $closed = $true; break }
+        Start-Sleep -Milliseconds 150
+    }
+    if (-not $closed) { throw 'The startup welcome panel did not close' }
+    Write-Host 'dismissed the startup welcome panel'
+}
+
 # 3. View -> Geometry Editor (regular catalog entry; click its UIA text rectangle because
 #    custom menu headers do not expose an Invoke pattern).
 $menuCondition = New-Object System.Windows.Automation.PropertyCondition(

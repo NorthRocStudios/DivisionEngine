@@ -9,6 +9,9 @@
     <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
     <UseWPF>False</UseWPF>
     <StartupObject>DivisionEngine.Editor.EditorProgram</StartupObject>
+    <!-- Single source of truth for the version the editor reports (welcome screen,
+         About menus, CLI). Read at runtime through EditorVersion.cs. -->
+    <Version>0.1.0-alpha</Version>
   </PropertyGroup>
   <PropertyGroup Label="Avalonia">
     <AvaloniaXamlIlDebuggerLaunch>False</AvaloniaXamlIlDebuggerLaunch>

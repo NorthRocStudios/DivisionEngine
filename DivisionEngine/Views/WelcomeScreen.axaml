@@ -1,0 +1,121 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:icons="using:Material.Icons.Avalonia"
+             xmlns:local="using:DivisionEngine.Editor"
+             mc:Ignorable="d" d:DesignWidth="660" d:DesignHeight="560"
+             x:Class="DivisionEngine.Editor.WelcomeScreen"
+             x:DataType="local:WelcomeScreen"
+             IsVisible="False">
+  <!--Startup welcome, laid out like Blender's splash: one fixed panel in the middle of
+      the window over a slightly darkened editor. It is a control inside the main window,
+      not a Window of its own, so it cannot be dragged and clicking anywhere outside it
+      closes it.-->
+  <Grid x:Name="OverlayRoot" Classes="welcome-overlay">
+    <!--DownOnly: the panel keeps its designed size on a normal window and scales itself
+        down to fit a window smaller than the panel. The popup never reflows or moves.-->
+    <Viewbox Classes="welcome-panel-scaler" Stretch="Uniform" StretchDirection="DownOnly"
+             HorizontalAlignment="Center" VerticalAlignment="Center">
+      <Border x:Name="WelcomePanel" Classes="welcome-panel">
+        <Grid RowDefinitions="Auto,Auto,Auto">
+
+          <!-- ============================== Banner ============================== -->
+          <Border Grid.Row="0" x:Name="BannerBorder" Classes="welcome-banner" CornerRadius="5,5,0,0">
+            <Border.Background>
+              <ImageBrush Source="/Assets/welcome-banner.png" Stretch="UniformToFill"
+                          AlignmentX="Center" AlignmentY="Center"/>
+            </Border.Background>
+            <Grid>
+              <!--Darkens the top of the render just enough to keep the wordmark legible
+                  over the bright sky.-->
+              <Border Classes="welcome-banner-shade"/>
+              <Grid Margin="18,12,14,12" ColumnDefinitions="*,Auto" VerticalAlignment="Top">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                  <icons:MaterialIcon Kind="CubeScan" Classes="welcome-wordmark-glyph"/>
+                  <TextBlock Text="Division Engine" Classes="welcome-wordmark"/>
+                </StackPanel>
+                <Border Grid.Column="1" Classes="welcome-version-chip">
+                  <TextBlock x:Name="VersionText" Classes="welcome-version-text"/>
+                </Border>
+              </Grid>
+            </Grid>
+          </Border>
+
+          <!-- =============================== Body =============================== -->
+          <Grid Grid.Row="1" ColumnDefinitions="236,*">
+
+            <!--Start actions, mirroring Blender's "New File" column.-->
+            <StackPanel Grid.Column="0" Classes="welcome-start-column">
+              <TextBlock Text="START" Classes="welcome-section-title"/>
+              <Button x:Name="NewProjectButton" Classes="welcome-action-button" Click="NewProject_Click">
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                  <icons:MaterialIcon Kind="FolderPlus" Classes="welcome-action-icon"/>
+                  <TextBlock Text="New Project" Classes="welcome-action-label"/>
+                </StackPanel>
+              </Button>
+              <Button x:Name="OpenProjectButton" Classes="welcome-action-button" Click="OpenProject_Click">
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                  <icons:MaterialIcon Kind="FolderOpen" Classes="welcome-action-icon"/>
+                  <TextBlock Text="Open Project" Classes="welcome-action-label"/>
+                </StackPanel>
+              </Button>
+              <Button x:Name="ExitButton" Classes="welcome-action-button" Click="Exit_Click">
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                  <icons:MaterialIcon Kind="Power" Classes="welcome-action-icon"/>
+                  <TextBlock Text="Exit" Classes="welcome-action-label"/>
+                </StackPanel>
+              </Button>
+            </StackPanel>
+
+            <!--Recent projects: the rows are built in code from the editor settings so
+                missing folders can be dimmed and tooltipped.-->
+            <Border Grid.Column="1" Classes="welcome-recent-column">
+              <Grid RowDefinitions="Auto,*">
+                <TextBlock Grid.Row="0" Text="RECENT PROJECTS" Classes="welcome-section-title"/>
+                <Grid Grid.Row="1">
+                  <ScrollViewer x:Name="RecentScroll" Classes="welcome-recent-scroll">
+                    <StackPanel x:Name="RecentList" Classes="welcome-recent-list"/>
+                  </ScrollViewer>
+                  <StackPanel x:Name="RecentEmpty" Classes="welcome-recent-empty" IsVisible="False">
+                    <TextBlock Text="No recent projects yet" Classes="welcome-empty-title"/>
+                    <TextBlock Text="Projects you open from the editor show up here."
+                               Classes="welcome-empty-hint"/>
+                  </StackPanel>
+                </Grid>
+              </Grid>
+            </Border>
+          </Grid>
+
+          <!-- ============================== Footer ============================== -->
+          <Border Grid.Row="2" Classes="welcome-footer" CornerRadius="0,0,5,5">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+              <StackPanel Orientation="Horizontal" Spacing="2">
+                <Button x:Name="RepositoryLink" Classes="welcome-link" Click="Link_Click">
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <icons:MaterialIcon Kind="Github" Classes="welcome-link-icon"/>
+                    <TextBlock Text="GitHub" Classes="welcome-link-label"/>
+                  </StackPanel>
+                </Button>
+                <Button x:Name="WikiLink" Classes="welcome-link" Click="Link_Click">
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <icons:MaterialIcon Kind="BookOpenVariant" Classes="welcome-link-icon"/>
+                    <TextBlock Text="Wiki" Classes="welcome-link-label"/>
+                  </StackPanel>
+                </Button>
+                <Button x:Name="WebsiteLink" Classes="welcome-link" Click="Link_Click">
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <icons:MaterialIcon Kind="Web" Classes="welcome-link-icon"/>
+                    <TextBlock Text="Website" Classes="welcome-link-label"/>
+                  </StackPanel>
+                </Button>
+              </StackPanel>
+              <TextBlock Grid.Column="2" Text="Click anywhere outside to close"
+                         Classes="welcome-dismiss-hint"/>
+            </Grid>
+          </Border>
+        </Grid>
+      </Border>
+    </Viewbox>
+  </Grid>
+</UserControl>

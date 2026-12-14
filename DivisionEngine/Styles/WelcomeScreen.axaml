@@ -1,0 +1,249 @@
+<!--
+  Division Engine editor: startup welcome screen.
+
+  One sheet for the welcome overlay: the dimmed layer over the editor, the centred panel
+  and its three bands (banner, body, footer). The rows inside the body are built in
+  WelcomeScreen.axaml.cs, so the looks they reuse are declared here once.
+
+  Class naming follows the rest of the editor: `welcome-` prefix on every class, so none
+  of these can collide with another panel's vocabulary.
+
+  The banner is a brush rather than an Image so the border's rounded top corners clip the
+  render. Its darkening gradient is what keeps the wordmark readable over the bright sky
+  in the screenshot.
+-->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:materialIcons="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia">
+
+  <!-- ================================ Overlay ================================ -->
+
+  <!-- Covers the whole window. 25% black is enough to set the panel apart without
+       hiding the editor behind it; the press that is not inside the panel closes it. -->
+  <Style Selector="Grid.welcome-overlay">
+    <Setter Property="Background" Value="#40000000"/>
+  </Style>
+
+  <!-- Keeps the panel off the window edges so the dimmed frame reads on every side. -->
+  <Style Selector="Viewbox.welcome-panel-scaler">
+    <Setter Property="Margin" Value="20"/>
+  </Style>
+
+  <!-- ================================= Panel ================================= -->
+
+  <!-- Almost opaque, so the controls stay legible while a hint of the dimmed editor
+       still shows through. Sharp dark edge and a deep shadow lift it off the overlay. -->
+  <Style Selector="Border.welcome-panel">
+    <Setter Property="Width" Value="660"/>
+    <Setter Property="Background" Value="#F21B1B1B"/>
+    <Setter Property="BorderBrush" Value="#3C3C3C"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="5"/>
+    <Setter Property="BoxShadow" Value="0 16 44 0 #99000000"/>
+  </Style>
+
+  <!-- ================================= Banner ================================ -->
+
+  <!-- Height fixes the crop of the 2.24:1 render; the brush fills and centres it. -->
+  <Style Selector="Border.welcome-banner">
+    <Setter Property="Height" Value="232"/>
+  </Style>
+
+  <Style Selector="Border.welcome-banner-shade">
+    <Setter Property="Background">
+      <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+        <GradientStop Color="#A6000000" Offset="0"/>
+        <GradientStop Color="#40000000" Offset="0.55"/>
+        <GradientStop Color="#00000000" Offset="1"/>
+      </LinearGradientBrush>
+    </Setter>
+  </Style>
+
+  <!-- Product wordmark in the banner's dark corner. The 17px display size sits above the
+       token scale (the menu bar's title is the other one), so it is a literal. -->
+  <Style Selector="TextBlock.welcome-wordmark">
+    <Setter Property="FontSize" Value="17"/>
+    <Setter Property="FontWeight" Value="Bold"/>
+    <Setter Property="Foreground" Value="#FFFFFF"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.welcome-wordmark-glyph">
+    <Setter Property="Width" Value="19"/>
+    <Setter Property="Height" Value="19"/>
+    <Setter Property="Foreground" Value="#BFFF00"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- Version chip pinned to the bright top-right corner; the dark plate keeps it
+       readable wherever the render underneath happens to be bright. -->
+  <Style Selector="Border.welcome-version-chip">
+    <Setter Property="Background" Value="#99000000"/>
+    <Setter Property="BorderBrush" Value="#40FFFFFF"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="Padding" Value="7,3"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="TextBlock.welcome-version-text">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="#ECECEC"/>
+  </Style>
+
+  <!-- ================================== Body ================================= -->
+
+  <!-- Left column: the start actions, equivalent to Blender's "New File" list. -->
+  <Style Selector="StackPanel.welcome-start-column">
+    <Setter Property="Margin" Value="16,14,12,16"/>
+    <Setter Property="Spacing" Value="2"/>
+  </Style>
+
+  <Style Selector="TextBlock.welcome-section-title">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="FontWeight" Value="Bold"/>
+    <Setter Property="Foreground" Value="#8A8A8A"/>
+    <Setter Property="Margin" Value="2,0,0,7"/>
+  </Style>
+
+  <!-- One flat action row per entry; the whole row is the hit target. -->
+  <Style Selector="Button.welcome-action-button">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="Padding" Value="8,6"/>
+    <Setter Property="Margin" Value="0,1"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+    <Setter Property="HorizontalContentAlignment" Value="Left"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="Button.welcome-action-button:pointerover">
+    <Setter Property="Background" Value="#2A2A2A"/>
+  </Style>
+  <Style Selector="Button.welcome-action-button:pressed">
+    <Setter Property="Background" Value="#343434"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.welcome-action-icon">
+    <Setter Property="Width" Value="16"/>
+    <Setter Property="Height" Value="16"/>
+    <Setter Property="Foreground" Value="#B4B4B4"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="TextBlock.welcome-action-label">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Foreground" Value="#DDDDDD"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="Button.welcome-action-button:pointerover TextBlock.welcome-action-label">
+    <Setter Property="Foreground" Value="#FFFFFF"/>
+  </Style>
+
+  <!-- Right column: recent projects, separated from the actions by a hairline. -->
+  <Style Selector="Border.welcome-recent-column">
+    <Setter Property="BorderBrush" Value="#2A2A2A"/>
+    <Setter Property="BorderThickness" Value="1,0,0,0"/>
+    <Setter Property="Padding" Value="14,14,14,16"/>
+  </Style>
+
+  <!-- Caps the list at about five rows; more projects scroll instead of stretching the
+       panel down the window. -->
+  <Style Selector="ScrollViewer.welcome-recent-scroll">
+    <Setter Property="MaxHeight" Value="208"/>
+    <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+    <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+  </Style>
+  <Style Selector="StackPanel.welcome-recent-list">
+    <Setter Property="Spacing" Value="1"/>
+  </Style>
+
+  <Style Selector="Button.welcome-recent-row">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="Padding" Value="6,5"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="Button.welcome-recent-row:pointerover">
+    <Setter Property="Background" Value="#262626"/>
+  </Style>
+  <!-- A project that has been moved or deleted stays listed, but reads as unavailable. -->
+  <Style Selector="Button.welcome-recent-row.missing">
+    <Setter Property="Opacity" Value="0.55"/>
+  </Style>
+
+  <Style Selector="materialIcons|MaterialIcon.welcome-recent-icon">
+    <Setter Property="Width" Value="15"/>
+    <Setter Property="Height" Value="15"/>
+    <Setter Property="Foreground" Value="#8F8F8F"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="TextBlock.welcome-recent-name">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="#E2E2E2"/>
+    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+  </Style>
+  <Style Selector="TextBlock.welcome-recent-path">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="#8A8A8A"/>
+    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    <Setter Property="Margin" Value="0,1,0,0"/>
+  </Style>
+
+  <Style Selector="StackPanel.welcome-recent-empty">
+    <Setter Property="Spacing" Value="3"/>
+    <Setter Property="Margin" Value="2,10,0,0"/>
+  </Style>
+  <Style Selector="TextBlock.welcome-empty-title">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
+    <Setter Property="Foreground" Value="#B8B8B8"/>
+  </Style>
+  <Style Selector="TextBlock.welcome-empty-hint">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Foreground" Value="#7A7A7A"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+
+  <!-- ================================= Footer ================================ -->
+
+  <Style Selector="Border.welcome-footer">
+    <Setter Property="Background" Value="#141414"/>
+    <Setter Property="BorderBrush" Value="#2A2A2A"/>
+    <Setter Property="BorderThickness" Value="0,1,0,0"/>
+    <Setter Property="Padding" Value="10,6"/>
+  </Style>
+
+  <Style Selector="Button.welcome-link">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Base}"/>
+    <Setter Property="Padding" Value="8,4"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="Button.welcome-link:pointerover">
+    <Setter Property="Background" Value="#2A2A2A"/>
+  </Style>
+  <Style Selector="materialIcons|MaterialIcon.welcome-link-icon">
+    <Setter Property="Width" Value="13"/>
+    <Setter Property="Height" Value="13"/>
+    <Setter Property="Foreground" Value="#9A9A9A"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="TextBlock.welcome-link-label">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
+    <Setter Property="Foreground" Value="#BEBEBE"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="Button.welcome-link:pointerover TextBlock.welcome-link-label">
+    <Setter Property="Foreground" Value="#FFFFFF"/>
+  </Style>
+
+  <Style Selector="TextBlock.welcome-dismiss-hint">
+    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Caption}"/>
+    <Setter Property="Foreground" Value="#6F6F6F"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="0,0,6,0"/>
+  </Style>
+
+</Styles>

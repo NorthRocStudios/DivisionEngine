@@ -13,25 +13,28 @@
         Title="Division Engine" Classes="main-window">
   <!--Editor window content templates live in App.axaml so floating windows can use them too.-->
 
-  <!--Main Window-->
-  <DockPanel Classes="main-workspace">
-    <!--Main Menu-->
-    <StackPanel DockPanel.Dock="Top" Classes="main-menu-bar">
-      <TextBlock Text="Division Engine" Classes="main-title"/>
+  <!--Root layout: the editor fills the window and the startup welcome draws over it, so
+      the dimmed layer covers the menu bar too.-->
+  <Grid>
+    <!--Main Window-->
+    <DockPanel Classes="main-workspace">
+      <!--Main Menu-->
+      <StackPanel DockPanel.Dock="Top" Classes="main-menu-bar">
+        <TextBlock Text="Division Engine" Classes="main-title"/>
         <Menu Classes="main-menu" IsTextSearchEnabled="True">
-            <!--File / Edit Menu-->
-        <MenuItem x:Name="FileMenu" Header="File" Classes="main-menu-item">
+          <!--File / Edit Menu-->
+          <MenuItem x:Name="FileMenu" Header="File" Classes="main-menu-item">
             <MenuItem Header="New" Command="{Binding NewProjectCommand}" Classes="main-menu-item"/>
             <MenuItem Header="Open" Command="{Binding OpenProjectCommand}" Classes="main-menu-item"/>
 
             <!-- Recent Projects Submenu -->
             <MenuItem Header="Recent Projects" Classes="main-menu-item" IsEnabled="{Binding HasRecentProjects}"
-                        ItemsSource="{Binding RecentProjectMenuItems}">
-                <MenuItem.HeaderTemplate>
-                    <DataTemplate>
-                        <TextBlock Text="Recent Projects"/>
-                    </DataTemplate>
-                </MenuItem.HeaderTemplate>
+                      ItemsSource="{Binding RecentProjectMenuItems}">
+              <MenuItem.HeaderTemplate>
+                <DataTemplate>
+                  <TextBlock Text="Recent Projects"/>
+                </DataTemplate>
+              </MenuItem.HeaderTemplate>
             </MenuItem>
             <Separator/>
 
@@ -41,8 +44,8 @@
             <MenuItem Header="Save As" Command="{Binding SaveProjectAsCommand}" Classes="main-menu-item"/>
             <Separator/>
             <MenuItem Header="Exit" Command="{Binding ExitCommand}" Classes="main-menu-item"/>
-        </MenuItem>
-        <MenuItem Header="Edit" Classes="main-menu-item">
+          </MenuItem>
+          <MenuItem Header="Edit" Classes="main-menu-item">
             <MenuItem Header="Undo" Command="{Binding UndoCommand}" IsEnabled="{Binding CanUndo}" Classes="main-menu-item"/>
             <MenuItem Header="Redo" Command="{Binding RedoCommand}" IsEnabled="{Binding CanRedo}" Classes="main-menu-item"/>
             <Separator/>
@@ -52,94 +55,101 @@
             <MenuItem Header="Recompile Scripts" Command="{Binding RecompileScriptsCommand}" Classes="main-menu-item"/>
             <Separator/>
             <MenuItem Header="Clear Shader Cache and Recompile" Command="{Binding ClearShaderCacheCommand}" Classes="main-menu-item"/>
-        </MenuItem>
-            <!--Add Entity Menu-->
-        <!--Built in MainWindow.axaml.cs from EntityCreationCatalog so it mirrors the
-            World window's context menu (categories, icons and entries).-->
-        <MenuItem x:Name="AddMenu" Header="Add" Classes="main-menu-item"/>
-            <!--Layouts Menu (built in MainWindow.axaml.cs so custom layouts can appear)-->
-        <MenuItem x:Name="LayoutsMenu" Header="Layouts" IsEnabled="{Binding LayoutsEnabled}" Classes="main-menu-item"/>
-            <!--Other Menus-->
-        <MenuItem x:Name="ViewMenu" Header="View" Classes="main-menu-item"/>
-        <MenuItem Header="Logs" Classes="main-menu-item">
+          </MenuItem>
+          <!--Add Entity Menu-->
+          <!--Built in MainWindow.axaml.cs from EntityCreationCatalog so it mirrors the
+              World window's context menu (categories, icons and entries).-->
+          <MenuItem x:Name="AddMenu" Header="Add" Classes="main-menu-item"/>
+          <!--Layouts Menu (built in MainWindow.axaml.cs so custom layouts can appear)-->
+          <MenuItem x:Name="LayoutsMenu" Header="Layouts" IsEnabled="{Binding LayoutsEnabled}" Classes="main-menu-item"/>
+          <!--Other Menus-->
+          <MenuItem x:Name="ViewMenu" Header="View" Classes="main-menu-item"/>
+          <MenuItem Header="Logs" Classes="main-menu-item">
             <MenuItem Header="Open Log Directory" Command="{Binding OpenLogDirectoryCommand}" Classes="main-menu-item"/>
             <MenuItem Header="Open Current Log File" Command="{Binding OpenLogFileCommand}" Classes="main-menu-item"/>
-        </MenuItem>
-        <MenuItem Header="Help" Classes="main-menu-item">
+          </MenuItem>
+          <MenuItem Header="Help" Classes="main-menu-item">
+            <MenuItem x:Name="WelcomeMenuItem" Header="Welcome Screen" Click="WelcomeMenuItem_Click" Classes="main-menu-item"/>
+            <Separator/>
             <MenuItem Header="About" Command="{Binding AboutCommand}" Classes="main-menu-item"/>
             <MenuItem Header="Roadmap" Command="{Binding RoadmapCommand}" Classes="main-menu-item"/>
             <MenuItem Header="Forum" Command="{Binding ForumCommand}" Classes="main-menu-item"/>
             <Separator/>
             <MenuItem Header="Check Out Our Website!" Command="{Binding NorthRocCommand}" Classes="main-menu-item"/>
-        </MenuItem>
+          </MenuItem>
         </Menu>
-    
+
         <!-- Vertical Separator Line -->
         <Rectangle Classes="main-menu-divider"/>
 
         <!-- Play Controls Toolbar -->
         <Border Classes="main-play-bar">
-            <StackPanel Classes="main-play-controls">
-                <!-- Play/Stop Button -->
-                <Button x:Name="PlayButton" Classes="main-play-button main-play-button-start">
-                    <Button.Content>
-                        <icons:MaterialIcon x:Name="PlayIcon" Kind="Play" Classes="main-play-icon"/>
-                    </Button.Content>
-                </Button>
-            
-                <!-- Pause/Resume Button -->
-                <Button x:Name="PauseButton" Classes="main-play-button">
-                    <Button.Content>
-                        <icons:MaterialIcon x:Name="PauseIcon" Kind="Pause" Classes="main-pause-icon"/>
-                    </Button.Content>
-                </Button>
-            
-                <!-- Advance Frame Button (only enabled when paused) -->
-                <Button x:Name="AdvanceFrameButton" Classes="main-play-button main-play-button-end" IsEnabled="False">
-                    <Button.Content>
-                        <icons:MaterialIcon Kind="StepForward" Classes="main-step-icon"/>
-                    </Button.Content>
-                </Button>
-            
-                <!-- Game Mode Indicator -->
-                <Border x:Name="GameModeIndicator" Classes="main-game-mode">
-                    <TextBlock x:Name="GameModeText" Text="Editing" Classes="main-game-mode-text"/>
-                </Border>
+          <StackPanel Classes="main-play-controls">
+            <!-- Play/Stop Button -->
+            <Button x:Name="PlayButton" Classes="main-play-button main-play-button-start">
+              <Button.Content>
+                <icons:MaterialIcon x:Name="PlayIcon" Kind="Play" Classes="main-play-icon"/>
+              </Button.Content>
+            </Button>
 
-                <!-- Renderer Path Toggle -->
-                <ToggleButton x:Name="VoxelToggle" Classes="main-voxel-toggle"
-                              ToolTip.Tip="Toggle between exact SDF ray marching and the world-stable de-voxelized SDF clipmap">
-                    <StackPanel Orientation="Horizontal" Spacing="5">
-                        <icons:MaterialIcon x:Name="VoxelIcon" Kind="CubeOutline" Classes="main-voxel-icon"/>
-                        <TextBlock x:Name="VoxelText" Text="Voxel SDF (Preview)" Classes="main-voxel-text"/>
-                    </StackPanel>
-                </ToggleButton>
-            </StackPanel>
+            <!-- Pause/Resume Button -->
+            <Button x:Name="PauseButton" Classes="main-play-button">
+              <Button.Content>
+                <icons:MaterialIcon x:Name="PauseIcon" Kind="Pause" Classes="main-pause-icon"/>
+              </Button.Content>
+            </Button>
+
+            <!-- Advance Frame Button (only enabled when paused) -->
+            <Button x:Name="AdvanceFrameButton" Classes="main-play-button main-play-button-end" IsEnabled="False">
+              <Button.Content>
+                <icons:MaterialIcon Kind="StepForward" Classes="main-step-icon"/>
+              </Button.Content>
+            </Button>
+
+            <!-- Game Mode Indicator -->
+            <Border x:Name="GameModeIndicator" Classes="main-game-mode">
+              <TextBlock x:Name="GameModeText" Text="Editing" Classes="main-game-mode-text"/>
+            </Border>
+
+            <!-- Renderer Path Toggle -->
+            <ToggleButton x:Name="VoxelToggle" Classes="main-voxel-toggle"
+                          ToolTip.Tip="Toggle between exact SDF ray marching and the world-stable de-voxelized SDF clipmap">
+              <StackPanel Orientation="Horizontal" Spacing="5">
+                <icons:MaterialIcon x:Name="VoxelIcon" Kind="CubeOutline" Classes="main-voxel-icon"/>
+                <TextBlock x:Name="VoxelText" Text="Voxel SDF (Preview)" Classes="main-voxel-text"/>
+              </StackPanel>
+            </ToggleButton>
+          </StackPanel>
         </Border>
-    </StackPanel>
+      </StackPanel>
 
-   <!--Bottom Utility Bar-->
-    <Grid DockPanel.Dock="Bottom" Classes="main-status-bar">
+      <!--Bottom Utility Bar-->
+      <Grid DockPanel.Dock="Bottom" Classes="main-status-bar">
         <!--Recent Controls Block-->
         <TextBlock x:Name="RecentControlsText" Text="{Binding RecentControlsText}" Classes="main-status-text"/>
 
         <!--Progress Bar And Text-->
         <Grid Classes="main-progress-area">
-            <Border x:Name="ProgressBarContainer" Classes="main-progress-container">
-                <ProgressBar x:Name="UniversalProgressBar" Classes="main-progress-bar" IsHitTestVisible="True"/>
-            </Border>
-        
-            <!--Text Overlays-->
-            <TextBlock x:Name="ProgressPercentageText" Text="0%" Classes="main-progress-text"
-                       IsHitTestVisible="False"
-                       IsVisible="{Binding #UniversalProgressBar.IsVisible}"/>
-            <TextBlock x:Name="TaskCountText" Text="0" Classes="main-task-count"
-                       IsHitTestVisible="False"
-                       IsVisible="{Binding #UniversalProgressBar.IsVisible}"/>
-        </Grid>
-    </Grid>
+          <Border x:Name="ProgressBarContainer" Classes="main-progress-container">
+            <ProgressBar x:Name="UniversalProgressBar" Classes="main-progress-bar" IsHitTestVisible="True"/>
+          </Border>
 
-    <!--Dockable editor layout (tab groups, splits and floating windows)-->
-    <windowing:DockHost x:Name="EditorDockHost"/>
-  </DockPanel>
+          <!--Text Overlays-->
+          <TextBlock x:Name="ProgressPercentageText" Text="0%" Classes="main-progress-text"
+                     IsHitTestVisible="False"
+                     IsVisible="{Binding #UniversalProgressBar.IsVisible}"/>
+          <TextBlock x:Name="TaskCountText" Text="0" Classes="main-task-count"
+                     IsHitTestVisible="False"
+                     IsVisible="{Binding #UniversalProgressBar.IsVisible}"/>
+        </Grid>
+      </Grid>
+
+      <!--Dockable editor layout (tab groups, splits and floating windows)-->
+      <windowing:DockHost x:Name="EditorDockHost"/>
+    </DockPanel>
+
+    <!--Startup welcome: a control rather than a window, so it covers the whole editor,
+        cannot be dragged, and closes on a click anywhere outside of it.-->
+    <local:WelcomeScreen x:Name="WelcomeOverlay" IsVisible="False"/>
+  </Grid>
 </Window>

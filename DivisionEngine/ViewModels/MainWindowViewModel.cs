@@ -619,7 +619,7 @@ namespace DivisionEngine.Editor.ViewModels
         {
             Process.Start(new ProcessStartInfo
             {
-                FileName = "https://github.com/NorthRocStudios/DivisionEngine/wiki",
+                FileName = EditorLinks.Wiki,
                 UseShellExecute = true,
             });
         }
@@ -629,7 +629,7 @@ namespace DivisionEngine.Editor.ViewModels
         {
             Process.Start(new ProcessStartInfo
             {
-                FileName = "https://trello.com/b/mWtyHBMf/division-engine",
+                FileName = EditorLinks.Roadmap,
                 UseShellExecute = true,
             });
         }
@@ -639,7 +639,7 @@ namespace DivisionEngine.Editor.ViewModels
         {
             Process.Start(new ProcessStartInfo
             {
-                FileName = "https://github.com/NorthRocStudios/DivisionEngine/discussions",
+                FileName = EditorLinks.Discussions,
                 UseShellExecute = true,
             });
         }
@@ -649,7 +649,7 @@ namespace DivisionEngine.Editor.ViewModels
         {
             Process.Start(new ProcessStartInfo
             {
-                FileName = "https://northroc.org/",
+                FileName = EditorLinks.Website,
                 UseShellExecute = true,
             });
         }

@@ -43,6 +43,7 @@ DivisionEngine.Editor.exe --cli windowtest    # dock layouts, built-in presets, 
 DivisionEngine.Editor.exe --cli worldtest     # world assets, save state and the World window
 DivisionEngine.Editor.exe --cli multiworldtest # additive worlds: scoped systems, combined rendering, persistence, play mode
 DivisionEngine.Editor.exe --cli newprojecttest # File > New: save, default world/layout, renderer rebind
+DivisionEngine.Editor.exe --cli welcometest   # startup welcome screen: banner, version, links, dismissal
 DivisionEngine.Editor.exe --cli environmentdroptest # environment texture drops: material lookup, object ID picking, undo
 DivisionEngine.Editor.exe --cli curvetest     # animation curve evaluation and serialization
 DivisionEngine.Editor.exe --cli posttest      # lens distortion, chromatic aberration and colour curves
