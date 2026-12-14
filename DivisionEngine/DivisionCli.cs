@@ -664,11 +664,79 @@ namespace DivisionEngine.Editor
             }
         }
 
+        /// <summary>
+        /// Applies the camera's temporal anti-aliasing switches for headless captures and
+        /// benchmarks.
+        /// </summary>
+        private static void ApplyTaaOptions(string[] args)
+        {
+            Camera? camera = FindFirstCamera();
+            if (camera is null) return;
+
+            if (HasFlag(args, "--taa")) camera.enableTaa = true;
+            if (HasFlag(args, "--no-taa")) camera.enableTaa = false;
+
+            float? jitter = GetOptionalFloat(args, "--taa-jitter");
+            if (jitter.HasValue)
+            {
+                camera.enableTaa = true;
+                camera.taaJitterScale = System.Math.Clamp(jitter.Value, 0f, 1f);
+            }
+
+            float? history = GetOptionalFloat(args, "--taa-history");
+            if (history.HasValue)
+            {
+                camera.enableTaa = true;
+                camera.taaHistoryWeight = System.Math.Clamp(history.Value, 0.5f, 0.99f);
+            }
+
+            float? clamp = GetOptionalFloat(args, "--taa-clamp");
+            if (clamp.HasValue)
+            {
+                camera.enableTaa = true;
+                camera.taaClampScale = System.Math.Clamp(clamp.Value, 0f, 4f);
+            }
+
+            float? sharpness = GetOptionalFloat(args, "--taa-sharpen");
+            if (sharpness.HasValue)
+            {
+                camera.enableTaa = true;
+                camera.taaSharpness = System.Math.Clamp(sharpness.Value, 0f, 1f);
+            }
+
+            float? motion = GetOptionalFloat(args, "--taa-motion");
+            if (motion.HasValue)
+            {
+                camera.enableTaa = true;
+                camera.taaMotionAdaptation = System.Math.Clamp(motion.Value, 0f, 1f);
+            }
+
+            float? depth = GetOptionalFloat(args, "--taa-depth");
+            if (depth.HasValue)
+            {
+                camera.enableTaa = true;
+                camera.taaDepthTolerance = System.Math.Clamp(depth.Value, 0.001f, 0.5f);
+            }
+
+            int? debug = GetOptionalInt(args, "--taa-debug");
+            if (debug.HasValue)
+            {
+                camera.enableTaa = true;
+                camera.debugCTSS = debug.Value switch
+                {
+                    1 => Camera.AntiAliasingDebugMode.TaaMotion,
+                    2 => Camera.AntiAliasingDebugMode.TaaHistory,
+                    _ => Camera.AntiAliasingDebugMode.Disabled,
+                };
+            }
+        }
+
         private static void ApplyTestRenderOptions(string[] args)
         {
             ApplyCtssOptions(args);
             ApplySmaaOptions(args);
             ApplyFxaaOptions(args);
+            ApplyTaaOptions(args);
 
             // Reference renders raise the primary sample count so the stochastic
             // reflection estimate converges; denoise quality metrics compare against them.
@@ -698,10 +766,11 @@ namespace DivisionEngine.Editor
             {
                 foreach ((uint _, Camera camera) in WorldManager.CurrentWorld.QueryData<Camera>())
                 {
-                    // --no-post removes the post chain (including FXAA and SMAA) so a
+                    // --no-post removes the post chain (including TAA, FXAA and SMAA) so a
                     // capture shows the raw SDF pass. CTSS runs inside that pass and stays on.
                     camera.enableFxaa = false;
                     camera.enableSmaa = false;
+                    camera.enableTaa = false;
                     camera.enableDenoise = false;
                     break;
                 }

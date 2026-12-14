@@ -452,19 +452,13 @@ namespace DivisionEngine.Editor.Windowing
                 ClipToBounds = true,
                 Child = layout,
                 Cursor = new Cursor(StandardCursorType.Hand),
-                Transitions =
-                [
-                    new BrushTransition
-                    {
-                        Property = Border.BackgroundProperty,
-                        Duration = TimeSpan.FromMilliseconds(190),
-                        Easing = new CubicEaseOut(),
-                    },
-                ]
             };
 
-            // Hover is deliberately restrained: the tab surface lightens a little so the
-            // strip stays calm under the pointer, selected or not.
+            // Hover is deliberately restrained and immediate: the tab surface lightens a
+            // little so the strip stays calm under the pointer, selected or not. The
+            // background is deliberately not transitioned: fading it from
+            // Brushes.Transparent (white at zero alpha) to the tint passes through a pale
+            // wash, which reads as a flash when the pointer sweeps between tabs.
             TabHeaderView headerView = new(tab, container, sheen, title, icon);
             container.PointerEntered += (_, _) =>
             {

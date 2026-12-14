@@ -23,6 +23,7 @@ namespace DivisionEngine.Components
             FXAA = 1,
             CTSS = 2,
             SMAA = 3,
+            TAA = 4,
         }
 
         /// <summary>
@@ -37,6 +38,8 @@ namespace DivisionEngine.Components
             CtssCoverage = 4,
             SmaaEdges = 5,
             SmaaWeights = 6,
+            TaaMotion = 7,
+            TaaHistory = 8,
         }
 
         /// <summary>
@@ -120,6 +123,7 @@ namespace DivisionEngine.Components
         {
             get
             {
+                if (enableTaa) return AntiAliasingMode.TAA;
                 if (enableSmaa) return AntiAliasingMode.SMAA;
                 if (enableCtss) return AntiAliasingMode.CTSS;
                 if (enableFxaa) return AntiAliasingMode.FXAA;
@@ -130,6 +134,7 @@ namespace DivisionEngine.Components
                 enableFxaa = value == AntiAliasingMode.FXAA;
                 enableCtss = value == AntiAliasingMode.CTSS;
                 enableSmaa = value == AntiAliasingMode.SMAA;
+                enableTaa = value == AntiAliasingMode.TAA;
             }
         }
 
@@ -248,13 +253,78 @@ namespace DivisionEngine.Components
         public float smaaPredicationStrength = 0.4f;
 
         /// <summary>
+        /// Whether temporal anti-aliasing runs in the post-processing stage.
+        /// </summary>
+        [Space(10f)]
+        [DisplayName("TAA")]
+        [Tooltip("Temporal anti-aliasing (accumulates subpixel-jittered frames through reprojection)")]
+        public bool enableTaa;
+
+        /// <summary>
+        /// Subpixel jitter amplitude as a fraction of one pixel. Zero disables the jitter
+        /// and with it the supersampling half of TAA; the history still stabilises noise.
+        /// </summary>
+        [Range(0f, 1f)]
+        [DisplayName("TAA Jitter")]
+        [Tooltip("Subpixel jitter amplitude in pixels (1 = full pixel, 0 = no jitter)")]
+        public float taaJitterScale = 1f;
+        /// <summary>
+        /// How much of the accumulated history the next frame keeps. Higher is steadier
+        /// but lags moving content for longer.
+        /// </summary>
+        [Range(0.5f, 0.99f)]
+        [DisplayName("TAA History")]
+        [Tooltip("Previous-frame weight (higher = steadier, but ghosts longer on motion)")]
+        public float taaHistoryWeight = 0.9f;
+        /// <summary>
+        /// Width of the neighbourhood colour box the history is clipped to, in units of
+        /// the local standard deviation. Lower values reject stale history harder.
+        /// </summary>
+        [Range(0f, 4f)]
+        [DisplayName("TAA Clamp")]
+        [Tooltip("History clip width in local standard deviations (lower rejects ghosting harder)")]
+        public float taaClampScale = 1.5f;
+        /// <summary>
+        /// Sharpening applied to the resolved image to recover the detail the history
+        /// blend softens. Zero leaves the blended result untouched.
+        /// </summary>
+        [Range(0f, 1f)]
+        [DisplayName("TAA Sharpen")]
+        [Tooltip("Post-resolve sharpening (0 keeps the resolved image; more rings on hard edges)")]
+        public float taaSharpness;
+        /// <summary>
+        /// Relative depth change at which the history is trusted less (it is not discarded
+        /// outright: a subpixel jitter moves the sample across a surface, which changes the
+        /// depth even when the surface is the same).
+        /// </summary>
+        [Range(0.001f, 0.5f)]
+        [DisplayName("TAA Depth Tol")]
+        [Tooltip("Relative depth change that weakens the history at a disocclusion")]
+        public float taaDepthTolerance = 0.1f;
+        /// <summary>
+        /// Minimum normal agreement (dot product) for trusting the history fully.
+        /// </summary>
+        [Range(0f, 1f)]
+        [DisplayName("TAA Normal Tol")]
+        [Tooltip("Minimum normal agreement for trusting history (higher reacts to more edges)")]
+        public float taaNormalTolerance = 0.9f;
+        /// <summary>
+        /// How strongly screen-space motion lowers the history weight. This is what keeps
+        /// fast camera moves from smearing; zero keeps a constant history weight.
+        /// </summary>
+        [Range(0f, 1f)]
+        [DisplayName("TAA Motion")]
+        [Tooltip("How much screen-space motion lowers the history weight (higher = less smear)")]
+        public float taaMotionAdaptation = 0.5f;
+
+        /// <summary>
         /// Combined debug view for the selected anti-aliasing method. Shared by FXAA
-        /// (threshold/direction), CTSS (samples/coverage) and SMAA (edges/weights), so it
-        /// is the last option.
+        /// (threshold/direction), CTSS (samples/coverage), SMAA (edges/weights) and TAA
+        /// (motion/history), so it is the last option.
         /// </summary>
         [Space(10f)]
         [DisplayName("AA Debug")]
-        [Tooltip("Anti-aliasing debug view (FXAA threshold/direction, CTSS samples/coverage or SMAA edges/weights)")]
+        [Tooltip("Anti-aliasing debug view (FXAA threshold/direction, CTSS samples/coverage, SMAA edges/weights or TAA motion/history)")]
         [EndFoldout] public AntiAliasingDebugMode debugCTSS = AntiAliasingDebugMode.Disabled;
 
 
@@ -279,6 +349,7 @@ namespace DivisionEngine.Components
             enableFxaa = enableFxaa,
             enableCtss = enableCtss,
             enableSmaa = enableSmaa,
+            enableTaa = enableTaa,
             fxaaThreshold = fxaaThreshold,
             fxaaStrength = fxaaStrength,
             fxaaKernelSize = fxaaKernelSize,
@@ -296,6 +367,14 @@ namespace DivisionEngine.Components
             smaaPredicationThreshold = smaaPredicationThreshold,
             smaaPredicationScale = smaaPredicationScale,
             smaaPredicationStrength = smaaPredicationStrength,
+
+            taaJitterScale = taaJitterScale,
+            taaHistoryWeight = taaHistoryWeight,
+            taaClampScale = taaClampScale,
+            taaSharpness = taaSharpness,
+            taaDepthTolerance = taaDepthTolerance,
+            taaNormalTolerance = taaNormalTolerance,
+            taaMotionAdaptation = taaMotionAdaptation,
         };
     }
 }

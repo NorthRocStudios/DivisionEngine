@@ -58,6 +58,13 @@ namespace DivisionEngine
         /// </summary>
         public int samplesPerPixel;
 
+        /// <summary>
+        /// Subpixel offset applied to every primary ray this frame, in pixels. This is the
+        /// temporal anti-aliasing jitter: it is (0,0) unless the camera has TAA enabled,
+        /// in which case the post-process resolve undoes it when it reprojects.
+        /// </summary>
+        public float2 jitter;
+
         /// <summary>World/scene uniforms.</summary>
         [ShaderResource] public StructuredBuffer<SDFWorldDTO> worldData;
 
@@ -2835,7 +2842,13 @@ namespace DivisionEngine
             // Every mode samples the pixel centre. The renderer used to sample pixel
             // corners, which shifted every non-CTSS render half a pixel relative to CTSS
             // and to any supersampled reference.
-            return (new float2(pixel.x + 0.5f, pixel.y + 0.5f)
+            //
+            // The temporal jitter is added here, in pixel units, so the CTSS classification
+            // ray, the 2x2 grid and the single-sample path all move together: a CTSS pixel
+            // must keep a jittered 4x supersample, not a jittered classification followed by
+            // an un-jittered grid. The offset is exactly zero when TAA is off, so the
+            // arithmetic is unchanged for every other configuration.
+            return ((new float2(pixel.x + 0.5f, pixel.y + 0.5f) + jitter)
                 / new float2(width, height)) * 2f - 1f;
         }
 
@@ -4070,8 +4083,6 @@ namespace DivisionEngine
         #endregion main
     }
 }
-
-
 
 
 

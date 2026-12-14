@@ -18,16 +18,18 @@ using System.Reflection;
 namespace DivisionEngine.Rendering
 {
     /// <summary>
-    /// Runs the post-processing stage on DivisionCompute: depth of field, FXAA, the
-    /// built-in effect chain (blur, colour correction, lens distortion, bloom,
-    /// chromatic aberration, vignette) and the camera's custom post-process effects.
+    /// Runs the post-processing stage on DivisionCompute: temporal anti-aliasing, depth of
+    /// field, SMAA, FXAA, the built-in effect chain (blur, colour correction, lens
+    /// distortion, bloom, chromatic aberration, vignette) and the camera's custom
+    /// post-process effects.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The built-in chain order matches what the ComputeSharp pipeline used: DOF, then
-    /// FXAA, then the colour effects. Custom effects run after that chain in their
-    /// per-camera sort order. Shaders are compiled on first use and the intermediate
-    /// textures ping-pong.
+    /// The built-in chain order matches what the ComputeSharp pipeline used - DOF, then the
+    /// anti-aliasing stages, then the colour effects - with temporal anti-aliasing moved to
+    /// the front because it resolves the jittered frame everything else consumes. Custom
+    /// effects run after that chain in their per-camera sort order. Shaders are compiled on
+    /// first use and the intermediate textures ping-pong.
     /// </para>
     /// <para>
     /// The stage shares the render pipeline's device and textures, so a frame is
@@ -58,6 +60,9 @@ namespace DivisionEngine.Rendering
         private RWTexture2D<float4>? bloomTemp;
         private RWTexture2D<float4>? smaaEdges;
         private RWTexture2D<float4>? smaaWeights;
+        private RWTexture2D<float4>? taaHistoryA;
+        private RWTexture2D<float4>? taaHistoryB;
+        private RWTexture2D<float4>? taaPrevDepthNormals;
         private Texture2D<float4>? colorCurveLut;
         private Texture2D<float4>? smaaAreaTexture;
         private Texture2D<float4>? smaaSearchTexture;
@@ -68,6 +73,18 @@ namespace DivisionEngine.Rendering
         private bool colorCurveLutValid;
         private int width;
         private int height;
+
+        // Temporal anti-aliasing state. The history textures ping-pong, so the resolve never
+        // reads the texture it writes, and the previous camera and frame index are what
+        // reprojection and history validity are built from. They are allocated only while the
+        // camera has TAA enabled: two full-resolution RGBA32F histories plus a depth copy is
+        // 48 bytes per pixel (398 MB at 4K) that a camera without TAA never needs.
+        private bool taaActive;
+        private bool taaHistoryValid;
+        private bool taaHasPreviousView;
+        private bool taaFlip;
+        private CameraFrame taaPreviousView;
+        private int taaPreviousFrameIndex = int.MinValue;
 
         /// <summary>
         /// One compiled custom post-process shader. <see cref="Shader"/> is null when
@@ -98,6 +115,7 @@ namespace DivisionEngine.Rendering
 
             return camera.enableFxaa
                 || camera.enableSmaa
+                || camera.enableTaa
                 || settings.enableDepthOfField
                 || settings.enableBlur
                 || settings.enableBloom
@@ -161,6 +179,17 @@ namespace DivisionEngine.Rendering
         /// Enabled custom post-process components on the camera, already sorted in
         /// chain order. Null or empty when the camera has none.
         /// </param>
+        /// <param name="view">
+        /// The camera basis the frame was rendered with. Temporal anti-aliasing reprojects
+        /// through it; the other stages ignore it.
+        /// </param>
+        /// <param name="frameJitter">
+        /// Subpixel offset the SDF pass applied to this frame's primary rays, in pixels.
+        /// </param>
+        /// <param name="frameIndex">
+        /// The frame counter the jitter sequence is indexed by. A gap means a frame was
+        /// rendered without this stage running, so the history no longer describes the image.
+        /// </param>
         public RWTexture2D<float4> Process(
             RWTexture2D<float4> source,
             RWTexture2D<float4>? depthNormals,
@@ -169,7 +198,10 @@ namespace DivisionEngine.Rendering
             int frameHeight,
             PostProcessing settings,
             Camera camera,
-            IReadOnlyList<CustomPostProcessComponent>? customEffects = null)
+            IReadOnlyList<CustomPostProcessComponent>? customEffects = null,
+            CameraFrame view = default,
+            float2 frameJitter = default,
+            int frameIndex = 0)
         {
             if (width != frameWidth || height != frameHeight)
             {
@@ -185,6 +217,28 @@ namespace DivisionEngine.Rendering
             // the two scratch targets so a pass never reads the texture it writes.
             RWTexture2D<float4> current = source;
             RWTexture2D<float4> Target() => ReferenceEquals(current, texA) ? texB! : texA!;
+
+            // Temporal anti-aliasing runs first. It is the stage that turns the jittered
+            // frame into a resolved one, so every later stage (depth of field included)
+            // has to see its output: accumulating a depth-of-field blurred frame would
+            // smear a focus pull across the history. SMAA and FXAA still run after it and
+            // only clean up what TAA left behind.
+            bool taaDebug = camera.enableTaa &&
+                camera.debugCTSS is Camera.AntiAliasingDebugMode.TaaMotion
+                    or Camera.AntiAliasingDebugMode.TaaHistory;
+            if (camera.enableTaa && depthNormals != null)
+            {
+                RWTexture2D<float4> target = Target();
+                RWTexture2D<float4> spare = ReferenceEquals(target, texA) ? texB! : texA!;
+                current = RunTaa(current, target, spare, depthNormals, frameWidth, frameHeight,
+                    camera, view, frameJitter, frameIndex);
+            }
+            else if (taaActive)
+            {
+                // The stage did not run this frame (TAA was switched off or the depth buffer
+                // went away), so the accumulated history no longer describes this image.
+                ResetTaaHistory();
+            }
 
             if (settings.enableDepthOfField && hasDepth && depthNormals != null)
             {
@@ -218,7 +272,7 @@ namespace DivisionEngine.Rendering
 
             // SMAA runs before FXAA when both are enabled: FXAA then only sees the
             // aliasing SMAA left behind instead of blurring SMAA's coverage.
-            if (camera.enableSmaa && !ctssDebug && !fxaaDebug)
+            if (camera.enableSmaa && !ctssDebug && !fxaaDebug && !taaDebug)
             {
                 EnsureTexture(ref smaaEdges);
                 EnsureTexture(ref smaaWeights);
@@ -275,7 +329,7 @@ namespace DivisionEngine.Rendering
                 current = target;
             }
 
-            if (camera.enableFxaa && !ctssDebug && !smaaDebug)
+            if (camera.enableFxaa && !ctssDebug && !smaaDebug && !taaDebug)
             {
                 RWTexture2D<float4> target = Target();
                 DivisionShader shader = GetShader(typeof(FXAAShader));
@@ -422,6 +476,136 @@ namespace DivisionEngine.Rendering
                 current = ProcessCustomEffects(current, depthNormals, frameWidth, frameHeight, customEffects);
 
             return current;
+        }
+
+        /// <summary>
+        /// Drops the temporal anti-aliasing history. Call after a camera teleport, a render
+        /// size change or a render-path switch so pixels from an unrelated frame are never
+        /// accumulated into the current one.
+        /// </summary>
+        public void ResetTaaHistory()
+        {
+            taaHistoryValid = false;
+            taaHasPreviousView = false;
+            taaPreviousFrameIndex = int.MinValue;
+            taaActive = false;
+        }
+
+        /// <summary>
+        /// Resolves the frame against the accumulated history: reprojection, surface
+        /// validation, neighbourhood clipping, the history blend and the optional sharpen
+        /// that recovers the detail the blend softens.
+        /// </summary>
+        /// <param name="current">This frame's colour, as the SDF pass and its resolve left it.</param>
+        /// <param name="target">Scratch target for the resolve; must not be <paramref name="current"/>.</param>
+        /// <param name="spare">The other scratch target, used only when sharpening.</param>
+        /// <param name="depthNormals">Depth (r) and world normals (gba) of this frame.</param>
+        /// <param name="frameWidth">Frame width in pixels.</param>
+        /// <param name="frameHeight">Frame height in pixels.</param>
+        /// <param name="camera">The camera whose TAA settings drive the pass.</param>
+        /// <param name="view">The camera basis this frame was rendered with.</param>
+        /// <param name="frameJitter">Subpixel offset applied to this frame's primary rays.</param>
+        /// <param name="frameIndex">Frame counter, used to detect a dropped frame.</param>
+        /// <returns>The texture holding the resolved frame.</returns>
+        private RWTexture2D<float4> RunTaa(
+            RWTexture2D<float4> current,
+            RWTexture2D<float4> target,
+            RWTexture2D<float4> spare,
+            RWTexture2D<float4> depthNormals,
+            int frameWidth,
+            int frameHeight,
+            Camera camera,
+            CameraFrame view,
+            float2 frameJitter,
+            int frameIndex)
+        {
+            EnsureTexture(ref taaHistoryA);
+            EnsureTexture(ref taaHistoryB);
+            EnsureTexture(ref taaPrevDepthNormals);
+
+            // The history is only reusable when it was accumulated with the same camera and
+            // the same resolution, and when the frame before this one actually went through
+            // this stage. A debug view, a shader compile stall or the editor's embedded loop
+            // skipping a frame all show up as a gap in the frame counter.
+            bool cameraJump = taaHasPreviousView &&
+                (math.length(view.position - taaPreviousView.position) > 1f ||
+                 math.dot(view.forward, taaPreviousView.forward) < 0.98f ||
+                 math.abs(view.screenDist - taaPreviousView.screenDist) > 0.01f ||
+                 math.abs(view.aspect - taaPreviousView.aspect) > 1e-4f);
+            bool sequential = frameIndex == taaPreviousFrameIndex + 1;
+            bool historyValid = taaHistoryValid && taaHasPreviousView && !cameraJump && sequential;
+
+            RWTexture2D<float4> historyRead = taaFlip ? taaHistoryB! : taaHistoryA!;
+            RWTexture2D<float4> historyWrite = taaFlip ? taaHistoryA! : taaHistoryB!;
+            CameraFrame previous = historyValid ? taaPreviousView : view;
+
+            DivisionShader resolve = GetShader(typeof(TaaResolveShader));
+            resolve.SetFloat("width", frameWidth);
+            resolve.SetFloat("height", frameHeight);
+            resolve.SetFloat("aspect", view.aspect);
+            resolve.SetFloat("camScreenDist", view.screenDist);
+            resolve.SetFloat("nearPlane", view.nearPlane);
+            resolve.SetFloat("farPlane", view.farPlane);
+            resolve.SetVector("cameraPosition", view.position);
+            resolve.SetVector("cameraForward", view.forward);
+            resolve.SetVector("cameraRight", view.right);
+            resolve.SetVector("cameraUp", view.up);
+            resolve.SetFloat("prevAspect", previous.aspect);
+            resolve.SetFloat("prevCamScreenDist", previous.screenDist);
+            resolve.SetFloat("prevNearPlane", previous.nearPlane);
+            resolve.SetFloat("prevFarPlane", previous.farPlane);
+            resolve.SetVector("prevCameraPosition", previous.position);
+            resolve.SetVector("prevCameraForward", previous.forward);
+            resolve.SetVector("prevCameraRight", previous.right);
+            resolve.SetVector("prevCameraUp", previous.up);
+            resolve.SetVector("jitter", frameJitter);
+            resolve.SetInt("historyValid", historyValid ? 1 : 0);
+            resolve.SetInt("checkerboard", RenderPipeline.CheckerboardRenderingEnabled ? 1 : 0);
+            resolve.SetInt("framePass", frameIndex & 1);
+            resolve.SetFloat("historyWeight", math.clamp(camera.taaHistoryWeight, 0.5f, 0.99f));
+            resolve.SetFloat("clampScale", camera.taaClampScale);
+            resolve.SetFloat("depthTolerance", math.clamp(camera.taaDepthTolerance, 0.001f, 0.5f));
+            resolve.SetFloat("normalTolerance", math.clamp(camera.taaNormalTolerance, 0f, 1f));
+            resolve.SetFloat("motionAdaptation", math.clamp(camera.taaMotionAdaptation, 0f, 1f));
+            resolve.SetInt("debug", camera.debugCTSS switch
+            {
+                Camera.AntiAliasingDebugMode.TaaMotion => 1,
+                Camera.AntiAliasingDebugMode.TaaHistory => 2,
+                _ => 0,
+            });
+            resolve.SetTexture2D("colorTexture", current);
+            resolve.SetTexture2D("historyTexture", historyRead);
+            resolve.SetTexture2D("depthNormals", depthNormals);
+            // The shader only reads the previous depth when the history is valid; binding
+            // this frame's buffer otherwise keeps the slot from being left unbound.
+            resolve.SetTexture2D("prevDepthNormals", historyValid ? taaPrevDepthNormals! : depthNormals);
+            resolve.SetRWTexture2D("outputTexture", target);
+            resolve.SetRWTexture2D("historyOutput", historyWrite);
+            resolve.Dispatch2D(resolve.FindKernel("Execute"), frameWidth, frameHeight);
+
+            // The resolve read the old previous-depth; now record this frame's for the next.
+            depthNormals.CopyTo(context.Context, taaPrevDepthNormals!);
+            taaPreviousView = view;
+            taaPreviousFrameIndex = frameIndex;
+            taaHasPreviousView = true;
+            taaHistoryValid = true;
+            taaActive = true;
+            taaFlip = !taaFlip;
+
+            // The debug views are intermediate buffers; sharpening them would smear the codes
+            // they encode and tell the reader less than the raw buffer does.
+            bool debugView = camera.debugCTSS is Camera.AntiAliasingDebugMode.TaaMotion
+                or Camera.AntiAliasingDebugMode.TaaHistory;
+            if (camera.taaSharpness <= 0f || debugView) return target;
+
+            DivisionShader sharpen = GetShader(typeof(TaaSharpenShader));
+            sharpen.SetInt("width", frameWidth);
+            sharpen.SetInt("height", frameHeight);
+            sharpen.SetFloat("sharpness", math.clamp(camera.taaSharpness, 0f, 1f));
+            sharpen.SetTexture2D("inputTexture", target);
+            sharpen.SetRWTexture2D("outputTexture", spare);
+            sharpen.Dispatch2D(sharpen.FindKernel("Execute"), frameWidth, frameHeight);
+            return spare;
         }
 
         #region customEffects
@@ -894,6 +1078,13 @@ namespace DivisionEngine.Rendering
             smaaEdges = null;
             smaaWeights?.Dispose();
             smaaWeights = null;
+            taaHistoryA?.Dispose();
+            taaHistoryA = null;
+            taaHistoryB?.Dispose();
+            taaHistoryB = null;
+            taaPrevDepthNormals?.Dispose();
+            taaPrevDepthNormals = null;
+            ResetTaaHistory();
         }
 
         /// <inheritdoc/>

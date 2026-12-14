@@ -9,6 +9,7 @@ using DivisionEngine.Graphics;
 using DivisionEngine.Components;
 using DivisionEngine.Components.SDFs.Effects;
 using DivisionEngine.MathLib;
+using DivisionEngine.Rendering.AntiAliasing;
 using DivisionEngine.Rendering.Denoising;
 using DivisionEngine.Rendering.VoxelSDF;
 using DivisionEngine.Settings;
@@ -344,14 +345,15 @@ namespace DivisionEngine.Rendering
         public static int DenoiseChannelDebug { get; set; }
 
         /// <summary>
-        /// Drops the temporal denoiser history. Call after a camera teleport, a render
-        /// size change or between headless test configurations so pixels from an
-        /// unrelated frame are never accumulated into the current one.
+        /// Drops the temporal denoiser and temporal anti-aliasing history. Call after a
+        /// camera teleport, a render size change or between headless test configurations
+        /// so pixels from an unrelated frame are never accumulated into the current one.
         /// </summary>
         public void ResetDenoiseHistory()
         {
             denoiseHistoryReady = false;
             hasPreviousCameraFrame = false;
+            divisionPostProcess?.ResetTaaHistory();
         }
 
         /// <summary>
@@ -468,21 +470,6 @@ namespace DivisionEngine.Rendering
         private bool lastFrameWasVoxel;
         private bool lastFrameCheckerboard;
         private Camera? lastRenderCamera;
-
-        /// <summary>
-        /// Camera state needed to reproject the previous frame's accumulated radiance.
-        /// </summary>
-        private struct CameraFrame
-        {
-            public float3 position;
-            public float3 forward;
-            public float3 right;
-            public float3 up;
-            public float screenDist;
-            public float aspect;
-            public float nearPlane;
-            public float farPlane;
-        }
 
         // DivisionCompute post-processing. It shares the pipeline device, so the
         // effect chain runs GPU-to-GPU with no upload or readback.
@@ -1913,6 +1900,14 @@ namespace DivisionEngine.Rendering
                 // the rest of the post chain).
                 bool denoiseWanted = renderCamera is { enableDenoise: true, denoiseStrength: > 0f };
 
+                // The frame counter drives both the stochastic sample sequences and the
+                // temporal anti-aliasing jitter, so it is resolved once and shared by the
+                // SDF pass (which applies the offset) and the resolve (which undoes it).
+                int frameIndex = FrameCountOverride ?? TimeSystem.FrameCount;
+                float2 cameraJitter = renderCamera is { enableTaa: true }
+                    ? TaaJitter.Compute(frameIndex, renderCamera.taaJitterScale)
+                    : float2.zero;
+
                 lock (SyncLock)
                 {
                     // Build render texture
@@ -2116,7 +2111,7 @@ namespace DivisionEngine.Rendering
 
                     // Checkerboard rendering toggle
                     int checkerboardEnabled = CheckerboardRenderingEnabled ? 1 : 0;
-                    int shaderFrameCount = FrameCountOverride ?? TimeSystem.FrameCount;
+                    int shaderFrameCount = frameIndex;
                     int dispatchWidth, dispatchHeight;
                     if (CheckerboardRenderingEnabled)
                     {
@@ -2209,6 +2204,9 @@ namespace DivisionEngine.Rendering
                         sdfShader.SetInt("sampleCenter", ForceCenteredSampling ? 1 : 0);
                         sdfShader.SetInt("samplesPerPixel",
                             math.clamp(SampleCountOverride ?? 2, 1, 64));
+                        // Temporal anti-aliasing jitter, in pixels. Zero unless the camera has
+                        // TAA enabled, and the post-process resolve is given the same value.
+                        sdfShader.SetVector("jitter", cameraJitter);
                         sdfShader.SetFloat("ctssConeCoverage", math.max(sdfCamera?.ctssConeCoverage ?? 1f, 0.05f));
                         int ctssDebug = sdfCamera?.debugCTSS switch
                         {
@@ -2523,8 +2521,20 @@ namespace DivisionEngine.Rendering
                     CurrentDebugMode == DebugMode.None &&
                     (DivisionPostProcess.HasAnyEffect(renderPostProcess, renderCamera) || customEffects.Count > 0))
                 {
+                    // Temporal passes reproject through the camera basis the SDF pass used.
+                    CameraFrame postView = new()
+                    {
+                        position = worldDTO.cameraOrigin,
+                        forward = worldDTO.camForward,
+                        right = worldDTO.camRight,
+                        up = worldDTO.camUp,
+                        screenDist = worldDTO.camScreenDist,
+                        aspect = texWidth / (float)texHeight,
+                        nearPlane = worldDTO.nearPlane,
+                        farPlane = worldDTO.farPlane,
+                    };
                     currentTexture = RunDivisionPostProcess(renderPostProcess, renderCamera, texWidth, texHeight,
-                        currentTexture, depthNormalsTex, customEffects);
+                        currentTexture, depthNormalsTex, customEffects, postView, cameraJitter, frameIndex);
                 }
 
                 #endregion postProcessing
@@ -2848,7 +2858,10 @@ namespace DivisionEngine.Rendering
             int texHeight,
             RWTexture2D<float4>? currentTexture,
             RWTexture2D<float4>? depthNormals,
-            IReadOnlyList<CustomPostProcessComponent> customEffects)
+            IReadOnlyList<CustomPostProcessComponent> customEffects,
+            CameraFrame view,
+            float2 frameJitter,
+            int frameIndex)
         {
             if (currentTexture == null) return currentTexture;
 
@@ -2872,7 +2885,10 @@ namespace DivisionEngine.Rendering
                     texHeight,
                     postProcess,
                     camera,
-                    customEffects);
+                    customEffects,
+                    view,
+                    frameJitter,
+                    frameIndex);
             }
             catch (Exception ex)
             {

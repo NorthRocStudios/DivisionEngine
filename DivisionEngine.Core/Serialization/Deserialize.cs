@@ -52,7 +52,8 @@ namespace DivisionEngine.Serialization
             // toggles, but only when the save has no per-system keys of its own.
             bool hasPerSystemAa = properties.ContainsKey("enableFxaa") ||
                                   properties.ContainsKey("enableCtss") ||
-                                  properties.ContainsKey("enableSmaa");
+                                  properties.ContainsKey("enableSmaa") ||
+                                  properties.ContainsKey("enableTaa");
 
             foreach (var kvp in properties)
             {

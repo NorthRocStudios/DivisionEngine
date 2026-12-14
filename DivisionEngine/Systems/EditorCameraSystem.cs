@@ -101,6 +101,7 @@ namespace DivisionEngine.Editor.Systems
                 camera.enableFxaa = false;
                 camera.enableCtss = false;
                 camera.enableSmaa = false;
+                camera.enableTaa = false;
 
                 string[] tokens = forcedAa.Split(
                     [',', '+', ' '],
@@ -112,10 +113,12 @@ namespace DivisionEngine.Editor.Systems
                         case "fxaa": camera.enableFxaa = true; break;
                         case "ctss": camera.enableCtss = true; break;
                         case "smaa": camera.enableSmaa = true; break;
+                        case "taa": camera.enableTaa = true; break;
                         case "none":
                             camera.enableFxaa = false;
                             camera.enableCtss = false;
                             camera.enableSmaa = false;
+                            camera.enableTaa = false;
                             break;
                     }
                 }
@@ -124,6 +127,7 @@ namespace DivisionEngine.Editor.Systems
                 if (camera.enableFxaa) enabled.Add("FXAA");
                 if (camera.enableCtss) enabled.Add("CTSS");
                 if (camera.enableSmaa) enabled.Add("SMAA");
+                if (camera.enableTaa) enabled.Add("TAA");
                 Debug.Info($"Editor camera anti-aliasing forced to " +
                     $"{(enabled.Count > 0 ? string.Join(", ", enabled) : "None")} (DIVISION_EDITOR_AA).");
             }
