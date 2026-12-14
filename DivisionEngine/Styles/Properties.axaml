@@ -295,6 +295,14 @@
     <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
 
+  <!-- Compact min/max value boxes beside a two-handle range slider. The boxes keep a
+       stable width so a growing value cannot squeeze the track out of the row. -->
+  <Style Selector="NumericUpDown.props-range-box">
+    <Setter Property="Width" Value="40"/>
+    <Setter Property="HorizontalAlignment" Value="Right"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
   <!-- Asset-reference field button. Its surface is tinted while an asset is dragged
        over it, so Background and BorderBrush stay in the builder. -->
   <Style Selector="Button.props-asset-ref">

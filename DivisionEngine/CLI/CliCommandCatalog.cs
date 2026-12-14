@@ -230,6 +230,16 @@ internal static class CliCommandCatalog
             ],
             GeometryTest.Run),
         new(
+            "minmaxtest",
+            "minmaxtest [--ui] [--out <dir>]",
+            "MinMaxRange vector-field checks: attributes, clamping, all five types and the Properties window.",
+            [
+                "Options: --ui          also render the real Properties window offscreen",
+                "         --out <dir>   artifact directory (default artifacts/minmax-range)",
+                "Exits 1 on failure.",
+            ],
+            MinMaxRangeTest.Run),
+        new(
             "info",
             "info",
             "Print engine and runtime information.",

@@ -98,6 +98,20 @@ namespace DivisionEngine.Serialization
             float.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture);
 
         /// <summary>
+        /// Splits a saved two-component vector. Accepts both the "(x,y)" form written
+        /// by <see cref="Serialize"/> and the type-prefixed "int2(x, y)" form that older
+        /// builds produced via <c>ToString()</c> for vector types without a converter.
+        /// </summary>
+        private static string[]? SplitVectorComponents(string value, int expectedCount)
+        {
+            int open = value.IndexOf('(');
+            int close = value.LastIndexOf(')');
+            string trimmed = open >= 0 && close > open ? value[(open + 1)..close] : value;
+            string[] parts = trimmed.Split(',');
+            return parts.Length == expectedCount ? parts : null;
+        }
+
+        /// <summary>
         /// Parses a property value stored for a component type.
         /// </summary>
         /// <param name="value">Serialized property value</param>
@@ -154,6 +168,46 @@ namespace DivisionEngine.Serialization
                         ParseFloat(parts[0]),
                         ParseFloat(parts[1])
                     );
+                }
+            }
+            else if (targetType == typeof(int2))
+            {
+                string[]? parts = SplitVectorComponents(value, 2);
+                if (parts != null)
+                {
+                    return new int2(
+                        int.Parse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture),
+                        int.Parse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture));
+                }
+            }
+            else if (targetType == typeof(uint2))
+            {
+                string[]? parts = SplitVectorComponents(value, 2);
+                if (parts != null)
+                {
+                    return new uint2(
+                        uint.Parse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture),
+                        uint.Parse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture));
+                }
+            }
+            else if (targetType == typeof(half2))
+            {
+                string[]? parts = SplitVectorComponents(value, 2);
+                if (parts != null)
+                {
+                    return new half2(
+                        ParseFloat(parts[0]),
+                        ParseFloat(parts[1]));
+                }
+            }
+            else if (targetType == typeof(double2))
+            {
+                string[]? parts = SplitVectorComponents(value, 2);
+                if (parts != null)
+                {
+                    return new double2(
+                        double.Parse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture),
+                        double.Parse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture));
                 }
             }
             else if (targetType == typeof(float3))

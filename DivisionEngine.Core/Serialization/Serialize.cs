@@ -84,6 +84,26 @@ namespace DivisionEngine.Serialization
                         // locale would otherwise corrupt the value on the way in and out.
                         serializedField = FormattableString.Invariant($"({vec.x},{vec.y})");
                     }
+                    else if (fieldType == typeof(int2))
+                    {
+                        int2 vec = (int2)fieldVal;
+                        serializedField = FormattableString.Invariant($"({vec.x},{vec.y})");
+                    }
+                    else if (fieldType == typeof(uint2))
+                    {
+                        uint2 vec = (uint2)fieldVal;
+                        serializedField = FormattableString.Invariant($"({vec.x},{vec.y})");
+                    }
+                    else if (fieldType == typeof(half2))
+                    {
+                        half2 vec = (half2)fieldVal;
+                        serializedField = FormattableString.Invariant($"({vec.x},{vec.y})");
+                    }
+                    else if (fieldType == typeof(double2))
+                    {
+                        double2 vec = (double2)fieldVal;
+                        serializedField = FormattableString.Invariant($"({vec.x},{vec.y})");
+                    }
                     else if (fieldType == typeof(float3))
                     {
                         float3 vec = (float3)fieldVal;

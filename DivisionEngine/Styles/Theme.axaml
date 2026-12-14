@@ -98,6 +98,8 @@
       <SolidColorBrush x:Key="Div.Accent.TabIndicator" Color="#008B8B"/>
       <!-- Slider rail. -->
       <SolidColorBrush x:Key="Div.Accent.SliderRail" Color="#646464"/>
+      <!-- Range-slider thumb and selected span; matches the Fluent slider thumb. -->
+      <SolidColorBrush x:Key="Div.Accent.SliderThumb" Color="#0078D4"/>
       <!-- Console command prompt. -->
       <SolidColorBrush x:Key="Div.Accent.Prompt" Color="#78C878"/>
 

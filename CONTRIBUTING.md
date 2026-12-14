@@ -48,6 +48,7 @@ DivisionEngine.Editor.exe --cli newprojecttest # File > New: save, default world
 DivisionEngine.Editor.exe --cli welcometest   # startup welcome screen: banner, version, links, dismissal
 DivisionEngine.Editor.exe --cli environmentdroptest # environment texture drops: material lookup, object ID picking, undo
 DivisionEngine.Editor.exe --cli curvetest     # animation curve evaluation and serialization
+DivisionEngine.Editor.exe --cli minmaxtest [--ui] # [MinMaxRange] two-handle sliders for 2D vectors
 DivisionEngine.Editor.exe --cli animationtest # animation timeline model, keying, preview, playback and window UI
 DivisionEngine.Editor.exe --cli posttest      # lens distortion, chromatic aberration and colour curves
 DivisionEngine.Editor.exe --cli custompost    # custom post-process effects end to end

@@ -11,7 +11,8 @@
   selector so the look is defined exactly once.
 -->
 <Styles xmlns="https://github.com/avaloniaui"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:DivisionEngine.Editor.Controls">
 
   <!-- ============================ Small icon button ============================ -->
   <!-- Square-ish icon-only button: card remove/close buttons, log toolbar buttons. -->
@@ -257,6 +258,19 @@
     <Setter Property="Background" Value="{DynamicResource Div.Surface.Input}"/>
     <Setter Property="Foreground" Value="{DynamicResource Div.Accent.SliderRail}"/>
     <Setter Property="BackgroundSizing" Value="OuterBorderEdge"/>
+  </Style>
+
+  <!-- Two-handle range slider used by [MinMaxRange] vector fields. It has one track
+       with two thumbs instead of a nested Slider, so it keeps the same compact
+       metrics and rail colours as the single-value slider above. -->
+  <Style Selector="controls|MinMaxSlider.field-editor">
+    <Setter Property="Height" Value="20"/>
+    <Setter Property="MinWidth" Value="32"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+  </Style>
+  <Style Selector="controls|MinMaxSlider.field-editor:disabled">
+    <Setter Property="Opacity" Value="0.4"/>
   </Style>
 
   <!-- ================================ Flat rows =============================== -->

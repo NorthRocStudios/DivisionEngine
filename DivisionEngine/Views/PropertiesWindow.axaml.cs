@@ -21,6 +21,7 @@ using DivisionEngine.Components;
 using DivisionEngine.Components.FieldAttributes;
 using DivisionEngine.Components.Lights;
 using DivisionEngine.Components.SDFs.Effects;
+using DivisionEngine.Editor.Controls;
 using DivisionEngine.Editor.Editing;
 using DivisionEngine.Editor.Systems;
 using DivisionEngine.Editor.Undo;
@@ -1718,6 +1719,7 @@ public partial class PropertiesWindow : EditorWindow
     /// </summary>
     private static bool HasEditorAttribute(FieldInfo field) =>
         field.GetCustomAttribute<RangeAttribute>() != null ||
+        field.GetCustomAttribute<MinMaxRangeAttribute>() != null ||
         field.GetCustomAttribute<MinAttribute>() != null ||
         field.GetCustomAttribute<MaxAttribute>() != null ||
         field.GetCustomAttribute<ColorAttribute>() != null ||
@@ -2122,9 +2124,17 @@ public partial class PropertiesWindow : EditorWindow
         MinAttribute? minAttr = field.GetCustomAttribute<MinAttribute>();
         MaxAttribute? maxAttr = field.GetCustomAttribute<MaxAttribute>();
         RangeAttribute? rangeAttr = field.GetCustomAttribute<RangeAttribute>();
+        MinMaxRangeAttribute? minMaxRangeAttr = field.GetCustomAttribute<MinMaxRangeAttribute>();
 
         Control editorControl = new();
-        if (fieldType == typeof(Curve)) // Compact curve thumbnail that opens the curve editor
+        Control? minMaxRangeEditor = minMaxRangeAttr != null
+            ? CreateMinMaxRangeEditor(world, field, component, entityId, minMaxRangeAttr)
+            : null;
+        if (minMaxRangeEditor != null)
+        {
+            editorControl = minMaxRangeEditor;
+        }
+        else if (fieldType == typeof(Curve)) // Compact curve thumbnail that opens the curve editor
         {
             editorControl = CreateCurvePreviewField(world, field, component, entityId);
         }
@@ -2312,6 +2322,293 @@ public partial class PropertiesWindow : EditorWindow
         }
         return panel;
     }
+
+    #region minMaxRangeEditor
+
+    private enum MinMaxFieldKind
+    {
+        Float,
+        Integer,
+        UnsignedInteger,
+        Half,
+        Double,
+    }
+
+    private readonly record struct MinMaxFieldLimits(double Minimum, double Maximum,
+        double StepFrequency, bool SnapToStep);
+
+    /// <summary>
+    /// Builds the two-handle slider plus its min/max value boxes for a vector field marked
+    /// with <see cref="MinMaxRangeAttribute"/>. Returns null for unsupported field types so
+    /// the caller can fall back to the normal editor.
+    /// </summary>
+    private static Control? CreateMinMaxRangeEditor(World? world, FieldInfo field,
+        IComponent component, uint entityId, MinMaxRangeAttribute attribute)
+    {
+        if (!TryGetMinMaxFieldKind(field.FieldType, out MinMaxFieldKind kind)) return null;
+        if (field.GetValue(component) is not { } fieldValue) return null;
+
+        MinMaxFieldLimits limits = GetMinMaxFieldLimits(kind, attribute);
+        (double initialLower, double initialUpper) = GetMinMaxFieldValue(fieldValue, kind);
+
+        MinMaxSlider slider = new(limits.Minimum, limits.Maximum, initialLower, initialUpper,
+            limits.StepFrequency, limits.SnapToStep)
+        {
+            Classes = { "field-editor" },
+            Margin = new Thickness(0, 0, 6, 0),
+        };
+
+        double currentLower = slider.LowerValue;
+        double currentUpper = slider.UpperValue;
+        bool syncing = false;
+        NumericUpDown lowerBox = null!;
+        NumericUpDown upperBox = null!;
+
+        void WriteField() => ApplyFieldEdit(world, entityId, component, field,
+            CreateMinMaxFieldValue(kind, currentLower, currentUpper));
+
+        void SyncBoxes()
+        {
+            syncing = true;
+            SetMinMaxBoxRange(lowerBox, limits.Minimum, currentUpper);
+            SetMinMaxBoxRange(upperBox, currentLower, limits.Maximum);
+            SetMinMaxBoxValue(lowerBox, currentLower);
+            SetMinMaxBoxValue(upperBox, currentUpper);
+            syncing = false;
+        }
+
+        void OnBoxChanged(bool lowerChanged)
+        {
+            if (syncing) return;
+
+            // A value box may only move as far as the other handle: the pair is always
+            // written in lower-to-upper order, never swapped under the pointer.
+            if (lowerChanged)
+            {
+                double value = lowerBox.Value is decimal lowerText ? (double)lowerText : currentLower;
+                slider.SetValues(System.Math.Min(value, currentUpper), currentUpper);
+            }
+            else
+            {
+                double value = upperBox.Value is decimal upperText ? (double)upperText : currentUpper;
+                slider.SetValues(currentLower, System.Math.Max(value, currentLower));
+            }
+
+            currentLower = slider.LowerValue;
+            currentUpper = slider.UpperValue;
+            SyncBoxes();
+            WriteField();
+        }
+
+        lowerBox = CreateMinMaxValueBox(kind, currentLower, limits.Minimum, currentUpper,
+            _ => OnBoxChanged(lowerChanged: true));
+        upperBox = CreateMinMaxValueBox(kind, currentUpper, currentLower, limits.Maximum,
+            _ => OnBoxChanged(lowerChanged: false));
+        lowerBox.Classes.Add("props-range-box");
+        upperBox.Classes.Add("props-range-box");
+        lowerBox.Margin = new Thickness(0, 0, 2, 0);
+        AutomationProperties.SetName(lowerBox, "Minimum");
+        AutomationProperties.SetName(upperBox, "Maximum");
+
+        lowerBox.LostFocus += (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(lowerBox.Text)) SyncBoxes();
+        };
+        upperBox.LostFocus += (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(upperBox.Text)) SyncBoxes();
+        };
+
+        slider.ValuesChanged += (_, _) =>
+        {
+            currentLower = slider.LowerValue;
+            currentUpper = slider.UpperValue;
+            SyncBoxes();
+            WriteField();
+        };
+
+        Grid row = new()
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(new GridLength(1, GridUnitType.Star)),
+                new ColumnDefinition(GridLength.Auto),
+                new ColumnDefinition(GridLength.Auto),
+            },
+        };
+        Grid.SetColumn(slider, 0);
+        Grid.SetColumn(lowerBox, 1);
+        Grid.SetColumn(upperBox, 2);
+        row.Children.Add(slider);
+        row.Children.Add(lowerBox);
+        row.Children.Add(upperBox);
+        return row;
+    }
+
+    private static bool TryGetMinMaxFieldKind(Type fieldType, out MinMaxFieldKind kind)
+    {
+        if (fieldType == typeof(float2)) { kind = MinMaxFieldKind.Float; return true; }
+        if (fieldType == typeof(int2)) { kind = MinMaxFieldKind.Integer; return true; }
+        if (fieldType == typeof(uint2)) { kind = MinMaxFieldKind.UnsignedInteger; return true; }
+        if (fieldType == typeof(half2)) { kind = MinMaxFieldKind.Half; return true; }
+        if (fieldType == typeof(double2)) { kind = MinMaxFieldKind.Double; return true; }
+        kind = default;
+        return false;
+    }
+
+    private static MinMaxFieldLimits GetMinMaxFieldLimits(MinMaxFieldKind kind,
+        MinMaxRangeAttribute attribute)
+    {
+        (double typeMin, double typeMax) = kind switch
+        {
+            MinMaxFieldKind.Float => (-float.MaxValue, float.MaxValue),
+            MinMaxFieldKind.Integer => (int.MinValue, int.MaxValue),
+            MinMaxFieldKind.UnsignedInteger => (0d, uint.MaxValue),
+            MinMaxFieldKind.Half => (-65504d, 65504d),
+            MinMaxFieldKind.Double => (-double.MaxValue, double.MaxValue),
+            _ => (0d, 1d),
+        };
+
+        double min = attribute.Min, max = attribute.Max;
+        if (!double.IsFinite(min) || !double.IsFinite(max))
+        {
+            min = 0;
+            max = 1;
+        }
+        min = System.Math.Clamp(min, typeMin, typeMax);
+        max = System.Math.Clamp(max, typeMin, typeMax);
+        if (min > max) (min, max) = (max, min);
+
+        bool integral = kind is MinMaxFieldKind.Integer or MinMaxFieldKind.UnsignedInteger;
+        if (integral)
+        {
+            double wholeMin = System.Math.Ceiling(min);
+            double wholeMax = System.Math.Floor(max);
+            if (wholeMin <= wholeMax)
+            {
+                min = wholeMin;
+                max = wholeMax;
+            }
+            else
+            {
+                double nearest = System.Math.Round((min + max) * 0.5);
+                min = System.Math.Clamp(nearest, typeMin, typeMax);
+                max = min;
+            }
+        }
+
+        return new MinMaxFieldLimits(min, max, integral ? 1d : 0d, integral);
+    }
+
+    private static (double Lower, double Upper) GetMinMaxFieldValue(object value,
+        MinMaxFieldKind kind)
+    {
+        switch (kind)
+        {
+            case MinMaxFieldKind.Float:
+                float2 f2 = (float2)value;
+                return (f2.x, f2.y);
+            case MinMaxFieldKind.Integer:
+                int2 i2 = (int2)value;
+                return (i2.x, i2.y);
+            case MinMaxFieldKind.UnsignedInteger:
+                uint2 u2 = (uint2)value;
+                return (u2.x, u2.y);
+            case MinMaxFieldKind.Half:
+                half2 h2 = (half2)value;
+                return (h2.x, h2.y);
+            case MinMaxFieldKind.Double:
+                double2 d2 = (double2)value;
+                return (d2.x, d2.y);
+            default:
+                return (0, 0);
+        }
+    }
+
+    private static object CreateMinMaxFieldValue(MinMaxFieldKind kind, double lower,
+        double upper)
+    {
+        switch (kind)
+        {
+            case MinMaxFieldKind.Float:
+                return new float2((float)lower, (float)upper);
+            case MinMaxFieldKind.Integer:
+                return new int2(ToRoundedInt(lower), ToRoundedInt(upper));
+            case MinMaxFieldKind.UnsignedInteger:
+                return new uint2(ToRoundedUInt(lower), ToRoundedUInt(upper));
+            case MinMaxFieldKind.Half:
+                return new half2((float)lower, (float)upper);
+            case MinMaxFieldKind.Double:
+                return new double2(lower, upper);
+            default:
+                throw new ArgumentOutOfRangeException(nameof(kind));
+        }
+    }
+
+    private static int ToRoundedInt(double value)
+    {
+        value = System.Math.Clamp(value, int.MinValue, int.MaxValue);
+        return (int)System.Math.Round(value, MidpointRounding.AwayFromZero);
+    }
+
+    private static uint ToRoundedUInt(double value)
+    {
+        value = System.Math.Clamp(value, 0d, uint.MaxValue);
+        return (uint)System.Math.Round(value, MidpointRounding.AwayFromZero);
+    }
+
+    private static NumericUpDown CreateMinMaxValueBox(MinMaxFieldKind kind,
+        double initialValue, double min, double max, Action<double> onValueChanged)
+    {
+        bool integral = kind is MinMaxFieldKind.Integer or MinMaxFieldKind.UnsignedInteger;
+        NumericUpDown box = new()
+        {
+            Classes = { "field-editor" },
+            Value = ToMinMaxBoxDecimal(initialValue),
+            Minimum = ToMinMaxBoxDecimal(min),
+            Maximum = ToMinMaxBoxDecimal(max),
+            Increment = integral
+                ? 1m
+                : ToMinMaxBoxDecimal(math.max(System.Math.Abs(initialValue) / 10.0, 0.1)),
+            ParsingNumberStyle = integral ? NumberStyles.Integer : NumberStyles.Float,
+            ShowButtonSpinner = false,
+        };
+        if (kind == MinMaxFieldKind.Float || kind == MinMaxFieldKind.Half)
+            box.FormatString = "0.##";
+        else if (kind == MinMaxFieldKind.Double)
+            box.FormatString = "0.####";
+
+        box.ValueChanged += (_, _) =>
+        {
+            try { if (box.Value.HasValue) onValueChanged((double)box.Value); }
+            catch (Exception ex) { Debug.Error("Numeric Box Error", ex); }
+        };
+        return box;
+    }
+
+    private static void SetMinMaxBoxRange(NumericUpDown box, double min, double max)
+    {
+        box.Minimum = ToMinMaxBoxDecimal(min);
+        box.Maximum = ToMinMaxBoxDecimal(max);
+    }
+
+    private static void SetMinMaxBoxValue(NumericUpDown box, double value)
+    {
+        decimal decimalValue = ToMinMaxBoxDecimal(value);
+        if (box.Value != decimalValue) box.Value = decimalValue;
+    }
+
+    private static decimal ToMinMaxBoxDecimal(double value)
+    {
+        // NumericUpDown is decimal-backed. Clamp only the display layer, keeping the
+        // slider and the stored field value in full double precision.
+        const double decimalLimit = 7.9e28;
+        if (!double.IsFinite(value)) return 0m;
+        return (decimal)System.Math.Clamp(value, -decimalLimit, decimalLimit);
+    }
+
+    #endregion
 
     #endregion
     #region enumEditor
