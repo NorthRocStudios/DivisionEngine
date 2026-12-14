@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -8,9 +8,10 @@
 namespace DivisionEngine.Components.FieldAttributes
 {
     /// <summary>
-    /// Defines a space between two fields.
+    /// Adds empty space above a field in the properties window, similar to Unity's
+    /// <c>[Space]</c>. Multiple attributes on one field add their heights together.
     /// </summary>
-    [AttributeUsage(AttributeTargets.Field, Inherited = false, AllowMultiple = false)]
+    [AttributeUsage(AttributeTargets.Field, Inherited = true, AllowMultiple = true)]
     public class SpaceAttribute : Attribute
     {
         /// <summary>
@@ -19,14 +20,14 @@ namespace DivisionEngine.Components.FieldAttributes
         public float Space { get; } = 10f;
 
         /// <summary>
-        /// Applies a space of 10.0 between fields.
+        /// Applies a space of 10.0 pixels above the field.
         /// </summary>
         public SpaceAttribute() { }
 
         /// <summary>
-        /// Applies a space between fields.
+        /// Applies the given amount of space above the field.
         /// </summary>
-        /// <param name="min">Amount of space</param>
+        /// <param name="space">Amount of space</param>
         public SpaceAttribute(float space)
         {
             Space = space;

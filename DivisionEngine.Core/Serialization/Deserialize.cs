@@ -5,6 +5,7 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
+using DivisionEngine.Components;
 using DivisionEngine.Components.SDFs;
 using DivisionEngine.MathUtilities;
 using DivisionEngine.Projects.Assets;
@@ -44,8 +45,25 @@ namespace DivisionEngine.Serialization
         public static void SetComponentProperties(IComponent component, Dictionary<string, string> properties)
         {
             Type componentType = component.GetType();
+
+            // Worlds saved before anti-aliasing became three independent toggles store a
+            // single Camera.AntiAliasingMode under "antiAliasing". Map it onto the
+            // toggles, but only when the save has no per-system keys of its own.
+            bool hasPerSystemAa = properties.ContainsKey("enableFxaa") ||
+                                  properties.ContainsKey("enableCtss") ||
+                                  properties.ContainsKey("enableSmaa");
+
             foreach (var kvp in properties)
             {
+                if (!hasPerSystemAa && component is Camera camera && kvp.Key == "antiAliasing")
+                {
+                    if (Enum.TryParse(kvp.Value, out Camera.AntiAliasingMode mode))
+                        camera.antiAliasing = mode;
+                    else
+                        Debug.Warning($"Failed to parse legacy camera anti-aliasing mode '{kvp.Value}'");
+                    continue;
+                }
+
                 FieldInfo? field = componentType.GetField(kvp.Key);
                 if (field == null)
                 {

@@ -5,6 +5,8 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
+using System;
+using System.Collections.Generic;
 using DivisionEngine.Components;
 using DivisionEngine.Input;
 using DivisionEngine.MathUtilities;
@@ -88,21 +90,42 @@ namespace DivisionEngine.Editor.Systems
             W.AddComponent(EditorCamera.EditorCameraId, new Camera());
             W.AddComponent(EditorCamera.EditorCameraId, new EditorCamera());
 
-            // Development hook: start the editor camera in a given anti-aliasing mode so
-            // comparison screenshots do not need UI automation. Maps to
-            // Camera.AntiAliasingMode; anything else (or unset) keeps the default.
+            // Development hook: start the editor camera with a set of anti-aliasing
+            // systems so comparison screenshots do not need UI automation. Accepts a
+            // comma/plus/space separated list ("ctss,smaa"), or "none"; unset keeps the
+            // camera's default.
             string? forcedAa = System.Environment.GetEnvironmentVariable("DIVISION_EDITOR_AA");
-            if (!string.IsNullOrEmpty(forcedAa))
+            if (!string.IsNullOrWhiteSpace(forcedAa))
             {
                 Camera camera = W.GetComponent<Camera>(EditorCamera.EditorCameraId)!;
-                camera.antiAliasing = forcedAa.ToLowerInvariant() switch
+                camera.enableFxaa = false;
+                camera.enableCtss = false;
+                camera.enableSmaa = false;
+
+                string[] tokens = forcedAa.Split(
+                    [',', '+', ' '],
+                    StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                foreach (string token in tokens)
                 {
-                    "ctss" => Camera.AntiAliasingMode.CTSS,
-                    "fxaa" => Camera.AntiAliasingMode.FXAA,
-                    "smaa" => Camera.AntiAliasingMode.SMAA,
-                    _ => Camera.AntiAliasingMode.None,
-                };
-                Debug.Info($"Editor camera anti-aliasing forced to {camera.antiAliasing} (DIVISION_EDITOR_AA).");
+                    switch (token.ToLowerInvariant())
+                    {
+                        case "fxaa": camera.enableFxaa = true; break;
+                        case "ctss": camera.enableCtss = true; break;
+                        case "smaa": camera.enableSmaa = true; break;
+                        case "none":
+                            camera.enableFxaa = false;
+                            camera.enableCtss = false;
+                            camera.enableSmaa = false;
+                            break;
+                    }
+                }
+
+                List<string> enabled = [];
+                if (camera.enableFxaa) enabled.Add("FXAA");
+                if (camera.enableCtss) enabled.Add("CTSS");
+                if (camera.enableSmaa) enabled.Add("SMAA");
+                Debug.Info($"Editor camera anti-aliasing forced to " +
+                    $"{(enabled.Count > 0 ? string.Join(", ", enabled) : "None")} (DIVISION_EDITOR_AA).");
             }
 
             Debug.Info($"Editor camera created with ID: {EditorCamera.EditorCameraId}");

@@ -1998,7 +1998,9 @@ public partial class PropertiesWindow : EditorWindow
         Type fieldType = field.FieldType;
         object? fieldValue = field.GetValue(component);
 
-        float topMargin = field.GetCustomAttribute<SpaceAttribute>()?.Space ?? 0f;
+        float topMargin = 0f;
+        foreach (SpaceAttribute space in field.GetCustomAttributes<SpaceAttribute>())
+            topMargin += space.Space;
         HeaderAttribute? headerAttr = field.GetCustomAttribute<HeaderAttribute>();
 
         // Label on the left, editor in a star column so it takes whatever width is left.

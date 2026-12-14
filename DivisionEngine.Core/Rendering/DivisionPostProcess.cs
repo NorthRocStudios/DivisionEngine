@@ -96,8 +96,8 @@ namespace DivisionEngine.Rendering
         {
             if (settings is null || camera is null) return false;
 
-            return camera.antiAliasing == Camera.AntiAliasingMode.FXAA
-                || camera.antiAliasing == Camera.AntiAliasingMode.SMAA
+            return camera.enableFxaa
+                || camera.enableSmaa
                 || settings.enableDepthOfField
                 || settings.enableBlur
                 || settings.enableBloom
@@ -203,29 +203,22 @@ namespace DivisionEngine.Rendering
                 current = target;
             }
 
-            if (camera.antiAliasing == Camera.AntiAliasingMode.FXAA)
-            {
-                RWTexture2D<float4> target = Target();
-                DivisionShader shader = GetShader(typeof(FXAAShader));
-                shader.SetInt("width", frameWidth);
-                shader.SetInt("height", frameHeight);
-                shader.SetFloat("edgeThreshold", camera.fxaaThreshold);
-                shader.SetFloat("strength", camera.fxaaStrength);
-                shader.SetInt("area", camera.fxaaKernelSize);
-                int fxaaDebug = camera.debugCTSS switch
-                {
-                    Camera.AntiAliasingDebugMode.FxaaThreshold => 1,
-                    Camera.AntiAliasingDebugMode.FxaaDirection => 2,
-                    _ => 0,
-                };
-                shader.SetInt("debug", fxaaDebug);
-                shader.SetRWTexture2D("inputTexture", current);
-                shader.SetRWTexture2D("outputTexture", target);
-                shader.Dispatch2D(shader.FindKernel("Execute"), frameWidth, frameHeight);
-                current = target;
-            }
+            // With independent toggles several anti-aliasing stages can run in one
+            // frame. A debug view belongs to exactly one stage, so it suppresses the
+            // other post-process AA stage and leaves that stage's own output visible.
+            bool ctssDebug = camera.enableCtss &&
+                camera.debugCTSS is Camera.AntiAliasingDebugMode.CtssSamples
+                    or Camera.AntiAliasingDebugMode.CtssCoverage;
+            bool fxaaDebug = camera.enableFxaa &&
+                camera.debugCTSS is Camera.AntiAliasingDebugMode.FxaaThreshold
+                    or Camera.AntiAliasingDebugMode.FxaaDirection;
+            bool smaaDebug = camera.enableSmaa &&
+                camera.debugCTSS is Camera.AntiAliasingDebugMode.SmaaEdges
+                    or Camera.AntiAliasingDebugMode.SmaaWeights;
 
-            if (camera.antiAliasing == Camera.AntiAliasingMode.SMAA)
+            // SMAA runs before FXAA when both are enabled: FXAA then only sees the
+            // aliasing SMAA left behind instead of blurring SMAA's coverage.
+            if (camera.enableSmaa && !ctssDebug && !fxaaDebug)
             {
                 EnsureTexture(ref smaaEdges);
                 EnsureTexture(ref smaaWeights);
@@ -279,6 +272,27 @@ namespace DivisionEngine.Rendering
                 blendShader.SetTexture2D("blendTexture", smaaWeights!);
                 blendShader.SetRWTexture2D("outputTexture", target);
                 blendShader.Dispatch2D(blendShader.FindKernel("Execute"), frameWidth, frameHeight);
+                current = target;
+            }
+
+            if (camera.enableFxaa && !ctssDebug && !smaaDebug)
+            {
+                RWTexture2D<float4> target = Target();
+                DivisionShader shader = GetShader(typeof(FXAAShader));
+                shader.SetInt("width", frameWidth);
+                shader.SetInt("height", frameHeight);
+                shader.SetFloat("edgeThreshold", camera.fxaaThreshold);
+                shader.SetFloat("strength", camera.fxaaStrength);
+                shader.SetInt("area", camera.fxaaKernelSize);
+                shader.SetInt("debug", camera.debugCTSS switch
+                {
+                    Camera.AntiAliasingDebugMode.FxaaThreshold => 1,
+                    Camera.AntiAliasingDebugMode.FxaaDirection => 2,
+                    _ => 0,
+                });
+                shader.SetRWTexture2D("inputTexture", current);
+                shader.SetRWTexture2D("outputTexture", target);
+                shader.Dispatch2D(shader.FindKernel("Execute"), frameWidth, frameHeight);
                 current = target;
             }
 

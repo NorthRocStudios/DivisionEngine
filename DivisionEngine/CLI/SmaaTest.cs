@@ -18,6 +18,7 @@ using DivisionEngine.Rendering;
 using DivisionEngine.Serialization;
 using SkiaSharp;
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -63,7 +64,9 @@ namespace DivisionEngine.Editor
             // Both candidates must see exactly the same shading; reflections and
             // refractions use frame-dependent sample indices, and the AA comparison
             // only cares about geometric edges.
-            camera.antiAliasing = Camera.AntiAliasingMode.None;
+            camera.enableFxaa = false;
+            camera.enableCtss = false;
+            camera.enableSmaa = false;
             camera.enableDenoise = false;
             camera.maxRaySteps = 256;
             camera.debugCTSS = Camera.AntiAliasingDebugMode.Disabled;
@@ -95,12 +98,14 @@ namespace DivisionEngine.Editor
 
             Console.WriteLine($"smaatest: rendering {width}x{height} no-AA, SMAA and a {width * 2}x{height * 2} reference...");
 
-            camera.antiAliasing = Camera.AntiAliasingMode.None;
+            camera.enableFxaa = false;
+            camera.enableCtss = false;
+            camera.enableSmaa = false;
             // Pixels is reused across same-sized renders, so snapshot each pass.
             float4[] noAaPixels = (float4[])(pipeline.RenderFixedFrames(width, height, frames, 1.0 / 60.0)
                 ?? throw new InvalidOperationException("No-AA render produced no pixels.")).Clone();
 
-            camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+            camera.enableSmaa = true;
             camera.smaaThreshold = 0.1f;
             camera.smaaMaxSearchSteps = 16;
             camera.smaaMaxSearchStepsDiag = 8;
@@ -124,8 +129,21 @@ namespace DivisionEngine.Editor
                 ?? throw new InvalidOperationException("SMAA weight debug render produced no pixels.")).Clone();
             camera.debugCTSS = Camera.AntiAliasingDebugMode.Disabled;
 
+            // Stacked configuration: CTSS inside the SDF pass, then SMAA and FXAA in
+            // post. Proves the toggles combine and the pipeline stays finite.
+            camera.enableCtss = true;
+            camera.enableFxaa = true;
+            camera.enableSmaa = true;
+            float4[] comboPixels = (float4[])(pipeline.RenderFixedFrames(width, height, 1, 1.0 / 60.0)
+                ?? throw new InvalidOperationException("Combined AA render produced no pixels.")).Clone();
+            camera.enableFxaa = false;
+            camera.enableCtss = false;
+            camera.enableSmaa = false;
+
             // 4x SSAA reference: render at 2x and average each 2x2 block.
-            camera.antiAliasing = Camera.AntiAliasingMode.None;
+            
+            camera.enableCtss = false;
+            camera.enableSmaa = false;
             float4[] referencePixels = (float4[])(pipeline.RenderFixedFrames(width * 2, height * 2, frames, 1.0 / 60.0)
                 ?? throw new InvalidOperationException("Reference render produced no pixels.")).Clone();
 
@@ -149,6 +167,8 @@ namespace DivisionEngine.Editor
                 SaveRaw(Path.Combine(outputDirectory, "smaa.f32"), smaaPixels);
                 SaveRaw(Path.Combine(outputDirectory, "edge.f32"), edgePixels);
                 SaveRaw(Path.Combine(outputDirectory, "weight.f32"), weightPixels);
+                SavePng(Path.Combine(outputDirectory, "smaa-combined.png"), comboPixels, width, height);
+                SaveRaw(Path.Combine(outputDirectory, "combo.f32"), comboPixels);
                 Console.WriteLine($"smaatest: wrote images to {outputDirectory}");
             }
 
@@ -163,6 +183,9 @@ namespace DivisionEngine.Editor
             double noAaChangedError = 0;
             double smaaChangedError = 0;
             int debugEdgePixels = 0;
+            int comboNan = 0;
+            int comboChangedPixels = 0;
+            float[] comboLuma = Luminance(comboPixels);
             for (int y = 0; y < height; y++)
             {
                 for (int x = 0; x < width; x++)
@@ -191,6 +214,9 @@ namespace DivisionEngine.Editor
 
                     float4 debugEdge = edgePixels[index];
                     if (debugEdge.x > 0.5f || debugEdge.y > 0.5f) debugEdgePixels++;
+
+                    if (float.IsNaN(comboLuma[index]) || float.IsInfinity(comboLuma[index])) comboNan++;
+                    if (Math.Abs(comboLuma[index] - noAaLuma[index]) > 0.005) comboChangedPixels++;
                 }
             }
             int pixels = width * height;
@@ -204,20 +230,25 @@ namespace DivisionEngine.Editor
 
             double improvement = noAaEdgeError > 1e-9 ? 1.0 - smaaEdgeError / noAaEdgeError : 0.0;
             double changedFraction = pixels > 0 ? changedPixels / (double)pixels : 0.0;
+            double comboChangedFraction = pixels > 0 ? comboChangedPixels / (double)pixels : 0.0;
             double changedImprovement = noAaChangedError > 1e-9
                 ? 1.0 - smaaChangedError / noAaChangedError
                 : 0.0;
 
             // The new fields must survive the two paths an editor camera takes: a world
             // snapshot (Clone) and the component dictionary used by the project format.
+            // Enable all three first so the round-trip actually exercises every toggle.
+            camera.enableFxaa = true;
+            camera.enableCtss = true;
+            camera.enableSmaa = true;
             bool settingsRoundTrip = CameraSettingsRoundTrip(camera, out string roundTripDetail);
 
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "{{\"width\":{0},\"height\":{1},\"frames\":{2},\"edgePixels\":{3},\"noAaEdgeMae\":{4:F6},\"smaaEdgeMae\":{5:F6},\"edgeImprovement\":{6:F4},\"changedPixels\":{7},\"changedFraction\":{8:F4},\"changedEdgePixels\":{9},\"changedNoAaMae\":{10:F6},\"changedSmaaMae\":{11:F6},\"changedImprovement\":{12:F4},\"noAaMae\":{13:F6},\"smaaMae\":{14:F6},\"debugEdgePixels\":{15},\"nan\":{16}}}",
+                "{{\"width\":{0},\"height\":{1},\"frames\":{2},\"edgePixels\":{3},\"noAaEdgeMae\":{4:F6},\"smaaEdgeMae\":{5:F6},\"edgeImprovement\":{6:F4},\"changedPixels\":{7},\"changedFraction\":{8:F4},\"changedEdgePixels\":{9},\"changedNoAaMae\":{10:F6},\"changedSmaaMae\":{11:F6},\"changedImprovement\":{12:F4},\"noAaMae\":{13:F6},\"smaaMae\":{14:F6},\"debugEdgePixels\":{15},\"comboChangedFraction\":{16:F4},\"comboNan\":{17},\"nan\":{18}}}",
                 width, height, frames, edgeCount, noAaEdgeError, smaaEdgeError, improvement,
                 changedPixels, changedFraction, changedEdgePixels, noAaChangedError / Math.Max(changedPixels, 1),
                 smaaChangedError / Math.Max(changedPixels, 1), changedImprovement,
-                noAaError, smaaError, debugEdgePixels, nan));
+                noAaError, smaaError, debugEdgePixels, comboChangedFraction, comboNan, nan));
 
             // Two bars have to be met. Where SMAA acts it must move toward the 4x reference,
             // and the whole edge mask must get better. The edge mask also carries the
@@ -225,6 +256,7 @@ namespace DivisionEngine.Editor
             // when the image happens to be flat.
             bool improvedEdgePixels = improvement >= RequiredEdgeImprovement;
             bool pass = nan == 0 && edgeCount > 0 && debugEdgePixels > 0 && settingsRoundTrip &&
+                        comboNan == 0 && comboChangedFraction >= 0.002 &&
                         changedFraction >= 0.002 &&
                         changedImprovement >= RequiredChangedImprovement &&
                         improvedEdgePixels;
@@ -233,7 +265,8 @@ namespace DivisionEngine.Editor
                   $"edge-mask error by {improvement:P1})"
                 : $"smaatest: FAIL (changed {changedFraction:P2} of pixels, changed error improvement {changedImprovement:P1} " +
                   $"(need {RequiredChangedImprovement:P0}), edge-mask improvement {improvement:P1} (need {RequiredEdgeImprovement:P1}), " +
-                  $"debug edge pixels {debugEdgePixels}, settings round-trip {roundTripDetail})");
+                  $"debug edge pixels {debugEdgePixels}, combined AA NaN pixels {comboNan}, " +
+                  $"settings round-trip {roundTripDetail})");
             DivisionCLI.SetExitCode(pass ? 0 : 1);
             RenderPipeline.DeterministicCapture = false;
             RenderPipeline.ForceCenteredSampling = false;
@@ -248,7 +281,9 @@ namespace DivisionEngine.Editor
         {
             static bool Matches(Camera camera, Camera expected)
             {
-                return camera.antiAliasing == expected.antiAliasing
+                return camera.enableFxaa == expected.enableFxaa
+                    && camera.enableCtss == expected.enableCtss
+                    && camera.enableSmaa == expected.enableSmaa
                     && camera.smaaThreshold == expected.smaaThreshold
                     && camera.smaaMaxSearchSteps == expected.smaaMaxSearchSteps
                     && camera.smaaMaxSearchStepsDiag == expected.smaaMaxSearchStepsDiag
@@ -274,6 +309,27 @@ namespace DivisionEngine.Editor
             if (!Matches(loaded, source))
             {
                 detail = "component serialization lost SMAA settings";
+                return false;
+            }
+
+            // The legacy single-mode property still maps onto the toggles.
+            Camera legacy = new();
+            legacy.antiAliasing = Camera.AntiAliasingMode.FXAA;
+            if (!legacy.enableFxaa || legacy.enableCtss || legacy.enableSmaa)
+            {
+                detail = "legacy antiAliasing selector did not map to the FXAA toggle";
+                return false;
+            }
+
+            // An old world file stores the same key; loading it must migrate.
+            Camera migrated = new();
+            Deserialize.SetComponentProperties(migrated, new Dictionary<string, string>
+            {
+                ["antiAliasing"] = "CTSS",
+            });
+            if (!migrated.enableCtss || migrated.enableFxaa || migrated.enableSmaa)
+            {
+                detail = "legacy antiAliasing world key was not migrated";
                 return false;
             }
 

@@ -112,12 +112,34 @@ namespace DivisionEngine.Components
         [EndFoldout] public float denoiseTemporalWeight = 0.08f;
 
         /// <summary>
-        /// Anti-aliasing method: none, FXAA, SDF-specific cone-traced supersampling, or
-        /// subpixel morphological anti-aliasing.
+        /// Legacy single-mode selector. The renderer reads the three independent toggles
+        /// below, so setting this maps onto them and reading it reports the highest
+        /// enabled mode. Kept so existing scripts keep compiling.
+        /// </summary>
+        public AntiAliasingMode antiAliasing
+        {
+            get
+            {
+                if (enableSmaa) return AntiAliasingMode.SMAA;
+                if (enableCtss) return AntiAliasingMode.CTSS;
+                if (enableFxaa) return AntiAliasingMode.FXAA;
+                return AntiAliasingMode.None;
+            }
+            set
+            {
+                enableFxaa = value == AntiAliasingMode.FXAA;
+                enableCtss = value == AntiAliasingMode.CTSS;
+                enableSmaa = value == AntiAliasingMode.SMAA;
+            }
+        }
+
+        /// <summary>
+        /// Whether fast approximate anti-aliasing runs in the post-processing stage.
         /// </summary>
         [Foldout("Anti-Aliasing")]
-        [Tooltip("Anti-aliasing method (FXAA, cone-traced supersampling or SMAA)")]
-        public AntiAliasingMode antiAliasing = AntiAliasingMode.CTSS;
+        [DisplayName("FXAA")]
+        [Tooltip("Fast approximate anti-aliasing (post-process edge blur)")]
+        public bool enableFxaa;
         /// <summary>
         /// FXAA edge detection luminance threshold.
         /// </summary>
@@ -132,6 +154,14 @@ namespace DivisionEngine.Components
         /// </summary>
         [Tooltip("The size of the area edge blur")]
         public int fxaaKernelSize = 2;
+
+        /// <summary>
+        /// Whether SDF-specific cone-traced supersampling runs inside the primary pass.
+        /// </summary>
+        [Space(10f)]
+        [DisplayName("CTSS")]
+        [Tooltip("Cone-traced supersampling (runs inside the SDF pass)")]
+        public bool enableCtss = true;
         /// <summary>
         /// Radius of the cone in pixels. 1 covers the pixel corners.
         /// </summary>
@@ -140,10 +170,17 @@ namespace DivisionEngine.Components
         public float ctssConeCoverage = 1f;
 
         /// <summary>
+        /// Whether subpixel morphological anti-aliasing runs in the post-processing stage.
+        /// </summary>
+        [Space(10f)]
+        [DisplayName("SMAA")]
+        [Tooltip("Subpixel morphological anti-aliasing (post-process pattern reconstruction)")]
+        public bool enableSmaa;
+
+        /// <summary>
         /// SMAA luminance threshold. Lower values catch more edges at the cost of
         /// antialiasing detail that is not a real silhouette.
         /// </summary>
-        [Space(6f)]
         [Range(0.02f, 0.5f)]
         [DisplayName("SMAA Threshold")]
         [Tooltip("SMAA edge threshold (lower catches more edges)")]
@@ -215,7 +252,7 @@ namespace DivisionEngine.Components
         /// (threshold/direction), CTSS (samples/coverage) and SMAA (edges/weights), so it
         /// is the last option.
         /// </summary>
-        [Space(6f)]
+        [Space(10f)]
         [DisplayName("AA Debug")]
         [Tooltip("Anti-aliasing debug view (FXAA threshold/direction, CTSS samples/coverage or SMAA edges/weights)")]
         [EndFoldout] public AntiAliasingDebugMode debugCTSS = AntiAliasingDebugMode.Disabled;
@@ -239,7 +276,9 @@ namespace DivisionEngine.Components
             enableTemporalDenoise = enableTemporalDenoise,
             denoiseTemporalWeight = denoiseTemporalWeight,
 
-            antiAliasing = antiAliasing,
+            enableFxaa = enableFxaa,
+            enableCtss = enableCtss,
+            enableSmaa = enableSmaa,
             fxaaThreshold = fxaaThreshold,
             fxaaStrength = fxaaStrength,
             fxaaKernelSize = fxaaKernelSize,

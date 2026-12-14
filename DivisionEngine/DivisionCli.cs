@@ -518,37 +518,40 @@ namespace DivisionEngine.Editor
         }
 
         /// <summary>
+        /// Finds the first camera in the current world, or null when there is none.
+        /// </summary>
+        private static Camera? FindFirstCamera()
+        {
+            if (WorldManager.CurrentWorld is null) return null;
+            foreach ((uint _, Camera camera) in WorldManager.CurrentWorld.QueryData<Camera>())
+                return camera;
+            return null;
+        }
+
+        /// <summary>
         /// Applies the camera's CTSS switches for headless captures and benchmarks.
         /// </summary>
         private static void ApplyCtssOptions(string[] args)
         {
             if (HasFlag(args, "--sample-center")) RenderPipeline.ForceCenteredSampling = true;
 
-            if (WorldManager.CurrentWorld is null) return;
-
-            Camera? camera = null;
-            foreach ((uint _, Camera candidate) in WorldManager.CurrentWorld.QueryData<Camera>())
-            {
-                camera = candidate;
-                break;
-            }
+            Camera? camera = FindFirstCamera();
             if (camera is null) return;
 
-            if (HasFlag(args, "--ctss")) camera.antiAliasing = Camera.AntiAliasingMode.CTSS;
-            if (HasFlag(args, "--no-ctss") && camera.antiAliasing == Camera.AntiAliasingMode.CTSS)
-                camera.antiAliasing = Camera.AntiAliasingMode.FXAA;
+            if (HasFlag(args, "--ctss")) camera.enableCtss = true;
+            if (HasFlag(args, "--no-ctss")) camera.enableCtss = false;
 
             float? coverage = GetOptionalFloat(args, "--ctss-coverage");
             if (coverage.HasValue && coverage.Value > 0f)
             {
-                camera.antiAliasing = Camera.AntiAliasingMode.CTSS;
+                camera.enableCtss = true;
                 camera.ctssConeCoverage = coverage.Value;
             }
 
             int? debug = GetOptionalInt(args, "--ctss-debug");
             if (debug.HasValue)
             {
-                camera.antiAliasing = Camera.AntiAliasingMode.CTSS;
+                camera.enableCtss = true;
                 camera.debugCTSS = debug.Value switch
                 {
                     1 => Camera.AntiAliasingDebugMode.CtssSamples,
@@ -559,83 +562,99 @@ namespace DivisionEngine.Editor
         }
 
         /// <summary>
+        /// Applies the camera's FXAA switches for headless captures and benchmarks.
+        /// </summary>
+        private static void ApplyFxaaOptions(string[] args)
+        {
+            Camera? camera = FindFirstCamera();
+            if (camera is null) return;
+
+            if (HasFlag(args, "--fxaa")) camera.enableFxaa = true;
+            if (HasFlag(args, "--no-fxaa")) camera.enableFxaa = false;
+
+            int? debug = GetOptionalInt(args, "--fxaa-debug");
+            if (debug.HasValue)
+            {
+                camera.enableFxaa = true;
+                camera.debugCTSS = debug.Value switch
+                {
+                    1 => Camera.AntiAliasingDebugMode.FxaaThreshold,
+                    2 => Camera.AntiAliasingDebugMode.FxaaDirection,
+                    _ => Camera.AntiAliasingDebugMode.Disabled,
+                };
+            }
+        }
+
+        /// <summary>
         /// Applies the camera's SMAA switches for headless captures and benchmarks.
         /// </summary>
         private static void ApplySmaaOptions(string[] args)
         {
-            if (WorldManager.CurrentWorld is null) return;
-
-            Camera? camera = null;
-            foreach ((uint _, Camera candidate) in WorldManager.CurrentWorld.QueryData<Camera>())
-            {
-                camera = candidate;
-                break;
-            }
+            Camera? camera = FindFirstCamera();
             if (camera is null) return;
 
-            if (HasFlag(args, "--smaa")) camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
-            if (HasFlag(args, "--no-smaa") && camera.antiAliasing == Camera.AntiAliasingMode.SMAA)
-                camera.antiAliasing = Camera.AntiAliasingMode.None;
+            if (HasFlag(args, "--smaa")) camera.enableSmaa = true;
+            if (HasFlag(args, "--no-smaa")) camera.enableSmaa = false;
 
             float? threshold = GetOptionalFloat(args, "--smaa-threshold");
             if (threshold.HasValue)
             {
-                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.enableSmaa = true;
                 camera.smaaThreshold = System.Math.Clamp(threshold.Value, 0.001f, 0.5f);
             }
 
             int? steps = GetOptionalInt(args, "--smaa-steps");
             if (steps.HasValue)
             {
-                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.enableSmaa = true;
                 camera.smaaMaxSearchSteps = System.Math.Clamp(steps.Value, 0, 112);
             }
 
             int? diagonalSteps = GetOptionalInt(args, "--smaa-diag-steps");
             if (diagonalSteps.HasValue)
             {
-                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.enableSmaa = true;
                 camera.smaaMaxSearchStepsDiag = System.Math.Clamp(diagonalSteps.Value, 0, 20);
             }
 
             int? cornerRounding = GetOptionalInt(args, "--smaa-corner");
             if (cornerRounding.HasValue)
             {
-                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.enableSmaa = true;
                 camera.smaaCornerRounding = System.Math.Clamp(cornerRounding.Value, 0, 100);
             }
 
             if (HasFlag(args, "--smaa-no-predication"))
             {
-                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.enableSmaa = true;
                 camera.smaaDepthPredication = false;
             }
 
             float? predicationThreshold = GetOptionalFloat(args, "--smaa-pred-threshold");
             if (predicationThreshold.HasValue)
             {
-                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.enableSmaa = true;
                 camera.smaaPredicationThreshold = System.Math.Clamp(predicationThreshold.Value, 0.001f, 1f);
             }
 
             float? predicationScale = GetOptionalFloat(args, "--smaa-pred-scale");
             if (predicationScale.HasValue)
             {
-                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.enableSmaa = true;
                 camera.smaaPredicationScale = System.Math.Clamp(predicationScale.Value, 1f, 5f);
             }
 
             float? predicationStrength = GetOptionalFloat(args, "--smaa-pred-strength");
             if (predicationStrength.HasValue)
             {
-                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.enableSmaa = true;
                 camera.smaaPredicationStrength = System.Math.Clamp(predicationStrength.Value, 0f, 1f);
             }
 
             int? debug = GetOptionalInt(args, "--smaa-debug");
             if (debug.HasValue)
             {
-                camera.antiAliasing = Camera.AntiAliasingMode.SMAA;
+                camera.enableSmaa = true;
                 camera.debugCTSS = debug.Value switch
                 {
                     1 => Camera.AntiAliasingDebugMode.SmaaEdges,
@@ -649,6 +668,7 @@ namespace DivisionEngine.Editor
         {
             ApplyCtssOptions(args);
             ApplySmaaOptions(args);
+            ApplyFxaaOptions(args);
 
             // Reference renders raise the primary sample count so the stochastic
             // reflection estimate converges; denoise quality metrics compare against them.
@@ -678,10 +698,10 @@ namespace DivisionEngine.Editor
             {
                 foreach ((uint _, Camera camera) in WorldManager.CurrentWorld.QueryData<Camera>())
                 {
-                    // --no-post removes the post chain (including FXAA) so a capture
-                    // shows the raw SDF pass. CTSS runs inside that pass and stays on.
-                    if (camera.antiAliasing is Camera.AntiAliasingMode.FXAA or Camera.AntiAliasingMode.SMAA)
-                        camera.antiAliasing = Camera.AntiAliasingMode.None;
+                    // --no-post removes the post chain (including FXAA and SMAA) so a
+                    // capture shows the raw SDF pass. CTSS runs inside that pass and stays on.
+                    camera.enableFxaa = false;
+                    camera.enableSmaa = false;
                     camera.enableDenoise = false;
                     break;
                 }
@@ -701,16 +721,11 @@ namespace DivisionEngine.Editor
             }
 
             // Finer-grained isolation switches for the post chain.
-            if ((HasFlag(args, "--no-denoise") || HasFlag(args, "--no-fxaa")) && WorldManager.CurrentWorld is not null)
+            if (HasFlag(args, "--no-denoise") && WorldManager.CurrentWorld is not null)
             {
                 foreach ((uint _, Camera camera) in WorldManager.CurrentWorld.QueryData<Camera>())
                 {
-                    if (HasFlag(args, "--no-denoise"))
-                    {
-                        camera.enableDenoise = false;
-                    }
-                    if (HasFlag(args, "--no-fxaa") && camera.antiAliasing == Camera.AntiAliasingMode.FXAA)
-                        camera.antiAliasing = Camera.AntiAliasingMode.None;
+                    camera.enableDenoise = false;
                     break;
                 }
             }

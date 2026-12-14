@@ -2196,7 +2196,7 @@ namespace DivisionEngine.Rendering
                                 break;
                             }
                         }
-                        bool ctssEnabled = sdfCamera?.antiAliasing == Camera.AntiAliasingMode.CTSS;
+                        bool ctssEnabled = sdfCamera?.enableCtss == true;
 
                         DivisionShader sdfShader = GetShader(typeof(SDFShader3D));
                         sdfShader.SetFloat("width", texWidth);
@@ -2280,7 +2280,7 @@ namespace DivisionEngine.Rendering
                 // two secondary terms and the resolve adds them back to the base and
                 // applies the tonemapper. The resolve always runs, so a frame with the
                 // denoiser disabled is tonemapped exactly once, as it always was.
-                bool ctssDebugView = renderCamera is { antiAliasing: Camera.AntiAliasingMode.CTSS }
+                bool ctssDebugView = renderCamera is { enableCtss: true }
                     && renderCamera.debugCTSS is Camera.AntiAliasingDebugMode.CtssSamples
                         or Camera.AntiAliasingDebugMode.CtssCoverage;
 

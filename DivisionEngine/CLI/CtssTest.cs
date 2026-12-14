@@ -65,7 +65,9 @@ namespace DivisionEngine.Editor
             // Both candidates must see exactly the same shading; reflections and
             // refractions use frame-dependent sample indices, and the AA comparison
             // only cares about geometric edges.
-            camera.antiAliasing = Camera.AntiAliasingMode.None;
+            camera.enableFxaa = false;
+            camera.enableCtss = false;
+            camera.enableSmaa = false;
             camera.enableDenoise = false;
             camera.maxRaySteps = 256;
             foreach ((uint _, PostProcessing postProcess) in world.QueryData<PostProcessing>())
@@ -97,19 +99,23 @@ namespace DivisionEngine.Editor
 
             Console.WriteLine($"ctsstest: rendering {width}x{height} no-AA, CTSS and a {width * 2}x{height * 2} reference...");
 
-            camera.antiAliasing = Camera.AntiAliasingMode.None;
+            camera.enableFxaa = false;
+            camera.enableCtss = false;
+            camera.enableSmaa = false;
             // Pixels is reused across same-sized renders, so snapshot each pass.
             float4[] noAaPixels = (float4[])(pipeline.RenderFixedFrames(width, height, frames, 1.0 / 60.0)
                 ?? throw new InvalidOperationException("No-AA render produced no pixels.")).Clone();
 
-            camera.antiAliasing = Camera.AntiAliasingMode.CTSS;
+            camera.enableCtss = true;
             camera.ctssConeCoverage = 1f;
             camera.debugCTSS = Camera.AntiAliasingDebugMode.Disabled;
             float4[] ctssPixels = (float4[])(pipeline.RenderFixedFrames(width, height, frames, 1.0 / 60.0)
                 ?? throw new InvalidOperationException("CTSS render produced no pixels.")).Clone();
 
             // 4x SSAA reference: render at 2x and average each 2x2 block.
-            camera.antiAliasing = Camera.AntiAliasingMode.None;
+            camera.enableFxaa = false;
+            camera.enableCtss = false;
+            camera.enableSmaa = false;
             float4[] referencePixels = (float4[])(pipeline.RenderFixedFrames(width * 2, height * 2, frames, 1.0 / 60.0)
                 ?? throw new InvalidOperationException("Reference render produced no pixels.")).Clone();
 
