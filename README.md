@@ -7,7 +7,7 @@
 [![Version](https://img.shields.io/github/v/release/NorthRocStudios/DivisionEngine?label=Version&include_prereleases)](https://github.com/NorthRocStudios/DivisionEngine/releases)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-10.0-purple)](https://dotnet.microsoft.com/)
-[![CI](https://github.com/NorthRocStudios/DivisionEngine/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/NorthRocStudios/DivisionEngine/actions/workflows/ci.yml)
+[![Build](https://github.com/NorthRocStudios/DivisionEngine/actions/workflows/ci.yml/badge.svg?branch=master&event=push)](https://github.com/NorthRocStudios/DivisionEngine/actions/workflows/ci.yml)
 
 <img width="1200" alt="A scene rendered in Division Engine" src="https://github.com/user-attachments/assets/86eef4fe-ce94-424f-ae7b-82191af02d26" />
 
