@@ -67,6 +67,28 @@ If you change anything in `DivisionEngine.Core/Rendering`, run the matching scen
 and after and say so in the PR. A change that looks correct and shifts every pixel is not
 correct.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on pull requests, pushes to `master`, and manual
+dispatches. It builds the solution in `Release` on `windows-latest` with the .NET 10 SDK,
+then runs the GPU-free headless checks: `selftest`, `nodetest`, `assettest`, `curvetest`,
+and `windowtest`. The rendering scenes are not part of CI: they need a hardware D3D11
+GPU, and shader compilation alone can take minutes on a hosted runner.
+
+Run the same gate locally from the repository root:
+
+```powershell
+dotnet build DivisionEngine.sln --configuration Release
+$cli = 'DivisionEngine\bin\Release\net10.0\DivisionEngine.Editor.exe'
+foreach ($check in 'selftest', 'nodetest', 'assettest', 'curvetest', 'windowtest') {
+    $process = Start-Process -FilePath $cli -ArgumentList '--cli', $check -Wait -NoNewWindow -PassThru
+    if ($process.ExitCode -ne 0) { throw "$check failed (exit $($process.ExitCode))" }
+}
+```
+
+The editor is a WinExe, so `Start-Process -Wait` is deliberate: invoking it directly from
+PowerShell can return before the check finishes and lose its exit code.
+
 ## Shader passes
 
 The exact SDF renderer (`DivisionEngine.Core/Rendering/SDFShader3D.cs`) is one `[Shader]`
