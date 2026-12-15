@@ -128,7 +128,7 @@ namespace DivisionEngine.Editor
                                     --terrain-smooth F  (infinite: distance where the outer
                                                          rings start smoothing; 0 = never)
                                     --no-erosion --pos x,y,z --look x,y,z
-                                    --no-post --voxel (use the voxel clipmap renderer)
+                                    --no-post
                                     --grass --grass-spacing F --grass-height F --grass-radius F
                                     --no-shadows  (disable terrain shadow casting)
                                     --no-prewarm  (infinite: capture mid-streaming)
@@ -2264,11 +2264,6 @@ namespace DivisionEngine.Editor
                 break;
             }
 
-            // Terrain captures default to the exact SDF path: the voxel clipmap is
-            // a separate renderer with its own (longer) shader compile, and the
-            // terrain feature is defined against the exact path.
-            RenderPipeline.VoxelModeOverride = HasFlag(args, "--voxel") ? true : false;
-
             RenderPipeline pipeline = new();
             pipeline.BindCurrentWorld();
             // Create the device before the prewarm loop: the streamer bakes chunks on the GPU
@@ -2833,7 +2828,6 @@ namespace DivisionEngine.Editor
                 RenderPipeline.DeterministicCapture = false;
                 RenderPipeline.ForceCenteredSampling = false;
                 RenderPipeline.SampleCountOverride = null;
-                RenderPipeline.VoxelModeOverride = null;
                 TextureSystem.ClearTestTextures();
             }
         }
@@ -2846,8 +2840,6 @@ namespace DivisionEngine.Editor
             RenderPipeline.DeterministicCapture = true;
             RenderPipeline.ForceCenteredSampling = true;
             RenderPipeline.SampleCountOverride = GetInt(args, "--spp", 1);
-            RenderPipeline.VoxelModeOverride = HasFlag(args, "--voxel");
-            RenderPipeline.VoxelResolutionOverride = GetInt(args, "--voxel-resolution", 96);
             // Debug hook: 1 = reflection channel, 2 = refraction channel, 3 = base shading.
             int denoiseChannel = GetInt(args, "--denoise-channel", 0);
             if (denoiseChannel > 0) RenderPipeline.DenoiseChannelDebug = denoiseChannel;
@@ -5000,8 +4992,7 @@ namespace DivisionEngine.Editor
         /// </summary>
         /// <remarks>
         /// Options: <c>--project &lt;dir&gt;</c> (required), <c>--out &lt;file&gt;</c>,
-        /// <c>--width</c>, <c>--height</c>, <c>--frames</c>, <c>--voxel</c>,
-        /// <c>--voxel-resolution</c>, <c>--refraction-steps N</c> (overrides every
+        /// <c>--width</c>, <c>--height</c>, <c>--frames</c>, <c>--refraction-steps N</c> (overrides every
         /// Refractions component, for reproducing step-count dependent artifacts),
         /// <c>--refraction-absorption A</c>, <c>--pos</c>/<c>--look</c> (moves the
         /// render camera, not the editor camera), <c>--debug-mode N</c>,
@@ -5032,8 +5023,6 @@ namespace DivisionEngine.Editor
             RenderPipeline.ForceCenteredSampling = true;
             RenderPipeline.SampleCountOverride = GetInt(args, "--spp", 1);
             RenderPipeline.ShowBoundingBoxes = HasFlag(args, "--bounding-boxes");
-            RenderPipeline.VoxelModeOverride = HasFlag(args, "--voxel");
-            RenderPipeline.VoxelResolutionOverride = GetInt(args, "--voxel-resolution", 96);
             int denoiseChannel = GetInt(args, "--denoise-channel", 0);
             if (denoiseChannel > 0) RenderPipeline.DenoiseChannelDebug = denoiseChannel;
             MathUtilities.Random.Seed(GetInt(args, "--seed", 12345));
@@ -5195,7 +5184,7 @@ namespace DivisionEngine.Editor
             }
 
             SavePng(outPath, width, height, pixels);
-            Console.WriteLine($"terrain project: {outPath} ({width}x{height}, voxel={HasFlag(args, "--voxel")}, " +
+            Console.WriteLine($"terrain project: {outPath} ({width}x{height}, " +
                 $"textures={TextureSystem.LastLoadedTextureCount}, refraction steps overridden={refractionOverrides})");
             DivisionCLI.SetExitCode(0);
             return true;
@@ -5221,8 +5210,6 @@ namespace DivisionEngine.Editor
             RenderPipeline.DeterministicCapture = true;
             RenderPipeline.ForceCenteredSampling = true;
             RenderPipeline.SampleCountOverride = GetInt(args, "--spp", 1);
-            RenderPipeline.VoxelModeOverride = HasFlag(args, "--voxel");
-            RenderPipeline.VoxelResolutionOverride = GetInt(args, "--voxel-resolution", 96);
             int denoiseChannel = GetInt(args, "--denoise-channel", 0);
             if (denoiseChannel > 0) RenderPipeline.DenoiseChannelDebug = denoiseChannel;
             MathUtilities.Random.Seed(GetInt(args, "--seed", 12345));

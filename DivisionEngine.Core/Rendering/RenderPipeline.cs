@@ -13,7 +13,6 @@ using DivisionEngine.Dsdf;
 using DivisionEngine.MathLib;
 using DivisionEngine.Rendering.AntiAliasing;
 using DivisionEngine.Rendering.Denoising;
-using DivisionEngine.Rendering.VoxelSDF;
 using DivisionEngine.Settings;
 using DivisionEngine.Systems;
 using Silk.NET.Input;
@@ -247,9 +246,6 @@ namespace DivisionEngine.Rendering
         private StructuredBuffer<DSDFMaterialDTO>? dsdfMaterialBuffer;
         private int dsdfProgramVersion = -1;
 
-        // Voxelized SDF path
-        private VoxelClipmapRenderer? voxelClipmap;
-
         // Post-processing storage
         private RWTexture2D<float4>? fxaaInputTex;
 
@@ -327,6 +323,12 @@ namespace DivisionEngine.Rendering
         public static bool CtssSerEnabled { get; set; } = true;
 
         /// <summary>
+        /// Test-only override for the self-AO estimator. Null uses the persisted
+        /// <see cref="EngineSettings.SelfAmbientOcclusionMode"/> setting.
+        /// </summary>
+        public static SelfAoMode? SelfAoModeOverride { get; set; }
+
+        /// <summary>
         /// Draws an axis-aligned wireframe box around every finite SDF object. The Environment
         /// window's tools expose this as "Bounding Boxes"; it is an editor overlay, so it is
         /// drawn after post-processing and is not part of the rendered image.
@@ -376,30 +378,6 @@ namespace DivisionEngine.Rendering
         /// exercise the editor's default half-resolution path without touching settings.
         /// </summary>
         public static bool? CheckerboardOverride { get; set; }
-
-        /// <summary>
-        /// Optional runtime override for the voxel rendering toggle. CLI test hooks use
-        /// this so a headless run never rewrites the user's persisted settings.
-        /// </summary>
-        public static bool? VoxelModeOverride { get; set; }
-
-        /// <summary>Optional runtime override for the voxel grid resolution.</summary>
-        public static int? VoxelResolutionOverride { get; set; }
-
-        /// <summary>True when the voxelized SDF path should render this frame.</summary>
-        public static bool VoxelRenderingEnabled =>
-            VoxelModeOverride ?? (EngineSettings.Instance?.VoxelSdfRendering ?? false);
-
-        /// <summary>Grid points along each axis of a voxel clipmap level.</summary>
-        public static int VoxelGridResolution =>
-            VoxelResolutionOverride ?? (EngineSettings.Instance?.VoxelGridResolution ?? 96);
-
-        /// <summary>Maximum newly baked cells processed per frame while streaming.</summary>
-        public static int VoxelUpdateCellBudget =>
-            EngineSettings.Instance?.VoxelUpdateCellBudget ?? VoxelClipmapRenderer.DefaultCellBudget;
-
-        /// <summary>The voxel clipmap renderer owned by this pipeline, if it has run.</summary>
-        public VoxelClipmapRenderer? VoxelClipmap => voxelClipmap;
 
         /// <summary>
         /// Number of frames that finished rendering. Used by the editor to defer
@@ -476,7 +454,6 @@ namespace DivisionEngine.Rendering
         private CameraFrame previousCameraFrame;
         private bool hasPreviousCameraFrame;
         private bool temporalDenoiseReported;
-        private bool lastFrameWasVoxel;
         private bool lastFrameCheckerboard;
         private Camera? lastRenderCamera;
 
@@ -995,7 +972,7 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
-        /// Makes sure one of the very large shaders is available before a frame takes
+        /// Makes sure the large SDF raymarch shader is available before a frame takes
         /// <see cref="SyncLock"/>. The translation and D3DCompile work runs on a worker
         /// thread; in the editor (and the windowed player) the frame is skipped while it
         /// runs so the UI thread never waits minutes on a compile. Headless/offscreen
@@ -1004,14 +981,6 @@ namespace DivisionEngine.Rendering
         /// <returns>True when the shader is compiled and ready to dispatch.</returns>
         private bool EnsureShaderReady(Type shaderType, ShaderFlags flags)
         {
-            // Development hook: the voxel raymarch shader is the largest one in the engine and
-            // O3 costs tens of minutes to compile. Skipping optimization is much faster and is
-            // enough to inspect a frame; set DIVISION_VOXEL_SHADER_SKIP_OPT=1. The flag is part
-            // of the bytecode cache key, so this never replaces the optimized binary.
-            if (shaderType == typeof(VoxelSDFShader3D) &&
-                System.Environment.GetEnvironmentVariable("DIVISION_VOXEL_SHADER_SKIP_OPT") is "1" or "true")
-                flags = ShaderFlags.SkipOptimization;
-
             // Development hook: compile the optimized variant directly instead of the fast
             // variant followed by the background optimized pass. This is how the worth of that
             // background pass is measured: bench with and without DIVISION_SDF_SHADER_OPT=1.
@@ -1313,10 +1282,7 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
-        /// Compiles a shader through the explicit translation/compile path. The voxel
-        /// raymarch shader explicitly requests O3 because D3DCompiler's O1 default for
-        /// this shader produced a much slower runtime. The O3 bytecode is cached, so
-        /// the long first compile is paid only once.
+        /// Compiles a shader, with the unoptimized SDF test hook where requested.
         /// </summary>
         private DivisionShader CompileShaderWithFlags(Type shaderType)
         {
@@ -1340,29 +1306,7 @@ namespace DivisionEngine.Rendering
                 return Context.CreateShader(odCompilation, shaderType);
             }
 
-            if (shaderType != typeof(VoxelSDFShader3D))
-                return Context!.CompileShader(shaderType);
-
-            // Development hook: the voxel raymarch shader is the largest one in the engine
-            // and O3 costs tens of minutes to compile. Skipping optimization is much faster
-            // and is enough to inspect a frame; set DIVISION_VOXEL_SHADER_SKIP_OPT=1. The
-            // flag participates in the bytecode cache key, so this never replaces the
-            // optimized binary used for measurements.
-            ShaderFlags voxelFlags =
-                System.Environment.GetEnvironmentVariable("DIVISION_VOXEL_SHADER_SKIP_OPT") is "1" or "true"
-                    ? ShaderFlags.SkipOptimization
-                    : ShaderFlags.OptimizationLevel3;
-
-            HLSLTranslationResult translation = Context!.Compiler.TranslateShader(shaderType);
-            if (!translation.IsSuccess)
-                throw new InvalidOperationException(translation.ErrorMessage);
-
-            HLSLCompilationResult compilation = DivisionShaderCompiler.CompileHLSL(
-                translation, voxelFlags);
-            if (!compilation.IsSuccess)
-                throw new InvalidOperationException(compilation.DebugMessage);
-
-            return Context.CreateShader(compilation, shaderType);
+            return Context!.CompileShader(shaderType);
         }
 
         /// <summary>
@@ -1379,11 +1323,6 @@ namespace DivisionEngine.Rendering
                 foreach (DivisionShader shader in shaders.Values)
                     shader.Dispose();
                 shaders.Clear();
-
-                // The clipmap owns its own bake shader and grid textures; drop them
-                // so the next frame rebuilds both against fresh code.
-                voxelClipmap?.Dispose();
-                voxelClipmap = null;
 
                 // The post-processing shader may have been the one that failed before.
                 divisionPostUnavailable = false;
@@ -1429,7 +1368,7 @@ namespace DivisionEngine.Rendering
             if (frameCount < 1) throw new ArgumentOutOfRangeException(nameof(frameCount), "At least one frame must be rendered.");
             if (width < 1 || height < 1) throw new ArgumentOutOfRangeException(nameof(width), "The render resolution must be positive.");
 
-            // Offscreen callers need a complete frame: wait for large shaders instead
+            // Offscreen callers need a complete frame: wait for the large shader instead
             // of skipping frames the way the editor's embedded loop does.
             bool wasOffscreen = offscreenRendering;
             offscreenRendering = true;
@@ -1873,25 +1812,8 @@ namespace DivisionEngine.Rendering
 
             // Compile the large raymarch shader off the render lock. The editor skips
             // frames until it is ready (keeping the UI responsive); headless renders
-            // wait for it. Voxel mode compiles its own (opt-in) shader the same way.
-            // The voxel path does not evaluate DSDF graphs; a scene with a DSDF instance
-            // renders through the exact shader, which does.
-            bool hasDsdfInstances = false;
-            foreach (World world in renderWorlds)
-            {
-                using IEnumerator<(uint, DSDFInstance)> query =
-                    world.QueryData<DSDFInstance>().GetEnumerator();
-                if (query.MoveNext())
-                {
-                    hasDsdfInstances = true;
-                    break;
-                }
-            }
-            bool useVoxelPath = VoxelRenderingEnabled && !hasDsdfInstances;
-
-            bool largeShaderReady = useVoxelPath
-                ? EnsureShaderReady(typeof(VoxelSDFShader3D), ShaderFlags.OptimizationLevel3)
-                : EnsureShaderReady(typeof(SDFShader3D), ShaderFlags.SkipOptimization);
+            // wait for it.
+            bool largeShaderReady = EnsureShaderReady(typeof(SDFShader3D), ShaderFlags.SkipOptimization);
 
             foreach (World world in renderWorlds)
             {
@@ -2186,9 +2108,8 @@ namespace DivisionEngine.Rendering
                     // Quickly update the world data buffer
                     SDFRenderSystem.UploadWorldData(Context!, worldDTO);
 
-                    // The voxel path needs non-empty bindings even for scenes without
-                    // textures or terrain. The exact path has always relied on these
-                    // dummy buffers being created during the terrain rebuild.
+                    // Scenes without textures or terrain still need valid bindings for
+                    // the exact SDF shader; these dummy buffers cover that case.
                     textureBuffer ??= Context!.CreateBuffer(new uint[1]);
                     textureMetaBuffer ??= Context!.CreateStructuredBuffer(new TextureMetadata[1]);
                     terrainHeightBuffer ??= Context!.CreateBuffer(new float4[1]);
@@ -2196,137 +2117,104 @@ namespace DivisionEngine.Rendering
                     terrainMetadataBuffer ??= Context!.CreateStructuredBuffer(new TerrainDTO[1]);
                     EnsureDsdfBuffers();
 
-                    bool voxelFrame = useVoxelPath;
-                    if (voxelFrame)
+                    // CTSS settings live on the camera, like the other AA options. Pick
+                    // the same camera the post chain will use.
+                    Camera? sdfCamera = null;
+                    foreach (var (_, _, camera, _) in (RenderActiveWorld ?? boundWorld)?.QueryData<Transform, Camera, PostProcessing>() ?? [])
                     {
-                        voxelClipmap ??= new VoxelClipmapRenderer();
-                        voxelFrame = voxelClipmap.Update(
-                            Context!, worldDTO, sdfObjDTO, sdfObjBuffer,
-                            terrainHeightBuffer!, terrainChunkInfoBuffer!, terrainMetadataBuffer!,
-                            TerrainSystem.DataVersion, VoxelGridResolution,
-                            VoxelUpdateCellBudget);
+                        sdfCamera = camera;
+                        break;
                     }
-
-                    if (voxelFrame)
+                    if (sdfCamera is null)
                     {
-                        DivisionShader voxelShader = GetShader(typeof(VoxelSDFShader3D));
-                        voxelShader.SetFloat("width", texWidth);
-                        voxelShader.SetFloat("height", texHeight);
-                        voxelShader.SetFloat("aspect", texWidth / (float)texHeight);
-                        voxelShader.SetInt("frameCount", shaderFrameCount);
-                        voxelShader.SetInt("debugMode", (int)CurrentDebugMode);
-                        voxelShader.SetInt("enableCheckerboard", checkerboardEnabled);
-                        voxelClipmap!.Bind(voxelShader);
-                        voxelShader.SetStructuredBuffer("worldData", SDFRenderSystem.WorldDataBuffer!);
-                        voxelShader.SetRWTexture2D("outputTexture", renderTex!);
-                        voxelShader.SetRWTexture2D("depthNormals", depthNormalsTex!);
-                        voxelShader.SetRWBuffer("entityIdBuffer", objectIdBuffer!);
-                        voxelShader.SetRWTexture2D("materialBuffer", materialTex!);
-                        voxelShader.SetRWTexture2D("reflectionTexture", reflectionTex!);
-                        voxelShader.SetRWTexture2D("refractionTexture", refractionTex!);
-                        voxelShader.SetStructuredBuffer("sdfObjects", sdfObjBuffer);
-                        voxelShader.SetStructuredBuffer("lights", lightsBuffer);
-                        voxelShader.SetBuffer("textureData", textureBuffer!);
-                        voxelShader.SetStructuredBuffer("textureMetadata", textureMetaBuffer!);
-                        voxelShader.SetBuffer("terrainHeightData", terrainHeightBuffer!);
-                        voxelShader.SetBuffer("terrainChunkInfo", terrainChunkInfoBuffer!);
-                        voxelShader.SetStructuredBuffer("terrainMetadata", terrainMetadataBuffer!);
-                        voxelShader.Dispatch2D(voxelShader.FindKernel("Execute"), dispatchWidth, dispatchHeight);
-                    }
-                    else
-                    {
-                        // CTSS settings live on the camera, like the other AA options. Pick
-                        // the same camera the post chain will use.
-                        Camera? sdfCamera = null;
-                        foreach (var (_, _, camera, _) in (RenderActiveWorld ?? boundWorld)?.QueryData<Transform, Camera, PostProcessing>() ?? [])
+                        foreach (var (_, camera) in (RenderActiveWorld ?? boundWorld)?.QueryData<Camera>() ?? [])
                         {
                             sdfCamera = camera;
                             break;
                         }
-                        if (sdfCamera is null)
-                        {
-                            foreach (var (_, camera) in (RenderActiveWorld ?? boundWorld)?.QueryData<Camera>() ?? [])
-                            {
-                                sdfCamera = camera;
-                                break;
-                            }
-                        }
-                        bool ctssEnabled = sdfCamera?.enableCtss == true;
+                    }
+                    bool ctssEnabled = sdfCamera?.enableCtss == true;
 
-                        DivisionShader sdfShader = GetShader(typeof(SDFShader3D));
-                        sdfShader.SetFloat("width", texWidth);
-                        sdfShader.SetFloat("height", texHeight);
-                        sdfShader.SetFloat("aspect", texWidth / (float)texHeight);
-                        sdfShader.SetInt("frameCount", shaderFrameCount);
-                        sdfShader.SetInt("debugMode", (int)CurrentDebugMode);
-                        sdfShader.SetInt("enableCheckerboard", checkerboardEnabled);
-                        sdfShader.SetInt("enableCtss", ctssEnabled ? 1 : 0);
-                        sdfShader.SetInt("sampleCenter", ForceCenteredSampling ? 1 : 0);
-                        sdfShader.SetInt("samplesPerPixel",
-                            math.clamp(SampleCountOverride ?? 2, 1, 64));
-                        // Temporal anti-aliasing jitter, in pixels. Zero unless the camera has
-                        // TAA enabled, and the post-process resolve is given the same value.
-                        sdfShader.SetVector("jitter", cameraJitter);
-                        sdfShader.SetFloat("ctssConeCoverage", math.max(sdfCamera?.ctssConeCoverage ?? 1f, 0.05f));
-                        int ctssDebug = sdfCamera?.debugCTSS switch
-                        {
-                            Camera.AntiAliasingDebugMode.CtssSamples => 1,
-                            Camera.AntiAliasingDebugMode.CtssCoverage => 2,
-                            _ => 0,
-                        };
-                        sdfShader.SetInt("ctssDebug", ctssEnabled ? ctssDebug : 0);
-                        sdfShader.SetInt("enableSer", CtssSerEnabled ? 1 : 0);
-                        sdfShader.SetStructuredBuffer("worldData", SDFRenderSystem.WorldDataBuffer!);
-                        sdfShader.SetRWTexture2D("outputTexture", renderTex!);
-                        sdfShader.SetRWTexture2D("edgeMaskWrite", ctssEdgeTex!);
-                        sdfShader.SetTexture2D("edgeMaskRead", ctssEdgeReadTex!);
-                        sdfShader.SetRWTexture2D("depthNormals", depthNormalsTex!);
-                        sdfShader.SetRWTexture2D("primaryPosition", primaryPositionTex!);
-                        sdfShader.SetRWBuffer("entityIdBuffer", objectIdBuffer!);
-                        sdfShader.SetRWTexture2D("materialBuffer", materialTex!);
-                        sdfShader.SetRWTexture2D("reflectionTexture", reflectionTex!);
-                        sdfShader.SetRWTexture2D("refractionTexture", refractionTex!);
-                        sdfShader.SetStructuredBuffer("sdfObjects", sdfObjBuffer);
-                        sdfShader.SetStructuredBuffer("lights", lightsBuffer);
-                        sdfShader.SetBuffer("textureData", textureBuffer!);
-                        sdfShader.SetStructuredBuffer("textureMetadata", textureMetaBuffer!);
-                        sdfShader.SetBuffer("terrainHeightData", terrainHeightBuffer!);
-                        sdfShader.SetBuffer("terrainChunkInfo", terrainChunkInfoBuffer!);
-                        sdfShader.SetStructuredBuffer("terrainMetadata", terrainMetadataBuffer!);
-                        sdfShader.SetStructuredBuffer("dsdfNodes", dsdfNodeBuffer!);
-                        sdfShader.SetStructuredBuffer("dsdfChains", dsdfChainBuffer!);
-                        sdfShader.SetStructuredBuffer("dsdfMaterials", dsdfMaterialBuffer!);
-                        if (ctssEnabled)
-                        {
-                            sdfShader.Dispatch2D(sdfShader.FindKernel("ExecuteEdge"), dispatchWidth, dispatchHeight);
-                            ctssEdgeTex!.CopyTo(Context!.Context, ctssEdgeReadTex!);
-                        }
-                        // Three passes over the same bindings, in order: the primary trace
-                        // writes the G-buffer (colour, depth/normals, material, ids), the
-                        // reflection and refraction kernels read that G-buffer back and trace
-                        // their own rays. Each kernel compiles on its own and the smaller
-                        // kernels cache and compile in parallel with the primary.
-                        sdfShader.Dispatch2D(sdfShader.FindKernel("Execute"), dispatchWidth, dispatchHeight);
+                    DivisionShader sdfShader = GetShader(typeof(SDFShader3D));
+                    sdfShader.SetFloat("width", texWidth);
+                    sdfShader.SetFloat("height", texHeight);
+                    sdfShader.SetFloat("aspect", texWidth / (float)texHeight);
+                    sdfShader.SetInt("frameCount", shaderFrameCount);
+                    sdfShader.SetInt("debugMode", (int)CurrentDebugMode);
+                    sdfShader.SetInt("enableCheckerboard", checkerboardEnabled);
+                    sdfShader.SetInt("enableCtss", ctssEnabled ? 1 : 0);
+                    sdfShader.SetInt("samplesPerPixel",
+                        math.clamp(SampleCountOverride ?? 2, 1, 64));
+                    // Temporal anti-aliasing jitter, in pixels. Zero unless the camera has
+                    // TAA enabled, and the post-process resolve is given the same value.
+                    sdfShader.SetVector("jitter", cameraJitter);
+                    sdfShader.SetFloat("ctssConeCoverage", math.max(sdfCamera?.ctssConeCoverage ?? 1f, 0.05f));
+                    int ctssDebug = sdfCamera?.debugCTSS switch
+                    {
+                        Camera.AntiAliasingDebugMode.CtssSamples => 1,
+                        Camera.AntiAliasingDebugMode.CtssCoverage => 2,
+                        _ => 0,
+                    };
+                    sdfShader.SetInt("ctssDebug", ctssEnabled ? ctssDebug : 0);
+                    sdfShader.SetInt("enableSer", CtssSerEnabled ? 1 : 0);
+                    SelfAoMode selfAoMode = SelfAoModeOverride ?? EngineSettings.Instance.SelfAmbientOcclusionMode;
+                    sdfShader.SetInt("selfAoMode", (int)selfAoMode);
+                    sdfShader.SetStructuredBuffer("worldData", SDFRenderSystem.WorldDataBuffer!);
+                    sdfShader.SetRWTexture2D("outputTexture", renderTex!);
+                    sdfShader.SetRWTexture2D("edgeMaskWrite", ctssEdgeTex!);
+                    sdfShader.SetTexture2D("edgeMaskRead", ctssEdgeReadTex!);
+                    sdfShader.SetRWTexture2D("depthNormals", depthNormalsTex!);
+                    sdfShader.SetRWTexture2D("primaryPosition", primaryPositionTex!);
+                    sdfShader.SetRWBuffer("entityIdBuffer", objectIdBuffer!);
+                    sdfShader.SetRWTexture2D("materialBuffer", materialTex!);
+                    sdfShader.SetRWTexture2D("reflectionTexture", reflectionTex!);
+                    sdfShader.SetRWTexture2D("refractionTexture", refractionTex!);
+                    sdfShader.SetStructuredBuffer("sdfObjects", sdfObjBuffer);
+                    sdfShader.SetStructuredBuffer("lights", lightsBuffer);
+                    sdfShader.SetBuffer("textureData", textureBuffer!);
+                    sdfShader.SetStructuredBuffer("textureMetadata", textureMetaBuffer!);
+                    sdfShader.SetBuffer("terrainHeightData", terrainHeightBuffer!);
+                    sdfShader.SetBuffer("terrainChunkInfo", terrainChunkInfoBuffer!);
+                    sdfShader.SetStructuredBuffer("terrainMetadata", terrainMetadataBuffer!);
+                    sdfShader.SetStructuredBuffer("dsdfNodes", dsdfNodeBuffer!);
+                    sdfShader.SetStructuredBuffer("dsdfChains", dsdfChainBuffer!);
+                    sdfShader.SetStructuredBuffer("dsdfMaterials", dsdfMaterialBuffer!);
+                    if (ctssEnabled)
+                    {
+                        sdfShader.Dispatch2D(sdfShader.FindKernel("ExecuteEdge"), dispatchWidth, dispatchHeight);
+                        ctssEdgeTex!.CopyTo(Context!.Context, ctssEdgeReadTex!);
+                    }
+                    // Three passes over the same bindings, in order: the primary trace
+                    // writes the G-buffer (colour, depth/normals, material, ids), the
+                    // reflection and refraction kernels read that G-buffer back and trace
+                    // their own rays. Each kernel compiles on its own and the smaller
+                    // kernels cache and compile in parallel with the primary.
+                    sdfShader.Dispatch2D(sdfShader.FindKernel("Execute"), dispatchWidth, dispatchHeight);
 
-                        // CTSS resolves its reconstructed silhouettes in two follow-up kernels:
-                        // the background side of a partially covered pixel, then sub-pixel edge
-                        // reconstruction for internal edges. They are separate kernels so the
-                        // primary kernel keeps a single inlined shading graph.
-                        if (ctssEnabled)
-                        {
-                            int serKernel = sdfShader.FindKernel("ExecuteSer");
-                            if (serKernel >= 0)
-                                sdfShader.Dispatch2D(serKernel, dispatchWidth, dispatchHeight);
-                        }
+                    // CTSS resolves its reconstructed silhouettes in two follow-up kernels:
+                    // the background side of a partially covered pixel, then sub-pixel edge
+                    // reconstruction for internal edges. They are separate kernels so the
+                    // primary kernel keeps a single inlined shading graph.
+                    if (ctssEnabled)
+                    {
+                        int serKernel = sdfShader.FindKernel("ExecuteSer");
+                        if (serKernel >= 0)
+                            sdfShader.Dispatch2D(serKernel, dispatchWidth, dispatchHeight);
+                    }
 
-                        // Gated so a shader compiled from an older HLSL dump (see
-                        // DIVISION_SHADER_HLSL_OVERRIDE) can still be dispatched.
-                        int reflectionKernel = sdfShader.FindKernel("ExecuteReflection");
-                        if (reflectionKernel >= 0)
-                            sdfShader.Dispatch2D(reflectionKernel, dispatchWidth, dispatchHeight);
-                        int refractionKernel = sdfShader.FindKernel("ExecuteRefraction");
-                        if (refractionKernel >= 0)
-                            sdfShader.Dispatch2D(refractionKernel, dispatchWidth, dispatchHeight);
+                    // Gated so a shader compiled from an older HLSL dump (see
+                    // DIVISION_SHADER_HLSL_OVERRIDE) can still be dispatched.
+                    int reflectionKernel = sdfShader.FindKernel("ExecuteReflection");
+                    if (reflectionKernel >= 0)
+                        sdfShader.Dispatch2D(reflectionKernel, dispatchWidth, dispatchHeight);
+                    int refractionKernel = sdfShader.FindKernel("ExecuteRefraction");
+                    if (refractionKernel >= 0)
+                        sdfShader.Dispatch2D(refractionKernel, dispatchWidth, dispatchHeight);
+                    if (CurrentDebugMode != DebugMode.None)
+                    {
+                        int debugKernel = sdfShader.FindKernel("ExecuteDebug");
+                        if (debugKernel >= 0)
+                            sdfShader.Dispatch2D(debugKernel, dispatchWidth, dispatchHeight);
                     }
                 }
 
@@ -2456,12 +2344,10 @@ namespace DivisionEngine.Rendering
                             farPlane = worldDTO.farPlane,
                         };
 
-                        // Switching render paths or cameras invalidates the accumulated
-                        // radiance even when the depth buffer happens to line up.
-                        bool voxelPath = useVoxelPath;
-                        if (voxelPath != lastFrameWasVoxel || !ReferenceEquals(renderCamera, lastRenderCamera))
+                        // Switching cameras invalidates the accumulated radiance even when
+                        // the depth buffer happens to line up.
+                        if (!ReferenceEquals(renderCamera, lastRenderCamera))
                             ResetDenoiseHistory();
-                        lastFrameWasVoxel = voxelPath;
                         lastRenderCamera = renderCamera;
 
                         bool checkerboardNow = CheckerboardRenderingEnabled;
@@ -3205,8 +3091,6 @@ namespace DivisionEngine.Rendering
             dsdfNodeBuffer?.Dispose();
             dsdfChainBuffer?.Dispose();
             dsdfMaterialBuffer?.Dispose();
-            voxelClipmap?.Dispose();
-            voxelClipmap = null;
             if (disposeInputContext)
             {
                 inputContext?.Dispose(); // Rare null reference error here
@@ -3250,7 +3134,6 @@ namespace DivisionEngine.Rendering
             denoiseHistoryReady = false;
             hasPreviousCameraFrame = false;
             lastRenderCamera = null;
-            lastFrameWasVoxel = false;
             lastFrameCheckerboard = false;
             depthNormalsTex = null;
             lowResDepthTex = null;

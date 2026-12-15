@@ -60,7 +60,6 @@ body:
       options:
         - Rendering / SDF shading
         - Terrain
-        - Voxel SDF
         - Denoising / reflections
         - Editor UI / windowing
         - Node editor

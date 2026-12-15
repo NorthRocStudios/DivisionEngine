@@ -533,34 +533,6 @@ namespace DivisionEngine.Editor
             }
             AdvanceFrameButton?.Click += AdvanceFrameButton_Click;
 
-            if (VoxelToggle != null)
-            {
-                VoxelToggle.IsChecked = EngineSettings.Instance.VoxelSdfRendering;
-                VoxelToggle.IsCheckedChanged += (_, _) =>
-                {
-                    EngineSettings.Instance.VoxelSdfRendering = VoxelToggle.IsChecked ?? false;
-                    UpdateVoxelToggleUI();
-                };
-                EngineSettings.VoxelRenderingChanged += () => Dispatcher.UIThread.Post(UpdateVoxelToggleUI);
-                UpdateVoxelToggleUI();
-            }
-        }
-
-        /// <summary>
-        /// Reflects the live voxel/exact renderer choice in the toolbar toggle.
-        /// </summary>
-        private void UpdateVoxelToggleUI()
-        {
-            bool enabled = EngineSettings.Instance.VoxelSdfRendering;
-            if (VoxelToggle != null && VoxelToggle.IsChecked != enabled)
-                VoxelToggle.IsChecked = enabled;
-
-            bool on = enabled;
-            VoxelText?.Foreground = on ? EditorColor.FromRGB(180, 255, 60) : EditorColor.FromRGB(136, 136, 136);
-            VoxelIcon?.Foreground = on ? EditorColor.FromRGB(180, 255, 60) : EditorColor.FromRGB(136, 136, 136);
-            VoxelToggle?.BorderBrush = on
-                    ? EditorColor.FromRGB(120, 180, 30)
-                    : EditorPalette.Brush("Div.Surface.Window", "#111111");
         }
 
         /// <summary>

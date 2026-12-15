@@ -71,9 +71,7 @@ namespace DivisionEngine.Systems
         }
 
         /// <summary>
-        /// Incremented whenever <see cref="AllTerrainData"/> contents change. The voxel
-        /// grid uses it as part of its scene hash so a terrain rebuild invalidates
-        /// the baked grid.
+        /// Incremented whenever <see cref="AllTerrainData"/> contents change.
         /// </summary>
         public static int DataVersion { get; private set; }
 

@@ -82,20 +82,21 @@ namespace DivisionEngine.Components.SDFs
         [Tooltip("Index of refraction")]
         [Range(1f, 3f)] public float ior = 1.0f;
         /// <summary>
-        /// Ambient occlusion amount.
+        /// Ambient occlusion amount for both the object's own creases/overhangs and other
+        /// objects close to it.
         /// </summary>
-        [Tooltip("Ambient occlusion amount")]
+        [Tooltip("Ambient occlusion amount (self and inter-object)")]
         [Range(0f, 1f)] public float ambientOcclusion = 0.7f;
         /// <summary>
-        /// Ambient occlusion maximum falloff distance.
+        /// Ambient occlusion maximum falloff distance for both self and inter-object AO.
         /// </summary>
-        [Tooltip("Ambient occlusion maximum falloff distance")]
+        [Tooltip("Ambient occlusion maximum falloff distance (self and inter-object)")]
         [Min(0f)] public float ambientRange = 1f;
         /// <summary>
-        /// Ambient occlusion falloff curve.
+        /// Ambient occlusion falloff curve for both self and inter-object AO.
         /// </summary>
         /// <remarks>higher value = faster falloff</remarks>
-        [Tooltip("Ambient occlusion falloff curve, higher value = faster falloff")]
+        [Tooltip("Ambient occlusion falloff curve, higher value = faster falloff (self and inter-object)")]
         [Min(0f)] public float ambientFalloff = 2f;
         /// <summary>
         /// Raymarched reflection intensity.

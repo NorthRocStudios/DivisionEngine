@@ -159,17 +159,10 @@ namespace DivisionEngine.Editor.Systems
         /// "Reload All Shaders").
         /// </summary>
         /// <remarks>
-        /// The voxelized renderer is an opt-in path with two enormous shaders (the
-        /// raymarch shader is compiled with O3 and can take many minutes). The
-        /// renderer compiles them on the first voxel frame with flags the eager
-        /// compilers do not use, so compiling them here only burns CPU and can make
-        /// the editor look hung. They are compiled lazily when the user actually
-        /// enables the voxel path.
+        /// The DSDF preview shader is hand-written HLSL compiled by its own renderer;
+        /// translating the layout-only C# struct here would fail and log noise.
         /// </remarks>
         internal static bool ShouldCompileEagerly(Type type) =>
-            type != typeof(VoxelSDFShader3D) && type != typeof(VoxelBakeShader) &&
-            // The DSDF preview shader is hand-written HLSL compiled by its own renderer;
-            // translating the layout-only C# struct here would fail and log noise.
             type != typeof(DsdfPreviewShader);
 
         /// <summary>

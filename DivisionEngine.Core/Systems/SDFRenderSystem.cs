@@ -705,8 +705,8 @@ namespace DivisionEngine.Systems
 
                     // A terrain material owns the terrain's shading. Its ground layer is
                     // also published as the object material so paths that treat a terrain
-                    // like any other object (the voxel preview, object tinting) still get a
-                    // sensible color instead of the default magenta.
+                    // like any other object (object tinting) still get a sensible color
+                    // instead of the default magenta.
                     if (W.HasComponent<SDFTerrainMaterial>(id))
                     {
                         SDFTerrainMaterial terrainMaterial = W.GetComponent<SDFTerrainMaterial>(id)!;
@@ -714,7 +714,7 @@ namespace DivisionEngine.Systems
                         curSDF.roughness = terrainMaterial.groundRoughness;
                         curSDF.metallic = 0f;
                         curSDF.albedoTexMetaID = GetTexMetaID(terrainMaterial.groundAlbedoMap);
-                        // Generic object shading (voxel preview, reflected/refracted views)
+                        // Generic object shading (reflected/refracted views)
                         // samples texTilingOffset the same way a material does: world units
                         // per texture repeat.
                         curSDF.texTilingOffset = new float4(terrainMaterial.groundTiling,

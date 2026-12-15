@@ -79,6 +79,17 @@ internal static class CliCommandCatalog
             ],
             AnimationTest.Run),
         new(
+            "aotest",
+            "aotest [--width N] [--height N] [--out-dir <dir>]",
+            "Self-ambient-occlusion checks: concave torus, convex control and AO amount zero.",
+            [
+                "Options: --width N --height N --out-dir <dir> (default artifacts/ao)",
+                "Renders the torus with self-AO off, SDF-sample and ray-marched, then checks",
+                "both estimators darken the concave case, the AO amount zero path is inert,",
+                "and a convex sphere never self-occludes. Exits 1 on failure.",
+            ],
+            AOTest.Run),
+        new(
             "arealighttest",
             "arealighttest [--scene all|sphere|rect|mix|demo] [--width N] [--height N]",
             "Area-light checks: spherical shadows, rectangular lights and light-rig additivity.",
@@ -104,7 +115,6 @@ internal static class CliCommandCatalog
             "Render frames offscreen and report frame times.",
             [
                 "Options: --width N --height N --frames N --warmup N",
-                "         --voxel --voxel-resolution N",
                 "         --move N  (translate the camera N units per frame)",
             ],
             DivisionCLI.RunBench),
@@ -343,8 +353,6 @@ internal static class CliCommandCatalog
                 "                          14 = terrain layer weights, 15 = terrain masks,",
                 "                          16 = refraction diagnostics, 17 = grass mask,",
                 "                          18 = grass placement)",
-                "         --voxel --voxel-resolution N  (de-voxelized SDF path)",
-                "         --no-voxel                   (force the exact SDF path)",
                 "         --fxaa                       (fast approximate AA)",
                 "         --no-fxaa                    (force FXAA off)",
                 "         --fxaa-debug N               (1 = threshold, 2 = edge direction)",
@@ -374,6 +382,7 @@ internal static class CliCommandCatalog
                 "         --no-taa                     (force TAA off)",
                 "         AA switches combine: e.g. --taa --smaa runs both in one frame.",
                 "         --sample-center              (pixel-centre primary rays for comparisons)",
+                "         --self-ao off|sdf|raymarch   (self-ambient-occlusion estimator override)",
                 "         --no-checkerboard --no-post --no-denoise --no-fxaa",
                 "         --spp N                      (primary samples per pixel, default 2)",
                 "         --denoise-channel N          (1 = reflection, 2 = refraction, 3 = base)",
@@ -385,15 +394,6 @@ internal static class CliCommandCatalog
                 "         --reload-shaders  (drop compiled shaders mid-capture)",
             ],
             DivisionCLI.RunShot),
-        new(
-            "voxeltest",
-            "voxeltest [--width N] [--height N] [--resolution N]",
-            "World-stable voxel clipmap regression test.",
-            [
-                "Options: --width N --height N --resolution N (32-128)",
-                "Exits 1 on failure.",
-            ],
-            VoxelSdfTest.Run),
         new(
             "windowtest",
             "windowtest",

@@ -64,8 +64,6 @@ namespace DivisionEngine.Editor.Systems
 
             try
             {
-                // Voxel shaders are opt-in and enormous; they compile lazily when the
-                // voxel path is actually enabled instead of stalling this reload.
                 List<Type> shaders = [.. ShaderDiscovery.Discover().Where(ShaderPreloadSystem.ShouldCompileEagerly)];
                 total = shaders.Count;
 

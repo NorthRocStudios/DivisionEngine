@@ -19,6 +19,7 @@ using SkiaSharp;
 using DivisionEngine.Components.Lights;
 using DivisionEngine.MathUtilities;
 using DivisionEngine.Rendering;
+using DivisionEngine.Settings;
 
 namespace DivisionEngine.Editor
 {
@@ -124,7 +125,6 @@ namespace DivisionEngine.Editor
                 throw new ArgumentException("--width, --height and --frames must be positive.");
 
             Console.WriteLine($"divisioncli bench: {width}x{height}, {frames} frames (+{warmup} warmup, move={move:F3})");
-            ApplyVoxelOptions(args);
             WarnIfShaderCacheCold();
 
             WorldManager.CreateDefaultWorld(makeCurrent: true);
@@ -246,7 +246,6 @@ namespace DivisionEngine.Editor
                 }
             }
 
-            ApplyVoxelOptions(args);
             RenderPipeline pipeline = new();
             pipeline.BindCurrentWorld();
             pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)debugMode;
@@ -505,19 +504,6 @@ namespace DivisionEngine.Editor
         }
 
         /// <summary>
-        /// Applies the headless voxel-mode switches. Using the runtime overrides keeps
-        /// CLI runs from rewriting the user's persisted engine settings.
-        /// </summary>
-        private static void ApplyVoxelOptions(string[] args)
-        {
-            if (HasFlag(args, "--voxel")) RenderPipeline.VoxelModeOverride = true;
-            else if (HasFlag(args, "--no-voxel")) RenderPipeline.VoxelModeOverride = false;
-            else RenderPipeline.VoxelModeOverride = null;
-
-            RenderPipeline.VoxelResolutionOverride = GetOptionalInt(args, "--voxel-resolution");
-        }
-
-        /// <summary>
         /// Finds the first camera in the current world, or null when there is none.
         /// </summary>
         private static Camera? FindFirstCamera()
@@ -750,6 +736,21 @@ namespace DivisionEngine.Editor
 
             // CTSS sub-pixel edge reconstruction can be compared without rebuilding.
             if (HasFlag(args, "--no-ser")) RenderPipeline.CtssSerEnabled = false;
+
+            // Self-AO estimator override for A/B captures. Values: off, sdf, raymarch
+            // (or 0/1/2). With no flag the renderer uses EngineSettings.
+            RenderPipeline.SelfAoModeOverride = null;
+            string? selfAo = GetOptionalString(args, "--self-ao");
+            if (selfAo is not null)
+            {
+                RenderPipeline.SelfAoModeOverride = selfAo.Trim().ToLowerInvariant() switch
+                {
+                    "0" or "off" or "none" => SelfAoMode.Off,
+                    "1" or "sdf" or "samples" => SelfAoMode.SdfSamples,
+                    "2" or "ray" or "rays" or "raymarch" or "raymarched" => SelfAoMode.Raymarch,
+                    _ => throw new ArgumentException("--self-ao expects off, sdf or raymarch."),
+                };
+            }
 
             if (HasFlag(args, "--no-temporal") && WorldManager.CurrentWorld is not null)
             {

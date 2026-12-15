@@ -1,4 +1,4 @@
-﻿<!--
+<!--
   Division Engine editor: main window styles.
 
   The main window is the editor shell: the menu bar, the play/pause toolbar, the bottom
@@ -171,27 +171,6 @@
   <Style Selector="TextBlock.main-game-mode-text">
     <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
     <Setter Property="FontWeight" Value="Bold"/>
-    <Setter Property="VerticalAlignment" Value="Center"/>
-  </Style>
-
-  <!-- Renderer path toggle. Its BorderBrush and the glyph/label Foreground follow the
-       on/off renderer choice and stay in UpdateVoxelToggleUI. -->
-  <Style Selector="ToggleButton.main-voxel-toggle">
-    <Setter Property="Height" Value="28"/>
-    <Setter Property="Margin" Value="12,0,0,0"/>
-    <Setter Property="Padding" Value="8,0"/>
-    <Setter Property="Background" Value="{DynamicResource Div.Surface.Panel}"/>
-    <Setter Property="BorderThickness" Value="0,0,0,2"/>
-    <Setter Property="CornerRadius" Value="{DynamicResource Div.Radius.Md}"/>
-    <Setter Property="Cursor" Value="Hand"/>
-  </Style>
-  <Style Selector="materialIcons|MaterialIcon.main-voxel-icon">
-    <Setter Property="Width" Value="14"/>
-    <Setter Property="Height" Value="14"/>
-  </Style>
-  <Style Selector="TextBlock.main-voxel-text">
-    <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Small}"/>
-    <Setter Property="FontWeight" Value="SemiBold"/>
     <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
 

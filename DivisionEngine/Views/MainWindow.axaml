@@ -111,14 +111,6 @@
               <TextBlock x:Name="GameModeText" Text="Editing" Classes="main-game-mode-text"/>
             </Border>
 
-            <!-- Renderer Path Toggle -->
-            <ToggleButton x:Name="VoxelToggle" Classes="main-voxel-toggle"
-                          ToolTip.Tip="Toggle between exact SDF ray marching and the world-stable de-voxelized SDF clipmap">
-              <StackPanel Orientation="Horizontal" Spacing="5">
-                <icons:MaterialIcon x:Name="VoxelIcon" Kind="CubeOutline" Classes="main-voxel-icon"/>
-                <TextBlock x:Name="VoxelText" Text="Voxel SDF (Preview)" Classes="main-voxel-text"/>
-              </StackPanel>
-            </ToggleButton>
           </StackPanel>
         </Border>
       </StackPanel>

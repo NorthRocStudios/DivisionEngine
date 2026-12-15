@@ -31,12 +31,12 @@ timing logs into `artifacts/`. Those scenes are the project's real regression te
 ```powershell
 DivisionEngine.Editor.exe --cli help          # list every command
 DivisionEngine.Editor.exe --cli selftest      # the broad one
+DivisionEngine.Editor.exe --cli aotest        # self-ambient-occlusion (off / SDF samples / ray marched)
 DivisionEngine.Editor.exe --cli ctsstest      # cone-traced supersampling
 DivisionEngine.Editor.exe --cli smaatest      # subpixel morphological anti-aliasing
 DivisionEngine.Editor.exe --cli taatest       # temporal anti-aliasing
 DivisionEngine.Editor.exe --cli denoisetest   # reflection/refraction denoiser
 DivisionEngine.Editor.exe --cli arealighttest # area light soft shadows
-DivisionEngine.Editor.exe --cli voxeltest     # voxel SDF clipmap
 DivisionEngine.Editor.exe --cli shadowtest
 DivisionEngine.Editor.exe --cli nodetest      # node graph evaluation
 DivisionEngine.Editor.exe --cli primitivetest # SDF primitive components, including ellipsoid, hex prism and link
@@ -70,17 +70,18 @@ correct.
 ## Shader passes
 
 The exact SDF renderer (`DivisionEngine.Core/Rendering/SDFShader3D.cs`) is one `[Shader]`
-struct with five kernels. The kernel split is what keeps compile time sane: fxc cost grows
+struct with six kernels. The kernel split is what keeps compile time sane: fxc cost grows
 superlinearly with the inlined size of a kernel's call graph, and the compiler only pays
 for what that kernel can reach.
 
 | Kernel | Owns | Reads | Writes |
 | --- | --- | --- | --- |
-| `Execute` | primary ray: march, material, direct light, AO, sky, debug views; the 2x2 grid on CTSS edge pixels | world, objects, lights, textures, terrain, `edgeMaskRead` | `outputTexture`, `depthNormals`, `materialBuffer`, `entityIdBuffer`, `primaryPosition` |
+| `Execute` | primary ray: march, material, direct light, AO, sky; the 2x2 grid on CTSS edge pixels | world, objects, lights, textures, terrain, `edgeMaskRead` | `outputTexture`, `depthNormals`, `materialBuffer`, `entityIdBuffer`, `primaryPosition` |
 | `ExecuteReflection` | reflection bounces off the primary hit (stochastic, denoised) | the G-buffer the primary wrote | `reflectionTexture` |
 | `ExecuteRefraction` | transmission through glass to the surface behind it | the G-buffer the primary wrote | `refractionTexture` |
 | `ExecuteEdge` | CTSS: cone-traces each pixel and reconstructs the sub-pixel silhouette crossing it | world, objects | `edgeMaskWrite` (coverage, screen-space edge direction, depth) |
 | `ExecuteSer` | CTSS: sub-pixel edge reconstruction (internal edges) | the G-buffer the primary wrote, world, objects, lights | `outputTexture` |
+| `ExecuteDebug` | debug views 1-9, 11-15 and 17-18 built from the G-buffer and final step counts | the G-buffer, final `primaryPosition.w`, texture metadata | `outputTexture` |
 
 CTSS stages: `ExecuteEdge` classifies every pixel and writes a coverage plus a screen-space
 edge direction; `Execute` then shades the 2x2 grid on pixels the reconstructed silhouette
@@ -98,14 +99,29 @@ re-marching the scene; that is what keeps the extra dispatches cheap. They run a
 reflection kernel has a ray to trace, and `primaryPosition.w` carries the pixel's raymarch
 step count for debug mode 4.
 
+Debug view 16 (refraction path length) stays in `ExecuteRefraction`, which measures the
+travel distance. The other debug views live in `ExecuteDebug`; that kernel also owns debug
+mode 4's total step count now that `ExecuteRefraction` adds its steps to `primaryPosition.w`.
+This keeps the debug-only shadow probe, BRDF path and terrain sampling out of the trace
+kernels' compile graphs.
+
+AO is split by source of occlusion: the inter-object term scans for the
+second-closest object distance, while the self term probes only the hit object's field. The
+self estimator is picked by `EngineSettings.SelfAmbientOcclusionMode`, or
+`--self-ao off|sdf|raymarch` for captures; the material's AO strength, range and falloff
+drive both terms. Terrains keep their own heightfield AO and skip the self probe.
+The self hemisphere uses the object's outward SDF gradient, not the view-facing shading
+normal: at a tangent silhouette the facing flip can point inward and would make the
+object occlude itself.
+
 A compute shader can bind at most eight UAVs (`D3D11_PS_CS_UAV_REGISTER_COUNT`). This
 shader uses all eight; another UAV output means folding two channels together or moving a
 pass.
 
 Rules for touching this shader:
 
-- Everything a kernel calls is inlined into it, and a helper reached by all three traces is
-  paid for three times. Keep shared helpers small or out of the hot path.
+- Everything a kernel calls is inlined into it, and a helper reached by every trace kernel
+  is paid for every one of them. Keep shared helpers small or out of the hot path.
 - Keep one trace function per pass; don't fold reflection or refraction back into the
   primary trace. That is exactly what made the shader take minutes to compile.
 - Keep one primary-trace call site per kernel. A conditional second call site is not free:
@@ -129,7 +145,6 @@ on a big edit (minutes of CPU and ~2-3 GB for D3DCompiler), so these switches ma
 | `DIVISION_SDF_SHADER_OPT=1` | Compile the optimized variant directly (how its runtime worth is measured) |
 | `DIVISION_SHADER_HLSL_OVERRIDE=SDFShader3D=<file.hlsl>` | Render a dumped HLSL instead of the translated shader (A/B a refactor) |
 | `DIVISION_DISABLE_SHADER_CACHE=1` | Ignore and do not write the bytecode cache |
-| `DIVISION_VOXEL_SHADER_SKIP_OPT=1` | Compile the voxel shader at `SkipOptimization` instead of O3 |
 
 **Edit > Clear Shader Cache and Recompile** deletes the on-disk bytecode, drops the in-memory
 shaders and re-runs the cold-start path (on-demand compiles plus the background preload). Use

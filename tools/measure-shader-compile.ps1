@@ -18,8 +18,7 @@
 
 .PARAMETER Filter
     Shader type names (or substrings) to compile. Defaults to the exact SDF
-    raymarcher (SDFShader3D); pass DivisionEngine.VoxelSDFShader3D as well to
-    include the voxel path. Note that a substring filter matches every shader
+    raymarcher (SDFShader3D). Note that a substring filter matches every shader
     whose name contains it, so use full names when comparing builds.
 
 .PARAMETER Flags

@@ -11,6 +11,20 @@ using System.Text.Json.Serialization;
 namespace DivisionEngine.Settings
 {
     /// <summary>
+    /// Selects the self-ambient-occlusion estimator used by the exact SDF renderer.
+    /// Inter-object occlusion always uses the second-closest-object estimate.
+    /// </summary>
+    public enum SelfAoMode
+    {
+        /// <summary>No self occlusion; materials still receive inter-object AO.</summary>
+        Off = 0,
+        /// <summary>Cheap SDF samples along the shading normal.</summary>
+        SdfSamples = 1,
+        /// <summary>Short hemisphere ray marches against the hit object only.</summary>
+        Raymarch = 2,
+    }
+
+    /// <summary>
     /// Stores all common settings for the Division Engine.
     /// </summary>
     public class EngineSettings : BaseSettings
@@ -90,49 +104,15 @@ namespace DivisionEngine.Settings
             set => Set(nameof(CheckerboardRendering), value);
         }
 
-        /// <summary>Raised whenever <see cref="VoxelSdfRendering"/> changes.</summary>
-        public static event Action? VoxelRenderingChanged;
-
         /// <summary>
-        /// When true, the renderer rebuilds the scene SDF into a voxel grid and traces
-        /// the trilinearly reconstructed ("de-voxelized") surface instead of evaluating
-        /// the exact scene SDF at every ray step. Toggling is live; the next frame uses
-        /// the other path.
+        /// Self-ambient-occlusion estimator. AO strength, range and falloff are still
+        /// per-material; this only chooses how the object's own occluders are sampled.
         /// </summary>
         [JsonIgnore]
-        public bool VoxelSdfRendering
+        public SelfAoMode SelfAmbientOcclusionMode
         {
-            get => Get(nameof(VoxelSdfRendering), false);
-            set
-            {
-                bool changed = Get(nameof(VoxelSdfRendering), false) != value;
-                Set(nameof(VoxelSdfRendering), value);
-                if (changed) VoxelRenderingChanged?.Invoke();
-            }
-        }
-
-        /// <summary>
-        /// Number of grid points along each axis of a clipmap level. The cell size is
-        /// derived from this so higher values preserve finer detail at the cost of
-        /// memory and bake time.
-        /// </summary>
-        [JsonIgnore]
-        public int VoxelGridResolution
-        {
-            get => Get(nameof(VoxelGridResolution), 96);
-            set => Set(nameof(VoxelGridResolution), math.clamp(value, 32, 128));
-        }
-
-        /// <summary>
-        /// Maximum number of newly baked voxel cells processed per frame. Shells
-        /// produced by camera motion and object edits are spread across frames using
-        /// this budget; a static scene queues no work.
-        /// </summary>
-        [JsonIgnore]
-        public int VoxelUpdateCellBudget
-        {
-            get => Get(nameof(VoxelUpdateCellBudget), 2_000_000);
-            set => Set(nameof(VoxelUpdateCellBudget), math.clamp(value, 100_000, 8_000_000));
+            get => (SelfAoMode)Get(nameof(SelfAmbientOcclusionMode), (int)SelfAoMode.SdfSamples);
+            set => Set(nameof(SelfAmbientOcclusionMode), (int)value);
         }
 
         [JsonIgnore]
@@ -246,22 +226,6 @@ namespace DivisionEngine.Settings
             if (ResolutionWidth < 640) ResolutionWidth = 640;
             if (ResolutionHeight < 480) ResolutionHeight = 480;
 
-            // Voxelized SDF rendering used to be opt-out; its render and bake shaders
-            // take minutes to compile, so it is now off by default. Reset the
-            // persisted value once for settings files written by older builds, then
-            // leave the user's choice alone.
-            const int currentSettingsVersion = 2;
-            const string settingsVersionKey = "SettingsVersion";
-            int version = Get(settingsVersionKey, 1);
-            if (version < currentSettingsVersion)
-            {
-                VoxelSdfRendering = false;
-                Set(settingsVersionKey, currentSettingsVersion);
-
-                // Persist the migration immediately: the toggle is expensive enough
-                // that a crash before the periodic settings save should not revive it.
-                SettingsManager.SaveSettings(this);
-            }
         }
     }
 }
