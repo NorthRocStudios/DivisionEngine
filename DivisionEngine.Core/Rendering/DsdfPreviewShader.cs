@@ -107,12 +107,21 @@ namespace DivisionEngine.Rendering
         public void Execute(uint3 id)
         {
         }
+    }
 
-        /// <summary>
-        /// Hand-written HLSL shared by every preview. It evaluates the flattened DSDF
-        /// program with a tiny local stack, ray-marches it and shades the result with the
-        /// same metallic/roughness BRDF the CPU preview uses.
-        /// </summary>
+    /// <summary>
+    /// Hand-written HLSL shared by every preview. It evaluates the flattened DSDF
+    /// program with a tiny local stack, ray-marches it and shades the result with the
+    /// same metallic/roughness BRDF the CPU preview uses.
+    /// </summary>
+    /// <remarks>
+    /// Kept outside <see cref="DsdfPreviewShader"/> so the shader translator does not emit
+    /// the source string as an HLSL constant. The struct stays a layout-only declaration;
+    /// callers compile this source with <see cref="DivisionShaderCompiler"/> against the
+    /// struct's reflected bindings.
+    /// </remarks>
+    public static class DsdfPreviewShaderSource
+    {
         public const string HlslSource =
             """
             struct PreviewNode

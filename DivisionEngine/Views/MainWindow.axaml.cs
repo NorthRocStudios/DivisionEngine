@@ -16,7 +16,6 @@ using DivisionEngine.Editor.ViewModels;
 using DivisionEngine.Editor.Windowing;
 using DivisionEngine.MathUtilities;
 using DivisionEngine.Projects;
-using DivisionEngine.Settings;
 using Material.Icons;
 using Material.Icons.Avalonia;
 using System;
@@ -691,7 +690,7 @@ namespace DivisionEngine.Editor
             {
                 float avgProgress = tasks.Average(t => t.Progress);
                 // A task that cannot report progress (a shader compile is one blocking
-                // D3DCompile call) animates the bar instead of pinning it to 0%.
+                // DXC call) animates the bar instead of pinning it to 0%.
                 bool indeterminate = tasks.Any(t => t.IsIndeterminate && !t.IsComplete);
                 UniversalProgressBar.IsIndeterminate = indeterminate;
                 UniversalProgressBar.Value = avgProgress * 100;

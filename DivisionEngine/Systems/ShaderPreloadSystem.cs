@@ -23,8 +23,9 @@ namespace DivisionEngine.Editor.Systems
     /// <remarks>
     /// <para>
     /// The preload starts once the renderer has produced its first frame. The renderer
-    /// compiles the shaders it needs synchronously on that frame; preloading them again
-    /// would duplicate that work, while a cache hit afterwards costs nothing.
+    /// compiles the shaders it needs on that frame (the large SDF shader on a worker, the
+    /// rest synchronously); preloading them again would duplicate that work, while a cache
+    /// hit afterwards costs nothing.
     /// </para>
     /// <para>
     /// Progress is surfaced through <see cref="EditorTaskManager"/> (the editor's
@@ -73,6 +74,9 @@ namespace DivisionEngine.Editor.Systems
             if (!workerStarted)
             {
                 if (RenderPipeline.FramesRendered < 1) return;
+                if (RenderPipeline.ContextRebuildPending) return;
+                if (RenderPipeline.Instance?.Context is null) return;
+                if (RenderPipeline.EngineShaderModel != RenderPipeline.ResolveShaderModel()) return;
                 workerStarted = true;
                 preloadTask.Description = "Precompiling shaders into the shader cache";
                 Task.Run(PreloadShaders);
@@ -114,7 +118,7 @@ namespace DivisionEngine.Editor.Systems
         {
             int count;
             lock (sync) count = total;
-            Debug.Info($"Shader preload: {count} shader(s) available in the cache");
+            Debug.Info($"Shader preload: {count} shader(s) ready");
         }
 
         /// <summary>
@@ -159,17 +163,18 @@ namespace DivisionEngine.Editor.Systems
         /// "Reload All Shaders").
         /// </summary>
         /// <remarks>
-        /// The DSDF preview shader is hand-written HLSL compiled by its own renderer;
-        /// translating the layout-only C# struct here would fail and log noise.
+        /// The DSDF preview shader is hand-written HLSL (<c>GenerateDescriptor = false</c>)
+        /// compiled by its own renderer; translating the layout-only C# struct here would
+        /// compile the wrong HLSL and log noise.
         /// </remarks>
         internal static bool ShouldCompileEagerly(Type type) =>
             type != typeof(DsdfPreviewShader);
 
         /// <summary>
         /// True when the background preload should compile this shader. The exact SDF
-        /// raymarcher is excluded: the renderer owns its two-stage compile (fast
-        /// variant first, optimized variant in the background) and already warms the
-        /// cache, so preloading it here would duplicate minutes of work.
+        /// raymarcher is excluded: the renderer owns its compile (at the selected
+        /// optimization level) and warms the cache itself, so preloading it here would
+        /// duplicate minutes of work.
         /// </summary>
         internal static bool ShouldPreload(Type type) =>
             ShouldCompileEagerly(type) && type != typeof(SDFShader3D);
@@ -179,16 +184,24 @@ namespace DivisionEngine.Editor.Systems
             try
             {
                 ShaderCompileMonitor.EnsureSubscribed();
-                // The renderer compiles the shaders it needs on the first frame; those are
-                // skipped so the preload does not translate them a second time.
-                List<Type> shaders = [.. ShaderDiscovery.Discover()
-                    .Where(type => !DivisionShaderCompiler.IsShaderCompiled(type.Name))
-                    .Where(ShouldPreload)];
+                // Do not skip shaders that were compiled earlier in this process: the
+                // in-memory "compiled" flag is not keyed by optimization level, shader model
+                // or cache state, so skipping them would leave a setting change or a cleared
+                // cache with nothing to preload. Cache hits cost almost nothing; only the
+                // shaders that actually need work end up in the task list.
+                List<Type> shaders = [.. ShaderDiscovery.Discover().Where(ShouldPreload)];
                 lock (sync) total = shaders.Count;
 
+                // Match the shader model the renderer compiles with, so the cache entries
+                // this preload warms are hits when the renderer needs them (including when
+                // DIVISION_COMPUTE_SHADER_MODEL opts into a newer model).
+                DivisionShaderModel shaderModel = RenderPipeline.EngineShaderModel;
+                ShaderFlags flags = RenderPipeline.ResolveDefaultShaderFlags();
+
                 // Shaders are independent; a few workers keep the editor responsive while
-                // the remaining ones are translated and compiled. D3DCompile itself is
-                // single-threaded per kernel.
+                // the remaining ones are translated and compiled. DXC already compiles the
+                // kernels of one shader in parallel, so keep the outer worker count modest
+                // to avoid oversubscribing the machine (the SDF shader is excluded here).
                 int workers = Math.Min(4, Math.Max(1, Environment.ProcessorCount - 2));
                 Parallel.ForEach(shaders, new ParallelOptions { MaxDegreeOfParallelism = workers }, shader =>
                 {
@@ -200,7 +213,7 @@ namespace DivisionEngine.Editor.Systems
                         DivisionShaderCompiler compiler = new();
                         HLSLTranslationResult translation = compiler.TranslateShader(shader);
                         if (translation.IsSuccess)
-                            DivisionShaderCompiler.CompileHLSL(translation);
+                            DivisionShaderCompiler.CompileHLSL(translation, flags, shaderModel);
                         else
                             Debug.Warning($"Shader preload: '{shader.Name}' failed to translate: {translation.ErrorMessage}");
                     }

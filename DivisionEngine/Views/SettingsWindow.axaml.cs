@@ -11,6 +11,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Threading;
 using DivisionEngine.Editor.Settings;
+using DivisionEngine.Rendering;
 using DivisionEngine.Settings;
 using Material.Icons;
 using Material.Icons.Avalonia;
@@ -121,11 +122,6 @@ public partial class SettingsWindow : EditorWindow
             App.ApplyShaderCacheSetting();
         });
         AddBoolSetting("Precompile Shaders In Background", settings.PrecompileShadersInBackground, val => settings.PrecompileShadersInBackground = val);
-        AddBoolSetting("Optimize SDF Shader In Background", settings.OptimizeSdfShaderInBackground, val =>
-        {
-            settings.OptimizeSdfShaderInBackground = val;
-            App.ApplyShaderCacheSetting();
-        });
     }
 
     /// <summary>
@@ -149,6 +145,34 @@ public partial class SettingsWindow : EditorWindow
         AddBoolSetting("Fullscreen", settings.Fullscreen, val => settings.Fullscreen = val);
         AddBoolSetting("VSync", settings.VSync, val => settings.VSync = val);
         AddBoolSetting("Checkerboard Rendering", settings.CheckerboardRendering, val => settings.CheckerboardRendering = val);
+        string[] optimizationNames = ["Od", "O1", "O2", "O3"];
+        AddEnumSetting("Shader Optimization Level", FormatOptimization(settings.ShaderOptimizationLevel),
+            optimizationNames, selected =>
+            {
+                settings.ShaderOptimizationLevel = selected switch
+                {
+                    "Od" => DxcOptimizationLevel.Od,
+                    "O1" => DxcOptimizationLevel.O1,
+                    "O2" => DxcOptimizationLevel.O2,
+                    _ => DxcOptimizationLevel.O3,
+                };
+                App.ApplyShaderCacheSetting();
+            });
+
+        IReadOnlyList<DivisionShaderModel> supportedModels = RenderPipeline.GetSupportedShaderModels();
+        if (!supportedModels.Contains(settings.ShaderModel) && supportedModels.Count > 0)
+            settings.ShaderModel = supportedModels[^1];
+        string[] modelNames = [.. supportedModels.Select(RenderPipeline.FormatShaderModel)];
+        AddEnumSetting("Shader Model", RenderPipeline.FormatShaderModel(settings.ShaderModel),
+            modelNames, selected =>
+            {
+                if (RenderPipeline.TryParseShaderModel(selected, out DivisionShaderModel model))
+                {
+                    settings.ShaderModel = model;
+                    App.ApplyShaderCacheSetting();
+                }
+            });
+        AddNote("Level recompiles; model rebuilds device.");
         AddEnumSetting("Self AO Mode (Exact SDF)", (int)settings.SelfAmbientOcclusionMode,
             ["Off", "SDF Samples", "Ray Marched"], selected => settings.SelfAmbientOcclusionMode = selected switch
             {
@@ -298,6 +322,8 @@ public partial class SettingsWindow : EditorWindow
             ItemsSource = displayNames,
             SelectedItem = GetCurrentDisplayName(currentValue, displayNames),
             Classes = { "settings-combo" },
+            Width = 100,
+            MinWidth = 100,
         };
         comboBox.SelectionChanged += (_, _) =>
         {
@@ -316,6 +342,25 @@ public partial class SettingsWindow : EditorWindow
         if (currentValue is int intVal && intVal < displayNames.Length) return displayNames[intVal];
         if (currentValue is string strVal && displayNames.Contains(strVal)) return strVal;
         return displayNames[0];
+    }
+
+    private static string FormatOptimization(DxcOptimizationLevel level) => level switch
+    {
+        DxcOptimizationLevel.Od => "Od",
+        DxcOptimizationLevel.O1 => "O1",
+        DxcOptimizationLevel.O2 => "O2",
+        _ => "O3",
+    };
+
+    private void AddNote(string text)
+    {
+        Border border = CreateSettingBorder();
+        border.Child = new TextBlock
+        {
+            Text = text,
+            Classes = { "settings-note" },
+        };
+        settingsPanel.Children.Add(border);
     }
 
     private static Border CreateSettingBorder()

@@ -77,6 +77,7 @@ namespace DivisionEngine.Systems
         /// Helper used to quickly get the world data in an allocated compute buffer.
         /// </summary>
         public static StructuredBuffer<SDFWorldDTO>? WorldDataBuffer { get; private set; }
+        private static DivisionComputeContext? worldDataContext;
 
         /// <summary>
         /// Called right before the world is rendered to screen.
@@ -785,8 +786,62 @@ namespace DivisionEngine.Systems
         /// </summary>
         public static void UploadWorldData(DivisionComputeContext context, SDFWorldDTO worldData)
         {
-            WorldDataBuffer?.Dispose();
+            // Reuse the buffer within a live context: recreating it every frame forced the
+            // previous buffer's Dispose to wait for the last SDF dispatch on the GPU, which
+            // serialized the whole frame. A range upload on the same queue is ordered after
+            // the previous frame without a CPU wait.
+            StructuredBuffer<SDFWorldDTO>? existing = WorldDataBuffer;
+            if (existing is not null &&
+                ReferenceEquals(worldDataContext, context) &&
+                existing.Length == 1)
+            {
+                existing.SetData([worldData]);
+                return;
+            }
+
+            // Normally the pipeline's cleanup hook already released the previous buffer
+            // before its context was disposed. Dispose defensively anyway: a stale buffer
+            // from a dead device must not make the whole frame throw.
+            StructuredBuffer<SDFWorldDTO>? previous = existing;
+            WorldDataBuffer = null;
+            worldDataContext = null;
+            if (previous is not null)
+            {
+                try
+                {
+                    previous.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    Debug.Warning("SDF renderer: failed to dispose the previous world data buffer", ex);
+                }
+            }
+
             WorldDataBuffer = context.CreateStructuredBuffer([worldData]);
+            worldDataContext = context;
+        }
+
+        /// <summary>
+        /// Disposes the static world-data buffer and clears the reference, so it does not
+        /// keep a dead compute context (and its D3D12 device) alive across device loss or
+        /// renderer shutdown. The next <see cref="UploadWorldData(DivisionComputeContext, SDFWorldDTO)"/>
+        /// recreates it on the current context.
+        /// </summary>
+        public static void ReleaseGpuResources()
+        {
+            StructuredBuffer<SDFWorldDTO>? buffer = WorldDataBuffer;
+            WorldDataBuffer = null;
+            worldDataContext = null;
+            if (buffer is null) return;
+
+            try
+            {
+                buffer.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Debug.Warning("SDF renderer: failed to dispose the static world data buffer", ex);
+            }
         }
     }
 }

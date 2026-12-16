@@ -114,7 +114,7 @@ namespace DivisionEngine
         /// rebuilding it from the depth, which keeps their rays on the surface the primary
         /// ray actually hit. The step count in w is the budget debug mode 4 reports; it is
         /// accumulated here rather than in a separate buffer because a compute shader can
-        /// only bind eight UAVs (D3D11_PS_CS_UAV_REGISTER_COUNT).
+        /// only bind eight UAVs (D3D12_PS_CS_UAV_REGISTER_COUNT).
         /// </remarks>
         [ShaderResource] public RWTexture2D<float4> primaryPosition;
 
@@ -582,7 +582,9 @@ namespace DivisionEngine
             else if (obj.type == 16) // DSDF graph
             {
                 int material;
-                float dist = DsdfField(curPoint, obj, out material);
+                float dist = DsdfField(curPoint.x, curPoint.y, curPoint.z,
+                    obj.dsdfInstructionOffset, obj.dsdfInstructionCount,
+                    obj.dsdfChainOffset, obj.dsdfMaterialOffset, out material);
                 float dsdfScale = math.max(obj.scaling.x, math.max(obj.scaling.y, obj.scaling.z));
                 return dist / math.max(dsdfScale, EPSILON) * obj.stepBias;
             }
@@ -785,8 +787,20 @@ namespace DivisionEngine
         /// allows reading a dynamically indexed vector but not writing one, so pushes and
         /// pops go through the explicit slot branches below.
         /// </summary>
-        private float DsdfField(float3 localPoint, SDFObjectDTO obj, out int materialOut)
+        /// <remarks>
+        /// Deliberately <c>[noinline]</c> with a scalar parameter list. Inlining this
+        /// interpreter into every WorldSDF/ObjectSDF call site duplicated its stack arrays
+        /// hundreds of times in the generated DXIL; the driver then compiled them into a
+        /// very slow shader (the default scene pays the cost even though it has no DSDF
+        /// objects). A real call with scalar parameters keeps one copy of the interpreter
+        /// and DXC validation rejects vector/struct parameters on <c>[noinline]</c>
+        /// functions, hence the flattened arguments.
+        /// </remarks>
+        [NoInline]
+        private float DsdfField(float px, float py, float pz, int start, int count,
+            int chainOffset, int materialOffset, out int materialOut)
         {
+            float3 localPoint = new float3(px, py, pz);
             float4 d0 = new float4(0f, 0f, 0f, 0f);
             float4 d1 = new float4(0f, 0f, 0f, 0f);
             float4 d2 = new float4(0f, 0f, 0f, 0f);
@@ -796,8 +810,6 @@ namespace DivisionEngine
             float4 m2 = new float4(0f, 0f, 0f, 0f);
             float4 m3 = new float4(0f, 0f, 0f, 0f);
             int sp = 0;
-            int start = obj.dsdfInstructionOffset;
-            int count = obj.dsdfInstructionCount;
 
             for (int n = 0; n < count; n++)
             {
@@ -806,7 +818,7 @@ namespace DivisionEngine
                 if ((op >= 0x0001 && op <= 0x000C) || (op >= 0x0501 && op <= 0x0503))
                 {
                     float3 local = DsdfApplyChain(localPoint,
-                        obj.dsdfChainOffset + node.ChainStart, node.ChainCount);
+                        chainOffset + node.ChainStart, node.ChainCount);
                     float distance = op <= 0x000C
                         ? DsdfShader.Primitive(op, local, node.Parameters)
                         : DsdfShader.Fractal(op, local, node.Parameters);
@@ -867,7 +879,7 @@ namespace DivisionEngine
                     float a = DsdfReadDistance(d0, d1, d2, d3, sp - 1);
                     float ma = DsdfReadMaterial(m0, m1, m2, m3, sp - 1);
                     float3 local = DsdfApplyChain(localPoint,
-                        obj.dsdfChainOffset + node.ChainStart, node.ChainCount);
+                        chainOffset + node.ChainStart, node.ChainCount);
                     float noise = DsdfShader.Noise3(local * node.Parameters.y, (int)node.Parameters.w);
                     DsdfWriteStack(ref d0, ref d1, ref d2, ref d3,
                         ref m0, ref m1, ref m2, ref m3, sp - 1,
@@ -878,7 +890,7 @@ namespace DivisionEngine
                     float a = DsdfReadDistance(d0, d1, d2, d3, sp - 1);
                     float ma = DsdfReadMaterial(m0, m1, m2, m3, sp - 1);
                     float3 local = DsdfApplyChain(localPoint,
-                        obj.dsdfChainOffset + node.ChainStart, node.ChainCount);
+                        chainOffset + node.ChainStart, node.ChainCount);
                     DsdfWriteStack(ref d0, ref d1, ref d2, ref d3,
                         ref m0, ref m1, ref m2, ref m3, sp - 1,
                         DsdfShader.Slice(a, local, node.Parameters), ma);
@@ -887,7 +899,7 @@ namespace DivisionEngine
                 {
                     float a = DsdfReadDistance(d0, d1, d2, d3, sp - 1);
                     int index = (int)node.Parameters.x;
-                    float material = index < 0 ? -1f : (float)(index + obj.dsdfMaterialOffset);
+                    float material = index < 0 ? -1f : (float)(index + materialOffset);
                     DsdfWriteStack(ref d0, ref d1, ref d2, ref d3,
                         ref m0, ref m1, ref m2, ref m3, sp - 1, a, material);
                 }
@@ -905,19 +917,36 @@ namespace DivisionEngine
         private static float DsdfReadDistance(float4 d0, float4 d1, float4 d2, float4 d3, int index)
         {
             if (index < 0) return 0f;
-            if (index < 4) return d0[index];
-            if (index < 8) return d1[index - 4];
-            if (index < 12) return d2[index - 8];
-            return d3[index - 12];
+            // Read a component through explicit branches instead of d0[index]. A dynamic
+            // vector index forces the compiler to spill the value to a stack array (an
+            // alloca in every inlined copy of DsdfField), which made the driver compile the
+            // SDF shader into very slow code even in scenes with no DSDF objects.
+            float4 v;
+            int local;
+            if (index < 4) { v = d0; local = index; }
+            else if (index < 8) { v = d1; local = index - 4; }
+            else if (index < 12) { v = d2; local = index - 8; }
+            else { v = d3; local = index - 12; }
+            if (local == 0) return v.x;
+            if (local == 1) return v.y;
+            if (local == 2) return v.z;
+            return v.w;
         }
 
         private static float DsdfReadMaterial(float4 m0, float4 m1, float4 m2, float4 m3, int index)
         {
             if (index < 0) return -1f;
-            if (index < 4) return m0[index];
-            if (index < 8) return m1[index - 4];
-            if (index < 12) return m2[index - 8];
-            return m3[index - 12];
+            // Explicit component selection; see DsdfReadDistance.
+            float4 v;
+            int local;
+            if (index < 4) { v = m0; local = index; }
+            else if (index < 8) { v = m1; local = index - 4; }
+            else if (index < 12) { v = m2; local = index - 8; }
+            else { v = m3; local = index - 12; }
+            if (local == 0) return v.x;
+            if (local == 1) return v.y;
+            if (local == 2) return v.z;
+            return v.w;
         }
 
         private static void DsdfWriteStack(ref float4 d0, ref float4 d1, ref float4 d2, ref float4 d3,
@@ -969,7 +998,9 @@ namespace DivisionEngine
 
             float3 local = ShaderMath.WorldToLocalPoint(hitPoint, sdf.position, sdf.rotation, sdf.scaling);
             int materialIndex;
-            DsdfField(local, sdf, out materialIndex);
+            DsdfField(local.x, local.y, local.z, sdf.dsdfInstructionOffset,
+                sdf.dsdfInstructionCount, sdf.dsdfChainOffset, sdf.dsdfMaterialOffset,
+                out materialIndex);
             if (materialIndex < sdf.dsdfMaterialOffset ||
                 materialIndex >= sdf.dsdfMaterialOffset + sdf.dsdfMaterialCount)
                 return sdf;

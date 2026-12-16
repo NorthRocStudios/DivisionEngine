@@ -11,6 +11,21 @@ using System.Text.Json.Serialization;
 namespace DivisionEngine.Settings
 {
     /// <summary>
+    /// DXC optimization level used for engine shader compilation.
+    /// </summary>
+    public enum DxcOptimizationLevel
+    {
+        /// <summary>Disable optimizations (<c>-Od</c>): fastest compile, for shader iteration.</summary>
+        Od = 0,
+        /// <summary>DXC optimization level 1 (<c>-O1</c>).</summary>
+        O1 = 1,
+        /// <summary>DXC optimization level 2 (<c>-O2</c>), the engine default.</summary>
+        O2 = 2,
+        /// <summary>DXC optimization level 3 (<c>-O3</c>).</summary>
+        O3 = 3,
+    }
+
+    /// <summary>
     /// Selects the self-ambient-occlusion estimator used by the exact SDF renderer.
     /// Inter-object occlusion always uses the second-closest-object estimate.
     /// </summary>
@@ -67,6 +82,9 @@ namespace DivisionEngine.Settings
 
             AutoRecompileOnScriptChange = true;
             ReloadWorldOnRecompile = true;
+
+            ShaderOptimizationLevel = DxcOptimizationLevel.O2;
+            ShaderModel = DivisionShaderModel.Model6_0;
         }
 
         [JsonIgnore]
@@ -102,6 +120,30 @@ namespace DivisionEngine.Settings
         {
             get => Get(nameof(CheckerboardRendering), true);
             set => Set(nameof(CheckerboardRendering), value);
+        }
+
+        /// <summary>
+        /// DXC optimization level used when compiling engine shaders. O2 is the default;
+        /// Od gives the shortest compile and O3 is the most aggressive. The optimization
+        /// level mainly changes compile time and bytecode (see the benchmark report).
+        /// </summary>
+        [JsonIgnore]
+        public DxcOptimizationLevel ShaderOptimizationLevel
+        {
+            get => (DxcOptimizationLevel)Get(nameof(ShaderOptimizationLevel), (int)DxcOptimizationLevel.O2);
+            set => Set(nameof(ShaderOptimizationLevel), (int)value);
+        }
+
+        /// <summary>
+        /// Shader model (and compute profile) used for engine shader compilation. The
+        /// default 6.0 is supported by every Direct3D 12 device; higher models unlock
+        /// newer instructions and should be chosen from the editor's supported list.
+        /// </summary>
+        [JsonIgnore]
+        public DivisionShaderModel ShaderModel
+        {
+            get => (DivisionShaderModel)Get(nameof(ShaderModel), (int)DivisionShaderModel.Model6_0);
+            set => Set(nameof(ShaderModel), (int)value);
         }
 
         /// <summary>
@@ -225,6 +267,8 @@ namespace DivisionEngine.Settings
         {
             if (ResolutionWidth < 640) ResolutionWidth = 640;
             if (ResolutionHeight < 480) ResolutionHeight = 480;
+            if (!Enum.IsDefined(ShaderOptimizationLevel)) ShaderOptimizationLevel = DxcOptimizationLevel.O2;
+            if (!Enum.IsDefined(ShaderModel)) ShaderModel = DivisionShaderModel.Model6_0;
 
         }
     }

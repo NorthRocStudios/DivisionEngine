@@ -11,7 +11,7 @@
 
 <img width="1200" alt="A scene rendered in Division Engine" src="https://github.com/user-attachments/assets/86eef4fe-ce94-424f-ae7b-82191af02d26" />
 
-> This project uses DeepSeek Harness for code generation and testing. Division Engine is Windows-only for now.
+> [NorthRoc Studios](https://northroc.org/about/) is an AI computer graphics research studio. This project uses DeepSeek Harness for code generation and testing. Division Engine is Windows-only for now.
 
 Picture this:
 - **No Polygons.** Worlds are signed distance fields, built with geometry nodes allowing for infinite detail and special geometrical effects.
@@ -35,7 +35,7 @@ Picture this:
 Division Engine is built on four core packages: Silk.NET, DivisionCompute, DivisionMath, and AvaloniaUI.
 Check them out here:
 - [Silk.NET](https://github.com/dotnet/Silk.NET)
-- [DivisionCompute](https://github.com/NorthRocStudios/DivisionCompute) - C# to HLSL source-to-source compiler and Direct3D 11 compute runtime
+- [DivisionCompute](https://github.com/NorthRocStudios/DivisionCompute) - C# to HLSL source-to-source compiler and Direct3D 12 (DXC/DXIL) compute runtime
 - [DivisionMath](https://github.com/NorthRocStudios/DivisionMath) - vectorized math library built for near 1:1 parity with HLSL
 - [AvaloniaUI](https://github.com/AvaloniaUI/Avalonia)
 
@@ -72,7 +72,7 @@ Feature documentation and API guides are in the [Division Engine wiki](https://g
 - **Editor tools:** [Node Editor](https://github.com/NorthRocStudios/DivisionEngine/wiki/Node-Editor), [Geometry Editor](https://github.com/NorthRocStudios/DivisionEngine/wiki/Geometry-Editor), [Dockable Editor Windows](https://github.com/NorthRocStudios/DivisionEngine/wiki/Dockable-Editor-Windows), [Editor Layouts](https://github.com/NorthRocStudios/DivisionEngine/wiki/Editor-Layouts), [Editor Styles](https://github.com/NorthRocStudios/DivisionEngine/wiki/Editor-Styles)
 - **API:** [DivisionMath and DivisionCompute](https://github.com/NorthRocStudios/DivisionEngine/wiki/DivisionMath-and-DivisionCompute), [API Overview](https://github.com/NorthRocStudios/DivisionEngine/wiki/API-Overview), [ECS API](https://github.com/NorthRocStudios/DivisionEngine/wiki/ECS-API), [Components API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Components-API), [Rendering API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Rendering-API), [Node Graph API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Node-Graph-API), [Projects and Scripting API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Projects-and-Scripting-API), [Runtime Services API](https://github.com/NorthRocStudios/DivisionEngine/wiki/Runtime-Services-API)
 
-> **A note on ComputeSharp:** earlier previews of Division Engine built shaders with [ComputeSharp](https://github.com/Sergio0694/ComputeSharp). The engine has since migrated to DivisionCompute and DivisionMath: shader translation, bytecode compilation, resource binding, and dispatch all live in DivisionCompute, and no engine project references ComputeSharp anymore. The new stack targets Direct3D 11 (HLSL compiled to DXBC at runtime, cached on disk between runs) and shares one math API between CPU and GPU code.
+> **A note on ComputeSharp:** earlier previews of Division Engine built shaders with [ComputeSharp](https://github.com/Sergio0694/ComputeSharp). The engine has since migrated to DivisionCompute and DivisionMath: shader translation, bytecode compilation, resource binding, and dispatch all live in DivisionCompute, and no engine project references ComputeSharp anymore. The current DivisionCompute 0.9 backend targets Direct3D 12 with DXC-compiled DXIL (cached on disk between runs) and shares one math API between CPU and GPU code.
 
 ## AI Disclaimer
 

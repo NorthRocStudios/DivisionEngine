@@ -1068,9 +1068,7 @@ namespace DivisionEngine.Editor
                 float2 origin = new float2(-fixedTerrain.size, -fixedTerrain.size);
                 float4[] data = TerrainChunkBaker.BakeChunk(fixedMeta, origin, fixedMeta.chunkSize,
                     fixedMeta.resolution.x, stride);
-                int4[] info = new int4[1];
-                info[0] = new int4(0, 0, 1, 0);
-
+                int4[] info = [new int4(0, 0, 1, 0)];
                 float maxHeightError = 0f;
                 float maxSlopeError = 0f;
                 double sumHeightError = 0;
@@ -5345,7 +5343,7 @@ namespace DivisionEngine.Editor
                 shader.SetStructuredBuffer("terrainMetadata", metaBuffer);
                 shader.SetRWBuffer("output", output);
                 shader.Dispatch2D(shader.FindKernel("Execute"), 1, 1);
-                float4[] gpu = output.GetData(context.Context);
+                        float4[] gpu = output.GetData();
 
                 Console.WriteLine($"  gpu meta: res={gpu[0].x} stride={gpu[0].y} levels={gpu[0].z} worldSpace={gpu[0].w}");
                 Console.WriteLine($"  gpu meta: bufferOffset={gpu[1].x} infoOffset={gpu[1].y} size={gpu[1].z} heightScale={gpu[1].w}");
@@ -5425,7 +5423,7 @@ namespace DivisionEngine.Editor
                 shader.SetStructuredBuffer("terrainMetadata", metaBuffer);
                 shader.SetRWBuffer("output", output);
                 shader.Dispatch2D(shader.FindKernel("Execute"), 1, 1);
-                float4[] gpu = output.GetData(context.Context);
+                        float4[] gpu = output.GetData();
 
                 List<(string Name, float Expected, float Actual)> fields = [];
                 void Add(string name, float expected, float actual) => fields.Add((name, expected, actual));

@@ -7,11 +7,13 @@ Contributions that fight it will probably be declined, and it's not personal.
 
 ## Before you start
 
-- **Windows 10/11.** The renderer is Direct3D 11 only right now.
-- **A D3D11-capable GPU.** Software rendering is far too slow for the raymarcher.
+- **Windows 10/11.** The renderer targets Direct3D 12 (feature level 11_0 and shader model 6.0
+  are the baseline; work graphs need shader model 6.8 and Work Graphs Tier 1.0).
+- **A D3D12-capable GPU.** Software rendering is far too slow for the raymarcher.
 - **.NET 10 SDK.**
-- **`fxc.exe`** from the Windows SDK. Shaders are compiled at runtime; the first build
-  of the raymarch shader takes minutes, and the output is cached on disk.
+- **DXC**, delivered as a NuGet dependency of DivisionCompute (`Vortice.Dxc.Native`); no
+  Windows SDK or `fxc.exe` is required. Shaders compile at runtime and the DXIL output is
+  cached on disk as `.dxil`.
 
 ## Build and run
 
@@ -20,7 +22,26 @@ dotnet build DivisionEngine.sln
 dotnet run --project DivisionEngine\DivisionEngine.Editor.csproj
 ```
 
-The first launch can look like a hang while the shader cache warms up. It isn't.
+The project auto-detects a sibling `..\..\DivisionTranslate\DivisionCompute` checkout. To force
+it, pass an absolute path: `-p:DivisionComputeProject=<path to DivisionCompute.csproj>`.
+
+The first launch can look like a hang while the shader cache warms up. It isn't. DXC compile
+time depends on the **Shader Optimization Level** selected in Settings ▸ Engine Settings
+(default **O2**): on the development machine the six SDF kernels take about a minute at O2
+after the DSDF outline/scalar-stack fix (a few minutes at Od; before that fix O2 took about
+five minutes). D3D12 pipeline-state (PSO) creation is a separate driver cost on first use: a
+cold O2 build of the six SDF kernels now takes about 2.2 minutes serial, or ~1.6 minutes with
+opt-in parallel PSO creation (DIVISION_COMPUTE_PSO_WORKERS=auto); it was ~12 minutes and
+peaked around 15 GB private before the shader shrank from 10.5 MB to 2.9 MB of DXIL). Later
+runs hit the driver's DXCache (per executable) and create all six in ~60 ms. The editor task
+list shows each DXC kernel and the driver pipeline-state phase, so the wait is visible.
+O2 is the default; it is also ~1.5x faster than the old FXC/D3D11 path at 1280x720. The
+details are in artifacts/dxc-runtime/dxc-runtime-report.md.
+
+Keep the shader model at **cs_6_0** unless a shader specifically needs a newer model: on this
+RTX 3060 the driver's cold PSO JIT at cs_6_2 was ~2.6x slower than cs_6_0 for the same
+bytecode size and gave no runtime improvement, and large cs_6_2 PSO entries did not reliably
+reload from the driver cache on later launches.
 
 ## The test scenes are the test suite
 
@@ -30,6 +51,11 @@ timing logs into `artifacts/`. Those scenes are the project's real regression te
 
 ```powershell
 DivisionEngine.Editor.exe --cli help          # list every command
+DivisionEngine.Editor.exe --cli compute info  # D3D12 device, shader models, work graphs
+DivisionEngine.Editor.exe --cli compute compile --no-create --verbose  # DXC compile (default O2)
+DivisionEngine.Editor.exe --cli compute compile --no-create --opt0 --verbose  # fast Od compile
+DivisionEngine.Editor.exe --cli compute selftest  # GPU/CPU probe checks
+DivisionEngine.Editor.exe --cli compute featuretest  # groupshared, wave, work graphs, async, uploads
 DivisionEngine.Editor.exe --cli selftest      # the broad one
 DivisionEngine.Editor.exe --cli aotest        # self-ambient-occlusion (off / SDF samples / ray marched)
 DivisionEngine.Editor.exe --cli ctsstest      # cone-traced supersampling
@@ -72,8 +98,10 @@ correct.
 `.github/workflows/ci.yml` runs on pull requests, pushes to `master`, and manual
 dispatches. It builds the solution in `Release` on `windows-latest` with the .NET 10 SDK,
 then runs the GPU-free headless checks: `selftest`, `nodetest`, `assettest`, `curvetest`,
-and `windowtest`. The rendering scenes are not part of CI: they need a hardware D3D11
-GPU, and shader compilation alone can take minutes on a hosted runner.
+and `windowtest`. The rendering scenes are not part of CI: they need a hardware D3D12
+GPU, and shader compilation alone can take minutes on a hosted runner. The migrated engine
+requires `NorthRoc.DivisionCompute` 0.9.0 (or the sibling project reference); the 0.5.1
+fallback package is not API-compatible with the D3D12 sources.
 
 Run the same gate locally from the repository root:
 
@@ -92,9 +120,9 @@ PowerShell can return before the check finishes and lose its exit code.
 ## Shader passes
 
 The exact SDF renderer (`DivisionEngine.Core/Rendering/SDFShader3D.cs`) is one `[Shader]`
-struct with six kernels. The kernel split is what keeps compile time sane: fxc cost grows
-superlinearly with the inlined size of a kernel's call graph, and the compiler only pays
-for what that kernel can reach.
+struct with six kernels. The kernel split is what keeps compile time sane: DXC cost grows
+with the inlined size of a kernel's call graph, and the compiler only pays for what that
+kernel can reach. The six kernels compile in parallel.
 
 | Kernel | Owns | Reads | Writes |
 | --- | --- | --- | --- |
@@ -109,9 +137,11 @@ CTSS stages: `ExecuteEdge` classifies every pixel and writes a coverage plus a s
 edge direction; `Execute` then shades the 2x2 grid on pixels the reconstructed silhouette
 crosses (coverage < 0.998) and one centre sample everywhere else; `ExecuteSer` blends a
 second, crease-placed sample into fully covered pixels. CTSS is resolved by these follow-up
-dispatches rather than inside `Execute` for a measured reason: adding a second primary trace
-call site to `Execute` raised its compile time from ~111 s to over 12 minutes, while the same
-work as separate kernels compiles in parallel with it. `RenderPipeline.CtssSerEnabled`
+dispatches rather than inside `Execute` for a measured reason: under the old FXC backend
+adding a second primary trace call site to `Execute` raised its compile time from ~111 s to
+over 12 minutes. The separate kernels keep each graph smaller and compile in parallel; with
+DXC the whole six-kernel struct compiles in roughly 60 s wall on the development machine (see
+`artifacts/migration-notes/benchmark-report.md`). `RenderPipeline.CtssSerEnabled`
 (`--cli ... --no-ser`) toggles the SER stage for A/B comparisons.
 
 The two secondary kernels rebuild the primary hit from the G-buffer
@@ -136,7 +166,7 @@ The self hemisphere uses the object's outward SDF gradient, not the view-facing 
 normal: at a tangent silhouette the facing flip can point inward and would make the
 object occlude itself.
 
-A compute shader can bind at most eight UAVs (`D3D11_PS_CS_UAV_REGISTER_COUNT`). This
+A compute shader can bind at most eight UAVs (`D3D12_PS_CS_UAV_REGISTER_COUNT`). This
 shader uses all eight; another UAV output means folding two channels together or moving a
 pass.
 
@@ -144,10 +174,18 @@ Rules for touching this shader:
 
 - Everything a kernel calls is inlined into it, and a helper reached by every trace kernel
   is paid for every one of them. Keep shared helpers small or out of the hot path.
+- **Never dynamically index a vector component in shader code** (`v[i]`). DXC lowers it to a
+  stack array (alloca) per inlined copy; the DSDF interpreter did this in
+  `DsdfReadDistance`/`DsdfReadMaterial` (3,577 allocas) and that alone cost ~120 ms/frame on
+  the D3D12 path even when the code never ran. Use explicit component branches instead.
+- The DSDF interpreter (`DsdfField`) is kept as one `[NoInline]` function with a **scalar
+  parameter ABI** (DXC rejects vector/struct parameters on `[noinline]` functions). Do not
+  remove `[NoInline]` or pass structs/vectors: inlining it copies the interpreter hundreds of
+  times and is what caused the alloca bloat and the 10 MB / 12-minute-PSO shader.
 - Keep one trace function per pass; don't fold reflection or refraction back into the
   primary trace. That is exactly what made the shader take minutes to compile.
 - Keep one primary-trace call site per kernel. A conditional second call site is not free:
-  it is inlined twice, and fxc's cost is superlinear in the inlined graph.
+  it is inlined twice, and DXC's compile cost grows with the inlined graph.
 - Every mode samples the pixel centre (`BaseSampleUv`). `ForceCenteredSampling` is a
   no-op kept for existing call sites; do not reintroduce corner sampling.
 - Editing any kernel recompiles every kernel of the struct (the bytecode cache key covers
@@ -155,23 +193,46 @@ Rules for touching this shader:
 
 ### Shader compile workflow
 
-The exact SDF shader is compiled twice by the renderer: a fast variant
-(`SkipOptimization`) the first time a frame needs it, then a one-time optimized variant in
-the background. The editor task list labels the second one **Optimizing**, because it does not
-block rendering - the fast variant is already on screen while it runs. It is the expensive part
-on a big edit (minutes of CPU and ~2-3 GB for D3DCompiler), so these switches matter:
+Every engine shader compiles at the **Shader Optimization Level** selected in
+Settings ▸ Engine Settings: **Od**, **O1**, **O2** (default), or **O3**. The **Shader Model**
+dropdown targets `cs_6_0`–`cs_6_9`; the editor lists the models the current device reports
+(an RTX 3060 shows through `cs_6_8`). Changing the optimization level drops the in-memory
+shaders and recompiles on the next frame; changing the shader model also rebuilds the D3D12
+device. The editor task list shows every kernel that is inside DXC (with the level in the
+title and elapsed time in the description) followed by a task for the driver's pipeline-state
+creation, so a cold compile or PSO build is never invisible. The former "Optimize SDF Shader
+In Background" setting is gone: the dropdown is the single place to choose the level.
+
+The switches below matter when measuring or isolating compile behavior:
 
 | Switch | Effect |
 | --- | --- |
-| `DIVISION_SDF_SHADER_OD=1` | Keep the fast variant; skip the background optimized build entirely |
-| `DIVISION_SDF_SHADER_OPT=1` | Compile the optimized variant directly (how its runtime worth is measured) |
+| `DIVISION_SHADER_OPT_LEVEL=od\|o1\|o2\|o3` | Override the saved Shader Optimization Level for one run |
+| `DIVISION_SDF_SHADER_OD=1` | Force SDFShader3D to Od regardless of the saved level |
+| `DIVISION_SDF_SHADER_OPT=1` | Force SDFShader3D to O3 regardless of the saved level |
+| `DIVISION_COMPUTE_SHADER_MODEL=6.0..6.9` | Override the saved Shader Model for one run |
 | `DIVISION_SHADER_HLSL_OVERRIDE=SDFShader3D=<file.hlsl>` | Render a dumped HLSL instead of the translated shader (A/B a refactor) |
-| `DIVISION_DISABLE_SHADER_CACHE=1` | Ignore and do not write the bytecode cache |
+| `DIVISION_DISABLE_SHADER_CACHE=1` | Ignore and do not write the `.dxil` bytecode cache |
+| `DIVISION_COMPUTE_PSO_WORKERS=<n\|auto>` | Opt-in concurrent PSO creation (default 1 = serial; `auto` uses half the cores) |
+| `DIVISION_COMPUTE_PSO_MEMORY_BUDGET_MB=<n>` | Cap for the concurrent PSO scheduler (default: available physical memory minus a reserve) |
+| `DIVISION_COMPUTE_PSO_DIAGNOSTICS=1` | Log bytecode SHA-256 for warm PSO hits too (cold JITs always log it) |
+| `DIVISION_SIMULATE_DEVICE_LOSS=<frames>` | Exercise device removal and recovery after N frames |
+| `DIVISION_PROFILE_FRAME=1` | Log per-frame setup/SDF/post/readback timings |
+| `DIVISION_BENCH_NO_READBACK=1` | Skip the colour readback in `bench` (GPU-time diagnostic; output is not produced) |
 
-**Edit > Clear Shader Cache and Recompile** deletes the on-disk bytecode, drops the in-memory
-shaders and re-runs the cold-start path (on-demand compiles plus the background preload). Use
-it when a "cold" time needs to be measured after the cache has warmed up;
-`tools/measure-shader-compile.ps1` is the headless equivalent.
+**Edit > Clear Shader Cache and Recompile** deletes the on-disk `.dxil` (and legacy `.dxbc`)
+bytecode, drops the in-memory shaders and re-runs the cold-start path (on-demand compiles plus
+the background preload). Use it when a "cold" time needs to be measured after the cache has
+warmed up; `tools/measure-shader-compile.ps1` is the headless equivalent.
+
+`--cli compute compile --verbose --no-create` measures the DXC stage only; D3D12
+pipeline-state (PSO) creation is timed separately and reported as `create` when it is enabled.
+It defaults to the engine Shader Optimization Level (O2); pass `--skip-opt`/`--opt0`,
+`--opt1`, `--opt2`, or `--opt3` to override it, and `--shader-model cs_6_x` to target a
+specific model. `--cli bench`/`shot` also accept `--shader-opt` and `--shader-model` for
+per-run comparisons. The old D3D11 path had no comparable PSO stage; the benchmark report
+records both costs. Note that DXCache is keyed per executable, so a warm probe does not warm
+`DivisionEngine.Editor.exe`.
 
 ## Code style
 

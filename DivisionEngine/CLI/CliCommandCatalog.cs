@@ -116,6 +116,8 @@ internal static class CliCommandCatalog
             [
                 "Options: --width N --height N --frames N --warmup N",
                 "         --move N  (translate the camera N units per frame)",
+                "         --shader-opt od|o1|o2|o3  (override the engine Shader Optimization Level)",
+                "         --shader-model cs_6_0..cs_6_9  (override the engine Shader Model)",
             ],
             DivisionCLI.RunBench),
         new(
@@ -128,10 +130,10 @@ internal static class CliCommandCatalog
             DivisionCLI.RunCompare),
         new(
             "compute",
-            "compute <info|list|compile|selftest> [options]",
+            "compute <info|list|compile|selftest|featuretest> [options]",
             "DivisionCompute tooling: device info, shader listing, compilation and GPU self-test.",
             [
-                "Subcommands: info, list, compile, selftest",
+                "Subcommands: info, list, compile, selftest, featuretest",
                 "Run '--cli compute help' for the full option list.",
             ],
             DivisionComputeCLI.TryRun),
@@ -346,6 +348,7 @@ internal static class CliCommandCatalog
             [
                 "Options: --sky <solid|gradient|hdri|procedural> --pos x,y,z --look x,y,z",
                 "         --out file --width N --height N",
+                "         --shader-opt od|o1|o2|o3  --shader-model cs_6_0..cs_6_9",
                 "         --fixed-frame N --seed N  (deterministic capture)",
                 "         --debug-mode N  (0 = shaded, 1 = depth ... 9 = mip levels,",
                 "                          10 = LOD levels, 11 = per-pixel roughness,",

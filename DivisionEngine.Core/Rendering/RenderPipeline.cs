@@ -7,7 +7,6 @@
 //
 using DivisionEngine.Graphics;
 using DivisionEngine.Components;
-using DivisionEngine.Components.SDFs;
 using DivisionEngine.Components.SDFs.Effects;
 using DivisionEngine.Dsdf;
 using DivisionEngine.MathLib;
@@ -19,9 +18,7 @@ using Silk.NET.Input;
 using Silk.NET.OpenGL;
 using Silk.NET.Windowing;
 using System.Diagnostics;
-using Vortice.D3DCompiler;
-using Vortice.Direct3D11;
-using Vortice.Mathematics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Window = Silk.NET.Windowing.Window;
 
@@ -58,7 +55,14 @@ namespace DivisionEngine.Rendering
         // OpenGL variables
         private GL? gl;
         private uint glTexture, glShaderProgram;
-        private static bool deviceLost;
+        // Set by the DeviceLost event (or the simulated-loss development hook) and acted
+        // on at the start of the next frame, where the render thread can tear down and
+        // rebuild in a safe order.
+        private static volatile bool deviceLost;
+        // Set when a setting that changes the D3D12 context options (currently the shader
+        // model) changes. The render thread rebuilds the device through the same ordered
+        // recovery path as a device loss so no resource is dropped under a live frame.
+        private volatile bool contextRebuildRequested;
         private bool presentLogged;
         private bool announcedShaderCompile;
 
@@ -66,6 +70,13 @@ namespace DivisionEngine.Rendering
         // read-back of the presented frame (what GL actually holds vs. the CPU colour buffer).
         private static readonly bool presentLogEnabled =
             System.Environment.GetEnvironmentVariable("DIVISION_LOG_PRESENT") is "1" or "true";
+        private static readonly bool frameProfileEnabled =
+            System.Environment.GetEnvironmentVariable("DIVISION_PROFILE_FRAME") is "1" or "true";
+
+        // Development hook: DIVISION_SIMULATE_DEVICE_LOSS=<frames> flags the device as lost
+        // after that many rendered frames, exercising the teardown/recovery path without
+        // removing the real device. 0 (the default) disables it.
+        private static readonly int simulateDeviceLossAfterFrames = ResolveSimulatedDeviceLossFrame();
         private float currentDpiScale = 1f;
 
         // Rendering variables
@@ -174,6 +185,14 @@ namespace DivisionEngine.Rendering
 
         // Picking buffers are copied back to the CPU only for frames that need them.
         private volatile bool idReadbackRequested;
+        private volatile bool depthReadbackRequested;
+
+        /// <summary>
+        /// Whether an offscreen render copies the editor ID buffers back eagerly. Tests
+        /// that inspect <see cref="ObjectIDs"/> (and the other ID arrays) rely on this;
+        /// benchmarks and golden captures do not read them and turn it off.
+        /// </summary>
+        public bool ReadIdsOnOffscreen { get; set; } = true;
 
         /// <summary>
         /// Requests that the next rendered frame copies the editor ID buffers back to the
@@ -181,6 +200,13 @@ namespace DivisionEngine.Rendering
         /// view, so the render thread skips the readback (and its GPU stall) otherwise.
         /// </summary>
         public void RequestIdReadback() => idReadbackRequested = true;
+
+        /// <summary>
+        /// Requests that the next rendered frame copies the depth/normal buffer back for the
+        /// DOF autofocus system. Without a request the renderer skips this multi-megabyte
+        /// readback; the system only needs it when depth of field + autofocus are enabled.
+        /// </summary>
+        public void RequestDepthReadback() => depthReadbackRequested = true;
 
         public enum RunMode { Windowed, Embedded }
         public RunMode Mode { get; private set; } = RunMode.Windowed;
@@ -254,38 +280,51 @@ namespace DivisionEngine.Rendering
         private readonly Dictionary<Type, DivisionShader> shaders = [];
 
         /// <summary>
-        /// A shader whose CPU/D3DCompile work is running on a worker thread. The D3D
-        /// shader object itself is created on the render thread once the result is
-        /// ready; meanwhile the renderer skips frames instead of stalling the whole
-        /// pipeline (and any UI thread waiting on <see cref="SyncLock"/>).
+        /// One in-flight shader build: the DXC compile plus D3D12 shader/pipeline-state
+        /// creation, both on a worker thread. Creating the pipeline states for the large
+        /// SDF shader can take minutes in the driver, so it must run together with the
+        /// compile off the render thread (and off <see cref="SyncLock"/>); only
+        /// installing the finished shader in <see cref="shaders"/> happens on the render
+        /// thread. Meanwhile the renderer skips frames instead of stalling the pipeline
+        /// (and any UI thread waiting on <see cref="SyncLock"/>).
         /// </summary>
-        private sealed class PendingShaderCompile
+        private sealed class ShaderBuild
         {
-            public Task<HLSLCompilationResult?>? Task { get; set; }
-            public long StartedTicks { get; set; }
+            public required Type ShaderType { get; init; }
+            public required DivisionComputeContext Context { get; init; }
+            public required long StartedTicks { get; init; }
+            public required ShaderFlags Flags { get; init; }
+
+            /// <summary>The worker task; assigned immediately after construction.</summary>
+            public Task<DivisionShader?> Task { get; set; } = null!;
+
+            /// <summary>
+            /// Set under <see cref="SyncLock"/> when the pipeline stops waiting for this
+            /// build (reload, device recovery or shutdown). A detached build's shader is
+            /// never installed; it is disposed as soon as the worker finishes.
+            /// </summary>
+            public volatile bool Detached;
+
+            /// <summary>
+            /// Set under <see cref="SyncLock"/> just before the worker calls
+            /// <c>Context.CreateShader</c>. Teardown keeps the context alive until that
+            /// call (and the pipeline-state creation it performs) has returned.
+            /// </summary>
+            public bool PipelineStateStarted { get; set; }
+
+            /// <summary>Guards exactly-once disposal of a shader produced by a detached build.</summary>
+            public int ResultDisposed;
         }
 
-        private readonly Dictionary<Type, PendingShaderCompile> pendingShaderCompiles = [];
+        private readonly Dictionary<Type, ShaderBuild> pendingShaderCompiles = [];
         private readonly HashSet<Type> failedShaderCompiles = [];
-        private Task<HLSLCompilationResult?>? optimizedSdfCompileTask;
-        private bool optimizedSdfCompileStarted;
-
-        /// <summary>
-        /// The optimized SDF compile currently running in this process, if any. One compile
-        /// is shared by every pipeline: opening another project while the first one is still
-        /// building used to start a second identical build, which doubled the CPU cost and
-        /// showed every kernel twice in the editor's task list.
-        /// </summary>
-        private static Task<HLSLCompilationResult?>? sharedOptimizedSdfCompile;
-
-        private static readonly object sharedOptimizedSdfCompileLock = new();
-        private bool usingOptimizedSdfShader;
 
         /// <summary>
         /// True while a CLI/offscreen render (which needs a complete frame and has no
         /// UI to keep responsive) is driving the pipeline.
         /// </summary>
         private bool offscreenRendering;
+        private bool skipColorReadbackForBenchmark;
 
         /// <summary>
         /// Rendered pixels buffer.
@@ -435,7 +474,7 @@ namespace DivisionEngine.Rendering
         private RWTexture2D<float4>? reflectionB;
         private RWTexture2D<float4>? refractionA;
         private RWTexture2D<float4>? refractionB;
-        // Output the selected denoise channel does not write. D3D11 rejects a dispatch that
+        // Output the selected denoise channel does not write. D3D12 rejects a dispatch that
         // binds one resource as both SRV and UAV, so the unused output must not alias any
         // input; pointing it at the other channel's ping-pong texture did exactly that.
         private RWTexture2D<float4>? denoiseScratch;
@@ -471,6 +510,11 @@ namespace DivisionEngine.Rendering
 
         // Textures
         private bool rebuildTextureBuffer = true;
+
+        // Uploads that did not fit in the DivisionCompute upload ring; each one is
+        // reported once so an oversized project skips frames with one clear message
+        // instead of spamming the log every frame.
+        private readonly HashSet<string> uploadRingGuardLogged = [];
 
         /// <summary>
         /// Create a new render pipeline.
@@ -532,7 +576,7 @@ namespace DivisionEngine.Rendering
         /// <returns><c>true</c> when a compute device is available.</returns>
         public bool EnsureDevice()
         {
-            Context ??= EnsureContext();
+            EnsureContext();
             return Context != null;
         }
 
@@ -850,9 +894,6 @@ namespace DivisionEngine.Rendering
             Mode = RunMode.Embedded;
             deviceLost = false;
             WarnIfShaderCacheCold();
-            Context = EnsureContext();
-            Debug.Info("Renderer: Using DivisionCompute D3D11 device");
-            Context.DeviceLost += Device_DeviceLost;
 
             embeddedRunning = true;
             embeddedThread = new Thread(() => EmbeddedLoop(targetFps))
@@ -886,83 +927,494 @@ namespace DivisionEngine.Rendering
 
         private void EmbeddedLoop(double targetFps)
         {
+            // Create the device on the thread that will submit every frame. The queue and
+            // fence are then created and waited on by the same thread that renders.
+            EnsureContext();
             Stopwatch sw = Stopwatch.StartNew();
             double last = sw.Elapsed.TotalSeconds;
             int frameCount = 0;
             double fpsUpdateTimer = 0;
 
-            while (embeddedRunning)
+            try
             {
-                double fps = EngineSettings.Instance?.MaxFPS > 0 ? EngineSettings.Instance.MaxFPS : targetFps;
-                double frameBudget = 1.0 / fps;
-                double now = sw.Elapsed.TotalSeconds;
-                double delta = now - last;
-
-                if (delta < frameBudget)
+                while (embeddedRunning)
                 {
-                    Thread.Sleep(1);
-                    continue;
+                    double fps = EngineSettings.Instance?.MaxFPS > 0 ? EngineSettings.Instance.MaxFPS : targetFps;
+                    double frameBudget = 1.0 / fps;
+                    double now = sw.Elapsed.TotalSeconds;
+                    double delta = now - last;
+
+                    if (delta < frameBudget)
+                    {
+                        Thread.Sleep(1);
+                        continue;
+                    }
+
+                    last = now;
+                    frameCount++;
+                    fpsUpdateTimer += delta;
+
+                    // Update FPS counter every second
+                    if (fpsUpdateTimer >= 1.0)
+                    {
+                        // This will be picked up by TimeSystem's Render() method
+                        frameCount = 0;
+                        fpsUpdateTimer = 0;
+                    }
+
+                    // Snapshot ONCE per frame
+                    int frameWidth, frameHeight;
+                    lock (SyncLock)
+                    {
+                        frameWidth = EmbeddedWidth;
+                        frameHeight = EmbeddedHeight;
+                    }
+
+                    // IMPORTANT: This will set DeltaTime and Time for the TimeSystem
+                    RenderFrame(delta, frameWidth, frameHeight, presentToGL: false);
+                    ConvertPixelsToBgra(frameWidth, frameHeight);
+                    FrameAvailable?.Invoke();
                 }
-
-                last = now;
-                frameCount++;
-                fpsUpdateTimer += delta;
-
-                // Update FPS counter every second
-                if (fpsUpdateTimer >= 1.0)
-                {
-                    // This will be picked up by TimeSystem's Render() method
-                    frameCount = 0;
-                    fpsUpdateTimer = 0;
-                }
-
-                // Snapshot ONCE per frame
-                int frameWidth, frameHeight;
+            }
+            finally
+            {
+                // The embedded renderer owns the compute context: release it (resources,
+                // shaders, static GPU caches, then the context) when the loop stops so a
+                // long-lived process does not keep a D3D12 device alive after StopEmbedded.
                 lock (SyncLock)
                 {
-                    frameWidth = EmbeddedWidth;
-                    frameHeight = EmbeddedHeight;
+                    TearDownDevice(disposeInputContext: true);
                 }
-
-                // IMPORTANT: This will set DeltaTime and Time for the TimeSystem
-                RenderFrame(delta, frameWidth, frameHeight, presentToGL: false);
-                ConvertPixelsToBgra(frameWidth, frameHeight);
-                FrameAvailable?.Invoke();
             }
         }
 
         #endregion embeddedRendering
 
         /// <summary>
-        /// Creates the DivisionCompute device on first use.
+        /// Default upload-ring size for the renderer's compute context: 512 MiB.
         /// </summary>
-        private DivisionComputeContext EnsureContext() => Context ??= new DivisionComputeContext();
+        /// <remarks>
+        /// <para>
+        /// The ring is the persistently mapped staging memory that
+        /// <c>CreateBuffer</c>/<c>CreateTexture</c> and <c>SetData</c> uploads copy through.
+        /// A single upload larger than the ring is staged in chunks: each chunk is copied
+        /// by its own submitted command list and the ring drains the queues when it wraps,
+        /// so an upload is not limited by the ring size. The 512 MiB default lets the
+        /// engine's largest single uploads - a 4096 fixed terrain heightmap
+        /// (4098² × 16 B ≈ 256.2 MiB), a 4K RGBA8 texture with mips (≈ 89 MB) and the
+        /// 4096×2160 read-write ID buffers (70.8 MB for <c>uint2</c>, 35.4 MB for each
+        /// <c>uint</c> buffer) - go through the ring in one pass.
+        /// </para>
+        /// <para>
+        /// Because the ring is persistently mapped host memory reserved per context, large
+        /// packs (several 4K textures, large infinite terrains) no longer need a bigger
+        /// ring, but raising it with <c>DIVISION_COMPUTE_UPLOAD_RING_MB</c> (1–1024) can
+        /// still reduce ring wraps. A single non-chunked allocation (for example shader
+        /// uniform data) that does not fit is reported by the renderer instead of crashing
+        /// the render thread.
+        /// </para>
+        /// </remarks>
+        public const int DefaultUploadRingSizeInBytes = 512 * 1024 * 1024;
 
         /// <summary>
-        /// Warns once at startup when the on-disk shader cache is empty: the first frame then
-        /// has to compile the raymarch shader, which takes minutes and looks like a hang.
+        /// Creates the DivisionCompute context options the engine uses. Defaults are
+        /// shader model 6.0, no debug layer, a hardware adapter and a
+        /// <see cref="DefaultUploadRingSizeInBytes"/> upload ring. Environment variables
+        /// override them:
+        /// <list type="bullet">
+        /// <item><c>DIVISION_COMPUTE_DEBUG=1</c> - enable the Direct3D 12 debug layer
+        /// (requires the Graphics Tools optional feature).</item>
+        /// <item><c>DIVISION_COMPUTE_GPU_VALIDATION=1</c> - enable GPU-based validation
+        /// (also enables the debug layer; very slow).</item>
+        /// <item><c>DIVISION_COMPUTE_WARP=1</c> - use the WARP software adapter.</item>
+        /// <item><c>DIVISION_COMPUTE_ALLOW_SOFTWARE_ADAPTER=1</c> - fall back to WARP
+        /// when no hardware device can be created.</item>
+        /// <item><c>DIVISION_COMPUTE_UPLOAD_RING_MB=&lt;1-1024&gt;</c> - upload-ring size
+        /// in MiB; overrides <paramref name="defaultUploadRingSizeInBytes"/>.</item>
+        /// <item><c>DIVISION_COMPUTE_SHADER_MODEL=6.0|6.5|6.8|...</c> - shader model used
+        /// for every engine shader compile (default 6.0; see
+        /// <see cref="ResolveShaderModel"/>).</item>
+        /// </list>
+        /// </summary>
+        /// <param name="defaultUploadRingSizeInBytes">
+        /// Ring size used when <c>DIVISION_COMPUTE_UPLOAD_RING_MB</c> is not set. The
+        /// editor's DSDF preview passes a small ring because it only uploads a few small
+        /// buffers; the override still applies to it.
+        /// </param>
+        public static DivisionComputeContextOptions CreateComputeContextOptions(
+            int defaultUploadRingSizeInBytes = DefaultUploadRingSizeInBytes)
+        {
+            bool gpuValidation = IsEnvironmentFlagSet("DIVISION_COMPUTE_GPU_VALIDATION");
+            return new DivisionComputeContextOptions
+            {
+                // GPU-based validation only works with the debug layer, so the validation
+                // flag turns the debug layer on as well.
+                EnableDebugLayer = gpuValidation || IsEnvironmentFlagSet("DIVISION_COMPUTE_DEBUG"),
+                EnableGpuBasedValidation = gpuValidation,
+                UseWarp = IsEnvironmentFlagSet("DIVISION_COMPUTE_WARP"),
+                AllowSoftwareAdapter = IsEnvironmentFlagSet("DIVISION_COMPUTE_ALLOW_SOFTWARE_ADAPTER"),
+                ShaderModel = ResolveShaderModel(),
+                UploadRingSizeInBytes = ResolveUploadRingSize(defaultUploadRingSizeInBytes),
+                // A frame records several upload lists plus the SDF/post dispatches. The
+                // backend default pool of 8 is too small to keep two frames in flight, so
+                // CreateCommandList waits for the oldest GPU submission and frame time
+                // becomes a CPU/GPU ping-pong. 64 lets the renderer stay ahead; each
+                // command list only needs ~20 descriptors, so 2048 is plenty per list.
+                CommandListPoolSize = 64,
+                DescriptorsPerCommandList = 2048,
+            };
+        }
+
+        /// <summary>
+        /// Shader model configured for engine shader compiles. Reads
+        /// <see cref="EngineSettings.ShaderModel"/> (default 6.0, the baseline every
+        /// Direct3D 12 device supports); <c>DIVISION_COMPUTE_SHADER_MODEL</c> overrides it
+        /// for a single run. The renderer, shader preload/reload and the DSDF preview all
+        /// resolve the model here so they compile the same cache entries.
+        /// </summary>
+        public static DivisionShaderModel ResolveShaderModel()
+        {
+            string? raw = System.Environment.GetEnvironmentVariable("DIVISION_COMPUTE_SHADER_MODEL")?.Trim();
+            DivisionShaderModel? environmentModel = null;
+            if (!string.IsNullOrEmpty(raw))
+            {
+                if (TryParseShaderModel(raw, out DivisionShaderModel parsed))
+                    environmentModel = parsed;
+                else
+                    Debug.Warning($"Renderer: ignoring DIVISION_COMPUTE_SHADER_MODEL='{raw}' (expected 6.0-6.9); " +
+                                  "using the saved setting");
+            }
+
+            DivisionShaderModel configured;
+            if (environmentModel is { } requested)
+            {
+                configured = requested;
+            }
+            else
+            {
+                try
+                {
+                    configured = EngineSettings.Instance.ShaderModel;
+                }
+                catch
+                {
+                    configured = DivisionShaderModel.Model6_0;
+                }
+            }
+
+            if (!Enum.IsDefined(configured)) configured = DivisionShaderModel.Model6_0;
+
+            // A saved selection from a machine with a newer GPU must not fail every shader
+            // compile on a device that reports a lower ceiling.
+            if (Instance?.Context is { } context)
+            {
+                DivisionShaderModel highest = FromDeviceShaderModel(context.Features.HighestShaderModel);
+                if (configured > highest) return highest;
+            }
+
+            return configured;
+        }
+
+        /// <summary>
+        /// Parses <c>6.5</c>, <c>65</c>, <c>cs_6_5</c> and <c>6_5</c> into a shader model.
+        /// </summary>
+        public static bool TryParseShaderModel(string? raw, out DivisionShaderModel model)
+        {
+            model = DivisionShaderModel.Model6_0;
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+
+            string value = raw.Trim();
+            if (value.StartsWith("cs_", StringComparison.OrdinalIgnoreCase)) value = value[3..];
+            value = value.Replace(".", string.Empty, StringComparison.Ordinal)
+                         .Replace("_", string.Empty, StringComparison.Ordinal);
+
+            if (int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int parsed) &&
+                parsed is >= 60 and <= 69 &&
+                Enum.IsDefined(typeof(DivisionShaderModel), parsed))
+            {
+                model = (DivisionShaderModel)parsed;
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>Display form used by the settings window, e.g. <c>cs_6_2</c>.</summary>
+        public static string FormatShaderModel(DivisionShaderModel model)
+        {
+            int value = (int)model;
+            return $"cs_{value / 10}_{value % 10}";
+        }
+
+        /// <summary>
+        /// Maps the Vortice/D3D12 device feature enum (reported by
+        /// <c>Features.HighestShaderModel</c>) to the compiler-side enum.
+        /// </summary>
+        public static DivisionShaderModel FromDeviceShaderModel(Vortice.Direct3D12.ShaderModel model) => model switch
+        {
+            Vortice.Direct3D12.ShaderModel.Model6_0 => DivisionShaderModel.Model6_0,
+            Vortice.Direct3D12.ShaderModel.Model6_1 => DivisionShaderModel.Model6_1,
+            Vortice.Direct3D12.ShaderModel.Model6_2 => DivisionShaderModel.Model6_2,
+            Vortice.Direct3D12.ShaderModel.Model6_3 => DivisionShaderModel.Model6_3,
+            Vortice.Direct3D12.ShaderModel.Model6_4 => DivisionShaderModel.Model6_4,
+            Vortice.Direct3D12.ShaderModel.Model6_5 => DivisionShaderModel.Model6_5,
+            Vortice.Direct3D12.ShaderModel.Model6_6 => DivisionShaderModel.Model6_6,
+            Vortice.Direct3D12.ShaderModel.Model6_7 => DivisionShaderModel.Model6_7,
+            Vortice.Direct3D12.ShaderModel.Model6_8 => DivisionShaderModel.Model6_8,
+            Vortice.Direct3D12.ShaderModel.Model6_9 => DivisionShaderModel.Model6_9,
+            _ => DivisionShaderModel.Model6_0,
+        };
+
+        /// <summary>
+        /// Shader models the current device can compile for, ascending from 6.0. The
+        /// settings window builds its dropdown from this list so an unsupported model
+        /// cannot be selected. Falls back to 6.0–6.8 when no device has been created yet.
+        /// </summary>
+        public static IReadOnlyList<DivisionShaderModel> GetSupportedShaderModels()
+        {
+            DivisionShaderModel highest = Instance?.Context is { } context
+                ? FromDeviceShaderModel(context.Features.HighestShaderModel)
+                : DivisionShaderModel.Model6_8;
+            if (highest < DivisionShaderModel.Model6_0) highest = DivisionShaderModel.Model6_0;
+
+            List<DivisionShaderModel> models = [];
+            foreach (DivisionShaderModel model in Enum.GetValues<DivisionShaderModel>())
+                if (model >= DivisionShaderModel.Model6_0 && model <= highest)
+                    models.Add(model);
+            if (models.Count == 0) models.Add(DivisionShaderModel.Model6_0);
+            return models;
+        }
+
+        /// <summary>
+        /// DXC optimization level for engine compiles. Reads
+        /// <see cref="EngineSettings.ShaderOptimizationLevel"/> (default O2);
+        /// <c>DIVISION_SHADER_OPT_LEVEL=od|o1|o2|o3</c> overrides it for a single run.
+        /// </summary>
+        public static DxcOptimizationLevel ResolveOptimizationLevel()
+        {
+            string? raw = System.Environment.GetEnvironmentVariable("DIVISION_SHADER_OPT_LEVEL")?.Trim();
+            if (!string.IsNullOrEmpty(raw))
+            {
+                if (TryParseOptimizationLevel(raw, out DxcOptimizationLevel parsed)) return parsed;
+                Debug.Warning($"Renderer: ignoring DIVISION_SHADER_OPT_LEVEL='{raw}' " +
+                              "(expected od, o1, o2 or o3); using the saved setting");
+            }
+
+            try
+            {
+                DxcOptimizationLevel configured = EngineSettings.Instance.ShaderOptimizationLevel;
+                return Enum.IsDefined(configured) ? configured : DxcOptimizationLevel.O2;
+            }
+            catch
+            {
+                return DxcOptimizationLevel.O2;
+            }
+        }
+
+        /// <summary>Parses <c>od</c>/<c>o0</c>/<c>0</c>, <c>o1</c>/<c>1</c>, <c>o2</c>/<c>2</c>, <c>o3</c>/<c>3</c>.</summary>
+        public static bool TryParseOptimizationLevel(string? raw, out DxcOptimizationLevel level)
+        {
+            level = DxcOptimizationLevel.O2;
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+
+            switch (raw.Trim().ToLowerInvariant())
+            {
+                case "0":
+                case "od":
+                case "o0":
+                case "skip":
+                case "skipoptimization":
+                    level = DxcOptimizationLevel.Od;
+                    return true;
+                case "1":
+                case "o1":
+                    level = DxcOptimizationLevel.O1;
+                    return true;
+                case "2":
+                case "o2":
+                    level = DxcOptimizationLevel.O2;
+                    return true;
+                case "3":
+                case "o3":
+                    level = DxcOptimizationLevel.O3;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>Maps a UI/engine optimization level to the DivisionCompute shader flags.</summary>
+        public static ShaderFlags ToShaderFlags(DxcOptimizationLevel level) => level switch
+        {
+            DxcOptimizationLevel.Od => ShaderFlags.SkipOptimization,
+            DxcOptimizationLevel.O1 => ShaderFlags.OptimizationLevel1,
+            DxcOptimizationLevel.O2 => ShaderFlags.OptimizationLevel2,
+            DxcOptimizationLevel.O3 => ShaderFlags.OptimizationLevel3,
+            _ => ShaderFlags.OptimizationLevel2,
+        };
+
+        /// <summary>
+        /// Flags for shader compiles that use the engine's selected optimization level,
+        /// ignoring SDF-specific development overrides.
+        /// </summary>
+        public static ShaderFlags ResolveDefaultShaderFlags() => ToShaderFlags(ResolveOptimizationLevel());
+
+        /// <summary>
+        /// Flags for one shader type. SDFShader3D keeps the two development hooks:
+        /// <c>DIVISION_SDF_SHADER_OD=1</c> forces <c>-Od</c> and
+        /// <c>DIVISION_SDF_SHADER_OPT=1</c> forces <c>-O3</c>.
+        /// </summary>
+        public static ShaderFlags ResolveShaderFlags(Type shaderType)
+        {
+            if (shaderType == typeof(SDFShader3D))
+            {
+                if (IsEnvironmentFlagSet("DIVISION_SDF_SHADER_OD")) return ShaderFlags.SkipOptimization;
+                if (IsEnvironmentFlagSet("DIVISION_SDF_SHADER_OPT")) return ShaderFlags.OptimizationLevel3;
+            }
+
+            return ResolveDefaultShaderFlags();
+        }
+
+        /// <summary>Formats shader flags as the short optimization label used in the UI.</summary>
+        public static string FormatOptimization(ShaderFlags flags)
+        {
+            if ((flags & ShaderFlags.OptimizationLevel1) != 0) return "O1";
+            if ((flags & ShaderFlags.OptimizationLevel2) != 0) return "O2";
+            if ((flags & ShaderFlags.OptimizationLevel3) != 0) return "O3";
+            if ((flags & ShaderFlags.SkipOptimization) != 0) return "Od";
+            return "O3";
+        }
+
+        /// <summary>
+        /// Shader model the live renderer compiles with: the current context's model when
+        /// one exists, otherwise the configured default. Background preload and reload use
+        /// this so the cache entries they warm match what the renderer compiles.
+        /// </summary>
+        public static DivisionShaderModel EngineShaderModel =>
+            Instance?.Context?.Options.ShaderModel ?? ResolveShaderModel();
+
+        private static bool IsEnvironmentFlagSet(string name)
+        {
+            string? value = System.Environment.GetEnvironmentVariable(name)?.Trim();
+            return string.Equals(value, "1", StringComparison.Ordinal) ||
+                   string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static int ResolveSimulatedDeviceLossFrame()
+        {
+            string? raw = System.Environment.GetEnvironmentVariable("DIVISION_SIMULATE_DEVICE_LOSS")?.Trim();
+            return int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int frames) && frames > 0
+                ? frames
+                : 0;
+        }
+
+        private static int ResolveUploadRingSize(int defaultSizeInBytes)
+        {
+            string? raw = System.Environment.GetEnvironmentVariable("DIVISION_COMPUTE_UPLOAD_RING_MB")?.Trim();
+            if (string.IsNullOrEmpty(raw)) return defaultSizeInBytes;
+
+            if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int megabytes) &&
+                megabytes is >= 1 and <= 1024)
+                return megabytes * 1024 * 1024;
+
+            Debug.Warning($"Renderer: ignoring DIVISION_COMPUTE_UPLOAD_RING_MB='{raw}' (expected a whole number " +
+                          $"from 1 to 1024); using {defaultSizeInBytes / (1024 * 1024)} MiB");
+            return defaultSizeInBytes;
+        }
+
+        /// <summary>
+        /// True when the on-disk D3D12 shader cache contains no <c>.dxil</c> entry, so the
+        /// first frame has to compile shaders. <paramref name="hasLegacyCache"/> reports
+        /// stale D3D11 <c>.dxbc</c> files, which the D3D12 backend ignores. The CLI uses
+        /// the same check so both cold-cache warnings agree.
+        /// </summary>
+        public static bool IsShaderCacheCold(out bool hasLegacyCache)
+        {
+            hasLegacyCache = false;
+            string directory = DivisionShaderCompiler.CacheDirectory ?? DivisionShaderCompiler.DefaultCacheDirectory;
+            try
+            {
+                if (!Directory.Exists(directory)) return true;
+
+                bool hasDxil = Directory.EnumerateFiles(directory, "*.dxil").Any();
+                hasLegacyCache = Directory.EnumerateFiles(directory, "*.dxbc").Any();
+                return !hasDxil;
+            }
+            catch
+            {
+                // A cache directory that cannot be read is reported as cold; the compile
+                // itself will surface the real error.
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Creates the DivisionCompute device on first use and subscribes
+        /// <see cref="DivisionComputeContext.DeviceLost"/> exactly once per context.
+        /// Recovery recreates the context through here, so a second device loss after
+        /// recovery is observed as well.
+        /// </summary>
+        private DivisionComputeContext EnsureContext()
+        {
+            if (Context is null)
+            {
+                DivisionComputeContextOptions options = CreateComputeContextOptions();
+                DivisionComputeContext context = new(options);
+
+                // A saved shader model can be higher than what this machine supports. The
+                // context itself can be created, but every shader compile would target an
+                // unsupported profile; fall back to the device's ceiling once, with a log.
+                DivisionShaderModel highest = FromDeviceShaderModel(context.Features.HighestShaderModel);
+                if (options.ShaderModel > highest)
+                {
+                    if (highest < DivisionShaderModel.Model6_0) highest = DivisionShaderModel.Model6_0;
+                    Debug.Warning($"Renderer: configured shader model {options.ShaderModel} exceeds the device " +
+                                  $"maximum {highest}; using {highest}");
+                    context.Dispose();
+                    options.ShaderModel = highest;
+                    context = new DivisionComputeContext(options);
+                }
+
+                context.DeviceLost += Device_DeviceLost;
+                Context = context;
+                Debug.Info($"Renderer: Using DivisionCompute D3D12 device ({context.Features.AdapterName}, " +
+                           $"shader model {options.ShaderModel}, upload ring {options.UploadRingSizeInBytes / (1024 * 1024)} MiB" +
+                           $"{(options.EnableDebugLayer ? ", debug layer on" : string.Empty)})");
+            }
+
+            return Context;
+        }
+
+        /// <summary>
+        /// Warns once at startup when the on-disk D3D12 shader cache has no <c>.dxil</c>
+        /// bytecode: the first frame then has to compile the raymarch shader, which takes
+        /// minutes and looks like a hang. Stale D3D11 <c>.dxbc</c> files do not count as a
+        /// warm cache and are called out separately so they can be cleaned up.
         /// </summary>
         private static void WarnIfShaderCacheCold()
         {
             try
             {
-                if (System.Environment.GetEnvironmentVariable("DIVISION_DISABLE_SHADER_CACHE") is "1" or "true")
+                if (System.Environment.GetEnvironmentVariable("DIVISION_DISABLE_SHADER_CACHE") is "1" or "true" ||
+                    DivisionShaderCompiler.CacheDirectory is null)
                 {
                     Debug.Warning("Renderer: shader cache disabled - the first frame compiles every shader " +
                                   "and can take several minutes");
                     return;
                 }
 
-                string cacheDirectory = Path.Combine(
-                    System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData),
-                    "DivisionEngine", "ShaderCache");
-
-                if (!Directory.Exists(cacheDirectory) ||
-                    Directory.GetFiles(cacheDirectory).Length == 0)
+                if (IsShaderCacheCold(out bool hasLegacyCache))
                 {
                     Debug.Warning("Renderer: shader cache is empty - the raymarch shader compiles in the " +
-                                  "background on first use; the editor stays responsive. The optimized " +
-                                  "variant is compiled in the background afterwards.");
+                                  "background on first use; the editor stays responsive. The selected " +
+                                  "DXC optimization level is used and cached afterwards.");
+                }
+
+                if (hasLegacyCache)
+                {
+                    Debug.Warning("Renderer: legacy D3D11 .dxbc files are still in the shader cache; the D3D12 " +
+                                  "backend ignores them. Use Edit > Clear Shader Cache (or delete them) to " +
+                                  "reclaim the space.");
                 }
             }
             catch
@@ -973,46 +1425,45 @@ namespace DivisionEngine.Rendering
 
         /// <summary>
         /// Makes sure the large SDF raymarch shader is available before a frame takes
-        /// <see cref="SyncLock"/>. The translation and D3DCompile work runs on a worker
-        /// thread; in the editor (and the windowed player) the frame is skipped while it
-        /// runs so the UI thread never waits minutes on a compile. Headless/offscreen
-        /// callers wait for the result because they need a complete frame.
+        /// <see cref="SyncLock"/>. The translation, DXC work and D3D12 shader/pipeline-state
+        /// creation all run on a worker thread; in the editor (and the windowed player) the
+        /// frame is skipped while they run so the UI thread never waits minutes on a compile
+        /// or on the driver's pipeline-state creation. Headless/offscreen callers wait for
+        /// the result because they need a complete frame.
         /// </summary>
         /// <returns>True when the shader is compiled and ready to dispatch.</returns>
         private bool EnsureShaderReady(Type shaderType, ShaderFlags flags)
         {
-            // Development hook: compile the optimized variant directly instead of the fast
-            // variant followed by the background optimized pass. This is how the worth of that
-            // background pass is measured: bench with and without DIVISION_SDF_SHADER_OPT=1.
-            if (shaderType == typeof(SDFShader3D) &&
-                System.Environment.GetEnvironmentVariable("DIVISION_SDF_SHADER_OPT") is "1" or "true")
-                flags = ShaderFlags.None;
-
-            PendingShaderCompile pending;
+            ShaderBuild build;
             lock (SyncLock)
             {
                 if (shaders.ContainsKey(shaderType))
                 {
-                    if (shaderType == typeof(SDFShader3D)) TrySwapOptimizedSdfShader();
                     return true;
                 }
 
                 if (failedShaderCompiles.Contains(shaderType)) return false;
 
-                if (!pendingShaderCompiles.TryGetValue(shaderType, out PendingShaderCompile? existing))
+                if (!pendingShaderCompiles.TryGetValue(shaderType, out ShaderBuild? existing))
                 {
-                    existing = new PendingShaderCompile
+                    DivisionComputeContext context = Context
+                        ?? throw new InvalidOperationException("No compute context is available to build shaders.");
+                    existing = new ShaderBuild
                     {
+                        ShaderType = shaderType,
+                        Context = context,
                         StartedTicks = Stopwatch.GetTimestamp(),
-                        Task = Task.Run(() => CompileShaderOnWorker(shaderType, flags))
+                        Flags = flags,
                     };
+                    existing.Task = Task.Run(() => BuildShaderOnWorker(existing));
                     pendingShaderCompiles[shaderType] = existing;
-                    Debug.Info($"Renderer: compiling '{shaderType.Name}' in the background");
+                    Debug.Info($"Renderer: compiling '{shaderType.Name}' in the background " +
+                               $"({FormatOptimization(flags)})");
                 }
-                pending = existing;
+                build = existing;
             }
 
-            Task<HLSLCompilationResult?> task = pending.Task!;
+            Task<DivisionShader?> task = build.Task;
             if (!task.IsCompleted)
             {
                 // Keep the editor's UI thread responsive: skip this frame and present the
@@ -1021,51 +1472,66 @@ namespace DivisionEngine.Rendering
                 task.Wait();
             }
 
-            HLSLCompilationResult? compilation = task.Status == TaskStatus.RanToCompletion ? task.Result : null;
-            if (compilation is not { IsSuccess: true })
+            bool ready = false;
+            bool failed = false;
+            lock (SyncLock)
             {
-                lock (SyncLock)
-                {
+                // A reload or device recovery may have detached this build while the worker
+                // was compiling or creating pipeline states. Its shader is disposed by the
+                // detach path and must never be installed into another context.
+                bool tracked = pendingShaderCompiles.TryGetValue(shaderType, out ShaderBuild? current) &&
+                               ReferenceEquals(current, build) &&
+                               !build.Detached &&
+                               ReferenceEquals(build.Context, Context);
+                if (tracked)
                     pendingShaderCompiles.Remove(shaderType);
-                    failedShaderCompiles.Add(shaderType);
+
+                DivisionShader? shader = task.Status == TaskStatus.RanToCompletion ? task.Result : null;
+                if (tracked)
+                {
+                    if (shader is null)
+                    {
+                        failed = true;
+                        failedShaderCompiles.Add(shaderType);
+                    }
+                    else if (shaders.ContainsKey(shaderType))
+                    {
+                        // A reload installed a fresh shader while the worker ran; keep it
+                        // and drop the build's copy.
+                        DisposeBuildResult(build, shader);
+                        ready = true;
+                    }
+                    else
+                    {
+                        shaders[shaderType] = shader;
+                        ready = true;
+                    }
                 }
-                Debug.Error($"Renderer: '{shaderType.Name}' failed to compile; frames that need it are skipped");
+            }
+
+            if (!ready)
+            {
+                if (failed)
+                    Debug.Error($"Renderer: '{shaderType.Name}' failed to compile; frames that need it are skipped");
                 return false;
             }
 
-            try
-            {
-                lock (SyncLock)
-                {
-                    pendingShaderCompiles.Remove(shaderType);
-                    // A reload may have installed a fresh shader while the worker ran.
-                    if (!shaders.ContainsKey(shaderType))
-                        shaders[shaderType] = Context!.CreateShader(compilation, shaderType);
-                }
+            // Elapsed includes DXC and the driver's pipeline-state creation, because both
+            // now happen on the worker before the shader is installed above.
+            double elapsedMs = (Stopwatch.GetTimestamp() - build.StartedTicks) * 1000.0 / Stopwatch.Frequency;
+            Debug.Info($"Renderer: '{shaderType.Name}' ready in {elapsedMs:F0} ms " +
+                       $"(background compile, {FormatOptimization(build.Flags)})");
 
-                double elapsedMs = (Stopwatch.GetTimestamp() - pending.StartedTicks) * 1000.0 / Stopwatch.Frequency;
-                Debug.Info($"Renderer: '{shaderType.Name}' ready in {elapsedMs:F0} ms (background compile)");
-            }
-            catch (Exception ex)
-            {
-                lock (SyncLock)
-                {
-                    pendingShaderCompiles.Remove(shaderType);
-                    failedShaderCompiles.Add(shaderType);
-                }
-                Debug.Error($"Renderer: failed to create the compiled '{shaderType.Name}'", ex);
-                return false;
-            }
-
-            if (shaderType == typeof(SDFShader3D)) StartOptimizedSdfCompile();
             return true;
         }
 
         /// <summary>
-        /// Translates and compiles a shader on a worker thread. Only CPU work happens
-        /// here; creating the D3D shader object stays on the render thread.
+        /// Translates, compiles and creates a shader on a worker thread. D3D12 pipeline-state
+        /// creation is thread-safe and for the large SDF shader can take minutes in the
+        /// driver, so it runs here too instead of on the render thread (or while holding
+        /// <see cref="SyncLock"/>). Returns null on any failure.
         /// </summary>
-        private static HLSLCompilationResult? CompileShaderOnWorker(Type shaderType, ShaderFlags flags)
+        private DivisionShader? BuildShaderOnWorker(ShaderBuild build)
         {
             try
             {
@@ -1073,10 +1539,36 @@ namespace DivisionEngine.Rendering
                 // compiler log, and the first-frame compile is the multi-minute one.
                 ShaderCompileMonitor.EnsureSubscribed();
 
+                long compileStart = Stopwatch.GetTimestamp();
+                HLSLCompilationResult? compilation = CompileHlslOnWorker(
+                    build.Context, build.ShaderType, build.Flags);
+                if (compilation is null) return null;
+                long compileMs = (long)((Stopwatch.GetTimestamp() - compileStart) * 1000.0 / Stopwatch.Frequency);
+                Debug.Info($"Renderer: '{build.ShaderType.Name}' compile phase finished in {compileMs:N0} ms " +
+                           $"({compilation.KernelNames.Count} kernel(s), {FormatOptimization(build.Flags)}, " +
+                           $"{FormatShaderModel(build.Context.Options.ShaderModel)}); creating pipeline states");
+                return CreateShaderOnWorker(build, compilation);
+            }
+            catch (Exception ex)
+            {
+                Debug.Error($"Renderer: failed to create '{build.ShaderType.Name}' on the worker", ex);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Translates and runs DXC for a shader on a worker thread. Only CPU work happens
+        /// here; <see cref="CreateShaderOnWorker"/> creates the D3D12 shader afterwards.
+        /// </summary>
+        private HLSLCompilationResult? CompileHlslOnWorker(DivisionComputeContext context, Type shaderType,
+            ShaderFlags flags)
+        {
+            try
+            {
                 // Development hook: render with a dumped HLSL file instead of the C#
                 // translation. This is how a shader refactor is A/B'd against the exact
                 // previous HLSL (the CLI's --hlsl dump is the input) without reverting source.
-                HLSLCompilationResult? overrideCompilation = TryCompileHlslOverride(shaderType, flags);
+                HLSLCompilationResult? overrideCompilation = TryCompileHlslOverride(context, shaderType, flags);
                 if (overrideCompilation is not null) return overrideCompilation;
 
                 DivisionShaderCompiler compiler = new();
@@ -1087,7 +1579,8 @@ namespace DivisionEngine.Rendering
                     return null;
                 }
 
-                HLSLCompilationResult compilation = DivisionShaderCompiler.CompileHLSL(translation, flags);
+                HLSLCompilationResult compilation = DivisionShaderCompiler.CompileHLSL(
+                    translation, flags, context.Options.ShaderModel);
                 if (!compilation.IsSuccess)
                     Debug.Error($"Renderer: '{shaderType.Name}' compilation failed: {compilation.DebugMessage}");
                 return compilation;
@@ -1096,6 +1589,34 @@ namespace DivisionEngine.Rendering
             {
                 Debug.Error($"Renderer: '{shaderType.Name}' compilation threw", ex);
                 return null;
+            }
+        }
+
+        /// <summary>
+        /// Creates the D3D12 shader (including its pipeline states) for a completed compile
+        /// on a worker thread. Creation is skipped if the build was detached first, so
+        /// teardown never starts a pipeline-state build on a context it is about to dispose.
+        /// </summary>
+        private DivisionShader? CreateShaderOnWorker(ShaderBuild build, HLSLCompilationResult compilation)
+        {
+            lock (SyncLock)
+            {
+                if (build.Detached) return null;
+                build.PipelineStateStarted = true;
+            }
+
+            using (ShaderCompileMonitor.BeginPipelineState(
+                       build.ShaderType.Name, build.Flags.ToString(), compilation.KernelNames.Count))
+            {
+                long psoStart = Stopwatch.GetTimestamp();
+                DivisionShader shader = build.Context.CreateShader(compilation, build.ShaderType);
+                long psoMs = (long)((Stopwatch.GetTimestamp() - psoStart) * 1000.0 / Stopwatch.Frequency);
+                int kernels = compilation.KernelNames.Count;
+                int cold = shader.ColdPipelineStateCount;
+                Debug.Info($"Renderer: '{build.ShaderType.Name}' pipeline states created in {psoMs:N0} ms " +
+                           $"({kernels} kernel(s); {cold} cold/JIT, {kernels - cold} warm/cache hit, " +
+                           $"{(shader.PipelineStatesCreatedInParallel ? "parallel" : "serial")})");
+                return shader;
             }
         }
 
@@ -1109,7 +1630,8 @@ namespace DivisionEngine.Rendering
         /// <c>compute compile --hlsl &lt;dir&gt;</c> writes compatible files. Used to diff a
         /// shader refactor against the exact HLSL it replaced.
         /// </remarks>
-        private static HLSLCompilationResult? TryCompileHlslOverride(Type shaderType, ShaderFlags flags)
+        private HLSLCompilationResult? TryCompileHlslOverride(DivisionComputeContext context, Type shaderType,
+            ShaderFlags flags)
         {
             string? specification = System.Environment.GetEnvironmentVariable("DIVISION_SHADER_HLSL_OVERRIDE");
             if (string.IsNullOrWhiteSpace(specification)) return null;
@@ -1148,7 +1670,8 @@ namespace DivisionEngine.Rendering
                     Debug.Warning($"Renderer: DIVISION_SHADER_HLSL_OVERRIDE active for '{shaderType.Name}' - " +
                                   $"compiling {path} (kernels: {string.Join(", ", kernels)})");
                     HLSLTranslationResult translation = HLSLTranslationResult.Success(hlsl, kernels, shaderType.Name);
-                    return DivisionShaderCompiler.CompileHLSL(translation, flags);
+                    return DivisionShaderCompiler.CompileHLSL(
+                        translation, flags, context.Options.ShaderModel);
                 }
                 catch (Exception ex)
                 {
@@ -1158,88 +1681,6 @@ namespace DivisionEngine.Rendering
             }
 
             return null;
-        }
-
-        /// <summary>
-        /// When true, the renderer builds the optimized variant of the exact SDF shader in
-        /// the background after the fast variant is ready and swaps it in when it finishes.
-        /// That build is minutes of CPU and several GB of D3DCompiler memory every time the
-        /// shader changes, so it is off by default; the editor exposes it as a setting and
-        /// `DIVISION_SDF_SHADER_OPT=1` builds the optimized variant directly instead.
-        /// `DIVISION_SDF_SHADER_OD=1` still disables it for a single run.
-        /// </summary>
-        public static bool CompileOptimizedSdfShader { get; set; } = false;
-
-        /// <summary>
-        /// Starts the one-time optimized compile in the background. The editor renders
-        /// with the fast (unoptimized) variant in the meantime; the optimized shader is
-        /// swapped in when ready and its bytecode is cached for the next launch.
-        /// Set DIVISION_SDF_SHADER_OD=1 to keep the fast variant (dev iteration).
-        /// </summary>
-        private void StartOptimizedSdfCompile()
-        {
-            lock (SyncLock)
-            {
-                if (!CompileOptimizedSdfShader) return;
-                if (optimizedSdfCompileStarted || usingOptimizedSdfShader || offscreenRendering) return;
-                if (System.Environment.GetEnvironmentVariable("DIVISION_SDF_SHADER_OD") is "1" or "true") return;
-                // Already running the optimized variant directly; nothing to build in the background.
-                if (System.Environment.GetEnvironmentVariable("DIVISION_SDF_SHADER_OPT") is "1" or "true") return;
-
-                optimizedSdfCompileStarted = true;
-
-                lock (sharedOptimizedSdfCompileLock)
-                {
-                    if (sharedOptimizedSdfCompile is null || sharedOptimizedSdfCompile.IsCompleted)
-                    {
-                        Debug.Info("Renderer: compiling the optimized 'SDFShader3D' in the background (one-time; cached afterwards)");
-                        sharedOptimizedSdfCompile = Task.Run(
-                            () => CompileShaderOnWorker(typeof(SDFShader3D), ShaderFlags.None));
-                    }
-                    else
-                    {
-                        // Another pipeline (the previous project) is already building it; wait
-                        // for that result instead of compiling the same shader a second time.
-                        Debug.Info("Renderer: attaching to the optimized 'SDFShader3D' compile already running");
-                    }
-
-                    optimizedSdfCompileTask = sharedOptimizedSdfCompile;
-                }
-            }
-        }
-
-        /// <summary>
-        /// Swaps the finished optimized SDF shader in. Runs on the render thread before
-        /// the frame's dispatches, so disposing the previous shader is safe.
-        /// </summary>
-        private void TrySwapOptimizedSdfShader()
-        {
-            lock (SyncLock)
-            {
-                if (usingOptimizedSdfShader || optimizedSdfCompileTask is not { IsCompleted: true } task)
-                    return;
-
-                optimizedSdfCompileTask = null;
-                if (task.Status != TaskStatus.RanToCompletion || task.Result is not { IsSuccess: true } compilation)
-                {
-                    Debug.Warning("Renderer: optimized SDF shader compile failed; keeping the fast variant");
-                    return;
-                }
-
-                try
-                {
-                    DivisionShader optimized = Context!.CreateShader(compilation, typeof(SDFShader3D));
-                    if (shaders.TryGetValue(typeof(SDFShader3D), out DivisionShader? previous))
-                        previous.Dispose();
-                    shaders[typeof(SDFShader3D)] = optimized;
-                    usingOptimizedSdfShader = true;
-                    Debug.Info("Renderer: switched to the optimized SDF shader");
-                }
-                catch (Exception ex)
-                {
-                    Debug.Warning("Renderer: failed to switch to the optimized SDF shader; keeping the fast variant", ex);
-                }
-            }
         }
 
         /// <summary>
@@ -1282,31 +1723,23 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
-        /// Compiles a shader, with the unoptimized SDF test hook where requested.
+        /// Compiles a shader with the selected DXC optimization level (plus the SDF
+        /// development overrides). Used by the synchronous <see cref="GetShader"/> path.
         /// </summary>
         private DivisionShader CompileShaderWithFlags(Type shaderType)
         {
-            // Development hook: the CTSS shader is large and D3DCompile's default
-            // optimization can take many minutes. Compiling it unoptimized is much
-            // faster and is enough to inspect a frame; set DIVISION_SDF_SHADER_OD=1.
-            // The flag participates in the bytecode cache key, so this never silently
-            // replaces the optimized binary used for performance measurements.
-            if (shaderType == typeof(SDFShader3D) &&
-                (System.Environment.GetEnvironmentVariable("DIVISION_SDF_SHADER_OD") is "1" or "true"))
-            {
-                HLSLTranslationResult odTranslation = Context!.Compiler.TranslateShader(shaderType);
-                if (!odTranslation.IsSuccess)
-                    throw new InvalidOperationException(odTranslation.ErrorMessage);
+            ShaderFlags flags = ResolveShaderFlags(shaderType);
+            HLSLTranslationResult translation = Context!.Compiler.TranslateShader(shaderType);
+            if (!translation.IsSuccess)
+                throw new InvalidOperationException(translation.ErrorMessage);
 
-                HLSLCompilationResult odCompilation = DivisionShaderCompiler.CompileHLSL(
-                    odTranslation, ShaderFlags.SkipOptimization);
-                if (!odCompilation.IsSuccess)
-                    throw new InvalidOperationException(odCompilation.DebugMessage);
+            HLSLCompilationResult compilation = DivisionShaderCompiler.CompileHLSL(
+                translation, flags, Context.Options.ShaderModel);
+            if (!compilation.IsSuccess)
+                throw new InvalidOperationException(compilation.DebugMessage);
 
-                return Context.CreateShader(odCompilation, shaderType);
-            }
-
-            return Context!.CompileShader(shaderType);
+            using (ShaderCompileMonitor.BeginPipelineState(shaderType.Name, flags.ToString(), compilation.KernelNames.Count))
+                return Context.CreateShader(compilation, shaderType);
         }
 
         /// <summary>
@@ -1321,24 +1754,19 @@ namespace DivisionEngine.Rendering
             {
                 dropped = shaders.Count;
                 foreach (DivisionShader shader in shaders.Values)
-                    shader.Dispose();
+                    SafeDispose(shader, $"shader {shader.ShaderName}");
                 shaders.Clear();
 
                 // The post-processing shader may have been the one that failed before.
                 divisionPostUnavailable = false;
 
-                // Large-shader state: running worker compiles are detached and their
-                // results ignored; the next frame restarts the fast/optimized chain.
-                pendingShaderCompiles.Clear();
+                // Large-shader state: running worker builds are detached and their results
+                // ignored (a shader already built is disposed, one still creating pipeline
+                // states finishes on its own); the next frame recompiles the SDF shader at
+                // the selected optimization level. A detached build that is in CreateShader
+                // is allowed to finish because the context stays alive across a reload.
+                _ = DetachInFlightBuildsLocked();
                 failedShaderCompiles.Clear();
-                optimizedSdfCompileTask = null;
-                optimizedSdfCompileStarted = false;
-                usingOptimizedSdfShader = false;
-
-                // A running background build is now stale (it compiled the previous source).
-                // Detach it so the next frame starts a compile of the current HLSL instead of
-                // attaching to the old result.
-                lock (sharedOptimizedSdfCompileLock) sharedOptimizedSdfCompile = null;
             }
 
             Debug.Info($"Render pipeline: dropped {dropped} compiled shader(s) for reload");
@@ -1451,7 +1879,12 @@ namespace DivisionEngine.Rendering
 
             double[] times = new double[frames];
             bool wasOffscreen = offscreenRendering;
+            bool wasReadIds = ReadIdsOnOffscreen;
+            bool wasSkipReadback = skipColorReadbackForBenchmark;
             offscreenRendering = true;
+            ReadIdsOnOffscreen = false;
+            skipColorReadbackForBenchmark =
+                System.Environment.GetEnvironmentVariable("DIVISION_BENCH_NO_READBACK") is "1" or "true";
             try
             {
                 for (int i = 0; i < warmupFrames; i++)
@@ -1472,6 +1905,8 @@ namespace DivisionEngine.Rendering
             finally
             {
                 offscreenRendering = wasOffscreen;
+                ReadIdsOnOffscreen = wasReadIds;
+                skipColorReadbackForBenchmark = wasSkipReadback;
             }
 
             Array.Sort(times);
@@ -1558,7 +1993,9 @@ namespace DivisionEngine.Rendering
         {
             lock (SyncLock)
             {
-                CleanupResources();
+                // Normal shutdown: release resources, post-process, shaders and static GPU
+                // caches while the context is alive, then dispose the context itself.
+                TearDownDevice(disposeInputContext: true);
                 if (closeWindowWithCloseEvent) Close?.Invoke(); // Invoke the close event if there are any subscribers
             }
         }
@@ -1600,10 +2037,9 @@ namespace DivisionEngine.Rendering
                 gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)GLEnum.Linear);
                 gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)GLEnum.Linear);
 
-                // Load DivisionCompute device
-                Context = EnsureContext();
-                Debug.Info("Renderer: Using DivisionCompute D3D11 device");
-                Context.DeviceLost += Device_DeviceLost;
+                // Load the DivisionCompute device. EnsureContext subscribes DeviceLost once
+                // per context; recovery re-subscribes through the same path.
+                EnsureContext();
 
                 Debug.Info("Renderer: Compiling OpenGL Shader Program");
                 glShaderProgram = CompileShaders();
@@ -1631,38 +2067,54 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
-        /// Debug and attempt to rebuild on device lost.
+        /// Records that the D3D12 device was removed. The event is raised from inside
+        /// <see cref="DivisionComputeContext.CheckDeviceLost"/> while a frame is running, so
+        /// this handler deliberately performs no teardown: disposing the context here would
+        /// null it under the running frame, and disposing resources afterwards throws (the
+        /// context's queues and fences are already gone). The render thread rebuilds the
+        /// device in <see cref="RecoverDevice"/> at the start of the next frame, where the
+        /// resources -> post-process -> shaders -> static caches -> context order holds.
         /// </summary>
         private void Device_DeviceLost(string reason)
         {
             deviceLost = true;
             Debug.Error($"Renderer: Graphics Device Lost!\nCause: {reason}");
-            lock (SyncLock)
-            {
-                try { Context?.Dispose(); }
-                catch (Exception ex) { Debug.Warning("Renderer: failed to dispose the lost context", ex); }
-                Context = null;
-
-                // The input context belongs to the window, not the device, so keep it alive.
-                CleanupResources(disposeInputContext: false);
-            }
         }
+
+        /// <summary>
+        /// Requests a device/context rebuild on the render thread, e.g. after the shader
+        /// model setting changed. The next frame tears down in the normal safe order and
+        /// recreates the context from the current settings.
+        /// </summary>
+        public void RequestContextRebuild() => contextRebuildRequested = true;
+
+        /// <summary>
+        /// True while a settings-driven context rebuild is waiting for the render thread.
+        /// Background preload waits for it so it compiles against the new device model.
+        /// </summary>
+        public static bool ContextRebuildPending => Instance?.contextRebuildRequested ?? false;
 
         /// <summary>
         /// Rebuilds the compute device and every resource that belonged to a lost one.
         /// </summary>
         private void RecoverDevice()
         {
+            bool settingsRebuild = contextRebuildRequested;
+            contextRebuildRequested = false;
             lock (SyncLock)
             {
                 try
                 {
-                    Context?.Dispose();
-                    Context = null;
-                    CleanupResources(disposeInputContext: false);
-                    Context = EnsureContext();
-                    deviceLost = false;
-                    Debug.Info("Renderer: recovered from device loss - device and resources recreated");
+                    // Tear the dead context down in the safe order: resources, post-process,
+                    // shaders and static GPU caches first (their disposal talks to the
+                    // context and its fences), then the context itself. EnsureContext
+                    // subscribes DeviceLost again for the replacement context, so a second
+                    // loss after recovery is observed too.
+                    TearDownDevice(disposeInputContext: false);
+                    EnsureContext();
+                    Debug.Info(settingsRebuild
+                        ? $"Renderer: rebuilt the graphics device for shader settings (shader model {Context!.Options.ShaderModel})"
+                        : "Renderer: recovered from device loss - device and resources recreated");
                 }
                 catch (Exception ex)
                 {
@@ -1704,6 +2156,7 @@ namespace DivisionEngine.Rendering
         /// </summary>
         private void UpdateTerrainBuffers()
         {
+            long tt0 = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
             if (Context == null || terrainHeightBuffer == null || terrainChunkInfoBuffer == null
                 || terrainMetadataBuffer == null || TerrainSystem.AllTerrainData == null
                 || TerrainSystem.AllTerrainChunkInfo == null || TerrainSystem.AllTerrainMetadata == null)
@@ -1723,29 +2176,37 @@ namespace DivisionEngine.Rendering
                 return;
             }
 
-            ID3D11DeviceContext context = Context.Context;
-
             // The LOD anchor moves with the camera; the metadata is small, so it is
             // refreshed every frame rather than tracked with a dirty flag.
             if (TerrainSystem.AllTerrainMetadata.Length > 0)
-                terrainMetadataBuffer.SetData(context, TerrainSystem.AllTerrainMetadata);
+                terrainMetadataBuffer.SetData(TerrainSystem.AllTerrainMetadata);
+            long tt1 = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
             if (TerrainSystem.AllTerrainChunkInfo.Length > 0)
-                context.UpdateSubresource(TerrainSystem.AllTerrainChunkInfo, terrainChunkInfoBuffer.Resource, 0, 0, 0, null);
+                terrainChunkInfoBuffer.SetData(TerrainSystem.AllTerrainChunkInfo);
+            long tt2 = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
 
             terrainUploadScratch.Clear();
             TerrainSystem.ConsumeTerrainUploads(terrainUploadScratch);
+            long tt3 = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
 
             foreach ((int offset, int count) in terrainUploadScratch)
             {
                 if (offset < 0 || count <= 0 || offset + count > TerrainSystem.AllTerrainData.Length)
                     continue;
 
-                int byteOffset = offset * 16;
-                int byteCount = count * 16;
-                Box box = new Box(byteOffset, 0, 0, byteOffset + byteCount, 1, 1);
-                context.UpdateSubresource(
-                    new ReadOnlySpan<float4>(TerrainSystem.AllTerrainData, offset, count),
-                    terrainHeightBuffer.Resource, 0, 0, 0, box);
+                terrainHeightBuffer.SetData(
+                    offset,
+                    new ReadOnlySpan<float4>(TerrainSystem.AllTerrainData, offset, count));
+            }
+
+            if (frameProfileEnabled)
+            {
+                long tt4 = Stopwatch.GetTimestamp();
+                Debug.Info($"Terrain upload profile: meta={Stopwatch.GetElapsedTime(tt0, tt1).TotalMilliseconds:F1} ms, " +
+                           $"chunk={Stopwatch.GetElapsedTime(tt1, tt2).TotalMilliseconds:F1} ms, " +
+                           $"consume={Stopwatch.GetElapsedTime(tt2, tt3).TotalMilliseconds:F1} ms, " +
+                           $"ranges={Stopwatch.GetElapsedTime(tt3, tt4).TotalMilliseconds:F1} ms " +
+                           $"({terrainUploadScratch.Count} ranges), total={Stopwatch.GetElapsedTime(tt0, tt4).TotalMilliseconds:F1} ms");
             }
 
         }
@@ -1781,10 +2242,15 @@ namespace DivisionEngine.Rendering
 
         private void RenderFrame(double delta, int texWidth, int texHeight, bool presentToGL)
         {
+            long profileStart = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
+            long profileAppEnd = 0, profileTargetsEnd = 0, profileBuffersEnd = 0;
+            long profileObjEnd = 0, profileLightsEnd = 0, profileTextureEnd = 0;
+            bool profileTerrainRebuilt = false;
+            long profileSetupEnd = 0, profileSdfEnd = 0, profilePostEnd = 0;
             DeltaTime = delta; // Track frame time
             Time += delta;
 
-            if (deviceLost) RecoverDevice();
+            if (deviceLost || contextRebuildRequested) RecoverDevice();
 
             if (Context == null)
             {
@@ -1792,8 +2258,10 @@ namespace DivisionEngine.Rendering
                 return;
             }
 
-            // DivisionCompute exposes device removal as a poll instead of an event.
-            Context.CheckDeviceLost();
+            // DivisionCompute exposes device removal as a poll. The DeviceLost event only
+            // records the loss, so stop this frame here (before touching the removed device)
+            // and let the next frame's RecoverDevice rebuild the device and its resources.
+            if (Context.CheckDeviceLost() || deviceLost) return;
 
             // App systems own project-wide render work (texture uploads, frame timing).
             // They run once per frame, not once per world.
@@ -1813,7 +2281,7 @@ namespace DivisionEngine.Rendering
             // Compile the large raymarch shader off the render lock. The editor skips
             // frames until it is ready (keeping the UI responsive); headless renders
             // wait for it.
-            bool largeShaderReady = EnsureShaderReady(typeof(SDFShader3D), ShaderFlags.SkipOptimization);
+            bool largeShaderReady = EnsureShaderReady(typeof(SDFShader3D), ResolveShaderFlags(typeof(SDFShader3D)));
 
             foreach (World world in renderWorlds)
             {
@@ -1831,6 +2299,7 @@ namespace DivisionEngine.Rendering
             }
 
             if (!largeShaderReady) return;
+            profileAppEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
 
             int lowResWidth = math.max(1, texWidth / 4),
                 lowResHeight = math.max(1, texHeight / 4);
@@ -1900,8 +2369,8 @@ namespace DivisionEngine.Rendering
                     }
 
                     // Cone-edge mask for CTSS. ExecuteEdge writes the UAV; CopyTo makes
-                    // an SRV copy for Execute (D3D11 disallows consuming the same texture
-                    // as a UAV and an SRV in one dispatch).
+                    // an SRV copy for Execute (a dispatch cannot consume the same texture
+                    // as a UAV and an SRV).
                     if (ctssEdgeTex == null || ctssEdgeTex.Width != texWidth || ctssEdgeTex.Height != texHeight)
                     {
                         ctssEdgeTex?.Dispose();
@@ -2037,25 +2506,31 @@ namespace DivisionEngine.Rendering
                         kernelBuffer = Context!.CreateBuffer([1.0f / 16.0f, 1.0f / 4.0f, 3.0f / 8.0f, 1.0f / 4.0f, 1.0f / 16.0f]);
                     }
 
+                    profileTargetsEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
                     // Build and copy buffers
                     if (sdfObjBuffer?.Length != sdfObjDTO.Length)
                     {
                         sdfObjBuffer?.Dispose();
                         sdfObjBuffer = Context?.CreateStructuredBuffer(sdfObjDTO);
                     }
-                    else sdfObjBuffer.SetData(Context!.Context, sdfObjDTO);
+                    else sdfObjBuffer.SetData(sdfObjDTO);
                     if (sdfObjBuffer == null) return;
+                    profileObjEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
 
                     if (lightsBuffer?.Length != sdfLightsDTO.Length)
                     {
                         lightsBuffer?.Dispose();
                         lightsBuffer = Context?.CreateStructuredBuffer(sdfLightsDTO);
                     }
-                    else lightsBuffer.SetData(Context!.Context, sdfLightsDTO);
+                    else lightsBuffer.SetData(sdfLightsDTO);
                     if (lightsBuffer == null) return;
+                    profileLightsEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
 
                     if (rebuildTextureBuffer && TextureSystem.AllTextureData != null && TextureSystem.AllTextureMetadata != null)
                     {
+                        // The whole texture pack is one initial upload. DivisionCompute
+                        // chunks uploads larger than the ring, so the pack size is not
+                        // limited by the ring size.
                         textureBuffer?.Dispose();
                         textureBuffer = Context?.CreateBuffer(TextureSystem.AllTextureData);
                         if (textureBuffer == null) return;
@@ -2067,14 +2542,19 @@ namespace DivisionEngine.Rendering
                         TextureSystem.FreeCPUTextureData();
                         rebuildTextureBuffer = false;
                     }
+                    profileTextureEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
 
                     if (rebuildTerrainBuffer && TerrainSystem.AllTerrainData != null && TerrainSystem.AllTerrainMetadata != null)
                     {
+                        profileTerrainRebuilt = true;
                         // Scenes without terrain still need non-empty buffers to bind.
                         float4[] heights = TerrainSystem.AllTerrainData is { Length: > 0 } h ? h : new float4[1];
                         int4[] chunkInfo = TerrainSystem.AllTerrainChunkInfo is { Length: > 0 } c ? c : new int4[1];
                         TerrainDTO[] metas = TerrainSystem.AllTerrainMetadata is { Length: > 0 } m ? m : new TerrainDTO[1];
 
+                        // Fixed terrains up to 4096² (≈ 256.2 MiB as float4) and infinite
+                        // terrains are uploaded as one buffer; DivisionCompute chunks
+                        // uploads larger than the ring.
                         terrainHeightBuffer?.Dispose();
                         terrainHeightBuffer = Context?.CreateBuffer(heights);
                         terrainChunkInfoBuffer?.Dispose();
@@ -2105,6 +2585,7 @@ namespace DivisionEngine.Rendering
                         dispatchHeight = texHeight;
                     }
 
+                    profileBuffersEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
                     // Quickly update the world data buffer
                     SDFRenderSystem.UploadWorldData(Context!, worldDTO);
 
@@ -2135,6 +2616,7 @@ namespace DivisionEngine.Rendering
                     }
                     bool ctssEnabled = sdfCamera?.enableCtss == true;
 
+                    profileSetupEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
                     DivisionShader sdfShader = GetShader(typeof(SDFShader3D));
                     sdfShader.SetFloat("width", texWidth);
                     sdfShader.SetFloat("height", texHeight);
@@ -2182,7 +2664,7 @@ namespace DivisionEngine.Rendering
                     if (ctssEnabled)
                     {
                         sdfShader.Dispatch2D(sdfShader.FindKernel("ExecuteEdge"), dispatchWidth, dispatchHeight);
-                        ctssEdgeTex!.CopyTo(Context!.Context, ctssEdgeReadTex!);
+                        ctssEdgeTex!.CopyTo(ctssEdgeReadTex!);
                     }
                     // Three passes over the same bindings, in order: the primary trace
                     // writes the G-buffer (colour, depth/normals, material, ids), the
@@ -2216,6 +2698,7 @@ namespace DivisionEngine.Rendering
                         if (debugKernel >= 0)
                             sdfShader.Dispatch2D(debugKernel, dispatchWidth, dispatchHeight);
                     }
+                    profileSdfEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
                 }
 
                 RWTexture2D<float4>? currentTexture = renderTex;
@@ -2433,7 +2916,7 @@ namespace DivisionEngine.Rendering
                             temporalRan = true;
 
                             // The temporal shader read the old depth; now record this frame's.
-                            depthNormalsTex.CopyTo(Context!.Context, prevDepthNormalsTex);
+                            depthNormalsTex.CopyTo(prevDepthNormalsTex);
                         }
 
                         if (!temporalRan) denoiseHistoryReady = false;
@@ -2566,7 +3049,7 @@ namespace DivisionEngine.Rendering
                             // The shape is a struct, which the packed uniform buffer cannot
                             // carry, so it travels in a one-element structured buffer.
                             customShapeBuffer ??= Context!.CreateStructuredBuffer([shape]);
-                            customShapeBuffer.SetData(Context!.Context, [shape]);
+                            customShapeBuffer.SetData([shape]);
                             shapeShader.SetStructuredBuffer("shapeData", customShapeBuffer);
                             shapeShader.SetRWTexture2D("renderTexture", currentTexture!);
                             shapeShader.SetRWBuffer("shapeIdBuffer", customShapeIdBuffer!);
@@ -2624,30 +3107,56 @@ namespace DivisionEngine.Rendering
 
                 #endregion handlesAndIcons
 
-                // Copy the final colour (OpenGL display / editor view) and the depth+normal
-                // buffer (depth-of-field autofocus) back every frame.
-                depthNormalsTex?.GetData(Context!.Context, DepthNormalPixels!);
-                currentTexture?.GetData(Context!.Context, Pixels!);
+                profilePostEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
+                // Copy the final colour (OpenGL display / editor view) back every frame. The
+                // depth+normal buffer is only needed by DOF autofocus when it is enabled;
+                // reading it unconditionally cost an extra full-frame GPU->CPU sync.
+                if (depthReadbackRequested)
+                {
+                    depthReadbackRequested = false;
+                    depthNormalsTex?.GetData(DepthNormalPixels!);
+                }
+                if (!skipColorReadbackForBenchmark)
+                    currentTexture?.GetData(Pixels!);
 
                 // The editor ID buffers only drive picking. They are read back when the
                 // editor asks for them (a click, or the pointer moving over the render
                 // view) instead of every frame; offscreen renders keep the eager readback
                 // because the CLI tests inspect the IDs. At 4K the four buffers are
                 // 20 B/px, i.e. ~166 MB of copy per frame that on-demand readback avoids.
-                if (idReadbackRequested || offscreenRendering)
+                if (idReadbackRequested || (offscreenRendering && ReadIdsOnOffscreen))
                 {
                     idReadbackRequested = false;
-                    objectIdBuffer?.GetData(Context!.Context, ObjectIDs!);
-                    handleIdBuffer?.GetData(Context!.Context, HandleIds!);
-                    iconIdBuffer?.GetData(Context!.Context, IconIds!);
-                    customShapeIdBuffer?.GetData(Context!.Context, CustomShapeIds!);
+                    objectIdBuffer?.GetData(ObjectIDs!);
+                    handleIdBuffer?.GetData(HandleIds!);
+                    iconIdBuffer?.GetData(IconIds!);
+                    customShapeIdBuffer?.GetData(CustomShapeIds!);
                     HasIdReadback = true;
+                }
+                if (frameProfileEnabled)
+                {
+                    long profileEnd = Stopwatch.GetTimestamp();
+                    Debug.Info($"Renderer frame profile: app={Stopwatch.GetElapsedTime(profileStart, profileAppEnd).TotalMilliseconds:F1} ms, " +
+                               $"targets={Stopwatch.GetElapsedTime(profileAppEnd, profileTargetsEnd).TotalMilliseconds:F1} ms, " +
+                               $"obj={Stopwatch.GetElapsedTime(profileTargetsEnd, profileObjEnd).TotalMilliseconds:F1} ms, " +
+                               $"lights={Stopwatch.GetElapsedTime(profileObjEnd, profileLightsEnd).TotalMilliseconds:F1} ms, " +
+                               $"texture={Stopwatch.GetElapsedTime(profileLightsEnd, profileTextureEnd).TotalMilliseconds:F1} ms, " +
+                               $"terrain={Stopwatch.GetElapsedTime(profileTextureEnd, profileBuffersEnd).TotalMilliseconds:F1} ms, " +
+                               $"rebuildTerrain={rebuildTerrainBuffer}, heights={TerrainSystem.AllTerrainData?.Length ?? -1}, " +
+                               $"chunks={TerrainSystem.AllTerrainChunkInfo?.Length ?? -1}, metas={TerrainSystem.AllTerrainMetadata?.Length ?? -1}, " +
+                               $"terrainRebuilt={profileTerrainRebuilt}, " +
+                               $"scratch={terrainUploadScratch.Count}/{terrainUploadScratch.Sum(range => range.Count)}, " +
+                               $"prep={Stopwatch.GetElapsedTime(profileBuffersEnd, profileSetupEnd).TotalMilliseconds:F1} ms, " +
+                               $"sdf={Stopwatch.GetElapsedTime(profileSetupEnd, profileSdfEnd).TotalMilliseconds:F1} ms, " +
+                               $"post={Stopwatch.GetElapsedTime(profileSdfEnd, profilePostEnd).TotalMilliseconds:F1} ms, " +
+                               $"readback={Stopwatch.GetElapsedTime(profilePostEnd, profileEnd).TotalMilliseconds:F1} ms, " +
+                               $"total={Stopwatch.GetElapsedTime(profileStart, profileEnd).TotalMilliseconds:F1} ms");
                 }
             }
             catch (ObjectDisposedException ex)
             {
                 Debug.Warning($"Renderer: Object disposed during rendering", ex);
-                CleanupResources();
+                _ = CleanupResources();
                 return;
             }
             catch (InvalidOperationException ex)
@@ -2656,17 +3165,16 @@ namespace DivisionEngine.Rendering
 
                 // Drop everything that belonged to the failing device before swapping it in:
                 // otherwise the next frame re-binds shaders and textures from the dead device
-                // and throws again, which used to create one new device per frame.
+                // and throws again, which used to create one new device per frame. Tear down
+                // in the safe order (resources and static caches while the context is alive,
+                // then the context) and let EnsureContext re-subscribe DeviceLost.
                 lock (SyncLock)
                 {
-                    try { Context?.Dispose(); }
-                    catch (Exception disposeEx) { Debug.Warning("Renderer: failed to dispose the failing context", disposeEx); }
-                    Context = null;
-                    CleanupResources(disposeInputContext: false);
+                    TearDownDevice(disposeInputContext: false);
 
                     try
                     {
-                        Context = EnsureContext();
+                        EnsureContext();
                         Debug.Info("Renderer: recreated the DivisionCompute device");
                     }
                     catch (Exception createEx)
@@ -2677,8 +3185,30 @@ namespace DivisionEngine.Rendering
                 }
                 return;
             }
+            catch (ArgumentOutOfRangeException ex) when (ex.Message.Contains("upload ring", StringComparison.Ordinal))
+            {
+                // Backstop for a single non-chunked allocation that does not fit in the ring
+                // (for example shader uniform or work-graph data). Buffer and texture
+                // uploads are chunked by DivisionCompute, so they no longer hit this path.
+                // Keep the renderer and context alive and report the setting to raise.
+                LogUploadRingOverflow("unexpected",
+                    $"Renderer: a GPU upload allocation does not fit in the {Context?.Options.UploadRingSizeInBytes / (1024 * 1024)} MB " +
+                    "DivisionCompute upload ring. Raise DIVISION_COMPUTE_UPLOAD_RING_MB (for example 1024) and " +
+                    "restart; skipping this frame until the data fits.", ex);
+                return;
+            }
 
             FramesRendered++;
+
+            // Development hook: simulate a device loss after a fixed number of frames to
+            // exercise teardown ordering, static cache release and DeviceLost re-subscription
+            // without removing the real device. Recovery runs at the start of the next frame.
+            if (simulateDeviceLossAfterFrames > 0 && FramesRendered == simulateDeviceLossAfterFrames)
+            {
+                deviceLost = true;
+                Debug.Warning($"Renderer: DIVISION_SIMULATE_DEVICE_LOSS active - simulating device loss after " +
+                              $"{FramesRendered} frame(s); recovery runs at the start of the next frame");
+            }
 
             // Push final texture to OpenGL
             if (presentToGL) PresentToGL(texWidth, texHeight);
@@ -3049,70 +3579,117 @@ namespace DivisionEngine.Rendering
         #endregion openGLWindowing
 
         /// <summary>
-        /// Disposes of all managed memory and sets to null.
+        /// Disposes every GPU resource, shader and static cache owned by the current
+        /// context and clears the pipeline's references. Teardown order is resources ->
+        /// post-process -> shaders -> static GPU caches, all while <see cref="Context"/> is
+        /// still alive: DivisionCompute resources release their native objects through the
+        /// context and wait on their producer fences, so disposing the context first makes
+        /// every later resource disposal throw. The caller disposes the context afterwards
+        /// (see <see cref="TearDownDevice"/>). Each disposal is defensive: after device
+        /// removal a fence wait can fail, and one bad resource must not abort teardown.
         /// </summary>
         /// <param name="disposeInputContext">
-        /// Whether the window's input context should be disposed too. It belongs to the window,
-        /// not to the compute device, so device recovery must leave it alone.
+        /// Whether the window's input context should be disposed too. It belongs to the
+        /// window, not to the compute device, so device recovery must leave it alone.
         /// </param>
-        private void CleanupResources(bool disposeInputContext = true)
+        /// <returns>
+        /// One task per detached shader build whose worker is still calling
+        /// <c>CreateShader</c>/<c>CreateComputePipelineState</c> on the current context.
+        /// The caller must keep the context alive until these complete.
+        /// </returns>
+        private List<Task> CleanupResources(bool disposeInputContext = true)
         {
-            renderTex?.Dispose();
-            postProcessTex?.Dispose();
-            reflectionTex?.Dispose();
-            refractionTex?.Dispose();
-            reflectionA?.Dispose();
-            reflectionB?.Dispose();
-            refractionA?.Dispose();
-            refractionB?.Dispose();
-            denoiseScratch?.Dispose();
-            historyReflectionA?.Dispose();
-            historyReflectionB?.Dispose();
-            historyRefractionA?.Dispose();
-            historyRefractionB?.Dispose();
-            prevDepthNormalsTex?.Dispose();
-            materialTex?.Dispose();
-            depthNormalsTex?.Dispose();
-            primaryPositionTex?.Dispose();
-            lowResDepthTex?.Dispose();
-            lowResRenderTex?.Dispose();
-            objectIdBuffer?.Dispose();
-            handleIdBuffer?.Dispose();
-            iconIdBuffer?.Dispose();
-            customShapeIdBuffer?.Dispose();
-            sdfObjBuffer?.Dispose();
-            lightsBuffer?.Dispose();
-            kernelBuffer?.Dispose();
-            textureBuffer?.Dispose();
-            textureMetaBuffer?.Dispose();
-            terrainHeightBuffer?.Dispose();
-            terrainChunkInfoBuffer?.Dispose();
-            terrainMetadataBuffer?.Dispose();
-            dsdfNodeBuffer?.Dispose();
-            dsdfChainBuffer?.Dispose();
-            dsdfMaterialBuffer?.Dispose();
-            if (disposeInputContext)
-            {
-                inputContext?.Dispose(); // Rare null reference error here
-                inputContext = null;
-            }
-            fxaaInputTex?.Dispose();
-            ctssEdgeTex?.Dispose();
-            ctssEdgeReadTex?.Dispose();
-            customShapeBuffer?.Dispose();
-            divisionPostProcess?.Dispose();
+            // Detach in-flight builds first: a build that already produced a shader has it
+            // disposed, a build still in DXC will skip pipeline-state creation, and a build
+            // inside CreateShader is allowed to finish before the context is released.
+            List<Task> buildsUsingContext = DetachInFlightBuildsLocked();
+
+            SafeDispose(renderTex, nameof(renderTex));
+            SafeDispose(postProcessTex, nameof(postProcessTex));
+            SafeDispose(reflectionTex, nameof(reflectionTex));
+            SafeDispose(refractionTex, nameof(refractionTex));
+            SafeDispose(reflectionA, nameof(reflectionA));
+            SafeDispose(reflectionB, nameof(reflectionB));
+            SafeDispose(refractionA, nameof(refractionA));
+            SafeDispose(refractionB, nameof(refractionB));
+            SafeDispose(denoiseScratch, nameof(denoiseScratch));
+            SafeDispose(historyReflectionA, nameof(historyReflectionA));
+            SafeDispose(historyReflectionB, nameof(historyReflectionB));
+            SafeDispose(historyRefractionA, nameof(historyRefractionA));
+            SafeDispose(historyRefractionB, nameof(historyRefractionB));
+            SafeDispose(prevDepthNormalsTex, nameof(prevDepthNormalsTex));
+            SafeDispose(materialTex, nameof(materialTex));
+            SafeDispose(depthNormalsTex, nameof(depthNormalsTex));
+            SafeDispose(primaryPositionTex, nameof(primaryPositionTex));
+            SafeDispose(lowResDepthTex, nameof(lowResDepthTex));
+            SafeDispose(lowResRenderTex, nameof(lowResRenderTex));
+            SafeDispose(objectIdBuffer, nameof(objectIdBuffer));
+            SafeDispose(handleIdBuffer, nameof(handleIdBuffer));
+            SafeDispose(iconIdBuffer, nameof(iconIdBuffer));
+            SafeDispose(customShapeIdBuffer, nameof(customShapeIdBuffer));
+            SafeDispose(sdfObjBuffer, nameof(sdfObjBuffer));
+            SafeDispose(lightsBuffer, nameof(lightsBuffer));
+            SafeDispose(kernelBuffer, nameof(kernelBuffer));
+            SafeDispose(textureBuffer, nameof(textureBuffer));
+            SafeDispose(textureMetaBuffer, nameof(textureMetaBuffer));
+            SafeDispose(terrainHeightBuffer, nameof(terrainHeightBuffer));
+            SafeDispose(terrainChunkInfoBuffer, nameof(terrainChunkInfoBuffer));
+            SafeDispose(terrainMetadataBuffer, nameof(terrainMetadataBuffer));
+            SafeDispose(dsdfNodeBuffer, nameof(dsdfNodeBuffer));
+            SafeDispose(dsdfChainBuffer, nameof(dsdfChainBuffer));
+            SafeDispose(dsdfMaterialBuffer, nameof(dsdfMaterialBuffer));
+            SafeDispose(fxaaInputTex, nameof(fxaaInputTex));
+            SafeDispose(ctssEdgeTex, nameof(ctssEdgeTex));
+            SafeDispose(ctssEdgeReadTex, nameof(ctssEdgeReadTex));
+            SafeDispose(customShapeBuffer, nameof(customShapeBuffer));
+
+            // Post-process owns its own shaders and targets; drop it before the cached
+            // shaders so nothing it shares is disposed after its owner.
+            SafeDispose(divisionPostProcess, nameof(divisionPostProcess));
 
             foreach (DivisionShader shader in shaders.Values)
-                shader.Dispose();
+                SafeDispose(shader, $"shader {shader.ShaderName}");
             shaders.Clear();
 
-            // Large-shader compile state belongs to the dead device/context. Detach
-            // in-flight CPU compiles and let the next frame restart them.
-            pendingShaderCompiles.Clear();
+            // Static GPU caches keep references to the context (and its device) and are not
+            // owned by the pipeline. Release them while the context is still alive; the
+            // next frame recreates them on the replacement context.
+            try
+            {
+                SDFRenderSystem.ReleaseGpuResources();
+            }
+            catch (Exception ex)
+            {
+                Debug.Warning("Renderer: failed to release the static SDF world-data buffer", ex);
+            }
+
+            try
+            {
+                TerrainSystem.ReleaseGpuShaders();
+            }
+            catch (Exception ex)
+            {
+                Debug.Warning("Renderer: failed to release the static terrain shaders", ex);
+            }
+
+            // The input context belongs to the window rather than the device, so it is
+            // independent of the GPU teardown above and recovery leaves it alone.
+            if (disposeInputContext)
+            {
+                try
+                {
+                    inputContext?.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    Debug.Warning("Renderer: failed to dispose the input context during cleanup", ex);
+                }
+                inputContext = null;
+            }
+
+            // Large-shader compile state belongs to the dead device/context. The builds
+            // were detached above; the next frame recompiles at the selected level.
             failedShaderCompiles.Clear();
-            optimizedSdfCompileTask = null;
-            optimizedSdfCompileStarted = false;
-            usingOptimizedSdfShader = false;
 
             renderTex = null;
             ctssEdgeTex = null;
@@ -3136,6 +3713,7 @@ namespace DivisionEngine.Rendering
             lastRenderCamera = null;
             lastFrameCheckerboard = false;
             depthNormalsTex = null;
+            primaryPositionTex = null;
             lowResDepthTex = null;
             lowResRenderTex = null;
             objectIdBuffer = null;
@@ -3164,6 +3742,159 @@ namespace DivisionEngine.Rendering
             // Force the CPU-side upload caches to be rebuilt against the new device.
             rebuildTextureBuffer = true;
             rebuildTerrainBuffer = true;
+
+            return buildsUsingContext;
+        }
+
+        /// <summary>
+        /// Disposes the current compute context after everything that belongs to it. Must
+        /// be called with <see cref="SyncLock"/> held (or from the single thread that owns
+        /// the renderer while it is shutting down). Safe when there is no context or when
+        /// the device was already removed.
+        /// </summary>
+        /// <param name="disposeInputContext">
+        /// Whether the window's input context should be disposed too. Device recovery
+        /// passes false because the input context belongs to the window.
+        /// </param>
+        private void TearDownDevice(bool disposeInputContext)
+        {
+            DivisionComputeContext? context = Context;
+            List<Task> buildsUsingContext = CleanupResources(disposeInputContext);
+            Context = null;
+            deviceLost = false;
+
+            if (context is null) return;
+
+            try
+            {
+                context.DeviceLost -= Device_DeviceLost;
+            }
+            catch (Exception ex)
+            {
+                Debug.Warning("Renderer: failed to unsubscribe from device-loss notifications", ex);
+            }
+
+            if (buildsUsingContext.Count == 0)
+            {
+                DisposeContextSafely(context);
+                return;
+            }
+
+            // A worker is still inside CreateShader/CreateComputePipelineState on this
+            // device. Disposing the context underneath it would race the D3D12 call, so
+            // release the device once those workers stop and their unused shaders have been
+            // disposed. Recovery does not wait for this: the new context is created
+            // immediately by the caller.
+            _ = Task.WhenAll(buildsUsingContext).ContinueWith(
+                completed => DisposeContextSafely(context),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        private static void DisposeContextSafely(DivisionComputeContext context)
+        {
+            try
+            {
+                context.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Debug.Warning("Renderer: failed to dispose the DivisionCompute context", ex);
+            }
+        }
+
+        /// <summary>
+        /// Detaches every in-flight shader build so its result can never be installed.
+        /// Returns cleanup tasks for builds whose worker is still creating a D3D12 shader
+        /// on the current context; the caller must keep that context alive until they
+        /// complete. Caller holds <see cref="SyncLock"/>.
+        /// </summary>
+        private List<Task> DetachInFlightBuildsLocked()
+        {
+            List<Task> buildsUsingContext = [];
+
+            foreach (ShaderBuild build in pendingShaderCompiles.Values)
+            {
+                bool creatingPipelineState = !build.Task.IsCompleted && build.PipelineStateStarted;
+                Task cleanup = DetachShaderBuild(build);
+                if (creatingPipelineState) buildsUsingContext.Add(cleanup);
+            }
+            pendingShaderCompiles.Clear();
+
+            return buildsUsingContext;
+        }
+
+        /// <summary>
+        /// Detaches one build and returns a task that completes once its worker has stopped
+        /// and any shader it produced has been disposed. Caller holds <see cref="SyncLock"/>.
+        /// </summary>
+        private static Task DetachShaderBuild(ShaderBuild build)
+        {
+            build.Detached = true;
+            if (build.Task.IsCompleted)
+            {
+                DisposeBuildResult(build,
+                    build.Task.Status == TaskStatus.RanToCompletion ? build.Task.Result : null);
+                return Task.CompletedTask;
+            }
+
+            return build.Task.ContinueWith(
+                completed =>
+                {
+                    if (completed.Status == TaskStatus.RanToCompletion)
+                        DisposeBuildResult(build, completed.Result);
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        /// <summary>
+        /// Disposes a shader built by a worker that will not be installed (cancelled
+        /// reload, device teardown, or a reload that installed a fresher shader first).
+        /// The first caller wins, so a detached build is disposed exactly once.
+        /// </summary>
+        private static void DisposeBuildResult(ShaderBuild build, DivisionShader? shader)
+        {
+            if (shader is null) return;
+            if (Interlocked.Exchange(ref build.ResultDisposed, 1) != 0) return;
+
+            try
+            {
+                shader.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Debug.Warning($"Renderer: failed to dispose the unused '{build.ShaderType.Name}' shader", ex);
+            }
+        }
+
+        private void LogUploadRingOverflow(string key, string message, Exception? exception = null)
+        {
+            if (!uploadRingGuardLogged.Add(key)) return;
+            Debug.Error(message);
+            if (exception is not null)
+                Debug.Warning("Renderer: upload ring overflow details", exception);
+        }
+
+        /// <summary>
+        /// Disposes one pipeline resource without letting a failure abort the rest of
+        /// teardown. After device removal a fence wait inside a resource's Dispose can fail;
+        /// recovery must still release the remaining resources and the context.
+        /// </summary>
+        private static void SafeDispose(IDisposable? resource, string name)
+        {
+            if (resource is null) return;
+
+            try
+            {
+                resource.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Debug.Warning($"Renderer: failed to dispose '{name}' during cleanup", ex);
+            }
         }
     }
 }

@@ -11,6 +11,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
 using DivisionEngine.Editor.Settings;
+using DivisionEngine.Editor.Systems;
 using DivisionEngine.Editor.ViewModels;
 using DivisionEngine.Input;
 using DivisionEngine.Projects;
@@ -89,6 +90,10 @@ namespace DivisionEngine.Editor
             else Dispatcher.UIThread.Post(Write);
         }
 
+        private static bool shaderSettingsApplied;
+        private static DxcOptimizationLevel appliedOptimizationLevel;
+        private static DivisionShaderModel appliedShaderModel;
+
         /// <summary>
         /// Applies the editor's shader compilation preferences to DivisionCompute and the
         /// renderer. Called at startup and whenever a setting is toggled in the settings
@@ -100,7 +105,38 @@ namespace DivisionEngine.Editor
             DivisionShaderCompiler.CacheDirectory = settings.ShaderCacheEnabled
                 ? DivisionShaderCompiler.DefaultCacheDirectory
                 : null;
-            RenderPipeline.CompileOptimizedSdfShader = settings.OptimizeSdfShaderInBackground;
+
+            EngineSettings engine = EngineSettings.Instance;
+            DxcOptimizationLevel optimization = engine.ShaderOptimizationLevel;
+            DivisionShaderModel shaderModel = engine.ShaderModel;
+            if (!shaderSettingsApplied)
+            {
+                shaderSettingsApplied = true;
+                appliedOptimizationLevel = optimization;
+                appliedShaderModel = shaderModel;
+                return;
+            }
+
+            bool optimizationChanged = appliedOptimizationLevel != optimization;
+            bool shaderModelChanged = appliedShaderModel != shaderModel;
+            appliedOptimizationLevel = optimization;
+            appliedShaderModel = shaderModel;
+
+            if (shaderModelChanged)
+            {
+                Renderer?.RequestContextRebuild();
+                Debug.Info($"Renderer: shader model changed to {RenderPipeline.FormatShaderModel(shaderModel)} - " +
+                           "rebuilding the graphics device");
+            }
+
+            if (optimizationChanged)
+            {
+                Renderer?.ReloadShaders();
+                Debug.Info($"Renderer: shader optimization changed to {optimization} - recompiling shaders");
+            }
+
+            if ((optimizationChanged || shaderModelChanged) && Renderer != null)
+                ShaderPreloadSystem.Restart();
         }
 
         public static void StartRenderer()
@@ -169,6 +205,13 @@ namespace DivisionEngine.Editor
                     if (!ProjectManager.IsCurrentLoaded)
                         WorldManager.CurrentWorld?.CallAppExit();
                     SettingsManager.SaveSettings(settings); // Save editor settings on editor close
+                    // The editor uses the embedded renderer. Stop its loop so the device
+                    // teardown (resources, shaders, static GPU caches, then the D3D12
+                    // context) runs while the process is still alive; RendererWindow is
+                    // null in this mode, so Close() alone would not tear it down.
+                    Renderer?.StopEmbedded();
+                    // The DSDF preview owns a second D3D12 device; release it on exit too.
+                    DsdfComputePreview.Shutdown();
                     Renderer?.RendererWindow?.Close();
 
                     // Close project if open on exit
@@ -183,11 +226,16 @@ namespace DivisionEngine.Editor
                 {
                     string projectPath = EditorProgram.StartupProjectPath;
                     Debug.Info($"Opening startup project '{projectPath}'");
-                    desktop.MainWindow.Opened += async (_, _) =>
+                    // Queue the load instead of waiting for Window.Opened: the lifetime can
+                    // show the main window before OnFrameworkInitializationCompleted runs, in
+                    // which case Opened has already fired and a late subscription never runs.
+                    // Background priority runs once the window is up and the dispatcher is
+                    // pumping, without blocking the first frame.
+                    Dispatcher.UIThread.Post(async () =>
                     {
                         try { await vm.LoadProjectFromPathAsync(projectPath); }
                         catch (Exception ex) { Debug.Error($"Startup project failed: {projectPath}", ex); }
-                    };
+                    }, DispatcherPriority.Loaded);
                 }
             }
 

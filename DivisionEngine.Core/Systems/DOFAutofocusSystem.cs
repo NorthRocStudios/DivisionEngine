@@ -60,9 +60,11 @@ namespace DivisionEngine.Systems
             if (framesSinceUpdate < UpdateIntervalFrames) return;
             framesSinceUpdate = 0;
 
-            // Check the depth buffer from the render pipeline
-            if (!postEffects.enableDepthOfField || !postEffects.enableAutofocus ||
-                RenderPipeline.Instance?.DepthNormalPixels == null) return;
+            // Only the autofocus path needs the depth/normal readback; request it for the
+            // next frame instead of forcing every frame to pay the GPU->CPU copy.
+            if (!postEffects.enableDepthOfField || !postEffects.enableAutofocus) return;
+            RenderPipeline.Instance?.RequestDepthReadback();
+            if (RenderPipeline.Instance?.DepthNormalPixels == null) return;
 
             // Sample the depth buffer. The buffer is sized to the renderer's actual viewport
             // (in the editor the pipeline is embedded and RendererWindow is null), so the

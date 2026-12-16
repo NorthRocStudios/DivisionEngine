@@ -136,8 +136,8 @@ namespace DivisionEngine.Editor
         {
             using RWTexture2D<float4> inputTexture = context.CreateRWTexture2D<float4>(width, height);
             using RWTexture2D<float4> outputTexture = context.CreateRWTexture2D<float4>(width, height);
-            inputTexture.SetData(context.Context, input);
-            outputTexture.SetData(context.Context, new float4[width * height]);
+            inputTexture.SetData(input);
+            outputTexture.SetData(new float4[width * height]);
 
             using DivisionShader shader = context.CompileShader(shaderType);
             shader.SetFloat("width", width);
@@ -147,7 +147,7 @@ namespace DivisionEngine.Editor
             configure(shader);
             shader.Dispatch2D(shader.FindKernel("Execute"), width, height);
 
-            return outputTexture.GetData(context.Context);
+            return outputTexture.GetData();
         }
 
         private static float4[] RunLens(
@@ -665,7 +665,7 @@ namespace DivisionEngine.Editor
             float strength)
         {
             using Texture2D<float4> lutTexture = context.CreateTexture2D<float4>(256, 1);
-            lutTexture.SetData(context.Context, lut);
+            lutTexture.SetData(lut);
 
             return RunShader(context, typeof(HSLShader), width, height, input, shader =>
             {

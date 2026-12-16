@@ -152,7 +152,7 @@ namespace DivisionEngine.Projects
                     return false;
                 }
 
-				InitializeAssetSystem();
+                InitializeAssetSystem();
 
 				// Reset reload tracking for this project
 				pendingWorldReloads = null;
@@ -165,7 +165,7 @@ namespace DivisionEngine.Projects
 				ScriptCompilationPipeline.CompilationCompleted += OnCompilationCompleted;
 				EngineCore.PlayModeChanged -= OnPlayModeChanged;
 				EngineCore.PlayModeChanged += OnPlayModeChanged;
-				_ = ScriptCompilationPipeline.RefreshAndCompileAsync();
+                _ = ScriptCompilationPipeline.RefreshAndCompileAsync();
 
 				// Load project file
 				CurrentProjectData = null;

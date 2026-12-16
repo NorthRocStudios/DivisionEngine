@@ -593,7 +593,7 @@ namespace DivisionEngine.Rendering
             resolve.Dispatch2D(resolve.FindKernel("Execute"), frameWidth, frameHeight);
 
             // The resolve read the old previous-depth; now record this frame's for the next.
-            depthNormals.CopyTo(context.Context, taaPrevDepthNormals!);
+            depthNormals.CopyTo(taaPrevDepthNormals!);
             taaPreviousView = view;
             taaPreviousFrameIndex = frameIndex;
             taaHasPreviousView = true;
@@ -732,7 +732,7 @@ namespace DivisionEngine.Rendering
 
         /// <summary>
         /// Enforces the small, documented custom post-process shader contract so a
-        /// mistake is reported as a clear error instead of a D3D11 device-removed event.
+        /// mistake is reported as a clear error instead of a D3D12 device-removed event.
         /// </summary>
         private static void ValidateCustomShader(DivisionShader shader, CustomPostProcessEffectInfo info)
         {
@@ -1023,7 +1023,7 @@ namespace DivisionEngine.Rendering
                 lut[i] = new float4(red, green, blue, 1f);
             }
 
-            colorCurveLut.SetData(context.Context, lut);
+            colorCurveLut.SetData(lut);
             cachedToneCurve = settings.toneCurve?.Clone();
             cachedRedCurve = settings.redCurve?.Clone();
             cachedGreenCurve = settings.greenCurve?.Clone();
@@ -1050,9 +1050,9 @@ namespace DivisionEngine.Rendering
                 $"({SMAALut.AreaWidth}x{SMAALut.AreaHeight} area, {SMAALut.SearchWidth}x{SMAALut.SearchHeight} search)");
 
             smaaAreaTexture ??= context.CreateTexture2D<float4>(SMAALut.AreaWidth, SMAALut.AreaHeight);
-            smaaAreaTexture.SetData(context.Context, tables.Area);
+            smaaAreaTexture.SetData(tables.Area);
             smaaSearchTexture ??= context.CreateTexture2D<float4>(SMAALut.SearchWidth, SMAALut.SearchHeight);
-            smaaSearchTexture.SetData(context.Context, tables.Search);
+            smaaSearchTexture.SetData(tables.Search);
         }
 
         private void DisposeColorCurveLut()

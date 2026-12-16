@@ -19,8 +19,14 @@ namespace DivisionEngine.Editor.ViewModels
     /// GPU renderer for the Geometry Editor preview pane. It compiles the lightweight
     /// DSDF compute shader once through DivisionCompute, uploads the flattened preview
     /// program, dispatches one thread per pixel and reads the result back into an
-    /// Avalonia bitmap. The CPU raymarcher remains the fallback when no D3D11 device or
+    /// Avalonia bitmap. The CPU raymarcher remains the fallback when no D3D12 device or
     /// shader compilation is available.
+    /// <para>
+    /// The preview owns its own DivisionCompute context (a second D3D12 device next to the
+    /// renderer's), because it runs independently of the render pipeline and keeps its
+    /// program buffers alive between camera moves. It follows the same context options and
+    /// shader-model configuration as the renderer; <see cref="Shutdown"/> releases it.
+    /// </para>
     /// </summary>
     public static class DsdfComputePreview
     {
@@ -84,12 +90,19 @@ namespace DivisionEngine.Editor.ViewModels
 
         private static bool Initialize()
         {
+            DivisionComputeContext? newContext = null;
             try
             {
-                DivisionComputeContext newContext = new();
+                // Use the engine's options factory so the preview follows the same
+                // DIVISION_COMPUTE_* hooks (debug layer, GPU validation, WARP, shader model)
+                // as the renderer and compiles matching cache entries. Its upload ring is
+                // deliberately small: the preview only uploads a few small structured buffers.
+                newContext = new DivisionComputeContext(
+                    RenderPipeline.CreateComputeContextOptions(defaultUploadRingSizeInBytes: 16 * 1024 * 1024));
                 HLSLTranslationResult translation = HLSLTranslationResult.Success(
-                    DsdfPreviewShader.HlslSource, ["Execute"], nameof(DsdfPreviewShader));
-                HLSLCompilationResult compilation = DivisionShaderCompiler.CompileHLSL(translation);
+                    DsdfPreviewShaderSource.HlslSource, ["Execute"], nameof(DsdfPreviewShader));
+                HLSLCompilationResult compilation = DivisionShaderCompiler.CompileHLSL(
+                    translation, RenderPipeline.ResolveDefaultShaderFlags(), newContext.Options.ShaderModel);
                 if (!compilation.IsSuccess)
                 {
                     error = "DSDF preview shader failed to compile: " + compilation.DebugMessage;
@@ -106,6 +119,8 @@ namespace DivisionEngine.Editor.ViewModels
                     ready = true;
                     error = null;
                 }
+                // Ownership moved into the static fields; the finally must not dispose it.
+                newContext = null;
                 return true;
             }
             catch (Exception ex)
@@ -113,6 +128,48 @@ namespace DivisionEngine.Editor.ViewModels
                 error = "GPU preview unavailable: " + ex.Message;
                 Debug.Warning(error);
                 return false;
+            }
+            finally
+            {
+                // Dispose the preview's second D3D12 device on any failure path (failed
+                // compile, CreateShader throwing, ...) instead of leaking it for the
+                // lifetime of the editor process.
+                newContext?.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// Releases the preview's D3D12 device and cached resources. Intended for app exit;
+        /// a later <see cref="WarmUpAsync"/> recreates them. The preview owns a second
+        /// context/device separate from the renderer's, so this is the only place it is
+        /// released on the normal shutdown path.
+        /// </summary>
+        public static void Shutdown()
+        {
+            lock (Gate)
+            {
+                // GPU resources first, then the shader, then the context that owns them:
+                // DivisionCompute resources must not be disposed after their context.
+                resourceNodes?.Dispose();
+                resourceChains?.Dispose();
+                resourceMaterials?.Dispose();
+                resourceNodes = null;
+                resourceChains = null;
+                resourceMaterials = null;
+                resourceProgram = null;
+                resourceChainCount = 0;
+                resourceMaterialCount = 0;
+                outputTexture?.Dispose();
+                outputTexture = null;
+                outputWidth = 0;
+                outputHeight = 0;
+                shader?.Dispose();
+                shader = null;
+                context?.Dispose();
+                context = null;
+                ready = false;
+                warmupTask = null;
+                error = null;
             }
         }
 
@@ -211,7 +268,7 @@ namespace DivisionEngine.Editor.ViewModels
                     shader.SetStructuredBuffer("materials", resourceMaterials);
                     shader.SetRWTexture2D("outputTexture", outputTexture);
                     shader.Dispatch2D(shader.FindKernel("Execute"), width, height);
-                    float4[] rendered = outputTexture.GetData(context.Context);
+                    float4[] rendered = outputTexture.GetData();
                     pixels = ToBgra(rendered);
                     lastRenderMilliseconds = frameTimer.Elapsed.TotalMilliseconds;
                     return true;

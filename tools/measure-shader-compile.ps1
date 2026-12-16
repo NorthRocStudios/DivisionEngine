@@ -7,8 +7,14 @@
     cache disabled (so every run is a real cold compile) and records:
 
       * per-shader wall time (translate + parallel kernel compile),
-      * per-kernel D3DCompile time and bytecode size,
+      * per-kernel DXC compile time and DXIL bytecode size,
       * the total wall time of the whole run.
+
+    By default it passes --no-create so it measures the DXC stage only, and uses the
+    engine's selected Shader Optimization Level (default O2). Pass -Flags --skip-opt
+    for the fast Od compile. D3D12
+    pipeline-state (PSO) creation is the driver's DXIL compiler and can dominate the
+    large SDF shaders; pass -IncludeCreate to time it as well.
 
     -Mode parallel runs one editor process with every filter, which is how the
     CLI compiles shaders (up to eight in parallel). -Mode serial runs one editor
@@ -22,21 +28,26 @@
     whose name contains it, so use full names when comparing builds.
 
 .PARAMETER Flags
-    D3DCompile optimization flags passed to the CLI.
+    DXC optimization flags passed to the CLI. Empty uses the engine setting (default O2).
+
+.PARAMETER IncludeCreate
+    Also create the D3D12 pipeline states (default: DXC compile only).
 
 .PARAMETER Mode
     serial (one process per shader) or parallel (one process for all shaders).
 
 .EXAMPLE
-    pwsh tools/measure-shader-compile.ps1 -Label after -Flags --skip-opt -Mode parallel
+    pwsh tools/measure-shader-compile.ps1 -Label after -Mode parallel
+    pwsh tools/measure-shader-compile.ps1 -Label fast -Flags --skip-opt -Mode parallel
 #>
 param(
     [string[]] $Filter = @('DivisionEngine.SDFShader3D'),
-    [ValidateSet('--skip-opt', '--opt1', '--opt2', '--opt3', '')]
-    [string] $Flags = '--skip-opt',
+    [ValidateSet('', '--skip-opt', '--opt0', '--opt1', '--opt2', '--opt3')]
+    [string] $Flags = '',
     [ValidateSet('serial', 'parallel')]
     [string] $Mode = 'parallel',
     [string] $Label = 'run',
+    [switch] $IncludeCreate,
     [string] $Exe = 'DivisionEngine\bin\Debug\net10.0\DivisionEngine.Editor.exe',
     [string] $OutputRoot = 'artifacts\shader-compile'
 )
@@ -56,6 +67,7 @@ function Invoke-Compile {
     $arguments = @('--cli', 'compute', 'compile')
     foreach ($f in $Filters) { $arguments += @('--filter', $f) }
     if ($Flags) { $arguments += $Flags }
+    if (-not $IncludeCreate) { $arguments += '--no-create' }
     $arguments += @('--verbose')
     $arguments += @('--hlsl', (Join-Path $outDir "hlsl-$LogName"))
 
@@ -76,17 +88,45 @@ function Invoke-Compile {
 function Read-CompileLog {
     param([string] $Path)
     $shaders = @()
+    $bySimpleName = @{}
+    $events = @()
     $current = $null
     foreach ($line in Get-Content -LiteralPath $Path) {
-        if ($line -match '^(DivisionEngine\.[A-Za-z0-9_.]+)\s*$') {
-            if ($current) { $shaders += $current }
-            $current = [pscustomobject]@{
+        # Kernel events are emitted as each kernel finishes and can appear before the
+        # shader's summary block under parallel compilation. Collect them separately and
+        # attach them by simple shader name after the scan.
+        if ($line -match "^  \[Info\] Shader '([^']+)' kernel '([^']+)': compiled in ([\d,]+) ms \(([\d,]+) bytes\)") {
+            $events += [pscustomobject]@{
                 Shader = $Matches[1]
+                Kernel = $Matches[2]
+                Ms = [int]($Matches[3] -replace ',', '')
+                Bytes = [long]($Matches[4] -replace ',', '')
+            }
+            continue
+        }
+        if ($line -match "^  \[Info\] Shader '([^']+)' kernel '([^']+)': cache hit \(([\d,]+) bytes\)") {
+            $events += [pscustomobject]@{
+                Shader = $Matches[1]
+                Kernel = $Matches[2]
+                Ms = 0
+                Bytes = [long]($Matches[3] -replace ',', '')
+            }
+            continue
+        }
+        if ($line -match '^(DivisionEngine\.[A-Za-z0-9_.+]+)\s*$') {
+            $fullName = $Matches[1]
+            $simpleName = $fullName -replace '^.*[.+]', ''
+            $current = [pscustomobject]@{
+                Shader = $fullName
+                SimpleName = $simpleName
                 HlslLines = 0
                 TranslateMs = 0
                 CompileMs = 0
+                CreateMs = 0
                 Kernels = @()
             }
+            $shaders += $current
+            $bySimpleName[$simpleName] = $current
             continue
         }
         if (-not $current) { continue }
@@ -96,6 +136,9 @@ function Read-CompileLog {
         elseif ($line -match '^\s+timing\s+: translate\s+(\d[\d,]*) ms, compile\s+(\d[\d,]*) ms') {
             $current.TranslateMs = [int]($Matches[1] -replace ',', '')
             $current.CompileMs = [int]($Matches[2] -replace ',', '')
+        }
+        elseif ($line -match '^\s+create\s+:\s+(\d[\d,]*) ms') {
+            $current.CreateMs = [int]($Matches[1] -replace ',', '')
         }
         elseif ($line -match "kernel '([^']+)': compiled in ([\d,]+) ms \(([\d,]+) bytes\)") {
             $current.Kernels += [pscustomobject]@{
@@ -112,7 +155,16 @@ function Read-CompileLog {
             }
         }
     }
-    if ($current) { $shaders += $current }
+
+    foreach ($event in $events) {
+        if ($bySimpleName.ContainsKey($event.Shader)) {
+            $bySimpleName[$event.Shader].Kernels += [pscustomobject]@{
+                Kernel = $event.Kernel
+                Ms = $event.Ms
+                Bytes = $event.Bytes
+            }
+        }
+    }
     return $shaders
 }
 
@@ -139,6 +191,7 @@ $summary = [pscustomobject]@{
     Label = $Label
     Flags = $Flags
     Mode = $Mode
+    IncludeCreate = [bool]$IncludeCreate
     Filters = $Filter
     TotalWallSeconds = [math]::Round($totalWall, 1)
     ExitCodes = @($runs | ForEach-Object { $_.ExitCode })
@@ -150,16 +203,17 @@ $md = [System.Text.StringBuilder]::new()
 [void]$md.AppendLine("# Shader compile timing - $Label")
 [void]$md.AppendLine()
 [void]$md.AppendLine("- Mode: $Mode")
-[void]$md.AppendLine("- Flags: $(if ($Flags) { $Flags } else { '(default O1)' })")
+[void]$md.AppendLine("- Flags: $(if ($Flags) { $Flags } else { '(default: DXC optimized)' })")
+[void]$md.AppendLine("- Create PSO: $([bool]$IncludeCreate)")
 [void]$md.AppendLine("- Total wall: $($summary.TotalWallSeconds) s")
 [void]$md.AppendLine("- Exit codes: $($summary.ExitCodes -join ', ')")
 [void]$md.AppendLine()
-[void]$md.AppendLine('| Shader | HLSL lines | Translate ms | Compile ms | Kernels | Bytecode B |')
-[void]$md.AppendLine('| --- | --- | --- | --- | --- | --- |')
+[void]$md.AppendLine('| Shader | HLSL lines | Translate ms | Compile ms | Create ms | Kernels | Bytecode B |')
+[void]$md.AppendLine('| --- | --- | --- | --- | --- | --- | --- |')
 foreach ($s in $shaders) {
     $kernels = ($s.Kernels | ForEach-Object { "$($_.Kernel) $($_.Ms) ms" }) -join '<br>'
     $bytes = ($s.Kernels | Measure-Object -Property Bytes -Sum).Sum
-    [void]$md.AppendLine("| $($s.Shader) | $($s.HlslLines) | $($s.TranslateMs) | $($s.CompileMs) | $kernels | $bytes |")
+    [void]$md.AppendLine("| $($s.Shader) | $($s.HlslLines) | $($s.TranslateMs) | $($s.CompileMs) | $($s.CreateMs) | $kernels | $bytes |")
 }
 $mdPath = Join-Path $outDir 'summary.md'
 $md.ToString() | Set-Content -LiteralPath $mdPath

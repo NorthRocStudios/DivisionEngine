@@ -88,29 +88,32 @@ namespace DivisionEngine.Editor
         }
 
         /// <summary>
-        /// Warns when the shader cache is empty. Compiling the raymarch shader takes minutes
-        /// with fxc, and it happens inside the first rendered frame, so a cold run otherwise
-        /// looks like a hang with no output.
+        /// Warns when the shader cache has no D3D12 <c>.dxil</c> bytecode. Compiling the
+        /// raymarch shader takes minutes with DXC, and it happens inside the first rendered
+        /// frame, so a cold run otherwise looks like a hang with no output. Stale D3D11
+        /// <c>.dxbc</c> files do not count as a warm cache and are reported separately.
         /// </summary>
         internal static void WarnIfShaderCacheCold()
         {
-            if (System.Environment.GetEnvironmentVariable("DIVISION_DISABLE_SHADER_CACHE") is "1" or "true")
+            if (System.Environment.GetEnvironmentVariable("DIVISION_DISABLE_SHADER_CACHE") is "1" or "true" ||
+                DivisionShaderCompiler.CacheDirectory is null)
             {
                 Console.WriteLine("note: shader cache disabled (DIVISION_DISABLE_SHADER_CACHE) - every shader " +
                                   "is recompiled and the first frame can take several minutes");
                 return;
             }
 
-            string cacheDirectory = Path.Combine(
-                System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData),
-                "DivisionEngine", "ShaderCache");
-
-            bool cold = !Directory.Exists(cacheDirectory) ||
-                        Directory.GetFiles(cacheDirectory).Length == 0;
+            // Same check as the renderer's startup warning: the D3D12 backend only counts
+            // *.dxil, so an old D3D11 *.dxbc cache must not hide a cold D3D12 cache.
+            bool cold = RenderPipeline.IsShaderCacheCold(out bool hasLegacyCache);
 
             if (cold)
                 Console.WriteLine("note: cold shader cache - compiling shaders, the first frame can take " +
                                   "several minutes (this is normal on a fresh checkout or after a shader edit)");
+
+            if (hasLegacyCache)
+                Console.WriteLine("note: legacy D3D11 .dxbc shader cache files are present but ignored by the " +
+                                  "D3D12 backend; delete them or use Edit > Clear Shader Cache to reclaim the space");
         }
 
         internal static bool RunBench(string[] args)
@@ -248,6 +251,7 @@ namespace DivisionEngine.Editor
 
             RenderPipeline pipeline = new();
             pipeline.BindCurrentWorld();
+            pipeline.ReadIdsOnOffscreen = false; // golden captures only need the colour
             pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)debugMode;
 
             // Editor overlay check: the grid is normally enabled by the Environment
@@ -719,6 +723,26 @@ namespace DivisionEngine.Editor
 
         private static void ApplyTestRenderOptions(string[] args)
         {
+            // Per-run shader compilation overrides for benchmarking: the editor settings
+            // remain the persistent defaults, while these let one CLI run compare DXC
+            // optimization levels or shader models without touching the saved settings.
+            string? shaderOpt = GetOptionalString(args, "--shader-opt");
+            if (shaderOpt is not null)
+            {
+                if (!RenderPipeline.TryParseOptimizationLevel(shaderOpt, out _))
+                    throw new ArgumentException("--shader-opt expects od, o1, o2 or o3.");
+                System.Environment.SetEnvironmentVariable("DIVISION_SHADER_OPT_LEVEL", shaderOpt);
+            }
+
+            string? shaderModel = GetOptionalString(args, "--shader-model");
+            if (shaderModel is not null)
+            {
+                if (!RenderPipeline.TryParseShaderModel(shaderModel, out DivisionShaderModel model))
+                    throw new ArgumentException("--shader-model expects cs_6_0 through cs_6_9.");
+                System.Environment.SetEnvironmentVariable(
+                    "DIVISION_COMPUTE_SHADER_MODEL", RenderPipeline.FormatShaderModel(model));
+            }
+
             ApplyCtssOptions(args);
             ApplySmaaOptions(args);
             ApplyFxaaOptions(args);

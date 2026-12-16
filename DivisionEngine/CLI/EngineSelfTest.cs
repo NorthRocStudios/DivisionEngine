@@ -10,7 +10,6 @@ using DivisionEngine.Components.SDFs;
 using DivisionEngine.Editor.Systems;
 using DivisionEngine.Editor.Undo;
 using DivisionEngine.Input;
-using DivisionEngine.Settings;
 using DivisionEngine.Projects.Assets;
 using DivisionEngine.Serialization;
 using System;

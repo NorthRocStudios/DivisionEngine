@@ -236,16 +236,62 @@ namespace DivisionEngine.Systems
             LoadedChunkCount = 0;
             PendingChunkCount = 0;
 
-            bakeShader?.Dispose();
-            bakeShader = null;
-            bakeShaderContext = null;
-            chunkStreamShader?.Dispose();
-            chunkStreamShader = null;
-            chunkStreamShaderContext = null;
+            // The static bake/stream shaders belong to the compute context and are released
+            // by RenderPipeline's device teardown (TerrainSystem.ReleaseGpuShaders()). They
+            // are deliberately not disposed here: world unload runs on the UI thread, and
+            // disposing a shader waits for the queue idle while the render thread may be
+            // holding the context lock inside a readback. Keeping them alive lets the next
+            // terrain reuse them and avoids stalling project-open.
 
             // The pipeline rebuilds its terrain buffers from these empty arrays, which
             // releases the GPU copies that were sized but now hold nothing.
             UpdatedTerrainData?.Invoke();
+        }
+
+        /// <summary>
+        /// Releases the static terrain GPU shaders and their context references without
+        /// dropping the heightmap state. Called by the render pipeline while the compute
+        /// context is still alive (before it is disposed for device loss or shutdown): the
+        /// shaders belong to the old context, and the next GPU bake recreates them on the
+        /// replacement context. Defensive against a removed device.
+        /// </summary>
+        public static void ReleaseGpuShaders()
+        {
+            lock (stateLock)
+            {
+                ReleaseGpuShadersLocked();
+            }
+        }
+
+        /// <summary>
+        /// Drops the cached bake/stream shaders and their context references. Caller holds
+        /// <see cref="stateLock"/>.
+        /// </summary>
+        private static void ReleaseGpuShadersLocked()
+        {
+            DivisionShader? bake = bakeShader;
+            DivisionShader? stream = chunkStreamShader;
+            bakeShader = null;
+            chunkStreamShader = null;
+            bakeShaderContext = null;
+            chunkStreamShaderContext = null;
+
+            DisposeShaderSafely(bake, "bake");
+            DisposeShaderSafely(stream, "chunk stream");
+        }
+
+        private static void DisposeShaderSafely(DivisionShader? shader, string name)
+        {
+            if (shader is null) return;
+
+            try
+            {
+                shader.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Debug.Warning($"Terrain: failed to dispose the static {name} shader", ex);
+            }
         }
 
         /// <summary>
@@ -912,7 +958,7 @@ namespace DivisionEngine.Systems
             chunkStreamShader.SetRWBuffer("output", output);
             chunkStreamShader.Dispatch2D(chunkStreamShader.FindKernel("Execute"), stride, count * stride);
 
-            return output.GetData(context.Context);
+            return output.GetData();
         }
 
         private static bool IsDesired(TerrainState state, TerrainChunkKey key)
@@ -976,7 +1022,7 @@ namespace DivisionEngine.Systems
             bakeShader.SetRWBuffer("output", output);
             bakeShader.Dispatch2D(bakeShader.FindKernel("Execute"), stride, stride);
 
-            return output.GetData(context.Context);
+            return output.GetData();
         }
 
         private static float3 GetCameraPosition()

@@ -7,6 +7,7 @@
 //
 using Avalonia.Threading;
 using DivisionEngine.Editor.Tasks;
+using DivisionEngine.Rendering;
 using Material.Icons;
 using System;
 using System.Collections.Generic;
@@ -70,7 +71,9 @@ namespace DivisionEngine.Editor.Systems
                 // Cache-aware: a shader whose source changed is compiled here (in the
                 // background) and its cache entry is refreshed, so the swap below is a
                 // cache hit even for the expensive raymarching shader. Unchanged shaders
-                // reuse their cached bytecode.
+                // reuse their cached bytecode. The shader model matches the live renderer
+                // context so reload and renderer look at the same cache entries.
+                DivisionShaderModel shaderModel = RenderPipeline.EngineShaderModel;
                 int workers = Math.Min(4, Math.Max(1, Environment.ProcessorCount - 2));
                 Parallel.ForEach(shaders, new ParallelOptions { MaxDegreeOfParallelism = workers }, shader =>
                 {
@@ -78,7 +81,9 @@ namespace DivisionEngine.Editor.Systems
                     {
                         DivisionShaderCompiler compiler = new();
                         HLSLTranslationResult translation = compiler.TranslateShader(shader);
-                        if (!translation.IsSuccess || !DivisionShaderCompiler.CompileHLSL(translation).IsSuccess)
+                        if (!translation.IsSuccess ||
+                            !DivisionShaderCompiler.CompileHLSL(
+                                translation, RenderPipeline.ResolveShaderFlags(shader), shaderModel).IsSuccess)
                             Interlocked.Increment(ref failed);
                     }
                     catch (Exception ex)

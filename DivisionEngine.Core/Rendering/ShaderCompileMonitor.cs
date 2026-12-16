@@ -9,23 +9,34 @@ using System.Diagnostics;
 
 namespace DivisionEngine.Rendering
 {
+    /// <summary>Which stage of a shader build a task is reporting.</summary>
+    public enum ShaderCompilePhase
+    {
+        /// <summary>DXC is compiling one kernel's HLSL to DXIL.</summary>
+        DxcCompile,
+        /// <summary>The graphics driver is creating the D3D12 pipeline state(s).</summary>
+        PipelineState,
+    }
+
     /// <summary>
-    /// One kernel compile that is currently inside D3DCompile.
+    /// One kernel compile that is currently inside DXC.
     /// </summary>
     /// <remarks>
-    /// D3DCompile has no progress callback: a kernel is one blocking call that can take
+    /// DXC has no progress callback: a kernel is one blocking call that can take
     /// minutes. A snapshot carries the stage and the elapsed time instead, which is what
     /// lets the editor show a live (indeterminate) task rather than a frozen one.
     /// </remarks>
     public readonly struct ShaderCompileSnapshot
     {
         /// <summary>Creates a snapshot.</summary>
-        public ShaderCompileSnapshot(string shader, string kernel, string flags, double elapsedSeconds)
+        public ShaderCompileSnapshot(string shader, string kernel, string flags, double elapsedSeconds,
+            ShaderCompilePhase phase = ShaderCompilePhase.DxcCompile)
         {
             Shader = shader;
             Kernel = kernel;
             Flags = flags;
             ElapsedSeconds = elapsedSeconds;
+            Phase = phase;
         }
 
         /// <summary>Shader type name, e.g. <c>SDFShader3D</c>.</summary>
@@ -34,11 +45,32 @@ namespace DivisionEngine.Rendering
         /// <summary>Kernel (entry point) being compiled.</summary>
         public string Kernel { get; }
 
-        /// <summary>D3DCompile flags the kernel is compiled with.</summary>
+        /// <summary>DXC flags the kernel is compiled with.</summary>
         public string Flags { get; }
 
         /// <summary>Seconds since this kernel's compile started.</summary>
         public double ElapsedSeconds { get; }
+
+        /// <summary>DXC compile or pipeline-state creation.</summary>
+        public ShaderCompilePhase Phase { get; }
+
+        /// <summary>
+        /// 1-based index of the kernel currently being turned into a pipeline state, or 0
+        /// while the first one is starting / before any progress is known.
+        /// </summary>
+        public int KernelStep { get; init; }
+
+        /// <summary>Number of kernels in the pipeline-state phase, or 0 when unknown.</summary>
+        public int KernelTotal { get; init; }
+
+        /// <summary>
+        /// Number of pipeline-state creations currently in flight. Greater than 1 when the
+        /// memory-budgeted parallel scheduler is running several kernels at once.
+        /// </summary>
+        public int InFlightKernels { get; init; }
+
+        /// <summary>Seconds the current pipeline-state kernel has been running.</summary>
+        public double KernelElapsedSeconds { get; init; }
     }
 
     /// <summary>
@@ -53,7 +85,8 @@ namespace DivisionEngine.Rendering
     /// threads and the monitor is thread-safe.
     /// </para>
     /// <para>
-    /// Only the D3DCompile stage is tracked, because that is the multi-minute one.
+    /// DXC kernel compiles are tracked from the compiler log; the driver's blocking
+    /// pipeline-state creation is reported explicitly through <see cref="BeginPipelineState"/>.
     /// Translation is seconds (and is already visible in the log), so it gets no task.
     /// </para>
     /// </remarks>
@@ -73,10 +106,22 @@ namespace DivisionEngine.Rendering
             public string Shader = string.Empty;
             public string Kernel = string.Empty;
             public string Flags = string.Empty;
+            public ShaderCompilePhase Phase;
             public double StartedSeconds;
+            public int TotalKernels;
+            public int CompletedKernels;
+            public readonly Dictionary<string, InFlightKernel> InFlight = new(StringComparer.Ordinal);
         }
 
-        private static string Key(string shader, string kernel) => shader + "|" + kernel;
+        private readonly struct InFlightKernel(string name, int step, double startedSeconds)
+        {
+            public string Name { get; } = name;
+            public int Step { get; } = step;
+            public double StartedSeconds { get; } = startedSeconds;
+        }
+
+        private static string Key(string shader, string kernel, ShaderCompilePhase phase) =>
+            phase == ShaderCompilePhase.PipelineState ? shader + "|#pso" : shader + "|" + kernel;
 
         /// <summary>
         /// Subscribes to the shader compiler log. Idempotent and cheap; call it before
@@ -113,12 +158,84 @@ namespace DivisionEngine.Rendering
                 double now = Clock.Elapsed.TotalSeconds;
                 foreach (ActiveCompile compile in Active.Values)
                 {
-                    result.Add(new ShaderCompileSnapshot(
-                        compile.Shader, compile.Kernel, compile.Flags,
-                        Math.Max(0.0, now - compile.StartedSeconds)));
+                    if (compile.Phase == ShaderCompilePhase.PipelineState)
+                    {
+                        InFlightKernel current = default;
+                        int inFlight = 0;
+                        foreach (InFlightKernel kernel in compile.InFlight.Values)
+                        {
+                            inFlight++;
+                            if (kernel.Step >= current.Step) current = kernel;
+                        }
+
+                        result.Add(new ShaderCompileSnapshot(
+                            compile.Shader, current.Step > 0 ? current.Name : compile.Kernel, compile.Flags,
+                            Math.Max(0.0, now - compile.StartedSeconds), compile.Phase)
+                        {
+                            KernelStep = current.Step > 0 ? current.Step : Math.Min(compile.CompletedKernels, compile.TotalKernels),
+                            KernelTotal = compile.TotalKernels,
+                            InFlightKernels = inFlight,
+                            KernelElapsedSeconds = current.Step > 0 ? Math.Max(0.0, now - current.StartedSeconds) : 0.0,
+                        });
+                    }
+                    else
+                    {
+                        result.Add(new ShaderCompileSnapshot(
+                            compile.Shader, compile.Kernel, compile.Flags,
+                            Math.Max(0.0, now - compile.StartedSeconds), compile.Phase));
+                    }
                 }
-                result.Sort(static (a, b) => string.CompareOrdinal(a.Shader, b.Shader));
+                result.Sort(static (a, b) =>
+                {
+                    int byShader = string.CompareOrdinal(a.Shader, b.Shader);
+                    if (byShader != 0) return byShader;
+                    int byPhase = a.Phase.CompareTo(b.Phase);
+                    return byPhase != 0 ? byPhase : string.CompareOrdinal(a.Kernel, b.Kernel);
+                });
                 return result;
+            }
+        }
+
+        /// <summary>
+        /// Reports the blocking D3D12 pipeline-state creation that follows DXC. The driver
+        /// exposes no progress inside this call, so the task is indeterminate like the DXC
+        /// kernels; it keeps the task list alive across the compile-to-PSO handoff, which
+        /// is the longest part of a cold optimized SDF build.
+        /// </summary>
+        /// <param name="shader">Shader type name.</param>
+        /// <param name="flags">DXC flags string (used by the task title).</param>
+        /// <param name="kernelCount">
+        /// Number of kernels whose pipeline states will be created, so the task can show
+        /// "kernel N/M" before the first kernel reports in.
+        /// </param>
+        public static IDisposable BeginPipelineState(string shader, string flags, int kernelCount = 0)
+        {
+            string key = Key(shader, "#pso", ShaderCompilePhase.PipelineState);
+            lock (Sync)
+            {
+                Active[key] = new ActiveCompile
+                {
+                    Shader = shader,
+                    Kernel = "pipeline state",
+                    Flags = flags,
+                    Phase = ShaderCompilePhase.PipelineState,
+                    StartedSeconds = Clock.Elapsed.TotalSeconds,
+                    TotalKernels = kernelCount,
+                };
+            }
+            return new Scope(() =>
+            {
+                lock (Sync) Active.Remove(key);
+            });
+        }
+
+        private sealed class Scope(Action onDispose) : IDisposable
+        {
+            private int disposed;
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref disposed, 1) == 0) onDispose();
             }
         }
 
@@ -137,12 +254,35 @@ namespace DivisionEngine.Rendering
         private static void OnShaderLog(ShaderLogLevel level, string message)
         {
             if (string.IsNullOrEmpty(message)) return;
+            if (TryParsePipelineState(message, out string psoShader, out string psoKernel,
+                    out int step, out int total, out bool psoStarting, out bool psoFinished))
+            {
+                lock (Sync)
+                {
+                    string psoKey = Key(psoShader, "#pso", ShaderCompilePhase.PipelineState);
+                    if (!Active.TryGetValue(psoKey, out ActiveCompile? active)) return;
+
+                    if (total > 0) active.TotalKernels = total;
+                    if (psoStarting)
+                    {
+                        active.InFlight[psoKernel] = new InFlightKernel(
+                            psoKernel, step, Clock.Elapsed.TotalSeconds);
+                    }
+                    else if (psoFinished)
+                    {
+                        if (active.InFlight.Remove(psoKernel) || step > 0)
+                            active.CompletedKernels = Math.Max(active.CompletedKernels, step);
+                    }
+                }
+                return;
+            }
+
             if (!TryParse(message, out string shader, out string kernel, out string flags, out bool starting))
                 return;
 
             lock (Sync)
             {
-                string key = Key(shader, kernel);
+                string key = Key(shader, kernel, ShaderCompilePhase.DxcCompile);
                 if (starting)
                 {
                     Active[key] = new ActiveCompile
@@ -150,6 +290,7 @@ namespace DivisionEngine.Rendering
                         Shader = shader,
                         Kernel = kernel,
                         Flags = flags,
+                        Phase = ShaderCompilePhase.DxcCompile,
                         StartedSeconds = Clock.Elapsed.TotalSeconds,
                     };
                     return;
@@ -203,6 +344,62 @@ namespace DivisionEngine.Rendering
             if (rest.StartsWith(": cache hit", StringComparison.Ordinal)) return true;
             if (rest.StartsWith(": compilation failed", StringComparison.Ordinal)) return true;
             return false;
+        }
+
+        /// <summary>
+        /// Parses the pipeline-state progress lines emitted by <c>DivisionShader</c>:
+        /// <c>Shader 'X' kernel 'Y': creating pipeline state (2/6, ...)</c>,
+        /// <c>... pipeline state created in 123 ms (2/6, ...)</c> and
+        /// <c>... pipeline state failed after 12 ms: ...</c>. Starts and finishes are
+        /// matched against an active <see cref="BeginPipelineState"/> scope, so the
+        /// synchronous/no-task call paths are unaffected.
+        /// </summary>
+        private static bool TryParsePipelineState(string message, out string shader, out string kernel,
+            out int step, out int total, out bool starting, out bool finished)
+        {
+            shader = string.Empty;
+            kernel = string.Empty;
+            step = 0;
+            total = 0;
+            starting = false;
+            finished = false;
+
+            int shaderStart = message.IndexOf("Shader '", StringComparison.Ordinal);
+            if (shaderStart < 0) return false;
+            int shaderEnd = message.IndexOf('\'', shaderStart + 8);
+            if (shaderEnd < 0) return false;
+            shader = message[(shaderStart + 8)..shaderEnd];
+
+            int kernelStart = message.IndexOf("kernel '", shaderEnd, StringComparison.Ordinal);
+            if (kernelStart < 0) return false;
+            int kernelEnd = message.IndexOf('\'', kernelStart + 8);
+            if (kernelEnd < 0) return false;
+            kernel = message[(kernelStart + 8)..kernelEnd];
+
+            string rest = message.AsSpan(kernelEnd + 1).ToString();
+            if (rest.StartsWith(": creating pipeline state", StringComparison.Ordinal))
+                starting = true;
+            else if (rest.StartsWith(": pipeline state created in", StringComparison.Ordinal) ||
+                     rest.StartsWith(": pipeline state failed after", StringComparison.Ordinal))
+                finished = true;
+            else
+                return false;
+
+            int open = rest.IndexOf('(');
+            if (open >= 0)
+            {
+                int slash = rest.IndexOf('/', open + 1);
+                int close = rest.IndexOfAny([',', ')'], Math.Max(slash + 1, open + 1));
+                if (slash > open && close > slash &&
+                    int.TryParse(rest.AsSpan(open + 1, slash - open - 1), out int s) &&
+                    int.TryParse(rest.AsSpan(slash + 1, close - slash - 1), out int t))
+                {
+                    step = s;
+                    total = t;
+                }
+            }
+
+            return true;
         }
     }
 }

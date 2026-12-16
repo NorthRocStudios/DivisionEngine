@@ -30,6 +30,13 @@ namespace DivisionEngine.Rendering.Denoising
     /// and the history colour is clamped to the current frame's local min/max so stale
     /// content (a moving reflection, a light change) cannot leave a trail.
     /// </para>
+    /// <para>
+    /// The local 3x3 min/max used by that clamp is staged through groupshared memory:
+    /// each 8x8 thread group cooperatively loads a 10x10 tile (its own pixels plus a
+    /// one-texel halo) of object IDs and current reflection/refraction samples, then
+    /// reads the nine neighbours from the tile after a group barrier. Every thread in
+    /// the group loads before any of the early-outs, so the barrier is always reached.
+    /// </para>
     /// </remarks>
     [Shader]
     public struct TemporalDenoiseShader
@@ -139,6 +146,14 @@ namespace DivisionEngine.Rendering.Denoising
         /// <summary>Accumulated refraction target.</summary>
         [ShaderResource] public RWTexture2D<float4> outputRefraction;
 
+        // 10x10 tile (the 8x8 group plus a one-texel halo) for the spatial clamp.
+        // 100 * (4 + 12 + 12) = 2,800 bytes, well under the 32 KiB per-group limit.
+        // Out-of-image tiles store sentinel ID -1, which can never match a centre
+        // pixel because the clamp only runs when objectIndex >= 0.
+        [GroupShared(100)] public int[] tileObjectIds;
+        [GroupShared(100)] public float3[] tileReflection;
+        [GroupShared(100)] public float3[] tileRefraction;
+
         /// <summary>Rec. 709 luminance.</summary>
         private static float Luminance(float3 color)
         {
@@ -166,6 +181,55 @@ namespace DivisionEngine.Rendering.Denoising
         public void Execute(uint3 id)
         {
             int2 pixel = new int2((int)id.x, (int)id.y);
+
+            // Cooperatively load the 10x10 tile this 8x8 group needs for the 3x3
+            // clamp below: the group's own pixels plus a one-texel halo. Each of the
+            // 64 threads loads one or two entries (100 total), replacing the nine
+            // object-ID and up to eighteen reflection/refraction global loads every
+            // accepted pixel used to issue with ~1.6 loads per tile entry.
+            //
+            // The barrier runs before every early-out, and the tile load runs before
+            // the barrier whenever historyValid is non-zero: all threads in a group must reach
+            // the barrier, including threads past the image edge and checkerboard
+            // pixels that are only carried forward. Entries outside the image get
+            // sentinel ID -1 and zero samples; the neighbourhood loop keeps its
+            // original bounds check, so edge behaviour is unchanged.
+            //
+            // historyValid is a dispatch-wide uniform: when it is 0 every thread takes
+            // the "no usable history" early-out and the tile is never read, so the
+            // load is skipped (the barrier below stays unconditional). This keeps a
+            // history reset from paying the tile-load cost for a frame that cannot
+            // use it.
+            int localX = pixel.x & 7;
+            int localY = pixel.y & 7;
+            int groupOriginX = pixel.x - localX;
+            int groupOriginY = pixel.y - localY;
+            int threadIndex = localY * 8 + localX;
+            if (historyValid != 0)
+            {
+                for (int i = threadIndex; i < 100; i += 64)
+                {
+                    int tileY = i / 10;
+                    int tileX = i - tileY * 10;
+                    int sampleX = groupOriginX - 1 + tileX;
+                    int sampleY = groupOriginY - 1 + tileY;
+                    if (sampleX >= 0 && sampleX < (int)width && sampleY >= 0 && sampleY < (int)height)
+                    {
+                        int2 samplePixel = new int2(sampleX, sampleY);
+                        tileObjectIds[i] = (int)objectIdBuffer[sampleX + sampleY * (int)width].x;
+                        tileReflection[i] = currentReflection[samplePixel].rgb;
+                        tileRefraction[i] = currentRefraction[samplePixel].rgb;
+                    }
+                    else
+                    {
+                        tileObjectIds[i] = -1;
+                        tileReflection[i] = new float3(0f);
+                        tileRefraction[i] = new float3(0f);
+                    }
+                }
+            }
+            Barriers.GroupMemoryBarrierWithGroupSync();
+
             if (pixel.x >= (int)width || pixel.y >= (int)height) return;
 
             // Checkerboard rendering refreshes only half of the pixels each frame. A pixel
@@ -288,10 +352,11 @@ namespace DivisionEngine.Rendering.Denoising
                                 if (samplePixel.x < 0 || samplePixel.x >= (int)width ||
                                     samplePixel.y < 0 || samplePixel.y >= (int)height)
                                     continue;
-                                if ((int)objectIdBuffer[samplePixel.x + samplePixel.y * (int)width].x != objectIndex)
+                                int sampleIndex = (localY + 1 + dy) * 10 + (localX + 1 + dx);
+                                if (tileObjectIds[sampleIndex] != objectIndex)
                                     continue;
-                                float3 sampleRefl = currentReflection[samplePixel].rgb;
-                                float3 sampleRefr = currentRefraction[samplePixel].rgb;
+                                float3 sampleRefl = tileReflection[sampleIndex];
+                                float3 sampleRefr = tileRefraction[sampleIndex];
                                 if (!IsFinite(sampleRefl) || !IsFinite(sampleRefr)) continue;
                                 minRefl = math.min(minRefl, sampleRefl);
                                 maxRefl = math.max(maxRefl, sampleRefl);

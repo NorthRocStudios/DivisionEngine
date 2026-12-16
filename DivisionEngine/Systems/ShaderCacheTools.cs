@@ -19,22 +19,25 @@ namespace DivisionEngine.Editor.Systems
     /// </summary>
     /// <remarks>
     /// Deleting the on-disk bytecode cache is the only way to measure a real cold shader
-    /// compile after the cache has warmed up. The renderer's compiled shaders are dropped in
-    /// the same step, so the next frame takes the normal cold path: the shaders the renderer
-    /// needs are compiled on demand (shown in the task list) and the background preload
-    /// refills the rest of the cache. That is exactly what a fresh checkout does.
+    /// compile after the cache has warmed up. Both D3D12 <c>.dxil</c> entries and legacy
+    /// D3D11 <c>.dxbc</c> entries left over from before the backend switch are removed, so
+    /// the old files do not keep occupying the cache directory. The renderer's compiled
+    /// shaders are dropped in the same step, so the next frame takes the normal cold path:
+    /// the shaders the renderer needs are compiled on demand (shown in the task list) and
+    /// the background preload refills the rest of the cache. That is exactly what a fresh
+    /// checkout does.
     /// </remarks>
     internal static class ShaderCacheTools
     {
         /// <summary>
-        /// Deletes every cached bytecode file, drops the compiled shaders and recompiles
-        /// them from source in the background.
+        /// Deletes every cached D3D12 <c>.dxil</c> and legacy D3D11 <c>.dxbc</c> bytecode
+        /// file, drops the compiled shaders and recompiles them from source in the background.
         /// </summary>
         public static void ClearAndRecompile()
         {
             EditorTask task = EditorTaskManager.Create(
                 "Shader Cache",
-                "Clearing the compiled shader cache",
+                "Clearing the compiled shader cache (DXIL and legacy DXBC)",
                 0f,
                 MaterialIconKind.Delete);
 
@@ -48,20 +51,25 @@ namespace DivisionEngine.Editor.Systems
                 {
                     if (directory.Length > 0 && Directory.Exists(directory))
                     {
-                        foreach (string file in Directory.EnumerateFiles(directory, "*.dxbc"))
+                        // The D3D12 backend caches *.dxil; *.dxbc files are leftovers from
+                        // the D3D11/FXC builds, ignored by DXC but still occupying space.
+                        foreach (string pattern in new[] { "*.dxil", "*.dxbc" })
                         {
-                            try
+                            foreach (string file in Directory.EnumerateFiles(directory, pattern))
                             {
-                                bytes += new FileInfo(file).Length;
-                                File.Delete(file);
-                                removed++;
-                            }
-                            catch (IOException)
-                            {
-                                // A compile is writing it right now; leave it.
-                            }
-                            catch (UnauthorizedAccessException)
-                            {
+                                try
+                                {
+                                    bytes += new FileInfo(file).Length;
+                                    File.Delete(file);
+                                    removed++;
+                                }
+                                catch (IOException)
+                                {
+                                    // A compile is writing it right now; leave it.
+                                }
+                                catch (UnauthorizedAccessException)
+                                {
+                                }
                             }
                         }
                     }

@@ -73,6 +73,9 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 | [System.Management](https://github.com/dotnet/runtime) | 11.0.0 | MIT |
 | [Avalonia.Fonts.Inter](https://github.com/rsms/inter) (Inter typeface) | 12.1.6 | SIL Open Font License 1.1 |
 | .NET runtime and SDK | 10.0 | MIT |
+| [Vortice.Direct3D12](https://github.com/amerkoleci/Vortice.Windows) (via DivisionCompute) | 3.8.3 | MIT |
+| [Vortice.Dxc](https://github.com/amerkoleci/Vortice.Windows) (via DivisionCompute) | 3.8.3 | MIT |
+| [Vortice.Dxc.Native](https://github.com/amerkoleci/Vortice.Windows) (bundles Microsoft DirectX Shader Compiler 1.9.2602.17) | 1.0.5 | Microsoft DirectX Shader Compiler license (`LICENSE-MS.txt` in the package) |
 
 ## First-party packages
 

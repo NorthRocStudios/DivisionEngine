@@ -23,11 +23,9 @@ using System.Reflection;
 using System.Text;
 using System.Threading.Tasks;
 using DivisionEngine.Graphics;
-using Vortice.D3DCompiler;
 using DivisionEngine.MathLib;
 using DivisionEngine.Rendering;
 using SkiaSharp;
-using Vortice.DXGI;
 using M2 = DivisionEngine.MathLib.float2;
 using M3 = DivisionEngine.MathLib.float3;
 using M4 = DivisionEngine.MathLib.float4;
@@ -62,6 +60,7 @@ namespace DivisionEngine.Editor
                     case "list": return RunList(args);
                     case "compile": return RunCompile(args);
                     case "selftest": return RunSelfTest(args);
+                    case "featuretest": return FeatureTestRun.Run(args);
                     case "help":
                     case "--help":
                     case "-h":
@@ -97,11 +96,20 @@ namespace DivisionEngine.Editor
                             Options: --filter <text>
                   compile   Translate and compile shaders; fails on any error
                             Options: --filter <text> --hlsl <dir> --print-hlsl --verbose
-                                     --translate-only --skip-opt --opt1 --opt2 --opt3
-                            Compiled bytecode is cached under %LOCALAPPDATA%\DivisionEngine\ShaderCache;
-                            set DIVISION_DISABLE_SHADER_CACHE=1 to always recompile.
+                                     --translate-only
+                                     --skip-opt/--opt0 --opt1 --opt2 --opt3
+                                     (default: engine Shader Optimization Level, O2)
+                                     --shader-model <cs_6_0|cs_6_1|...|cs_6_9>
+                                     --no-create (skip D3D12 pipeline-state creation)
+                                     --cache-dir <dir>
+                            Compiled DXIL is cached as .dxil under
+                            %LOCALAPPDATA%\DivisionEngine\ShaderCache; set
+                            DIVISION_DISABLE_SHADER_CACHE=1 to always recompile.
                   selftest  Run probe shaders and compare GPU output with the CPU reference
-                            Options: --iterations N --out <dir>
+                            Options: --iterations N --out <dir> --verbose
+                  featuretest  Exercise 0.9.0 features: groupshared, wave/SM6.5, work graphs,
+                               async queues, command lists, fences and partial buffer uploads
+                            Options: --filter <text> --verbose --debug-layer --warp
                   help      Show this message
 
                 'selftest' renders at 256x192 with every probe, so the CPU reference and the
@@ -117,19 +125,13 @@ namespace DivisionEngine.Editor
             Console.WriteLine($"DivisionMath   : {DescribeDivisionMathVersion()}");
 
             using DivisionComputeContext context = new();
-            using IDXGIDevice dxgiDevice = context.Device.QueryInterface<IDXGIDevice>();
-            dxgiDevice.GetAdapter(out IDXGIAdapter adapter);
-            using (adapter)
-            {
-                AdapterDescription description = adapter.Description;
-                Console.WriteLine($"Adapter        : {description.Description}");
-                Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                    "Vendor/Device  : 0x{0:X4} / 0x{1:X4}", description.VendorId, description.DeviceId));
-                Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                    "Dedicated VRAM : {0:N0} MB", description.DedicatedVideoMemory / (1024 * 1024)));
-            }
-
-            Console.WriteLine($"Feature level  : {context.Device.FeatureLevel}");
+            Console.WriteLine($"Adapter        : {context.Features.AdapterName}");
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "Dedicated VRAM : {0:N0} MB", context.Features.DedicatedVideoMemory / (1024 * 1024)));
+            Console.WriteLine($"Feature level  : {context.Features.FeatureLevel}");
+            Console.WriteLine($"Highest shader : {context.Features.HighestShaderModel}");
+            Console.WriteLine($"Wave ops       : {context.Features.SupportsWaveOps} (lanes {context.Features.WaveLaneCountMin}..{context.Features.WaveLaneCountMax})");
+            Console.WriteLine($"Work graphs    : {context.Features.SupportsWorkGraphs} ({context.Features.WorkGraphsTier})");
             Console.WriteLine($"Device removed : {context.Device.DeviceRemovedReason}");
 
             List<Type> shaders = DiscoverShaderTypes();
@@ -231,16 +233,34 @@ namespace DivisionEngine.Editor
             string? cacheDirectory = GetString(args, "--cache-dir", null);
             bool printHlsl = HasFlag(args, "--print-hlsl");
             bool verbose = HasFlag(args, "--verbose");
+            // Pipeline-state creation runs the driver's DXIL compiler and can dominate a
+            // cold build of the large SDF shaders. Skip it when measuring DXC compile time
+            // or validating HLSL without paying the driver cost.
+            bool skipCreate = HasFlag(args, "--no-create");
 
-            // Diagnosing D3DCompile cost: the optimizer is by far the most expensive
-            // stage for the large raymarching shader.
-            ShaderFlags compileFlags = ShaderFlags.None;
-            if (HasFlag(args, "--skip-opt")) compileFlags = ShaderFlags.SkipOptimization;
+            // Diagnosing DXC cost: the optimizer is by far the most expensive
+            // stage for the large raymarching shader. Default to the engine's selected
+            // level (O2) unless the command line overrides it for this sweep.
+            ShaderFlags compileFlags = RenderPipeline.ResolveDefaultShaderFlags();
+            if (HasFlag(args, "--skip-opt") || HasFlag(args, "--opt0"))
+                compileFlags = ShaderFlags.SkipOptimization;
             else if (HasFlag(args, "--opt1")) compileFlags = ShaderFlags.OptimizationLevel1;
             else if (HasFlag(args, "--opt2")) compileFlags = ShaderFlags.OptimizationLevel2;
             else if (HasFlag(args, "--opt3")) compileFlags = ShaderFlags.OptimizationLevel3;
 
-            // Translation-only runs skip D3DCompile: useful while iterating on a
+            DivisionShaderModel shaderModel = RenderPipeline.ResolveShaderModel();
+            string? requestedModel = GetString(args, "--shader-model", null);
+            if (requestedModel is not null)
+            {
+                if (!RenderPipeline.TryParseShaderModel(requestedModel, out shaderModel))
+                {
+                    Console.Error.WriteLine($"--shader-model: '{requestedModel}' is not a shader model (expected cs_6_0..cs_6_9).");
+                    DivisionCLI.SetExitCode(1);
+                    return true;
+                }
+            }
+
+            // Translation-only runs skip DXC: useful while iterating on a
             // shader and when dumping HLSL for external analysis.
             bool translateOnly = HasFlag(args, "--translate-only");
 
@@ -270,7 +290,7 @@ namespace DivisionEngine.Editor
             long bytecodeBytes = 0;
             object outputLock = new();
 
-            // Per-kernel D3DCompile timings are only reported through the compiler's log
+            // Per-kernel DXC timings are only reported through the compiler's log
             // event. Surface them with --verbose so a compile-time investigation does not
             // need the editor's log file.
             void OnCompilerLog(ShaderLogLevel level, string message)
@@ -279,10 +299,17 @@ namespace DivisionEngine.Editor
             }
             if (verbose) DivisionShaderCompiler.Log += OnCompilerLog;
 
-            using DivisionComputeContext context = new();
+            DivisionComputeContextOptions contextOptions = RenderPipeline.CreateComputeContextOptions();
+            contextOptions.ShaderModel = shaderModel;
+            using DivisionComputeContext context = new(contextOptions);
+            if (verbose)
+            {
+                Console.WriteLine($"  dxc opt  : {RenderPipeline.FormatOptimization(compileFlags)} ({compileFlags})");
+                Console.WriteLine($"  shader   : {RenderPipeline.FormatShaderModel(shaderModel)}");
+            }
 
             // Shaders are independent, so the whole translate+compile pipeline runs in
-            // parallel. D3DCompile is single-threaded per kernel, but the engine has
+            // parallel. DXC is invoked per kernel, but the engine has
             // more than twenty shaders and this is the difference between a slow serial
             // sweep and a fast one. Interleaved output is not readable, so HLSL printing
             // forces a serial run.
@@ -297,7 +324,7 @@ namespace DivisionEngine.Editor
             {
                 StringBuilder output = new();
                 Stopwatch stopwatch = Stopwatch.StartNew();
-                HLSLTranslationResult translation = context.Compiler.TranslateShader(shader);
+                HLSLTranslationResult translation = TranslateShaderForCompile(context, shader);
                 long translateMs = stopwatch.ElapsedMilliseconds;
 
                 output.AppendLine(shader.FullName);
@@ -345,7 +372,8 @@ namespace DivisionEngine.Editor
                 }
 
                 stopwatch.Restart();
-                HLSLCompilationResult compilation = DivisionShaderCompiler.CompileHLSL(translation, compileFlags);
+                HLSLCompilationResult compilation = DivisionShaderCompiler.CompileHLSL(
+                    translation, compileFlags, context.Options.ShaderModel);
                 long compileMs = stopwatch.ElapsedMilliseconds;
                 output.AppendLine($"  timing   : translate {translateMs} ms, compile {compileMs} ms");
                 if (!compilation.IsSuccess)
@@ -365,17 +393,38 @@ namespace DivisionEngine.Editor
                 if (verbose)
                     output.AppendLine($"  bytecode : {string.Join(", ", compilation.KernelBytecodes.Select(b => $"{b.Length:N0} B"))}");
 
-                // Creating the GPU shader validates the D3D11 bytecode and installs
+                // Creating the GPU shader validates the DXIL bytecode and installs
                 // the resource layout (including the uniform constant buffer). It uses
                 // the shared device, so it is serialized with the output.
                 lock (outputLock)
                 {
-                    using DivisionShader compiledShader = context.CreateShader(compilation, shader);
-                    foreach ((string name, uint slot, string kind) in compiledShader.ResourceLayout)
-                        output.AppendLine($"  bind     : {kind,-3} {name} -> slot {slot}");
+                    long createMs = 0;
+                    DivisionShader? compiledShader = null;
+                    try
+                    {
+                        if (!skipCreate)
+                        {
+                            Stopwatch createWatch = Stopwatch.StartNew();
+                            compiledShader = context.CreateShader(compilation, shader);
+                            createMs = createWatch.ElapsedMilliseconds;
+                        }
 
-                    if (compiledShader.HasUniforms)
-                        output.AppendLine($"  uniforms : {string.Join(", ", compiledShader.UniformNames)}");
+                        if (compiledShader is not null)
+                        {
+                            foreach ((string name, uint slot, string kind) in compiledShader.ResourceLayout)
+                                output.AppendLine($"  bind     : {kind,-3} {name} -> slot {slot}");
+
+                            if (compiledShader.HasUniforms)
+                                output.AppendLine($"  uniforms : {string.Join(", ", compiledShader.UniformNames)}");
+                        }
+
+                        if (verbose && !skipCreate)
+                            output.AppendLine($"  create   : {createMs} ms");
+                    }
+                    finally
+                    {
+                        compiledShader?.Dispose();
+                    }
 
                     Console.Write(output.ToString());
                     kernelCount += compilation.KernelBytecodes.Count;
@@ -689,7 +738,7 @@ namespace DivisionEngine.Editor
             Stopwatch sw = Stopwatch.StartNew();
             for (int i = 0; i < iterations; i++)
                 shader.Dispatch(kernel, groups, 1, 1);
-            ProbeItem[] actual = output.GetData(context.Context);
+            ProbeItem[] actual = output.GetData();
             sw.Stop();
 
             float maxError = 0f;
@@ -806,7 +855,7 @@ namespace DivisionEngine.Editor
         //    Stopwatch sw = Stopwatch.StartNew();
         //    for (int i = 0; i < iterations; i++)
         //        shader.Dispatch(kernel, groups, 1, 1);
-        //    M4[] actual = output.GetData(context.Context);
+        //    M4[] actual = output.GetData();
         //    sw.Stop();
 
         //    int mismatches = 0;
@@ -875,7 +924,7 @@ namespace DivisionEngine.Editor
             Stopwatch sw = Stopwatch.StartNew();
             for (int i = 0; i < iterations; i++)
                 shader.Dispatch(kernel, groups, 1, gz);
-            uint[] actual = output.GetData(context.Context);
+            uint[] actual = output.GetData();
             sw.Stop();
 
             int mismatches = 0;
@@ -915,11 +964,11 @@ namespace DivisionEngine.Editor
 
             using RWTexture2D<M4> source = context.CreateRWTexture2D<M4>(copyWidth, copyHeight);
             using RWTexture2D<M4> destination = context.CreateRWTexture2D<M4>(copyWidth, copyHeight);
-            source.SetData(context.Context, input);
-            destination.SetData(context.Context, new M4[copyWidth * copyHeight]);
+            source.SetData(input);
+            destination.SetData(new M4[copyWidth * copyHeight]);
 
-            source.CopyTo(context.Context, destination);
-            M4[] copied = destination.GetData(context.Context);
+            source.CopyTo(destination);
+            M4[] copied = destination.GetData();
             for (int i = 0; i < input.Length; i++)
             {
                 if (copied[i] != input[i])
@@ -944,7 +993,7 @@ namespace DivisionEngine.Editor
                 GpuMs = 0,
                 CpuMs = 0,
                 Message = failures.Count == 0
-                    ? "CopyResource round trip + device-lost poll"
+                    ? "texture copy round trip + device-lost poll"
                     : string.Join("; ", failures),
             };
         }
@@ -954,11 +1003,29 @@ namespace DivisionEngine.Editor
             if (!translation.IsSuccess)
                 throw new InvalidOperationException($"Translation of '{shaderType.Name}' failed: {translation.ErrorMessage}");
 
-            HLSLCompilationResult compilation = DivisionShaderCompiler.CompileHLSL(translation);
+            HLSLCompilationResult compilation = DivisionShaderCompiler.CompileHLSL(
+                translation, ShaderFlags.None, context.Options.ShaderModel);
             if (!compilation.IsSuccess)
                 throw new InvalidOperationException($"Compilation of '{shaderType.Name}' failed: {compilation.DebugMessage}");
 
             return context.CreateShader(compilation, shaderType);
+        }
+
+        /// <summary>
+        /// Resolves the HLSL to compile for a shader. Most shaders are translated from their
+        /// C# struct; the DSDF preview declares only a binding layout and supplies a
+        /// hand-written HLSL source, which is what the runtime preview path compiles.
+        /// </summary>
+        private static HLSLTranslationResult TranslateShaderForCompile(
+            DivisionComputeContext context, Type shader)
+        {
+            if (shader == typeof(DsdfPreviewShader))
+            {
+                return HLSLTranslationResult.Success(
+                    DsdfPreviewShaderSource.HlslSource, ["Execute"], nameof(DsdfPreviewShader));
+            }
+
+            return context.Compiler.TranslateShader(shader);
         }
 
         private static M4[] RunTextureProbe(
@@ -971,13 +1038,13 @@ namespace DivisionEngine.Editor
             Action<DivisionShader>? bindExtra = null)
         {
             using RWTexture2D<M4> outputTexture = context.CreateRWTexture2D<M4>(ProbeWidth, ProbeHeight);
-            outputTexture.SetData(context.Context, new M4[ProbeWidth * ProbeHeight]);
+            outputTexture.SetData(new M4[ProbeWidth * ProbeHeight]);
 
             RWTexture2D<M4>? inputTexture = null;
             if (input is not null)
             {
                 inputTexture = context.CreateRWTexture2D<M4>(ProbeWidth, ProbeHeight);
-                inputTexture.SetData(context.Context, input);
+                inputTexture.SetData(input);
                 shader.SetRWTexture2D("input", inputTexture);
             }
 
@@ -993,7 +1060,7 @@ namespace DivisionEngine.Editor
             Stopwatch sw = Stopwatch.StartNew();
             for (int i = 0; i < iterations; i++)
                 shader.Dispatch2D(kernel, ProbeWidth, ProbeHeight);
-            M4[] result = outputTexture.GetData(context.Context); // forces completion
+            M4[] result = outputTexture.GetData(); // forces completion
             sw.Stop();
 
             inputTexture?.Dispose();
@@ -1266,6 +1333,8 @@ namespace DivisionEngine.Editor
                 {
                     if (!type.IsValueType || type.IsGenericTypeDefinition) continue;
                     if (type.GetCustomAttribute<ShaderAttribute>() is null) continue;
+                    // Test-only feature probes are compiled explicitly by `compute featuretest`.
+                    if (type.GetCustomAttribute<FeatureProbeAttribute>() is not null) continue;
                     if (type.GetCustomAttribute<System.Runtime.CompilerServices.CompilerGeneratedAttribute>() is not null) continue;
                     types.Add(type);
                 }
