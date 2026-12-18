@@ -12,6 +12,7 @@
 //
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
@@ -101,10 +102,13 @@ namespace DivisionEngine.Editor
                     Check("UI: Play drives the shared engine play mode", UiPlayDrivesEnginePlayMode);
                     Check("UI: Pause updates shared playback state and raises the pause event", UiPauseUpdatesSharedState);
                     Check("UI: the main Advance Frame button steps the animation", UiMainAdvanceFrameStepsAnimation);
+                    Check("UI: transform-drag auto-key keeps the moved pose", UiTransformDragRecordKeepsMovedPose);
+                    Check("UI: scrubbing and play apply the transform recorded by a drag", UiScrubbingAndPlayApplyRecordedDrag);
                     Check("UI: the Curves pane hosts a channel curve", UiCurvesPaneShowsChannel);
                     Check("UI: the Dope Sheet pane lays out its rows", UiDopeSheetPaneLaysOut);
                     Check("UI: a track can be added from the selection", UiAddTrackFromSelection);
                     Check("UI: timeline and key editor render to PNG", UiRendersArtifacts);
+                    Check("UI: the sequence actions menu is anchored to its button and Delete Sequence removes it", UiSequenceDeleteFlow);
                     Check("UI: the app data template builds the window", UiDataTemplateBuildsWindow);
                     TeardownUi();
                 }
@@ -932,6 +936,111 @@ namespace DivisionEngine.Editor
             return (true, null);
         }
 
+        private static (bool, string?) UiTransformDragRecordKeepsMovedPose()
+        {
+            if (uiView == null || uiWorld == null || uiSequence == null)
+                return (false, "no view/world/sequence");
+            if (EngineCore.IsInPlayMode) EngineCore.ExitPlayMode();
+
+            uiView.SetPlayheadForTest(2f);
+            Pump();
+            Transform mover = uiWorld.GetComponent<Transform>(uiMoverId)!;
+            if (!Near(mover.position.x, 2f, 0.05f, "pre-drag preview position.x").Item1)
+                return (false, $"pre-drag preview position.x was {mover.position.x:0.###}");
+
+            AnimationSequence sequence = AnimationWorkspace.Active!;
+            AnimationClip clip = sequence.Tracks[0].Clips[0];
+            AnimationProperty position = clip.Properties.First(property => property.FieldName == nameof(Transform.position));
+            AnimationChannel channel = position.Channels.First(candidate => candidate.Index == 0);
+            int keysBefore = channel.Curve.Length;
+
+            AnimationRecordService.SetRecording(true);
+            Selection.SelectEntity(uiMoverId, uiWorld);
+            float3 oldPosition = mover.position;
+            float4 rotation = mover.rotation;
+            float3 scaling = mover.scaling;
+            float3 newPosition = new(oldPosition.x + 10f, oldPosition.y, oldPosition.z);
+            mover.position = newPosition;
+
+            // The handle system's drag-release commit raises UndoStateRestored before it
+            // records the new pose; a preview refresh in that gap would overwrite the drag.
+            DivisionEngine.Editor.Systems.HandleInteractionSystem.CommitTransformEdit(
+                uiWorld, uiMoverId, oldPosition, rotation, scaling);
+            AnimationRecordService.SetRecording(false);
+            Pump();
+
+            Transform live = uiWorld.GetComponent<Transform>(uiMoverId)!;
+            if (!Near(live.position.x, newPosition.x, 0.01f, "recorded drag position.x").Item1)
+                return (false, $"the drag snapped back to position.x={live.position.x:0.###}, " +
+                               $"expected {newPosition.x:0.###}");
+
+            AnimationClip liveClip = sequence.Tracks[0].Clips[0];
+            AnimationProperty? livePosition = liveClip.Properties.FirstOrDefault(
+                property => property.FieldName == nameof(Transform.position));
+            AnimationChannel? liveX = livePosition?.Channels.FirstOrDefault(candidate => candidate.Index == 0);
+            if (liveX == null) return (false, "the recorded position channel disappeared");
+            if (liveX.Curve.Length != keysBefore + 1)
+                return (false, $"expected {keysBefore + 1} keys after recording, found {liveX.Curve.Length}");
+            float keyed = liveX.Curve.Evaluate(liveClip.ToLocalTime(2f));
+            if (!Near(keyed, newPosition.x, 0.01f, "keyed position.x").Item1)
+                return (false, $"the new key holds {keyed:0.###}, expected {newPosition.x:0.###}");
+            return (true, null);
+        }
+
+        private static (bool, string?) UiScrubbingAndPlayApplyRecordedDrag()
+        {
+            if (uiView == null || uiWorld == null || uiSequence == null)
+                return (false, "no view/world/sequence");
+            if (EngineCore.IsInPlayMode) EngineCore.ExitPlayMode();
+
+            AnimationSequence sequence = AnimationWorkspace.Active!;
+            AnimationClip clip = sequence.Tracks[0].Clips[0];
+            AnimationProperty position = clip.Properties.First(property => property.FieldName == nameof(Transform.position));
+            AnimationChannel channel = position.Channels.First(candidate => candidate.Index == 0);
+
+            // The recorded key at 2 s holds the moved pose. Scrubbing away from that key
+            // has to sample it rather than leaving the viewport frozen at the last value.
+            uiView.SetPlayheadForTest(3f);
+            Pump();
+            float expectedScrub = channel.Curve.Evaluate(clip.ToLocalTime(3f));
+            Transform scrubbed = uiWorld.GetComponent<Transform>(uiMoverId)!;
+            if (!Near(scrubbed.position.x, expectedScrub, 0.05f, "scrubbed position.x").Item1)
+                return (false, $"scrubbed position.x={scrubbed.position.x:0.###}, expected {expectedScrub:0.###}");
+
+            uiView.SetPlayheadForTest(0f);
+            Pump();
+            float expectedPlayback = channel.Curve.Evaluate(clip.ToLocalTime(0.05f));
+            System.Reflection.FieldInfo? deltaField = typeof(DivisionEngine.Rendering.RenderPipeline).GetField(
+                "<DeltaTime>k__BackingField",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            if (deltaField == null) return (false, "could not find RenderPipeline.DeltaTime");
+            object? previousDelta = deltaField.GetValue(null);
+
+            try
+            {
+                deltaField.SetValue(null, 0.05d);
+                uiView.TogglePlayModeForTest();
+                Pump();
+                if (!EngineCore.IsInPlayMode) return (false, "play mode did not start");
+                if (!EngineCore.RunFrame()) return (false, "a normal play frame did not run");
+                Pump();
+
+                if (!Near(sequence.Playhead, 0.05f, 0.001f, "playback playhead").Item1)
+                    return (false, $"playback playhead was {sequence.Playhead:0.###}, expected 0.05");
+                Transform played = uiWorld.GetComponent<Transform>(uiMoverId)!;
+                if (!Near(played.position.x, expectedPlayback, 0.05f, "played position.x").Item1)
+                    return (false, $"played position.x={played.position.x:0.###}, expected {expectedPlayback:0.###}");
+            }
+            finally
+            {
+                deltaField.SetValue(null, previousDelta);
+                if (EngineCore.IsInPlayMode) EngineCore.ExitPlayMode();
+                Pump();
+                uiView.SetPlayheadForTest(1f);
+            }
+            return (true, null);
+        }
+
         private static (bool, string?) UiCurvesPaneShowsChannel()
         {
             if (uiView == null || uiSequence == null) return (false, "no view/sequence");
@@ -998,6 +1107,46 @@ namespace DivisionEngine.Editor
             if (colors.Count < 40)
                 return (false, $"the screenshot only used {colors.Count} distinct colours");
             Console.WriteLine($"        wrote {path} ({png.Length / 1024} KB, {colors.Count} colours)");
+            return (true, null);
+        }
+
+        private static (bool, string?) UiSequenceDeleteFlow()
+        {
+            if (uiView == null || uiWindow == null || uiSequence == null)
+                return (false, "no view/window/sequence");
+            if (EngineCore.IsInPlayMode) EngineCore.ExitPlayMode();
+
+            AnimationSequence toDelete = uiSequence;
+            ContextMenu? menu = uiView.OpenSequenceActionsForTest();
+            Pump();
+            if (menu == null) return (false, "the sequence actions menu was not created");
+            if (!menu.IsOpen) return (false, "the sequence actions menu did not open");
+            if (!ReferenceEquals(menu.PlacementTarget, uiView.SequenceActionsButton))
+                return (false, "the sequence actions menu is not anchored to its toolbar button");
+
+            MenuItem? deleteItem = menu.Items.OfType<MenuItem>().FirstOrDefault(item =>
+                item.Header is Control header && FindVisual<TextBlock>(header)?.Text == "Delete Sequence");
+            if (deleteItem == null) return (false, "the menu has no Delete Sequence item");
+
+            deleteItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Pump();
+            menu.Close();
+            Pump();
+
+            Window? dialog = uiWindow.OwnedWindows.FirstOrDefault();
+            if (dialog == null) return (false, "Delete Sequence did not open its confirmation dialog");
+            Button? yes = dialog.GetVisualDescendants().OfType<Button>().FirstOrDefault(button =>
+                button.Content is string text && text == "Yes");
+            if (yes == null) return (false, "the delete confirmation dialog has no Yes button");
+            yes.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 4; i++) Pump();
+
+            if (AnimationWorkspace.Sequences.Contains(toDelete))
+                return (false, "Delete Sequence left the sequence in the workspace");
+            if (uiView.Sequence == null || ReferenceEquals(uiView.Sequence, toDelete))
+                return (false, "the animation window did not bind a surviving sequence");
+            if (!ReferenceEquals(AnimationWorkspace.Active, uiView.Sequence))
+                return (false, "the surviving sequence is not the workspace's active sequence");
             return (true, null);
         }
 

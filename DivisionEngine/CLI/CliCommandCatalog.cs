@@ -9,6 +9,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using DivisionEngine.Rendering;
 
 namespace DivisionEngine.Editor;
 
@@ -350,12 +351,7 @@ internal static class CliCommandCatalog
                 "         --out file --width N --height N",
                 "         --shader-opt od|o1|o2|o3  --shader-model cs_6_0..cs_6_9",
                 "         --fixed-frame N --seed N  (deterministic capture)",
-                "         --debug-mode N  (0 = shaded, 1 = depth ... 9 = mip levels,",
-                "                          10 = LOD levels, 11 = per-pixel roughness,",
-                "                          12 = material flags, 13 = reflection cutoff mask,",
-                "                          14 = terrain layer weights, 15 = terrain masks,",
-                "                          16 = refraction diagnostics, 17 = grass mask,",
-                "                          18 = grass placement)",
+                ..ShotDebugModeHelpLines(),
                 "         --fxaa                       (fast approximate AA)",
                 "         --no-fxaa                    (force FXAA off)",
                 "         --fxaa-debug N               (1 = threshold, 2 = edge direction)",
@@ -497,6 +493,25 @@ internal static class CliCommandCatalog
     ];
 
     private static readonly Dictionary<string, CliCommandInfo> Lookup = BuildLookup();
+
+    /// <summary>
+    /// Formats the shader debug-view list for the shot command from the same table the
+    /// Environment window uses. Mode 10 is intentionally absent: the old terrain LOD-level
+    /// overlay was removed from the shader and its number is not reused.
+    /// </summary>
+    private static string[] ShotDebugModeHelpLines()
+    {
+        const int perLine = 3;
+        IReadOnlyList<RenderPipeline.DebugModeOption> options = RenderPipeline.DebugModeOptions;
+        List<string> lines = ["         --debug-mode N  (SDF debug view; 10 is unused):"];
+        for (int i = 0; i < options.Count; i += perLine)
+        {
+            IEnumerable<string> entries = options.Skip(i).Take(perLine)
+                .Select(option => $"{(int)option.Mode} = {option.Label}");
+            lines.Add("                          " + string.Join(", ", entries));
+        }
+        return [.. lines];
+    }
 
     private static Dictionary<string, CliCommandInfo> BuildLookup()
     {

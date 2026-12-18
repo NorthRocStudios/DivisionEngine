@@ -34,9 +34,18 @@ namespace DivisionEngine.Editor
         private static AnimationEditSession? editSession;
         private static Func<float>? playheadProvider;
         private static bool recording;
+        private static int previewRefreshSuspensions;
 
         /// <summary>True when auto-key is armed.</summary>
         public static bool IsRecording => recording && sequence != null;
+
+        /// <summary>
+        /// True while a recorded scene edit is committing its undo entry. The animation
+        /// preview must not re-apply the old curve in that window: the new transform has
+        /// not been keyed yet, so refreshing would snap the object back before
+        /// <see cref="OnTransformEdited"/> can record where the artist moved it.
+        /// </summary>
+        public static bool IsPreviewRefreshSuspended => previewRefreshSuspensions > 0;
 
         /// <summary>Sequence being recorded into.</summary>
         public static AnimationSequence? Sequence => sequence;
@@ -71,6 +80,17 @@ namespace DivisionEngine.Editor
             if (recording == next) return;
             recording = next;
             RecordingChanged?.Invoke();
+        }
+
+        /// <summary>
+        /// Defers the animation preview's undo-state refresh until after a scene edit has
+        /// been keyed. Dispose the scope before calling <see cref="OnTransformEdited"/> so
+        /// the sequence command raised while keying can refresh the pose normally.
+        /// </summary>
+        public static IDisposable SuspendPreviewRefresh()
+        {
+            previewRefreshSuspensions++;
+            return new PreviewRefreshSuspension();
         }
 
         /// <summary>
@@ -197,6 +217,18 @@ namespace DivisionEngine.Editor
             if (world != null && WorldManager.IsWorldLoaded(world)) return world;
             world = sequence == null ? null : AnimationBinder.ResolveWorld(sequence);
             return world;
+        }
+
+        private sealed class PreviewRefreshSuspension : IDisposable
+        {
+            private bool disposed;
+
+            public void Dispose()
+            {
+                if (disposed) return;
+                disposed = true;
+                previewRefreshSuspensions--;
+            }
         }
     }
 }

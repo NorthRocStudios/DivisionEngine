@@ -80,6 +80,7 @@ namespace DivisionEngine.Editor
         private ToggleButton snapToggle = null!;
         private ToggleButton loopToggle = null!;
         private Button playButton = null!;
+        private Button sequenceActionsButton = null!;
         private MaterialIcon playIcon = null!;
         private Button pauseButton = null!;
         private MaterialIcon pauseIcon = null!;
@@ -103,6 +104,7 @@ namespace DivisionEngine.Editor
         private DispatcherTimer? uiTimer;
         private DispatcherTimer? curveCommitTimer;
         private DispatcherTimer? statusTimer;
+        private ContextMenu? sequenceActionsMenu;
 
         /// <summary>Creates the animation window.</summary>
         public AnimationWindow()
@@ -159,6 +161,16 @@ namespace DivisionEngine.Editor
 
         /// <summary>Presses the Pause/Resume button. For tests.</summary>
         internal void TogglePauseForTest() => TogglePause();
+
+        /// <summary>Opens the sequence actions menu and returns that menu. For tests.</summary>
+        internal ContextMenu? OpenSequenceActionsForTest()
+        {
+            ShowSequenceActions();
+            return sequenceActionsMenu;
+        }
+
+        /// <summary>Toolbar button that anchors the sequence actions menu. For tests.</summary>
+        internal Button SequenceActionsButton => sequenceActionsButton;
 
         // ================================== build =================================
 
@@ -377,7 +389,8 @@ namespace DivisionEngine.Editor
                 SetStatus($"Created sequence \"{created.Name}\".");
             }));
             left.Children.Add(CreateToolButton(MaterialIconKind.Cog, "Sequence settings", OpenSequenceSettings));
-            left.Children.Add(CreateToolButton(MaterialIconKind.DotsGrid, "Sequence actions", ShowSequenceActions));
+            sequenceActionsButton = CreateToolButton(MaterialIconKind.DotsGrid, "Sequence actions", ShowSequenceActions);
+            left.Children.Add(sequenceActionsButton);
             left.Children.Add(EditorUI.CreateToolbarDivider());
 
             left.Children.Add(CreateToolButton(MaterialIconKind.SkipPrevious, "Go to start", () => SeekToRangeEdge(true)));
@@ -983,7 +996,12 @@ namespace DivisionEngine.Editor
             dopeSheet.SetClip(clip, clip == null ? null : FindTrackOf(clip));
             dopeSheet.RefreshAfterUndo();
             RebuildCurveChannels();
-            if (!EngineCore.IsInPlayMode && preview.HasSnapshot) preview.Refresh();
+            // A scene-edit command fired by the transform gizmo raises this event before
+            // auto-key has recorded the new pose. Re-applying the old curve here would
+            // overwrite the drag, so the recording service suspends that one refresh.
+            if (!EngineCore.IsInPlayMode && preview.HasSnapshot &&
+                !AnimationRecordService.IsPreviewRefreshSuspended)
+                preview.Refresh();
             RefreshSequenceUi();
             UpdateTimecode();
             SetStatus("Undo state restored.");
@@ -1259,7 +1277,16 @@ namespace DivisionEngine.Editor
             menu.Items.Add(EditorMenus.HeaderItem("Delete Sequence", MaterialIconKind.Delete,
                 DeleteActiveSequence, EditorColor.FromRGB(220, 120, 110)));
             menu.Placement = PlacementMode.BottomEdgeAlignedRight;
-            menu.Open(this);
+            // Anchor the menu to its toolbar button, not to the whole Animation window.
+            // The latter placed it below the bottom dock (off-screen when the editor is
+            // maximised), which made Delete Sequence unreachable.
+            sequenceActionsMenu = menu;
+            menu.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(sequenceActionsMenu, menu)) sequenceActionsMenu = null;
+            };
+            menu.PlacementTarget = sequenceActionsButton;
+            menu.Open(sequenceActionsButton);
         }
 
         private async void DeleteActiveSequence()

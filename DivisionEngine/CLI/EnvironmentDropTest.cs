@@ -9,7 +9,9 @@ using DivisionEngine.Components;
 using DivisionEngine.Components.SDFs;
 using DivisionEngine.Editor.Undo;
 using DivisionEngine.Projects.Assets;
+using DivisionEngine.Rendering;
 using System;
+using System.Linq;
 
 namespace DivisionEngine.Editor
 {
@@ -58,6 +60,8 @@ namespace DivisionEngine.Editor
                 Check("assigning a texture updates and undoes the material field", AssignMaterialField);
                 Check("assigning a texture updates and undoes the terrain ground field", AssignTerrainField);
                 Check("an empty asset id is rejected", EmptyAssetRejected);
+                Check("the debug-mode selector lists every implemented shader view", DebugModeSelectorListsEveryShaderView);
+                Check("the shot CLI help documents every debug-mode choice", DebugModeHelpMatchesSelector);
             }
             finally
             {
@@ -91,6 +95,44 @@ namespace DivisionEngine.Editor
                 failed++;
                 Console.WriteLine($"  FAIL  {name}: {ex.GetType().Name}: {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// The Environment window builds its Debug Mode items from this table. Guard both
+        /// the enum and the table so a newly implemented shader view cannot be omitted
+        /// from the dropdown again (the old list stopped at mode 9).
+        /// </summary>
+        private static string? DebugModeSelectorListsEveryShaderView()
+        {
+            int[] expectedValues = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18];
+            RenderPipeline.DebugModeOption[] options = [.. RenderPipeline.DebugModeOptions];
+            int[] actualValues = [.. options.Select(option => (int)option.Mode)];
+            if (!actualValues.SequenceEqual(expectedValues))
+                return $"the selector values are [{string.Join(", ", actualValues)}]";
+
+            RenderPipeline.DebugMode[] enumValues = Enum.GetValues<RenderPipeline.DebugMode>();
+            if (!enumValues.SequenceEqual(options.Select(option => option.Mode)))
+                return "the selector and the DebugMode enum have different values";
+            if (options.Any(option => string.IsNullOrWhiteSpace(option.Label)))
+                return "a debug-mode option has no label";
+            if (options.Select(option => option.Label).Distinct(StringComparer.Ordinal).Count() != options.Length)
+                return "two debug-mode options share a label";
+            return null;
+        }
+
+        private static string? DebugModeHelpMatchesSelector()
+        {
+            if (!CliCommandCatalog.TryFind("shot", out CliCommandInfo shot))
+                return "the shot CLI command is missing";
+            string help = string.Join("\n", shot.Details);
+            foreach (RenderPipeline.DebugModeOption option in RenderPipeline.DebugModeOptions)
+            {
+                if (!help.Contains(option.Label, StringComparison.Ordinal))
+                    return $"shot help does not mention '{option.Label}'";
+            }
+            if (help.Contains("10 = LOD levels", StringComparison.OrdinalIgnoreCase))
+                return "shot help still advertises the retired mode 10";
+            return null;
         }
 
         private static string? MaterialAlbedoTarget()

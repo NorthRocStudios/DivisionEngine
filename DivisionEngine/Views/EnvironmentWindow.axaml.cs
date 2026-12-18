@@ -69,12 +69,16 @@ public partial class EnvironmentWindow : EditorWindow
             Orientation = Orientation.Horizontal,
             Classes = { "env-toolbar" },
         };
+        string[] debugModeLabels = new string[RenderPipeline.DebugModeOptions.Count];
+        for (int i = 0; i < debugModeLabels.Length; i++)
+            debugModeLabels[i] = RenderPipeline.DebugModeOptions[i].Label;
         debugMode = new ComboBox
         {
-            ItemsSource = new[] { "None", "Depth", "World Normals", "Object ID", "Ray Steps", "Shadows", "BRDF", "Specular", "Diffuse", "Mip Cascades" },
+            ItemsSource = debugModeLabels,
             SelectedIndex = 0,
             Classes = { "editor-toolbar-combo", "env-combo" },
         };
+        AutomationProperties.SetName(debugMode, "Debug Mode");
         debugMode.SelectionChanged += (e, s) => UpdateRendererDebugMode();
 
         Border iconsSeparator = EditorUI.CreateToolbarDivider();
@@ -308,7 +312,9 @@ public partial class EnvironmentWindow : EditorWindow
     /// </summary>
     private void UpdateRendererDebugMode()
     {
-        RenderPipeline.DebugMode mode = (RenderPipeline.DebugMode)debugMode.SelectedIndex;
+        int selected = debugMode.SelectedIndex;
+        if (selected < 0 || selected >= RenderPipeline.DebugModeOptions.Count) return;
+        RenderPipeline.DebugMode mode = RenderPipeline.DebugModeOptions[selected].Mode;
         if (App.Renderer != null) App.Renderer!.CurrentDebugMode = mode;
     }
 

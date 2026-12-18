@@ -7,6 +7,7 @@
 //
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -84,7 +85,10 @@ namespace DivisionEngine.Editor
                 Check("opening a world asset switches the editor", OpeningWorldSwitches);
 
                 if (renderWindow)
+                {
                     Check("the world window lists the world, its entities and its save state", WorldWindowChrome);
+                    Check("double-clicking a world asset loads it in tile and list views", WorldAssetDoubleClickLoads);
+                }
                 else
                     Skip("the world window lists the world, its entities and its save state",
                         "pass --ui to render the window offscreen");
@@ -496,6 +500,113 @@ namespace DivisionEngine.Editor
             finally
             {
                 host?.Close();
+            }
+        }
+
+        /// <summary>
+        /// The tile view is a second entry point to the same additive world-open action as
+        /// the Properties window's Load World button. It has to reopen a world that is not
+        /// currently loaded rather than merely activating an already loaded instance.
+        /// </summary>
+        private static bool WorldAssetDoubleClickLoads()
+        {
+            Window? host = null;
+            try
+            {
+                if (!EditorWorlds.CreateWorld(WorldStore.WorldsFolder, "Double Click Target", out string? createError))
+                    return Fail($"could not create the target world: {createError}");
+                World target = WorldManager.CurrentWorld!;
+                World other = WorldManager.LoadedWorlds.FirstOrDefault(candidate => !ReferenceEquals(candidate, target))
+                    ?? throw new InvalidOperationException("the test needs a second loaded world");
+                string relative = target.File!.RelativePath;
+                EditorWorlds.ActivateWorld(other);
+                if (!EditorWorlds.CloseWorld(target, out string? closeError))
+                    return Fail($"could not unload the target world: {closeError}");
+                if (WorldManager.FindLoadedWorld(null, relative) != null)
+                    return Fail("the target world is still loaded before the double-click");
+
+                AssetsWindow window = new();
+                host = new Window
+                {
+                    Width = 900,
+                    Height = 520,
+                    Content = window,
+                    Background = new SolidColorBrush(Color.FromRgb(34, 34, 34)),
+                    ShowInTaskbar = false,
+                    ShowActivated = false,
+                    WindowDecorations = WindowDecorations.None,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Position = new PixelPoint(-20000, -20000),
+                };
+                host.Show();
+                Pump();
+                AssetsWindow.LoadAssets(Path.Combine(ProjectManager.CurrentProjectPath!, "Assets", "Worlds"));
+                for (int i = 0; i < 4; i++) Pump();
+
+                List<Border> tiles = [.. FindDescendants<Border>(window)
+                    .Where(border => border.Classes.Contains("asset-tile"))];
+                Border? targetTile = tiles.FirstOrDefault(tile =>
+                    FindDescendants<TextBlock>(tile).Any(block =>
+                        block.Classes.Contains("asset-tile-label") &&
+                        block.Text != null && block.Text.StartsWith("Double Cli", StringComparison.Ordinal)));
+                if (targetTile == null)
+                    return Fail($"the world asset tile was not found among {tiles.Count} tile(s)");
+
+                targetTile.RaiseEvent(new TappedEventArgs(InputElement.DoubleTappedEvent, null)
+                {
+                    Source = targetTile,
+                });
+                Pump();
+                for (int i = 0; i < 4; i++) Pump();
+
+                World? current = WorldManager.CurrentWorld;
+                bool loaded = current != null && WorldManager.IsWorldLoaded(current) &&
+                    string.Equals(current.File?.RelativePath, relative, StringComparison.OrdinalIgnoreCase);
+                if (!loaded)
+                    return Fail($"the target world is not current after the double-click (current='{current?.Name}')");
+
+                // The table view is the second presentation of the same assets. Its row
+                // double-click has to take the same route (the table handles pointer input
+                // for its own selection, so the handler must run even when the event is
+                // marked handled).
+                if (!EditorWorlds.CloseWorld(current, out string? listCloseError))
+                    return Fail($"could not unload the target world for the list-view check: {listCloseError}");
+                for (int i = 0; i < 4; i++) Pump();
+                window.ToggleViewState();
+                for (int i = 0; i < 4; i++) Pump();
+                host.UpdateLayout();
+
+                TableView? table = FindDescendants<TableView>(window).FirstOrDefault();
+                TextBlock? rowText = FindDescendants<TextBlock>(window).FirstOrDefault(block =>
+                    block.Text == "Double Click Target" &&
+                    block.GetVisualAncestors().Any(ancestor => ancestor is TableViewRow));
+                if (table == null || rowText == null)
+                    return Fail("the world asset row was not found in list view");
+                table.SelectedItem = rowText.DataContext;
+                Pump();
+                rowText.RaiseEvent(new TappedEventArgs(InputElement.DoubleTappedEvent, null)
+                {
+                    Source = rowText,
+                    // Model the table's selection handler having already consumed the gesture.
+                    Handled = true,
+                });
+                for (int i = 0; i < 4; i++) Pump();
+
+                current = WorldManager.CurrentWorld;
+                loaded = current != null && WorldManager.IsWorldLoaded(current) &&
+                    string.Equals(current.File?.RelativePath, relative, StringComparison.OrdinalIgnoreCase);
+                if (!loaded)
+                    return Fail($"the target world is not current after the list-view double-click (current='{current?.Name}')");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                return Fail($"{ex.GetType().Name}: {ex.Message}");
+            }
+            finally
+            {
+                host?.Close();
+                Pump();
             }
         }
 

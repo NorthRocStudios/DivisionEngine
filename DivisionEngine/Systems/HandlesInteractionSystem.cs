@@ -406,22 +406,8 @@ namespace DivisionEngine.Editor.Systems
                          !transform.rotation.Equals(dragStartRotation) ||
                          !transform.scaling.Equals(dragStartScaling)))
                     {
-                        UndoManager.Execute(new TransformCommand(
-                            draggedEntity,
-                            dragStartPosition, dragStartRotation, dragStartScaling,
-                            transform.position, transform.rotation, transform.scaling,
-                            draggedWorld));
-
-                        // Auto-key: if the animation window is recording, the finished handle
-                        // drag becomes a keyed transform at its playhead.
-                        try
-                        {
-                            AnimationRecordService.OnTransformEdited(draggedWorld, draggedEntity);
-                        }
-                        catch (Exception ex)
-                        {
-                            Debug.Warning($"Animation auto-key failed for transform drag: {ex.Message}");
-                        }
+                        CommitTransformEdit(draggedWorld, draggedEntity,
+                            dragStartPosition, dragStartRotation, dragStartScaling);
                     }
 
                     dragSnapshotValid = false;
@@ -429,6 +415,51 @@ namespace DivisionEngine.Editor.Systems
 
                 IsDragging = false;
                 selectedHandle = 0;
+            }
+        }
+
+        /// <summary>
+        /// Commits a finished transform drag as one undo entry and auto-keys the new pose
+        /// when the Animation window is recording.
+        /// </summary>
+        /// <remarks>
+        /// A transform command raises UndoStateRestored, and the animation preview refreshes
+        /// on that event. While auto-key is armed that refresh would re-apply the old curve
+        /// after the drag but before the new pose is keyed, snapping the object back to its
+        /// start. Keep the preview still until the recording below has written the new key;
+        /// the key's own undo entry then refreshes the new pose.
+        /// </remarks>
+        internal static void CommitTransformEdit(World? world, uint entityId,
+            float3 oldPosition, float4 oldRotation, float3 oldScaling)
+        {
+            Transform? transform = world?.GetComponent<Transform>(entityId);
+            if (transform == null) return;
+            if (transform.position.Equals(oldPosition) &&
+                transform.rotation.Equals(oldRotation) &&
+                transform.scaling.Equals(oldScaling))
+                return;
+
+            TransformCommand command = new(
+                entityId, oldPosition, oldRotation, oldScaling,
+                transform.position, transform.rotation, transform.scaling, world);
+            if (!AnimationRecordService.IsRecording)
+            {
+                UndoManager.Execute(command);
+                return;
+            }
+
+            using (AnimationRecordService.SuspendPreviewRefresh())
+            {
+                UndoManager.Execute(command);
+            }
+
+            try
+            {
+                AnimationRecordService.OnTransformEdited(world, entityId);
+            }
+            catch (Exception ex)
+            {
+                Debug.Warning($"Animation auto-key failed for transform drag: {ex.Message}");
             }
         }
 

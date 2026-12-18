@@ -769,13 +769,13 @@ namespace DivisionEngine.Editor
             bool wasEnabled = camera.enableDenoise;
             camera.enableDenoise = false;
 
-            pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)12;
+            pipeline.CurrentDebugMode = RenderPipeline.DebugMode.MaterialFlags;
             float4[] flags = RenderSnapshot(pipeline, width, height, frames);
 
-            pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)11;
+            pipeline.CurrentDebugMode = RenderPipeline.DebugMode.Roughness;
             float4[] roughness = RenderSnapshot(pipeline, width, height, frames);
 
-            pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)13;
+            pipeline.CurrentDebugMode = RenderPipeline.DebugMode.ReflectionCutoff;
             float4[] cutoff = RenderSnapshot(pipeline, width, height, frames);
 
             pipeline.CurrentDebugMode = RenderPipeline.DebugMode.None;
@@ -818,7 +818,7 @@ namespace DivisionEngine.Editor
 
             bool wasEnabled = camera.enableDenoise;
             camera.enableDenoise = false;
-            pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)12;
+            pipeline.CurrentDebugMode = RenderPipeline.DebugMode.MaterialFlags;
             float4[] flags = RenderSnapshot(pipeline, width, height, frames);
             pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)4;
             float4[] steps = RenderSnapshot(pipeline, width, height, frames);

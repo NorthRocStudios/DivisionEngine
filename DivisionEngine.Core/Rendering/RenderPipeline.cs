@@ -37,7 +37,44 @@ namespace DivisionEngine.Rendering
         {
             None = 0, Depth = 1, WorldNormals = 2, ObjectID = 3, RaySteps = 4,
             Shadows = 5, BRDF = 6, Specular = 7, Diffuse = 8, MipLevels = 9,
+            // 10 was the old terrain LOD-level tint. Shader debug mode numbers are
+            // persistent, so leave it retired instead of renumbering the newer views.
+            Roughness = 11, MaterialFlags = 12, ReflectionCutoff = 13,
+            TerrainLayerWeights = 14, TerrainMasks = 15, RefractionPath = 16,
+            GrassMask = 17, GrassPlacement = 18,
         }
+
+        /// <summary>One named entry in a debug-view selector.</summary>
+        /// <param name="Mode">Value passed to the SDF shader's debugMode uniform.</param>
+        /// <param name="Label">Human-readable name shown by the editor.</param>
+        public readonly record struct DebugModeOption(DebugMode Mode, string Label);
+
+        /// <summary>
+        /// Every implemented shader debug view in numeric order. UI selectors and CLI help
+        /// consume this table so a mode added to the enum cannot silently go missing from
+        /// the Environment window's Debug Mode dropdown again.
+        /// </summary>
+        public static IReadOnlyList<DebugModeOption> DebugModeOptions { get; } =
+        [
+            new(DebugMode.None, "None"),
+            new(DebugMode.Depth, "Depth"),
+            new(DebugMode.WorldNormals, "World Normals"),
+            new(DebugMode.ObjectID, "Object ID"),
+            new(DebugMode.RaySteps, "Ray Steps"),
+            new(DebugMode.Shadows, "Shadows"),
+            new(DebugMode.BRDF, "BRDF"),
+            new(DebugMode.Specular, "Specular"),
+            new(DebugMode.Diffuse, "Diffuse"),
+            new(DebugMode.MipLevels, "Mip Cascades"),
+            new(DebugMode.Roughness, "Per-pixel Roughness"),
+            new(DebugMode.MaterialFlags, "Material Flags"),
+            new(DebugMode.ReflectionCutoff, "Reflection Cutoff Mask"),
+            new(DebugMode.TerrainLayerWeights, "Terrain Layer Weights"),
+            new(DebugMode.TerrainMasks, "Terrain Masks"),
+            new(DebugMode.RefractionPath, "Refraction Diagnostics"),
+            new(DebugMode.GrassMask, "Grass Mask"),
+            new(DebugMode.GrassPlacement, "Grass Placement"),
+        ];
 
         // Special variables
 

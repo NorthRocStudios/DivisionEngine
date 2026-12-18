@@ -219,7 +219,11 @@ public partial class AssetsWindow : EditorWindow
             },
         };
         tableView.SelectionChanged += TableView_SelectionChanged;
-        tableView.DoubleTapped += TableView_DoubleTapped;
+        // The table handles pointer input for its own selection logic; keep the
+        // double-click entry point on the same routed path as Tapped so opening a folder
+        // or asset does not depend on whether the table marked the gesture handled.
+        tableView.AddHandler(InputElement.DoubleTappedEvent, TableView_DoubleTapped,
+            RoutingStrategies.Bubble, handledEventsToo: true);
         tableView.AddHandler(TappedEvent, TableView_Tapped, RoutingStrategies.Bubble,
             handledEventsToo: true);
 
@@ -1571,7 +1575,7 @@ public partial class AssetsWindow : EditorWindow
         return true;
     }
 
-    private void ToggleViewState()
+    internal void ToggleViewState()
     {
         CurrentView = CurrentView == ViewState.Tiles ? ViewState.List : ViewState.Tiles;
         viewButtonIcon.Kind = CurrentView == ViewState.Tiles ? MaterialIconKind.FormatListBulleted : MaterialIconKind.ViewGrid;
@@ -2753,20 +2757,7 @@ public partial class AssetsWindow : EditorWindow
         ResetSlowDoubleClick();
         if (tableView.SelectedItem is not AssetRowItem item || item.IsEditing) return;
         if (item.IsFolder) Dispatcher.UIThread.Post(() => Setup(item.FullPath));
-        else if (item.AssetMetadata?.Type == AssetType.Script && ProjectManager.IsCurrentLoaded)
-        {
-            string fullPath = Path.Combine(ProjectManager.CurrentProjectPath!, item.AssetMetadata.RelativePath);
-            VisualStudioLauncher.OpenSolution(ProjectManager.CurrentProjectPath!, fullPath);
-        }
-        else if (item.AssetMetadata?.Type == AssetType.DSDF &&
-                 GeometryEditorLauncher.OpenDocument(item.FullPath) is not null)
-        {
-            // DSDF models open in the Geometry Editor instead of the shell.
-        }
-        else if (item.AssetMetadata?.Type == AssetType.World && ProjectManager.IsCurrentLoaded)
-        {
-            OpenWorldAsset(item.AssetMetadata);
-        }
+        else if (item.AssetMetadata != null) OpenAssetDoubleTap(item.AssetMetadata);
         else EditorUI.OpenFile(new FileInfo(item.FullPath));
     }
 
