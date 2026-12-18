@@ -36,18 +36,23 @@ namespace DivisionEngine.Rendering
         public enum DebugMode
         {
             None = 0, Depth = 1, WorldNormals = 2, ObjectID = 3, RaySteps = 4,
-            Shadows = 5, BRDF = 6, Specular = 7, Diffuse = 8, MipLevels = 9,
-            // 10 was the old terrain LOD-level tint. Shader debug mode numbers are
-            // persistent, so leave it retired instead of renumbering the newer views.
+            Shadows = 5, LightContribution = 6, MipLevels = 9,
+            // 7 and 8 were the separate Specular and Diffuse views, now folded into
+            // LightContribution. 10 was the old terrain LOD-level tint. Shader debug
+            // mode numbers are persistent, so leave both gaps retired.
             Roughness = 11, MaterialFlags = 12, ReflectionCutoff = 13,
             TerrainLayerWeights = 14, TerrainMasks = 15, RefractionPath = 16,
             GrassMask = 17, GrassPlacement = 18,
+            TerrainLod = 19, AmbientOcclusionBreakdown = 20,
+            SecondaryRayDiagnostics = 21, TriplanarWeights = 22,
+            NormalMapInfluence = 23,
         }
 
         /// <summary>One named entry in a debug-view selector.</summary>
         /// <param name="Mode">Value passed to the SDF shader's debugMode uniform.</param>
+        /// <param name="Category">Group heading shown in the selector.</param>
         /// <param name="Label">Human-readable name shown by the editor.</param>
-        public readonly record struct DebugModeOption(DebugMode Mode, string Label);
+        public readonly record struct DebugModeOption(DebugMode Mode, string Category, string Label);
 
         /// <summary>
         /// Every implemented shader debug view in numeric order. UI selectors and CLI help
@@ -56,24 +61,27 @@ namespace DivisionEngine.Rendering
         /// </summary>
         public static IReadOnlyList<DebugModeOption> DebugModeOptions { get; } =
         [
-            new(DebugMode.None, "None"),
-            new(DebugMode.Depth, "Depth"),
-            new(DebugMode.WorldNormals, "World Normals"),
-            new(DebugMode.ObjectID, "Object ID"),
-            new(DebugMode.RaySteps, "Ray Steps"),
-            new(DebugMode.Shadows, "Shadows"),
-            new(DebugMode.BRDF, "BRDF"),
-            new(DebugMode.Specular, "Specular"),
-            new(DebugMode.Diffuse, "Diffuse"),
-            new(DebugMode.MipLevels, "Mip Cascades"),
-            new(DebugMode.Roughness, "Per-pixel Roughness"),
-            new(DebugMode.MaterialFlags, "Material Flags"),
-            new(DebugMode.ReflectionCutoff, "Reflection Cutoff Mask"),
-            new(DebugMode.TerrainLayerWeights, "Terrain Layer Weights"),
-            new(DebugMode.TerrainMasks, "Terrain Masks"),
-            new(DebugMode.RefractionPath, "Refraction Diagnostics"),
-            new(DebugMode.GrassMask, "Grass Mask"),
-            new(DebugMode.GrassPlacement, "Grass Placement"),
+            new(DebugMode.None, "General", "None"),
+            new(DebugMode.Depth, "General", "Depth"),
+            new(DebugMode.WorldNormals, "General", "World Normals"),
+            new(DebugMode.ObjectID, "General", "Object ID"),
+            new(DebugMode.RaySteps, "General", "Ray Steps"),
+            new(DebugMode.SecondaryRayDiagnostics, "General", "Secondary-ray Diagnostics"),
+            new(DebugMode.Shadows, "Shading", "Shadows"),
+            new(DebugMode.LightContribution, "Shading", "Light Contribution"),
+            new(DebugMode.AmbientOcclusionBreakdown, "Shading", "AO Breakdown"),
+            new(DebugMode.Roughness, "Shading", "Per-pixel Roughness"),
+            new(DebugMode.MaterialFlags, "Shading", "Material Flags"),
+            new(DebugMode.ReflectionCutoff, "Shading", "Reflection Cutoff Mask"),
+            new(DebugMode.RefractionPath, "Shading", "Refraction Diagnostics"),
+            new(DebugMode.MipLevels, "Surface", "Mip Cascades"),
+            new(DebugMode.TriplanarWeights, "Surface", "Triplanar UV Weights"),
+            new(DebugMode.NormalMapInfluence, "Surface", "Normal Map Influence"),
+            new(DebugMode.TerrainLod, "Terrain", "Terrain LOD"),
+            new(DebugMode.TerrainLayerWeights, "Terrain", "Terrain Layer Weights"),
+            new(DebugMode.TerrainMasks, "Terrain", "Terrain Masks"),
+            new(DebugMode.GrassMask, "Terrain", "Grass Mask"),
+            new(DebugMode.GrassPlacement, "Terrain", "Grass Placement"),
         ];
 
         // Special variables

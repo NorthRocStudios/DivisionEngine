@@ -133,6 +133,7 @@ namespace DivisionEngine.Editor
                                     --no-shadows  (disable terrain shadow casting)
                                     --no-prewarm  (infinite: capture mid-streaming)
                                     --diagnostics  (print GPU metadata / buffer diagnostics)
+                                    --debug-mode N  (SDF debug view; 19 = Terrain LOD; see --cli help shot)
                   textures Render the terrain with textured ground/cliff/snow layers and verify
                            numerically that every layer lands and samples correctly
                            Options: --out <dir> --width N --height N

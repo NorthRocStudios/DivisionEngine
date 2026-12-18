@@ -3871,13 +3871,19 @@ namespace DivisionEngine
         #endregion raymarching
         #region debug
 
-        private float3 DebugBRDF(int2 pixel, float3 rayDir, float3 hitPoint, float depth)
+        /// <summary>
+        /// Combined direct-light response for the main directional light: the full PBR
+        /// BRDF (diffuse + specular) multiplied by the light's colour/intensity and N.L.
+        /// This replaces the old separate BRDF, Specular and Diffuse debug views.
+        /// </summary>
+        private float3 DebugLightContribution(int2 pixel, float3 rayDir, float3 hitPoint, float depth)
         {
             float3 outputVec = new float3(0f);
             uint2 idData = entityIdBuffer[pixel.x + pixel.y * (int)width];
             if (idData.x != uint.MaxValue)
             {
                 SDFObjectDTO sdf = sdfObjects[(int)idData.x];
+                sdf = ResolveDsdfMaterial(sdf, hitPoint);
                 float3 normal = depthNormals[pixel].gba;
                 float3 viewDir = -rayDir;
 
@@ -3890,31 +3896,83 @@ namespace DivisionEngine
                     float NoL = math.max(math.dot(finalNormal, worldData[0].mainLightDir), 0f);
                     if (NoL > 0f)
                     {
-                        if (debugMode == 6)
-                            outputVec = PBR.BRDFMicrofacetFunction(worldData[0].mainLightDir, viewDir,
-                                finalNormal, albedo, metallic, roughAlpha, sdf.specular, sdf.reflectance, RECIPROCAL_PI, EPSILON);
-                        else if (debugMode == 7)
+                        float3 brdf = PBR.BRDFMicrofacetFunction(worldData[0].mainLightDir, viewDir,
+                            finalNormal, albedo, metallic, roughAlpha, sdf.specular, sdf.reflectance, RECIPROCAL_PI, EPSILON);
+                        float3 lightColor = new float3(0f);
+                        for (int i = 0; i < lights.Length; i++)
                         {
-                            float3 halfwayDir = math.normalize(viewDir + worldData[0].mainLightDir);
-                            float NoV = math.saturate(math.dot(finalNormal, viewDir));
-                            float NoH = math.saturate(math.dot(finalNormal, halfwayDir));
-                            float VoH = math.saturate(math.dot(viewDir, halfwayDir));
-                            float3 f0 = math.lerp(new float3(1f) * 0.16f * sdf.specular * sdf.specular, albedo, new float3(metallic, metallic, metallic));
-                            float3 F = PBR.FresnelSchlick(VoH, f0, sdf.reflectance, 1f);
-                            float D = PBR.D_GGX(NoH, roughAlpha, RECIPROCAL_PI);
-                            float G = PBR.GSmith(NoV, NoL, roughAlpha, EPSILON);
-                            outputVec = F * D * G / (4f * math.max(NoV * NoL, EPSILON));
+                            if (lights[i].type == 0)
+                            {
+                                lightColor = lights[i].color.rgb * lights[i].intensity;
+                                break;
+                            }
                         }
-                        else if (debugMode == 8)
-                        {
-                            float NoV = math.saturate(math.dot(finalNormal, viewDir));
-                            float VoH = math.saturate(math.dot(viewDir, math.normalize(viewDir + worldData[0].mainLightDir)));
-                            outputVec = albedo * PBR.DisneyDiffuseFactor(NoV, NoL, VoH, roughAlpha) * RECIPROCAL_PI;
-                        }
+                        outputVec = brdf * lightColor * NoL;
                     }
                 }
             }
             return outputVec;
+        }
+
+        /// <summary>
+        /// Finds the streamed terrain chunk level the hit would sample. Mirrors the
+        /// quadtree lookup in <see cref="SampleTerrainData"/> and returns -1 when the
+        /// hit fell through to the procedural sea-level fallback or is not terrain.
+        /// </summary>
+        private int TerrainLodLevel(TerrainDTO meta, float2 localXZ)
+        {
+            int gridSize = meta.gridSize;
+            int gridArea = gridSize * gridSize;
+            int gridHalf = gridSize / 2;
+            float2 anchor = meta.worldSpace == 1
+                ? new float2(0f, 0f)
+                : new float2(-meta.size, -meta.size);
+            float cameraDistance = math.length(localXZ - meta.lodCenter)
+                + math.max(meta.worldMin.x, 0f) * 0.7f;
+            int startLevel = meta.worldSpace == 1
+                ? TerrainRendering.LodLevel(cameraDistance, meta.lodBaseRadius, meta.levels)
+                : 0;
+
+            for (int level = startLevel; level < meta.levels; level++)
+            {
+                float levelSize = meta.chunkSize * (1 << level);
+                int chunkX = (int)math.floor((localXZ.x - anchor.x) / levelSize);
+                int chunkZ = (int)math.floor((localXZ.y - anchor.y) / levelSize);
+                int cameraChunkX = (int)math.floor((meta.lodCenter.x - anchor.x) / levelSize);
+                int cameraChunkZ = (int)math.floor((meta.lodCenter.y - anchor.y) / levelSize);
+                if (chunkX < cameraChunkX - gridHalf || chunkX > cameraChunkX + gridHalf) continue;
+                if (chunkZ < cameraChunkZ - gridHalf || chunkZ > cameraChunkZ + gridHalf) continue;
+
+                int slot = level * gridArea
+                    + TerrainMod(chunkZ, gridSize) * gridSize
+                    + TerrainMod(chunkX, gridSize);
+                int4 info = terrainChunkInfo[meta.chunkInfoOffset + slot];
+                if (info.z == 0 || info.x != chunkX || info.y != chunkZ) continue;
+                return level;
+            }
+            return -1;
+        }
+
+        /// <summary>
+        /// Terrain LOD debug view: discrete level colour for the streamed chunk used by
+        /// the hit, magenta for the unloaded procedural fallback, black for non-terrain.
+        /// </summary>
+        private float3 DebugTerrainLod(int2 pixel)
+        {
+            uint2 idData = entityIdBuffer[pixel.x + pixel.y * (int)width];
+            if (idData.x == uint.MaxValue || (int)idData.x >= sdfObjects.Length) return new float3(0f);
+
+            SDFObjectDTO sdf = sdfObjects[(int)idData.x];
+            if (sdf.type != 9 || sdf.terrainDataIndex < 0 || sdf.terrainDataIndex >= terrainMetadata.Length)
+                return new float3(0f);
+
+            TerrainDTO meta = terrainMetadata[sdf.terrainDataIndex];
+            float3 hitPoint = primaryPosition[pixel].xyz;
+            float3 localPos = ShaderMath.WorldToLocalPoint(
+                hitPoint, sdf.position, sdf.rotation, sdf.scaling);
+            int level = TerrainLodLevel(meta, localPos.xz);
+            if (level < 0) return new float3(0.28f, 0.05f, 0.28f);
+            return MipLevelColor((float)level);
         }
 
         /// <summary>
@@ -4166,7 +4224,12 @@ namespace DivisionEngine
             // the pixel that surface covers, or the edge gets full-strength secondary light
             // over a half-background colour (a bright or dark rim).
             if (enableCtss == 1) channel *= math.saturate(materialBuffer[pixel].w);
-            reflectionTexture[pixel] = new float4(ClampRadiance(channel, 64f), 1f);
+            // The alpha channel normally holds the validity/luma marker the denoiser reads.
+            // Debug views bypass the denoiser, so Secondary-ray Diagnostics borrows it to
+            // carry the reflection step count until ExecuteDebug consumes it.
+            float alpha = 1f;
+            if (debugMode == 21) alpha = steps;
+            reflectionTexture[pixel] = new float4(ClampRadiance(channel, 64f), alpha);
         }
 
         /// <summary>
@@ -4210,7 +4273,9 @@ namespace DivisionEngine
             // Same rule as the reflection channel: only the fraction of the pixel covered by
             // the captured surface shows transmitted light.
             if (enableCtss == 1) channel *= math.saturate(materialBuffer[pixel].w);
-            refractionTexture[pixel] = new float4(ClampRadiance(channel, 64f), 1f);
+            float alpha = 1f;
+            if (debugMode == 21) alpha = steps;
+            refractionTexture[pixel] = new float4(ClampRadiance(channel, 64f), alpha);
 
             // Refraction diagnostics: R = path length inside glass (10 units per unit),
             // G = transmitted luminance, B = valid sample fraction. Shows whether an
@@ -4283,7 +4348,7 @@ namespace DivisionEngine
                 }
                 outputTexture[pixel] = new float4(shadowColor, 1);
             }
-            else if (debugMode == 6 || debugMode == 7 || debugMode == 8) // BRDF, Specular, Diffuse
+            else if (debugMode == 6 || debugMode == 7 || debugMode == 8) // Light Contribution; 7/8 are legacy aliases
             {
                 float3 objColor = new float3(1, 0, 1);
                 uint2 idData = entityIdBuffer[pixel.x + pixel.y * (int)width];
@@ -4291,7 +4356,7 @@ namespace DivisionEngine
                 {
                     float depth = depthNormals[pixel].r;
                     float3 hitPoint = rayOrigin + rayDir * depth * maxPossibleDistance;
-                    objColor = DebugBRDF(pixel, rayDir, hitPoint, depth);
+                    objColor = DebugLightContribution(pixel, rayDir, hitPoint, depth);
                 }
                 outputTexture[pixel] = new float4(objColor, 1);
             }
@@ -4364,6 +4429,91 @@ namespace DivisionEngine
                 TerrainGrassInfo(pixel, out float4 grassInfo);
                 outputTexture[pixel] = new float4(grassInfo.y, grassInfo.z,
                     math.saturate(grassInfo.w / 2f), 1);
+            }
+            else if (debugMode == 19) // Terrain LOD of the streamed chunk sampled by the hit
+            {
+                outputTexture[pixel] = new float4(DebugTerrainLod(pixel), 1f);
+            }
+            else if (debugMode == 20 || debugMode == 23) // AO breakdown or normal-map influence
+            {
+                // Both views need the shaded material the primary pass actually used.
+                // Load it once here instead of putting a second terrain/normal-map path in
+                // the hot Execute kernel. LoadPrimaryHit mirrors the primary evaluation.
+                bool loaded = LoadPrimaryHit(pixel, rayDir, out int shadeObjectIndex,
+                    out float3 shadeHitPoint, out float shadeDepth, out float3 shadeNormal,
+                    out float3 shadeFinalNormal, out float3 shadeAlbedo, out float shadeMetallic,
+                    out float shadeRoughness, out float terrainAO);
+                if (!loaded)
+                {
+                    outputTexture[pixel] = new float4(0f, 0f, 0f, 1f);
+                }
+                else if (debugMode == 20) // AO breakdown: R = inter-object, G = self, B = terrain AO, A = combined
+                {
+                    SDFObjectDTO sdf = sdfObjects[shadeObjectIndex];
+                    sdf = ResolveDsdfMaterial(sdf, shadeHitPoint);
+                    float strength = math.saturate(sdf.aoValues.x);
+                    float inter = 1f;
+                    float self = 1f;
+                    float combined = 1f;
+                    if (strength > 0f)
+                    {
+                        inter = CalculateInterObjectAO(shadeHitPoint, shadeNormal, sdf.entityID, sdf.aoValues);
+                        if (sdf.type != 9 && (selfAoMode == SELF_AO_MODE_SDF || selfAoMode == SELF_AO_MODE_RAYMARCH))
+                        {
+                            // Same outward-normal hemisphere and estimator choice as
+                            // CalculateAmbientOcclusion.
+                            float3 selfNormal = FastNormalSingleObject(shadeHitPoint, sdf);
+                            if (!IsFinite(selfNormal)) selfNormal = shadeNormal;
+                            if (selfAoMode == SELF_AO_MODE_SDF)
+                                self = CalculateSelfAOFromSdf(shadeHitPoint, selfNormal, sdf, sdf.aoValues);
+                            else if (selfAoMode == SELF_AO_MODE_RAYMARCH)
+                                self = CalculateSelfAOFromRays(shadeHitPoint, selfNormal, sdf, sdf.aoValues);
+                        }
+                        combined = math.lerp(1f, inter * self, strength);
+                    }
+                    if (sdf.type == 9) combined = math.min(combined, terrainAO);
+                    outputTexture[pixel] = new float4(inter, self, terrainAO, combined);
+                }
+                else // Normal-map influence: |shaded normal - geometric normal| per world axis
+                {
+                    float3 delta = shadeFinalNormal - shadeNormal;
+                    outputTexture[pixel] = new float4(
+                        math.saturate(math.abs(delta.x) * 8f),
+                        math.saturate(math.abs(delta.y) * 8f),
+                        math.saturate(math.abs(delta.z) * 8f),
+                        math.saturate(1f - math.dot(shadeNormal, shadeFinalNormal)));
+                }
+            }
+            else if (debugMode == 21) // Secondary-ray diagnostics: R = reflection steps, G = refraction, B = primary
+            {
+                float reflectionSteps = reflectionTexture[pixel].a;
+                float refractionSteps = refractionTexture[pixel].a;
+                float totalSteps = primaryPosition[pixel].w;
+                float primarySteps = math.max(0f, totalSteps - reflectionSteps - refractionSteps);
+                float stepBudget = math.max((float)worldData[0].maxRaySteps, 1f);
+                outputTexture[pixel] = new float4(
+                    math.saturate(reflectionSteps / stepBudget),
+                    math.saturate(refractionSteps / stepBudget),
+                    math.saturate(primarySteps / stepBudget),
+                    1f);
+            }
+            else if (debugMode == 22) // Triplanar UV weights: R/G/B = X/Y/Z projection blend
+            {
+                float3 weights = new float3(0f);
+                uint2 idData = entityIdBuffer[pixel.x + pixel.y * (int)width];
+                if (idData.x != uint.MaxValue && (int)idData.x < sdfObjects.Length)
+                {
+                    int objectIndex = (int)idData.x;
+                    float3 hitPoint = primaryPosition[pixel].xyz;
+                    SDFObjectDTO sdf = sdfObjects[objectIndex];
+                    sdf = ResolveDsdfMaterial(sdf, hitPoint);
+                    if (sdf.type != 9)
+                    {
+                        float3 localGeoNormal = WorldNormalToLocal(depthNormals[pixel].gba, sdf);
+                        weights = TriplanarWeights(localGeoNormal, sdf.triplanarBlend);
+                    }
+                }
+                outputTexture[pixel] = new float4(weights, 1f);
             }
         }
 

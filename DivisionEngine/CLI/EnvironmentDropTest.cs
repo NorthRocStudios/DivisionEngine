@@ -11,6 +11,7 @@ using DivisionEngine.Editor.Undo;
 using DivisionEngine.Projects.Assets;
 using DivisionEngine.Rendering;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace DivisionEngine.Editor
@@ -104,19 +105,44 @@ namespace DivisionEngine.Editor
         /// </summary>
         private static string? DebugModeSelectorListsEveryShaderView()
         {
-            int[] expectedValues = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18];
+            int[] expectedValues = [0, 1, 2, 3, 4, 5, 6, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
             RenderPipeline.DebugModeOption[] options = [.. RenderPipeline.DebugModeOptions];
-            int[] actualValues = [.. options.Select(option => (int)option.Mode)];
+            int[] actualValues = [.. options.Select(option => (int)option.Mode).OrderBy(value => value)];
             if (!actualValues.SequenceEqual(expectedValues))
                 return $"the selector values are [{string.Join(", ", actualValues)}]";
 
             RenderPipeline.DebugMode[] enumValues = Enum.GetValues<RenderPipeline.DebugMode>();
-            if (!enumValues.SequenceEqual(options.Select(option => option.Mode)))
+            if (!enumValues.SequenceEqual(options.Select(option => option.Mode).OrderBy(mode => mode)))
                 return "the selector and the DebugMode enum have different values";
+            if (options.Any(option => option.Label is "BRDF" or "Specular" or "Diffuse"))
+                return "the old separate BRDF/Specular/Diffuse views are still in the selector";
+            foreach (string required in new[]
+                     {
+                         "Light Contribution", "Terrain LOD", "AO Breakdown",
+                         "Secondary-ray Diagnostics", "Triplanar UV Weights", "Normal Map Influence",
+                     })
+            {
+                if (!options.Any(option => option.Label == required))
+                    return $"missing debug-mode option '{required}'";
+            }
             if (options.Any(option => string.IsNullOrWhiteSpace(option.Label)))
                 return "a debug-mode option has no label";
             if (options.Select(option => option.Label).Distinct(StringComparer.Ordinal).Count() != options.Length)
                 return "two debug-mode options share a label";
+
+            // Grouping only helps if each category's entries stay together in display order.
+            HashSet<string> closedCategories = new(StringComparer.Ordinal);
+            string? currentCategory = null;
+            foreach (RenderPipeline.DebugModeOption option in options)
+            {
+                if (string.IsNullOrWhiteSpace(option.Category)) return "a debug-mode option has no category";
+                if (string.Equals(option.Category, currentCategory, StringComparison.Ordinal)) continue;
+                if (!closedCategories.Add(option.Category!))
+                    return $"the '{option.Category}' debug-mode category is split up";
+                currentCategory = option.Category;
+            }
+            if (!options.Where(option => option.Category == "Terrain").Any(option => option.Mode == RenderPipeline.DebugMode.TerrainLod))
+                return "Terrain LOD is not in the Terrain category";
             return null;
         }
 
@@ -132,6 +158,11 @@ namespace DivisionEngine.Editor
             }
             if (help.Contains("10 = LOD levels", StringComparison.OrdinalIgnoreCase))
                 return "shot help still advertises the retired mode 10";
+            foreach (string category in RenderPipeline.DebugModeOptions.Select(option => option.Category).Distinct())
+            {
+                if (!help.Contains(category + ":", StringComparison.Ordinal))
+                    return $"shot help does not show the '{category}' category";
+            }
             return null;
         }
 

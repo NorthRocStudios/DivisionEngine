@@ -69,13 +69,39 @@ public partial class EnvironmentWindow : EditorWindow
             Orientation = Orientation.Horizontal,
             Classes = { "env-toolbar" },
         };
-        string[] debugModeLabels = new string[RenderPipeline.DebugModeOptions.Count];
-        for (int i = 0; i < debugModeLabels.Length; i++)
-            debugModeLabels[i] = RenderPipeline.DebugModeOptions[i].Label;
+        string? debugModeCategory = null;
+        ComboBoxItem? noneDebugModeItem = null;
+        List<ComboBoxItem> debugModeItems = [];
+        foreach (RenderPipeline.DebugModeOption option in RenderPipeline.DebugModeOptions)
+        {
+            if (!string.Equals(option.Category, debugModeCategory, StringComparison.Ordinal))
+            {
+                debugModeCategory = option.Category;
+                debugModeItems.Add(new ComboBoxItem
+                {
+                    Content = option.Category,
+                    IsEnabled = false,
+                    IsHitTestVisible = false,
+                    Focusable = false,
+                    Opacity = 1d,
+                    FontWeight = Avalonia.Media.FontWeight.Bold,
+                    Foreground = EditorColor.FromRGB(130, 175, 210),
+                    Classes = { "env-debug-category" },
+                });
+            }
+
+            ComboBoxItem item = new()
+            {
+                Content = option.Label,
+                Tag = option,
+            };
+            debugModeItems.Add(item);
+            if (option.Mode == RenderPipeline.DebugMode.None) noneDebugModeItem = item;
+        }
         debugMode = new ComboBox
         {
-            ItemsSource = debugModeLabels,
-            SelectedIndex = 0,
+            ItemsSource = debugModeItems,
+            SelectedItem = noneDebugModeItem,
             Classes = { "editor-toolbar-combo", "env-combo" },
         };
         AutomationProperties.SetName(debugMode, "Debug Mode");
@@ -312,10 +338,9 @@ public partial class EnvironmentWindow : EditorWindow
     /// </summary>
     private void UpdateRendererDebugMode()
     {
-        int selected = debugMode.SelectedIndex;
-        if (selected < 0 || selected >= RenderPipeline.DebugModeOptions.Count) return;
-        RenderPipeline.DebugMode mode = RenderPipeline.DebugModeOptions[selected].Mode;
-        if (App.Renderer != null) App.Renderer!.CurrentDebugMode = mode;
+        if (debugMode.SelectedItem is ComboBoxItem { Tag: RenderPipeline.DebugModeOption option } &&
+            App.Renderer != null)
+            App.Renderer.CurrentDebugMode = option.Mode;
     }
 
     /// <summary>

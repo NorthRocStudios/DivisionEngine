@@ -495,20 +495,30 @@ internal static class CliCommandCatalog
     private static readonly Dictionary<string, CliCommandInfo> Lookup = BuildLookup();
 
     /// <summary>
-    /// Formats the shader debug-view list for the shot command from the same table the
-    /// Environment window uses. Mode 10 is intentionally absent: the old terrain LOD-level
-    /// overlay was removed from the shader and its number is not reused.
+    /// Formats the categorized shader debug-view list for the shot command from the same
+    /// table the Environment window uses. Numbers 7 and 8 are legacy aliases of the
+    /// combined Light Contribution view; 10 is retired and absent from the selector.
     /// </summary>
     private static string[] ShotDebugModeHelpLines()
     {
         const int perLine = 3;
         IReadOnlyList<RenderPipeline.DebugModeOption> options = RenderPipeline.DebugModeOptions;
-        List<string> lines = ["         --debug-mode N  (SDF debug view; 10 is unused):"];
-        for (int i = 0; i < options.Count; i += perLine)
+        List<string> lines = ["         --debug-mode N  (SDF debug view; 7/8 alias 6, 10 retired):"];
+        string? category = null;
+        int onLine = 0;
+        foreach (RenderPipeline.DebugModeOption option in options)
         {
-            IEnumerable<string> entries = options.Skip(i).Take(perLine)
-                .Select(option => $"{(int)option.Mode} = {option.Label}");
-            lines.Add("                          " + string.Join(", ", entries));
+            if (!string.Equals(category, option.Category, StringComparison.Ordinal))
+            {
+                category = option.Category;
+                lines.Add("                          " + category + ":");
+                onLine = 0;
+            }
+            string entry = $"{(int)option.Mode} = {option.Label}";
+            if (onLine == 0) lines.Add("                            " + entry);
+            else lines[^1] += ", " + entry;
+            onLine++;
+            if (onLine >= perLine) onLine = 0;
         }
         return [.. lines];
     }
