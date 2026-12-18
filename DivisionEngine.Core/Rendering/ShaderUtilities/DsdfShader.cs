@@ -239,6 +239,7 @@ namespace DivisionEngine.Rendering.ShaderUtilities
                     z = new float3(zr * st * math.cos(phi),
                         zr * st * math.sin(phi), zr * math.cos(theta)) + p;
                 }
+                r = math.length(z);
                 return 0.5f * math.log(math.max(r, 1e-6f)) * r / math.max(dr, 1e-6f);
             }
             if (op == 0x0502)

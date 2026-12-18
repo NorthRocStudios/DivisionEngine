@@ -1114,6 +1114,18 @@ namespace DivisionEngine
                               k3 * ObjectSDF(pos + k3 * h, sdf, 0));
         }
 
+        /// <summary>
+        /// Normal-difference step for shading a conservative field (fractal / DSDF). The
+        /// fixed raymarch-epsilon step is far below a pixel and turns the estimator's
+        /// discontinuities into speckled normals; two pixel footprints gives smooth
+        /// shaded detail at the scale actually visible.
+        /// </summary>
+        private float ShadingNormalEpsilon(float depth)
+        {
+            float pixelFootprint = depth * worldData[0].camScreenDist / math.max(height, 1f);
+            return math.max(pixelFootprint * 2f, EPSILON * 50f);
+        }
+
         /// <summary>Converts a local-space normal to world space, including object scale.</summary>
         private static float3 LocalNormalToWorld(float3 localNormal, SDFObjectDTO sdf)
         {
@@ -2145,20 +2157,29 @@ namespace DivisionEngine
             {
                 float inter = CalculateInterObjectAO(hitPoint, normal, sdf.entityID, sdf.aoValues);
                 float self = 1f;
-                if (sdf.type != 9 && (selfAoMode == SELF_AO_MODE_SDF || selfAoMode == SELF_AO_MODE_RAYMARCH))
+            if (sdf.type != 9 && (selfAoMode == SELF_AO_MODE_SDF || selfAoMode == SELF_AO_MODE_RAYMARCH))
+            {
+                // The shading normal is flipped to face the ray. At an exactly tangent
+                // silhouette that flip can put it on the inside of the object, making
+                // both self estimators see the object's own surface. The SDF gradient
+                // is the outward geometric normal and is the correct hemisphere for
+                // occlusion, independent of which side the ray approaches from.
+                // Conservative fields (fractals and DSDF graphs) do not return a true
+                // Euclidean distance, so the SDF-sample AO would interpret their
+                // underestimate as surface and draw contour bands. Trace the six short
+                // AO rays instead; they depend on actual surface hits, not field magnitude.
+                bool conservative = IsApproximateDistance(sdf);
+                float3 selfNormal = normal;
+                if (!conservative)
                 {
-                    // The shading normal is flipped to face the ray. At an exactly tangent
-                    // silhouette that flip can put it on the inside of the object, making
-                    // both self estimators see the object's own surface. The SDF gradient
-                    // is the outward geometric normal and is the correct hemisphere for
-                    // occlusion, independent of which side the ray approaches from.
-                    float3 selfNormal = FastNormalSingleObject(hitPoint, sdf);
+                    selfNormal = FastNormalSingleObject(hitPoint, sdf);
                     if (!IsFinite(selfNormal)) selfNormal = normal;
-                    if (selfAoMode == SELF_AO_MODE_SDF)
-                        self = CalculateSelfAOFromSdf(hitPoint, selfNormal, sdf, sdf.aoValues);
-                    else if (selfAoMode == SELF_AO_MODE_RAYMARCH)
-                        self = CalculateSelfAOFromRays(hitPoint, selfNormal, sdf, sdf.aoValues);
                 }
+                if (selfAoMode == SELF_AO_MODE_SDF && !conservative)
+                    self = CalculateSelfAOFromSdf(hitPoint, selfNormal, sdf, sdf.aoValues);
+                else if (selfAoMode == SELF_AO_MODE_RAYMARCH || conservative)
+                    self = CalculateSelfAOFromRays(hitPoint, selfNormal, sdf, sdf.aoValues);
+            }
                 aoValue = math.lerp(1f, inter * self, strength);
             }
             if (sdf.type == 9) aoValue = math.min(aoValue, terrainAO);
@@ -3045,7 +3066,9 @@ namespace DivisionEngine
             }
             else
             {
-                normal = FastNormalSingleObject(hitPoint, sdf);
+                normal = IsApproximateDistance(sdf)
+                    ? ObjectNormal(hitPoint, sdf, ShadingNormalEpsilon(viewDistance))
+                    : FastNormalSingleObject(hitPoint, sdf);
                 if (math.dot(normal, rayDir) > 0f) normal = -normal;
                 SampleSurfaceMaterial(hitPoint, normal, sdf, viewDistance,
                     out _, out _, out albedo, out metallic, out roughness, out finalNormal);
@@ -3108,7 +3131,9 @@ namespace DivisionEngine
             }
             else
             {
-                normal = FastNormalSingleObject(hitPoint, sdf);
+                normal = IsApproximateDistance(sdf)
+                    ? ObjectNormal(hitPoint, sdf, ShadingNormalEpsilon(depth))
+                    : FastNormalSingleObject(hitPoint, sdf);
                 if (math.dot(normal, rayDir) > 0f) normal = -normal;
                 SampleSurfaceMaterial(hitPoint, normal, sdf, depth,
                     out _, out _, out albedo, out metallic, out roughness, out finalNormal);
@@ -3638,17 +3663,13 @@ namespace DivisionEngine
         // --------------------
 
         /// <summary>
-        /// CTSS assumes f is a true signed distance field (‖∇f‖ = 1). The iterated
-        /// fractals only provide conservative distance estimates; tracing a cone against
-        /// them finds false partial hits and shades the wrong surface (the Menger sponge
-        /// loses its holes entirely at one-pixel cone coverage). Those objects fall back
-        /// to the ordinary single-sample trace. Terrain and ordinary primitives are fine.
+        /// True when an object's field is a conservative distance estimate rather than an
+        /// exact signed distance (fractals, DSDF graphs, non-uniform scaling). Such fields
+        /// cannot drive cone silhouette reconstruction, and their distance magnitude cannot
+        /// drive the cheap SDF-sample AO or fixed-epsilon shading normals.
         /// </summary>
-        private bool IsApproximateObject(int objectIndex)
+        private bool IsApproximateDistance(SDFObjectDTO obj)
         {
-            if (objectIndex < 0 || objectIndex >= sdfObjects.Length) return true;
-
-            SDFObjectDTO obj = sdfObjects[objectIndex];
             if (obj.type == 10 || obj.type == 11 || obj.type == 12 || obj.type == 16) return true;
 
             // Non-uniform object scaling turns the local distance into a conservative
@@ -3659,6 +3680,12 @@ namespace DivisionEngine
             return largest > smallest * 1.02f;
         }
 
+        private bool IsApproximateObject(int objectIndex)
+        {
+            if (objectIndex < 0 || objectIndex >= sdfObjects.Length) return true;
+            return IsApproximateDistance(sdfObjects[objectIndex]);
+        }
+
         /// <summary>
         /// Cone-traces one pixel and reconstructs the sub-pixel silhouette crossing it.
         /// </summary>
@@ -3667,8 +3694,10 @@ namespace DivisionEngine
         /// it. Its deepest point gives the local surface plane: the plane sits that far from
         /// the cone axis, so the fraction of the cone cross-section on the surface side is
         /// the pixel's sub-pixel coverage. Full occlusion with a hard hit means an interior
-        /// pixel and coverage 1. Objects whose distance estimators are not Eikonal are never
-        /// reconstructed, so their detail is left to the ordinary trace.
+        /// pixel and coverage 1. Objects whose distance estimators are not Eikonal are not
+        /// reconstructed from the cone; instead their pixels are marked below the partial
+        /// threshold so Execute takes the 2x2 supersampling grid for them. That is the
+        /// anti-aliased fallback which does not rely on a false cone-plane intersection.
         /// </remarks>
         /// <returns>
         /// (coverage, edgeDirection.x, edgeDirection.y, depth). Coverage is 1 when the pixel
@@ -3705,7 +3734,13 @@ namespace DivisionEngine
                     minDistance = d;
                     minT = t;
                     minObject = obj;
-                    if (IsApproximateObject(obj)) return new float4(1f, 0f, 0f, t);
+                    if (IsApproximateObject(obj))
+                    {
+                        // 0.997 is below Execute's 0.998 partial-pixel threshold. Request
+                        // the same 2x2 supersample grid as a reconstructed silhouette without
+                        // assigning a made-up coverage value to the cone.
+                        return new float4(0.997f, 0f, 0f, t);
+                    }
                 }
                 if (omega > 0.5f) groupHasHard = true;
                 if (inGroup && d < minDistance)
@@ -4462,11 +4497,16 @@ namespace DivisionEngine
                         {
                             // Same outward-normal hemisphere and estimator choice as
                             // CalculateAmbientOcclusion.
-                            float3 selfNormal = FastNormalSingleObject(shadeHitPoint, sdf);
-                            if (!IsFinite(selfNormal)) selfNormal = shadeNormal;
-                            if (selfAoMode == SELF_AO_MODE_SDF)
+                            bool conservative = IsApproximateDistance(sdf);
+                            float3 selfNormal = shadeNormal;
+                            if (!conservative)
+                            {
+                                selfNormal = FastNormalSingleObject(shadeHitPoint, sdf);
+                                if (!IsFinite(selfNormal)) selfNormal = shadeNormal;
+                            }
+                            if (selfAoMode == SELF_AO_MODE_SDF && !conservative)
                                 self = CalculateSelfAOFromSdf(shadeHitPoint, selfNormal, sdf, sdf.aoValues);
-                            else if (selfAoMode == SELF_AO_MODE_RAYMARCH)
+                            else if (selfAoMode == SELF_AO_MODE_RAYMARCH || conservative)
                                 self = CalculateSelfAOFromRays(shadeHitPoint, selfNormal, sdf, sdf.aoValues);
                         }
                         combined = math.lerp(1f, inter * self, strength);

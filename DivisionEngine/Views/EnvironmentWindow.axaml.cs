@@ -106,6 +106,11 @@ public partial class EnvironmentWindow : EditorWindow
         };
         AutomationProperties.SetName(debugMode, "Debug Mode");
         debugMode.SelectionChanged += (e, s) => UpdateRendererDebugMode();
+        // A new Environment window has to show the renderer's live debug view (for
+        // example when a second view is opened while one is already active). Project
+        // transitions explicitly reset both sides through ResetDebugMode.
+        if (App.Renderer != null)
+            SelectDebugMode(App.Renderer.CurrentDebugMode);
 
         Border iconsSeparator = EditorUI.CreateToolbarDivider();
         iconsToggle = BuildToggleGroup(MaterialIconKind.Eye, IconRendererSystem.Enabled, "Show or hide editor icons");
@@ -297,6 +302,35 @@ public partial class EnvironmentWindow : EditorWindow
     {
         for (int i = 0; i < currentWindows.Count; i++)
             currentWindows[i]?.UpdateRendererDebugMode();
+    }
+
+    /// <summary>
+    /// Turns the renderer's debug view off and resets every Environment window's Debug
+    /// Mode selector to None. Project transitions need this because a new project may
+    /// rebuild the windows with a fresh dropdown while the renderer still holds the
+    /// debug view selected for the previous project.
+    /// </summary>
+    public static void ResetDebugMode()
+    {
+        RenderPipeline? renderer = App.Renderer ?? RenderPipeline.Instance;
+        if (renderer != null) renderer.CurrentDebugMode = RenderPipeline.DebugMode.None;
+        foreach (EnvironmentWindow? window in currentWindows.ToArray())
+            window?.SelectDebugMode(RenderPipeline.DebugMode.None);
+    }
+
+    /// <summary>Selects the drop-down entry for a debug mode without changing the renderer.</summary>
+    private bool SelectDebugMode(RenderPipeline.DebugMode mode)
+    {
+        if (debugMode.ItemsSource is not IEnumerable<ComboBoxItem> items) return false;
+        foreach (ComboBoxItem item in items)
+        {
+            if (item.Tag is RenderPipeline.DebugModeOption option && option.Mode == mode)
+            {
+                debugMode.SelectedItem = item;
+                return true;
+            }
+        }
+        return false;
     }
 
     private void UpdateDisplayText()

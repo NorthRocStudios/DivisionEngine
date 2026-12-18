@@ -234,6 +234,18 @@ internal static class CliCommandCatalog
             ],
             EnvironmentDropTest.Run),
         new(
+            "fractaltest",
+            "fractaltest [--width N] [--height N] [--out-dir <dir>]",
+            "Fractal SDF rendering checks: CTSS edges, finite shading and Menger holes.",
+            [
+                "Options: --width N --height N --out-dir <dir> (default artifacts/fractals)",
+                "         --scene mandelbulb|menger|mandelbox  render one reference image",
+                "         --no-ctss --selfao sdf|rays|off --step-bias F --debug-mode N",
+                "         --distance F --suffix S  (reference capture options with --scene)",
+                "Exits 1 on failure.",
+            ],
+            FractalTest.Run),
+        new(
             "geometrytest",
             "geometrytest",
             "DSDF format, operator coverage and Geometry Editor round-trip checks.",

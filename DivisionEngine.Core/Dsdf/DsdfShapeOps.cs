@@ -550,6 +550,7 @@ namespace DivisionEngine.Dsdf
                 zy = zr * st * MathF.Sin(phi) + p.y;
                 zz = zr * MathF.Cos(theta) + p.z;
             }
+            r = Length3(zx, zy, zz);
             return 0.5f * MathF.Log(MathF.Max(r, 1e-6f)) * r / MathF.Max(dr, 1e-6f);
         }
 

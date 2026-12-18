@@ -459,6 +459,7 @@ namespace DivisionEngine.Rendering
                         float st = sin(theta);
                         z = float3(zr * st * cos(phi), zr * st * sin(phi), zr * cos(theta)) + p;
                     }
+                    r = length(z);
                     return 0.5f * log(max(r, 1e-6f)) * r / max(dr, 1e-6f);
                 }
                 if (op == 0x0502)

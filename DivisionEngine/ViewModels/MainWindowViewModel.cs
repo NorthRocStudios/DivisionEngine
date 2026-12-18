@@ -125,6 +125,11 @@ namespace DivisionEngine.Editor.ViewModels
             // Project transitions replace every world instance; old selections and undo
             // commands refer to worlds that are no longer loaded.
             ResetEditorStateForNewWorld();
+            // The Debug Mode selector belongs to the old project too. A rebuilt
+            // Environment window starts at None; clear the renderer to match it (and
+            // reset any surviving Environment windows) so debug views cannot leak into
+            // the newly opened project.
+            EnvironmentWindow.ResetDebugMode();
             this.RaisePropertyChanged(nameof(LayoutsEnabled));
             this.RaisePropertyChanged(nameof(HasProject));
         }

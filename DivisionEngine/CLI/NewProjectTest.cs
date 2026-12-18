@@ -129,6 +129,7 @@ namespace DivisionEngine.Editor
             // entry, a customized layout and a status-bar message.
             Selection.SelectEntity(savedByNew);
             UndoManager.Execute(new AddEntityCommand(5000, [], "UndoEntity"));
+            renderer.CurrentDebugMode = RenderPipeline.DebugMode.Shadows;
             if (!UndoManager.CanUndo) return Fail("could not prepare the undo history");
 
             // The real editor is initialized by now; the view-model test builds the same
@@ -171,6 +172,7 @@ namespace DivisionEngine.Editor
             bool undoCleared = !UndoManager.CanUndo;
             bool selectionCleared = Selection.SelectedType == SelectionType.None
                 && Selection.Entity == uint.MaxValue;
+            bool debugModeCleared = renderer.CurrentDebugMode == RenderPipeline.DebugMode.None;
 
             DockLayout expectedLayout = new();
             DockLayoutSerialization.Apply(EditorLayoutPresets.DefaultPreset.Create(), expectedLayout);
@@ -187,6 +189,8 @@ namespace DivisionEngine.Editor
             if (!rendererBound) Console.WriteLine("        the renderer is not bound to the new default world");
             if (!undoCleared) Console.WriteLine("        the undo history survived New");
             if (!selectionCleared) Console.WriteLine("        the selection survived New");
+            if (!debugModeCleared) Console.WriteLine(
+                $"        the debug mode survived New: {renderer.CurrentDebugMode}");
             if (!layoutReset) Console.WriteLine(
                 $"        the layout was not reset:\n          actual   {DockLayoutSerialization.Describe(viewModel.Layout.Root)}\n" +
                 $"          expected {DockLayoutSerialization.Describe(expectedLayout.Root)}");
@@ -200,6 +204,7 @@ namespace DivisionEngine.Editor
                 && rendererBound
                 && undoCleared
                 && selectionCleared
+                && debugModeCleared
                 && layoutReset
                 && statusCleared;
         }

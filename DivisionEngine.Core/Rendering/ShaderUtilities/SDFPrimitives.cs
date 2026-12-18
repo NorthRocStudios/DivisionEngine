@@ -307,6 +307,9 @@ namespace DivisionEngine.Rendering.ShaderUtilities
                 z = radius * new float3(sinTheta * math.cos(phi), sinTheta * math.sin(phi), math.cos(theta)) + pt;
             }
 
+            // The loop check reads r before the last update; re-read the final orbit so the
+            // estimate does not jump at the iteration cap (which shows as contour banding).
+            r = math.length(z);
             return 0.5f * math.log(math.max(r, 1e-6f)) * r / math.max(dr, 1e-6f);
         }
 

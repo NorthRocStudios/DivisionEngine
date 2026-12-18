@@ -30,7 +30,11 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(DivisionComputeProject)' == ''">
-    <PackageReference Include="NorthRoc.DivisionCompute" Version="0.5.1" />
+    <!-- 0.9.0 is the D3D12/DXC release that defines DivisionComputeContextOptions,
+         DivisionShaderModel, ShaderFlags, [GroupShared], and [NoInline] and ships
+         the shader source generator in the package. The old 0.5.1 fallback cannot
+         compile these sources; CI has no sibling DivisionTranslate checkout. -->
+    <PackageReference Include="NorthRoc.DivisionCompute" Version="0.9.0" />
   </ItemGroup>
 
   <ItemGroup>
