@@ -11,7 +11,7 @@
 
 <img width="1200" alt="A scene rendered in Division Engine" src="https://github.com/user-attachments/assets/86eef4fe-ce94-424f-ae7b-82191af02d26" />
 
-> [NorthRoc Studios](https://northroc.org/about/) is an AI computer graphics research studio. This project uses DeepSeek Harness for code generation and testing. Division Engine is Windows-only for now.
+> [NorthRoc Studios](https://northroc.org/#/about) is an AI computer graphics research studio. This project uses DeepSeek Harness for code generation and testing. Division Engine is Windows-only for now.
 
 Picture this:
 - **No Polygons.** Worlds are signed distance fields, built with geometry nodes allowing for infinite detail and special geometrical effects.
