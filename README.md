@@ -19,6 +19,8 @@ Picture this:
 - **Data-Oriented Designed.** The engine is completely ECS-based, meaning entity data is efficient to access and write to.
 - **Editor Tooling.** Using Avalonia UI, the Division Editor is designed from the ground up for this engine, with UX a key design principle.
 
+Division Engine cuts no corners - literally. Every model is an analytic signed distance field: no polygons, no voxelization, no grids, no volumes.
+
 </div>
 
 ## What Are SDFs?
