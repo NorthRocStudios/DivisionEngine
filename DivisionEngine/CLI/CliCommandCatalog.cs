@@ -112,11 +112,12 @@ internal static class CliCommandCatalog
             AssetMoveTest.Run),
         new(
             "bench",
-            "bench [--width N] [--height N] [--frames N] [--warmup N] [--move N]",
+            "bench [--width N] [--height N] [--frames N] [--warmup N] [--move N] [--extra-objects N]",
             "Render frames offscreen and report frame times.",
             [
                 "Options: --width N --height N --frames N --warmup N",
                 "         --move N  (translate the camera N units per frame)",
+                "         --extra-objects N  (add N shadow-casting SDF spheres for scaling tests)",
                 "         --shader-opt od|o1|o2|o3  (override the engine Shader Optimization Level)",
                 "         --shader-model cs_6_0..cs_6_9  (override the engine Shader Model)",
             ],

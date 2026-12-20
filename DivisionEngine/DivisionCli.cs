@@ -15,6 +15,7 @@ using DivisionEngine.Projects;
 using DivisionEngine.Components;
 using DivisionEngine.Components.SDFs;
 using DivisionEngine.Components.SDFs.Effects;
+using DivisionEngine.Components.SDFs.Primitives;
 using SkiaSharp;
 using DivisionEngine.Components.Lights;
 using DivisionEngine.MathUtilities;
@@ -123,14 +124,18 @@ namespace DivisionEngine.Editor
             int frames = GetInt(args, "--frames", 120);
             int warmup = GetInt(args, "--warmup", 10);
             float move = GetFloat(args, "--move", 0f);
+            int extraObjects = GetInt(args, "--extra-objects", 0);
 
             if (width <= 0 || height <= 0 || frames <= 0)
                 throw new ArgumentException("--width, --height and --frames must be positive.");
+            if (extraObjects < 0)
+                throw new ArgumentException("--extra-objects must be zero or positive.");
 
-            Console.WriteLine($"divisioncli bench: {width}x{height}, {frames} frames (+{warmup} warmup, move={move:F3})");
+            Console.WriteLine($"divisioncli bench: {width}x{height}, {frames} frames (+{warmup} warmup, move={move:F3}, extraObjects={extraObjects})");
             WarnIfShaderCacheCold();
 
             WorldManager.CreateDefaultWorld(makeCurrent: true);
+            if (extraObjects > 0) AddBenchmarkObjects(extraObjects);
 
             if (GetString(args, "--sky", "default").Equals("procedural", StringComparison.OrdinalIgnoreCase))
             {
@@ -155,6 +160,35 @@ namespace DivisionEngine.Editor
 
             ExitCode = 0;
             return true;
+        }
+
+        /// <summary>
+        /// Adds a deterministic cloud of small SDF spheres for object-count scaling tests.
+        /// The default world only has three SDF objects, which cannot show how per-object
+        /// culling or a future acceleration structure behaves as a scene grows. These are
+        /// placed in the upper half of the view, so the original terrain and primitives stay
+        /// visible while the object loop and shadow rays get progressively more candidates.
+        /// </summary>
+        private static void AddBenchmarkObjects(int count)
+        {
+            World world = WorldManager.CurrentWorld
+                ?? throw new InvalidOperationException("No world exists for the benchmark scene.");
+            SDFMaterial material = new()
+            {
+                albedoColor = new float4(0.72f, 0.72f, 0.78f, 1f),
+                roughness = 0.55f,
+                metallic = 0f,
+            };
+            for (int i = 0; i < count; i++)
+            {
+                uint entity = world.CreateEntity($"BenchmarkSphere{i}");
+                float x = -27f + ((i * 53) % 97) * (54f / 96f);
+                float y = 7f + ((i * 37) % 17) * 0.8f;
+                float z = -18f - ((i * 17) % 23) * 1.1f;
+                world.AddComponent(entity, new Transform { position = new float3(x, y, z) });
+                world.AddComponent(entity, new SDFSphere { radius = 0.42f });
+                world.AddComponent(entity, material);
+            }
         }
 
         internal static bool RunShot(string[] args)

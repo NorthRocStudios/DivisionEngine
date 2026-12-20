@@ -15,6 +15,17 @@ namespace DivisionEngine.Rendering.ShaderUtilities
     public static class PBR
     {
         /// <summary>
+        /// x^5 for the non-negative Schlick base. DXC emits log2/exp2 for pow(x, 5.0)
+        /// instead of folding the constant exponent; three multiplies are cheaper in the
+        /// per-light Fresnel path and agree within floating-point rounding.
+        /// </summary>
+        private static float FresnelFifth(float x)
+        {
+            float x2 = x * x;
+            return x2 * x2 * x;
+        }
+
+        /// <summary>
         /// Calculates fresnel reflectance with manual reflectance control and proper clamping.
         /// </summary>
         /// <param name="cosTheta">Cosine of the angle between normal and view direction</param>
@@ -37,7 +48,7 @@ namespace DivisionEngine.Rendering.ShaderUtilities
             float effectiveF90 = math.clamp(f90 * reflectance, 0.02f, 1.0f);
 
             // Schlick approximation with f90 control
-            float fresnel = effectiveF0 + (effectiveF90 - effectiveF0) * math.pow(1.0f - cosTheta, 5.0f);
+            float fresnel = effectiveF0 + (effectiveF90 - effectiveF0) * FresnelFifth(1.0f - cosTheta);
 
             // Clamp to [0, 1] range and ensure we never get pure reflection or pure refraction
             return math.clamp(fresnel, 0.02f, 0.98f);
@@ -58,7 +69,7 @@ namespace DivisionEngine.Rendering.ShaderUtilities
             float3 effectiveF90 = math.clamp(f90 * reflectance, 0.02f, 1.0f);
 
             // Schlick approximation with f90 control
-            float3 fresnel = effectiveF0 + (effectiveF90 - effectiveF0) * math.pow(1.0f - cosTheta, 5.0f);
+            float3 fresnel = effectiveF0 + (effectiveF90 - effectiveF0) * FresnelFifth(1.0f - cosTheta);
 
             // Clamp to [0, 1] range and ensure we never get pure reflection or pure refraction
             return math.clamp(fresnel, 0.02f, 0.98f);
@@ -111,7 +122,7 @@ namespace DivisionEngine.Rendering.ShaderUtilities
         /// <returns>Fresnel value</returns>
         public static float FresnelSchlick90(float cosTheta, float f0, float f90)
         {
-            return f0 + (f90 - f0) * math.pow(1f - cosTheta, 5f);
+            return f0 + (f90 - f0) * FresnelFifth(1f - cosTheta);
         }
 
         /// <summary>

@@ -312,6 +312,23 @@ namespace DivisionEngine
         #endregion textures
         #region triplanar
 
+        // DXC O2 lowers pow(x, constant) to log2/exp2 for most exponents instead of
+        // folding it to multiplies. These small integral powers are common in the hot
+        // Fresnel/sky path, and a squared-and-multiply chain is both shorter and
+        // independent of the SFU. Values here are non-negative and bounded, so the
+        // identity is exact up to floating-point rounding.
+        private static float Square(float x) { return x * x; }
+        private static float Cube(float x) { float x2 = x * x; return x2 * x; }
+        private static float Fourth(float x) { float x2 = x * x; return x2 * x2; }
+        private static float Fifth(float x) { float x2 = x * x; return x2 * x2 * x; }
+        private static float Sixteenth(float x)
+        {
+            float x2 = x * x;
+            float x4 = x2 * x2;
+            float x8 = x4 * x4;
+            return x8 * x8;
+        }
+
         /// <summary>
         /// Blend weights for triplanar projection based on a local-space surface normal.
         /// Higher sharpness = narrower blend seams, more distinct axis-aligned faces.
@@ -1012,7 +1029,7 @@ namespace DivisionEngine
             result.roughness = math.clamp(material.Roughness, 0.045f, 1f);
             float ior = math.clamp(material.Ior, 1f, 3f);
             float specular = math.clamp(material.Specular, 0f, 1f);
-            float dielectric = math.min(math.pow((ior - 1f) / (ior + 1f), 2f), 1f) * specular;
+            float dielectric = math.min(Square((ior - 1f) / (ior + 1f)), 1f) * specular;
             result.ior = ior;
             result.specular = math.sqrt(math.max(dielectric, 0f) / 0.16f);
             result.f0_dielectric = dielectric;
@@ -1048,12 +1065,19 @@ namespace DivisionEngine
             closest = -1;
             for (int i = 0; i < sdfObjects.Length; i++)
             {
-                SDFObjectDTO obj = sdfObjects[i];
-
                 // Skipping spheres: if this object's bounding sphere is farther away
                 // than the closest surface found so far, its exact SDF cannot change
                 // the result, so skip the (potentially very expensive) evaluation.
-                if (math.length(pt - obj.bounds.xyz) - obj.bounds.w > cullDist) continue;
+                // Read only the 16-byte bounds before deciding whether to pull the rest
+                // of the DTO, and compare squared distances to avoid a sqrt per object
+                // per raymarch step. The bounds radius carries a 5% + 0.01 margin, so
+                // the boundary rounding cannot drop a real candidate.
+                float4 bounds = sdfObjects[i].bounds;
+                float3 offset = pt - bounds.xyz;
+                float reach = bounds.w + cullDist;
+                if (math.dot(offset, offset) > reach * reach) continue;
+
+                SDFObjectDTO obj = sdfObjects[i];
 
                 float dist = ObjectSDF(pt, obj, grass);
                 float absDist = math.abs(dist);
@@ -1066,6 +1090,42 @@ namespace DivisionEngine
                 }
             }
             return minDist;
+        }
+
+        /// <summary>
+        /// Conservative ray-versus-bounding-sphere test for finite shadow segments.
+        /// The ray direction must be normalized and <paramref name="maxT"/> must not be
+        /// less than <paramref name="minT"/>.
+        /// </summary>
+        private static bool RayTouchesShadowBounds(float3 origin, float3 dir, float4 bounds,
+            float padding, float minT, float maxT)
+        {
+            float3 oc = origin - bounds.xyz;
+            float b = math.dot(oc, dir);
+            float radius = bounds.w + padding;
+            float c = math.dot(oc, oc) - radius * radius;
+            float discriminant = b * b - c;
+            if (discriminant < 0f) return false;
+            float root = math.sqrt(discriminant);
+            return -b + root >= minT && -b - root <= maxT;
+        }
+
+        /// <summary>
+        /// Whether the pre-existing skipping-sphere bound is safe to use as an early-out
+        /// for the newly culled AO and shadow scans. The original AO/shadow loops evaluated
+        /// every object regardless of bounds. Exact, uniformly scaled primitives and the
+        /// heightfield have conservative bounds; fractals, DSDF graphs, ellipsoids, cones
+        /// and step-biased fields are approximate distance estimators, so they keep the
+        /// historical full scan rather than changing appearance.
+        /// </summary>
+        private static bool CanUseBoundsForAuxiliaryCull(SDFObjectDTO sdf)
+        {
+            if (sdf.type == 8 || (sdf.type >= 10 && sdf.type <= 13) || sdf.type == 16) return false;
+            if (math.abs(sdf.stepBias - 1f) > 0.001f) return false;
+            float3 s = sdf.scaling;
+            float smallest = math.min(s.x, math.min(s.y, s.z));
+            float largest = math.max(s.x, math.max(s.y, s.z));
+            return largest <= smallest * 1.02f;
         }
 
         #endregion sdf_sampling
@@ -1399,7 +1459,7 @@ namespace DivisionEngine
                             + bladeNormal * 1e-3f);
 
                         float3 localViewDir = ShaderMath.InverseRotateVector(viewDir, sdf.rotation);
-                        float rim = math.pow(math.saturate(1.0f - math.dot(bladeNormal, localViewDir)), 3f);
+                        float rim = Cube(math.saturate(1.0f - math.dot(bladeNormal, localViewDir)));
                         float3 sheen = math.lerp(meta.grassColorB.rgb, new float3(1f, 1f, 1f), 0.15f);
 
                         albedo = grass * (0.62f + 0.38f * bladeOcclusion)
@@ -1688,6 +1748,18 @@ namespace DivisionEngine
                     ? math.min(sdf.shadowDistances.y, maxDistance)
                     : sdf.shadowDistances.y;
                 depth = sdf.shadowDistances.x;
+                // A soft-shadow caster contributes when penumbraDistance * dist / depth
+                // drops below one, so a near miss can still darken the receiver. Only an
+                // object farther from the whole shadow segment than testEnd /
+                // penumbraDistance is mathematically unable to contribute. This expands
+                // the exact bounding-sphere rejection (used by hard shadows) by the
+                // maximum penumbra reach and rejects the many distant casters before
+                // their per-object march starts.
+                float testEnd = limited ? rayEnd : math.max(rayEnd + 100f, depth);
+                if (testEnd < depth) continue;
+                float padding = sdf.shadowDistances.z > EPSILON ? testEnd / sdf.shadowDistances.z : 0f;
+                if (sdf.shadowDistances.z > EPSILON && CanUseBoundsForAuxiliaryCull(sdf) &&
+                    !RayTouchesShadowBounds(pt, dir, sdf.bounds, padding, depth, testEnd)) continue;
                 for (int i = 0; i < maxShadowRaySteps; ++i)
                 {
                     // Point lights stop at the light itself. The extra check keeps the
@@ -1697,6 +1769,7 @@ namespace DivisionEngine
                     dist = ObjectSDF(pt + depth * dir, sdf, 0);
                     if (depth > rayEnd) break;
                     shadow = math.min(shadow, sdf.shadowDistances.z * dist / depth);
+                    if (shadow <= -1f) return new float3(0f);
                     depth += math.clamp(dist, 0.025f, 100f); // Larger minimum step than 0.01
                 }
             }
@@ -1721,6 +1794,20 @@ namespace DivisionEngine
                 float rayEnd = limited
                     ? math.min(sdf.shadowDistances.y, maxDistance)
                     : sdf.shadowDistances.y;
+                // Same conservative penumbra-reach rejection as SoftShadow; the glass
+                // absorption branch also contributes only when the caster is within
+                // 0.5 / penumbraDistance, a stricter bound than this one.
+                float testEnd = limited ? rayEnd : math.max(rayEnd + 100f, depth);
+                if (testEnd < depth) continue;
+                float padding = sdf.shadowDistances.z > EPSILON ? testEnd / sdf.shadowDistances.z : 0f;
+                // The glass tint branch still contributes out to dist = 0.5 / z, which
+                // can exceed testEnd / z when the shadow segment is very short. With
+                // penumbraDistance == 0 it evaluates at every distance, so no finite
+                // bounds gate is valid at all.
+                if (isGlass && sdf.shadowDistances.z > EPSILON)
+                    padding = math.max(padding, 0.5f / sdf.shadowDistances.z);
+                if (sdf.shadowDistances.z > EPSILON && CanUseBoundsForAuxiliaryCull(sdf) &&
+                    !RayTouchesShadowBounds(pt, dir, sdf.bounds, padding, depth, testEnd)) continue;
                 for (int i = 0; i < maxShadowRaySteps; ++i)
                 {
                     if (depth > rayEnd) break;
@@ -1746,6 +1833,7 @@ namespace DivisionEngine
                     {
                         float stepSize = math.clamp(dist, 0.025f, 100f);
                         shadow = math.min(shadow, sdf.shadowDistances.z * dist / depth);
+                        if (shadow <= -1f) return new float3(0f);
                         depth += stepSize;
                     }
                 }
@@ -1779,6 +1867,15 @@ namespace DivisionEngine
                 float rayEnd = limited
                     ? math.min(sdf.shadowDistances.y, maxDistance)
                     : sdf.shadowDistances.y;
+                if (limited && CanUseBoundsForAuxiliaryCull(sdf))
+                {
+                    // The point-light march is bounded, so a caster whose bounding sphere
+                    // misses the whole segment cannot produce a hit. Directional hard
+                    // shadows deliberately keep their historical one-sample overshoot,
+                    // so they are left untouched.
+                    if (depth >= rayEnd) continue;
+                    if (!RayTouchesShadowBounds(pt, dir, sdf.bounds, 0f, depth, rayEnd)) continue;
+                }
                 for (int i = 0; i < maxShadowRaySteps; ++i)
                 {
                     // See SoftShadow: point lights stop before sampling past the light,
@@ -1969,6 +2066,9 @@ namespace DivisionEngine
 
                     float td = sdf.shadowDistances.x;
                     float rayEnd = math.min(sdf.shadowDistances.y, maxDistance);
+                    if (td > rayEnd) continue;
+                    if (CanUseBoundsForAuxiliaryCull(sdf) &&
+                        !RayTouchesShadowBounds(p, dir, sdf.bounds, 0f, td, rayEnd)) continue;
                     for (int i = 0; i < maxShadowRaySteps; i++)
                     {
                         if (td > rayEnd) break;
@@ -2032,17 +2132,38 @@ namespace DivisionEngine
         private float CalculateInterObjectAO(float3 hitPoint, float3 normal, uint excludeID, float3 aoValues)
         {
             float3 samplePoint = hitPoint + normal * EPSILON;
+            float occlusionRadius = math.max(aoValues.y, EPSILON);
+            // Keep the original signed-distance accumulation (a large negative value means
+            // the sample is deep inside another object and is fully occluded). cullDist is
+            // only the positive radius beyond which an object cannot affect the result, so
+            // it starts at the AO range and tightens as closer objects are found.
             float worldDist = MIN_TRAVERSE_DIST;
+            float cullDist = occlusionRadius;
             for (int i = 0; i < sdfObjects.Length; i++)
             {
                 SDFObjectDTO curSDF = sdfObjects[i];
                 if (curSDF.entityID == excludeID) continue;
 
+                if (CanUseBoundsForAuxiliaryCull(curSDF))
+                {
+                    float4 bounds = curSDF.bounds;
+                    float3 offset = samplePoint - bounds.xyz;
+                    float reach = bounds.w + cullDist;
+                    if (math.dot(offset, offset) > reach * reach) continue;
+                }
+
                 float dist = ObjectSDF(samplePoint, curSDF, 0);
-                if (math.abs(dist) < worldDist) worldDist = dist;
+                float absDist = math.abs(dist);
+                if (absDist < worldDist)
+                {
+                    worldDist = dist;
+                    // A negative result is already fully occluded and the original loop
+                    // could never update it again (abs(dist) < negative is always false).
+                    if (worldDist < 0f) break;
+                    if (absDist < cullDist) cullDist = absDist;
+                }
             }
 
-            float occlusionRadius = math.max(aoValues.y, EPSILON);
             if (worldDist >= occlusionRadius) return 1f; // No object found within radius
             float occlusion = 1f - math.saturate(worldDist / occlusionRadius);
             occlusion = math.pow(occlusion, aoValues.z);
@@ -2220,6 +2341,7 @@ namespace DivisionEngine
         private float ShadowCasterSDF(float3 pt, uint excludeID, out int closest)
         {
             float minDist = MIN_TRAVERSE_DIST;
+            float cullDist = MIN_TRAVERSE_DIST;
             closest = -1;
             for (int k = 0; k < sdfObjects.Length; k++)
             {
@@ -2227,10 +2349,20 @@ namespace DivisionEngine
                 if (sdf.shadowEffects.x == 0) continue;
                 if (sdf.entityID == excludeID && sdf.type != 9) continue;
 
+                bool canCull = CanUseBoundsForAuxiliaryCull(sdf);
+                if (canCull)
+                {
+                    float4 bounds = sdf.bounds;
+                    float3 offset = pt - bounds.xyz;
+                    float reach = bounds.w + cullDist;
+                    if (math.dot(offset, offset) > reach * reach) continue;
+                }
+
                 float dist = ObjectSDF(pt, sdf, 0);
                 if (dist < minDist)
                 {
                     minDist = dist;
+                    if (canCull) cullDist = math.abs(dist);
                     closest = k;
                 }
             }
@@ -2448,6 +2580,21 @@ namespace DivisionEngine
         {
             localPos = ShaderMath.WorldToLocalPoint(hitPoint, sdf.position, sdf.rotation, sdf.scaling);
             float3 localGeoNormal = WorldNormalToLocal(geoNormal, sdf);
+            // Most objects, including all three objects in the default world, have no
+            // texture maps. Triplanar weights are expensive (three vector powers) and
+            // every sample helper would immediately return its fallback, so take the
+            // untextured material straight from the DTO. The normal round-trip is kept
+            // identical to the untextured normal-map path.
+            if (sdf.albedoTexMetaID < 0 && sdf.normalTexMetaID < 0 &&
+                sdf.roughTexMetaID < 0 && sdf.metalTexMetaID < 0)
+            {
+                blend = new float3(0f);
+                albedo = sdf.color.rgb;
+                metallic = sdf.metallic;
+                roughness = math.max(sdf.roughness, 0.045f);
+                finalNormal = LocalNormalToWorld(localGeoNormal, sdf);
+                return;
+            }
             blend = TriplanarWeights(localGeoNormal, sdf.triplanarBlend);
             float scale = math.rcp(math.max(sdf.texTilingOffset.x, EPSILON));
 
@@ -2501,7 +2648,7 @@ namespace DivisionEngine
 
             // Disc plus a broad glow so the sun reads on bright HDRI skies too
             sky += sunColor * disc * 40f;
-            sky += sunColor * math.pow(sunAmount, 16f) * 0.08f;
+            sky += sunColor * Sixteenth(sunAmount) * 0.08f;
             return sky;
         }
 
@@ -2537,7 +2684,7 @@ namespace DivisionEngine
             }
 
             // Optional: Add horizon glow
-            float horizonGlow = 1f - math.pow(math.abs(y), 4f);
+            float horizonGlow = 1f - Fourth(math.abs(y));
             float3 horizonColor = new float3(1f, 0.8f, 0.5f) * 0.3f;
             color += horizonColor * horizonGlow * 0.2f;
 
@@ -2634,7 +2781,7 @@ namespace DivisionEngine
         {
             // Simple Rayleigh scattering approximation
             float sunDot = math.max(math.dot(viewDir, sunDir), 0.0f);
-            float scattering = math.pow(sunDot, 3.0f) * 0.5f;
+            float scattering = Cube(sunDot) * 0.5f;
 
             // Add warm sun color to scattering
             float3 sunColor = new float3(1.0f, 0.7f, 0.3f);
@@ -2829,7 +2976,10 @@ namespace DivisionEngine
             {
                 SDFObjectDTO obj = sdfObjects[i];
                 if (obj.hasRefraction == 1) continue;
-                if (math.length(pt - obj.bounds.xyz) - obj.bounds.w > cullDist) continue;
+                float4 bounds = obj.bounds;
+                float3 offset = pt - bounds.xyz;
+                float reach = bounds.w + cullDist;
+                if (math.dot(offset, offset) > reach * reach) continue;
 
                 float dist = ObjectSDF(pt, obj, grass);
                 float absDist = math.abs(dist);
