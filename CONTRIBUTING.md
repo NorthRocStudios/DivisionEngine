@@ -81,10 +81,10 @@ DivisionEngine.Editor.exe --cli posttest      # lens distortion, chromatic aberr
 DivisionEngine.Editor.exe --cli custompost    # custom post-process effects end to end
 DivisionEngine.Editor.exe --cli bench         # timings
 DivisionEngine.Editor.exe --cli compare       # diff against a reference
-# Terrain (bake + streaming, textures, reference images):
+# Terrain (unit checks, CPU/GPU bake parity, streaming, refraction regression, capture):
 DivisionEngine.Editor.exe --cli terrain unit
 DivisionEngine.Editor.exe --cli terrain gputest
-DivisionEngine.Editor.exe --cli terrain textures
+DivisionEngine.Editor.exe --cli terrain stream
 DivisionEngine.Editor.exe --cli terrain glass
 DivisionEngine.Editor.exe --cli terrain shot --textures procedural
 ```

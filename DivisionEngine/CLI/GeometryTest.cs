@@ -85,6 +85,9 @@ namespace DivisionEngine.Editor
             return true;
         }
 
+        private static GeometryPreviewCamera PreviewCamera(float yaw, float pitch, float distance, float3? target = null)
+            => new() { Target = target ?? default, Yaw = yaw, Pitch = pitch, Distance = distance };
+
         private static void Check(string name, Func<(bool Success, string? Detail)> test)
         {
             try
@@ -840,51 +843,27 @@ namespace DivisionEngine.Editor
 
             DsdfDocument link = new();
             link.Root = link.Emit(DsdfOpcode.Link, [0.6f, 0.3f, 0.1f]);
-            (bool ok, string? error) = RenderPreview("link", link, new GeometryPreviewCamera
-            {
-                Target = new float3(0f, 0f, 0f),
-                Yaw = 0.7f,
-                Pitch = 0.45f,
-                Distance = 2.6f,
-            }, (int)DsdfOpcode.Link);
+            (bool ok, string? error) = RenderPreview("link", link, PreviewCamera(0.7f, 0.45f, 2.6f), (int)DsdfOpcode.Link);
             if (!ok) return (false, error);
 
             // Onion alone, then onion + slice so the nested shells show in cross section.
             DsdfDocument onion = new();
             int onionSphere = onion.Emit(DsdfOpcode.Sphere, [1f]);
             onion.Root = onion.Emit(DsdfOpcode.Onion, [0.06f, 0.22f, 2f], [onionSphere]);
-            (ok, error) = RenderPreview("onion", onion, new GeometryPreviewCamera
-            {
-                Target = new float3(0f, 0f, 0f),
-                Yaw = 0.7f,
-                Pitch = 0.4f,
-                Distance = 4.2f,
-            }, (int)DsdfOpcode.Onion);
+            (ok, error) = RenderPreview("onion", onion, PreviewCamera(0.7f, 0.4f, 4.2f), (int)DsdfOpcode.Onion);
             if (!ok) return (false, error);
 
             DsdfDocument cutOpen = new();
             int cutSphere = cutOpen.Emit(DsdfOpcode.Sphere, [1f]);
             int cutOnion = cutOpen.Emit(DsdfOpcode.Onion, [0.06f, 0.22f, 2f], [cutSphere]);
             cutOpen.Root = cutOpen.Emit(DsdfOpcode.Slice, [0f, 1f, 0f, 0f], [cutOnion]);
-            (ok, error) = RenderPreview("onion-slice", cutOpen, new GeometryPreviewCamera
-            {
-                Target = new float3(0f, 0f, 0f),
-                Yaw = 0.7f,
-                Pitch = 0.5f,
-                Distance = 4.2f,
-            }, (int)DsdfOpcode.Slice);
+            (ok, error) = RenderPreview("onion-slice", cutOpen, PreviewCamera(0.7f, 0.5f, 4.2f), (int)DsdfOpcode.Slice);
             if (!ok) return (false, error);
 
             DsdfDocument slice = new();
             int sliceSphere = slice.Emit(DsdfOpcode.Sphere, [1f]);
             slice.Root = slice.Emit(DsdfOpcode.Slice, [0f, 1f, 0f, 0.15f], [sliceSphere]);
-            (ok, error) = RenderPreview("slice", slice, new GeometryPreviewCamera
-            {
-                Target = new float3(0f, 0f, 0f),
-                Yaw = 0.7f,
-                Pitch = 0.5f,
-                Distance = 4.0f,
-            }, (int)DsdfOpcode.Slice);
+            (ok, error) = RenderPreview("slice", slice, PreviewCamera(0.7f, 0.5f, 4.0f), (int)DsdfOpcode.Slice);
             if (!ok) return (false, error);
 
             // A slice below a translate must carry that transform as its local-space
@@ -959,13 +938,7 @@ namespace DivisionEngine.Editor
             DsdfDocument frog = DsdfReader.ReadFile(Path.Combine(assetDirectory, "frog.dsdf")).Document;
             DsdfEvaluator frogEvaluator = new(frog);
             bool hasFastShape = frogEvaluator.TryCreateFastShape(out SdfShape? frogFastShape);
-            GeometryPreviewCamera frogCamera = new()
-            {
-                Target = new float3(0f, 0.5f, 0.05f),
-                Yaw = 0.55f,
-                Pitch = 0.28f,
-                Distance = 4.2f,
-            };
+            GeometryPreviewCamera frogCamera = PreviewCamera(0.55f, 0.28f, 4.2f, new float3(0f, 0.5f, 0.05f));
             Stopwatch previewTimer = Stopwatch.StartNew();
             byte[] frogPixels = GeometryPreviewRenderer.RenderDocument(frog, frogEvaluator, frogCamera,
                 420, 320, default, frogFastShape);
@@ -986,13 +959,7 @@ namespace DivisionEngine.Editor
             if (export.Document.Controls.Count != 1)
                 return (false, $"starter graph exported {export.Document.Controls.Count} controls");
             DsdfEvaluator starterEvaluator = new(export.Document);
-            GeometryPreviewCamera starterCamera = new()
-            {
-                Target = new float3(0f, 0.22f, 0f),
-                Yaw = 0.65f,
-                Pitch = 0.34f,
-                Distance = 3.6f,
-            };
+            GeometryPreviewCamera starterCamera = PreviewCamera(0.65f, 0.34f, 3.6f, new float3(0f, 0.22f, 0f));
             byte[] starterPixels = GeometryPreviewRenderer.RenderDocument(export.Document, starterEvaluator,
                 starterCamera, 420, 320);
             if (!SaveBgraPng(starterPixels, 420, 320, Path.Combine(outputDirectory, "starter-graph.png"),
@@ -1036,13 +1003,7 @@ namespace DivisionEngine.Editor
             // which surfaced as an unhandled debugger exception while editing.
             DsdfDocument frog = DsdfReader.ReadFile(Path.Combine(assetDirectory, "frog.dsdf")).Document;
             DsdfEvaluator evaluator = new(frog);
-            GeometryPreviewCamera camera = new()
-            {
-                Target = new float3(0f, 0.5f, 0.05f),
-                Yaw = 0.55f,
-                Pitch = 0.28f,
-                Distance = 4.2f,
-            };
+            GeometryPreviewCamera camera = PreviewCamera(0.55f, 0.28f, 4.2f, new float3(0f, 0.5f, 0.05f));
 
             List<Task> renders = [];
             for (int i = 0; i < 12; i++)
@@ -1275,13 +1236,7 @@ namespace DivisionEngine.Editor
                 return (false, "could not flatten the frog for the GPU preview: " + reason);
             if (program is null) return (false, "null GPU program");
 
-            GeometryPreviewCamera camera = new()
-            {
-                Target = new float3(0f, 0.5f, 0.05f),
-                Yaw = 0.55f,
-                Pitch = 0.28f,
-                Distance = 4.2f,
-            };
+            GeometryPreviewCamera camera = PreviewCamera(0.55f, 0.28f, 4.2f, new float3(0f, 0.5f, 0.05f));
 
             const int width = 304;
             const int height = 228;
@@ -1358,13 +1313,7 @@ namespace DivisionEngine.Editor
                 if (!DsdfPreviewProgram.TryBuild(document, out DsdfPreviewProgram? program, out string? reason) ||
                     program is null)
                     throw new InvalidOperationException(reason ?? "no GPU program");
-                GeometryPreviewCamera camera = new()
-                {
-                    Target = new float3(0f, 0f, 0f),
-                    Yaw = 0.5f,
-                    Pitch = 0.25f,
-                    Distance = 3.0f,
-                };
+                GeometryPreviewCamera camera = PreviewCamera(0.5f, 0.25f, 3.0f);
                 if (!DsdfComputePreview.TryRender(program, camera, 128, 96,
                         out byte[]? pixels, out string? failure) || pixels is null)
                     throw new InvalidOperationException(failure ?? "GPU render failed");

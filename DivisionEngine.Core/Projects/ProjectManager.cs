@@ -685,10 +685,6 @@ namespace DivisionEngine.Projects
         }
 
         /// <summary>
-        /// Copies the editor camera view from the old active world into the newly active
-        /// one, so switching or adding worlds does not move the viewport.
-        /// </summary>
-        /// <summary>
         /// Closes one loaded world, saving it first when it has unsaved changes. The last
         /// loaded world cannot be closed; the editor always needs a world to edit.
         /// </summary>

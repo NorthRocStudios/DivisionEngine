@@ -215,14 +215,9 @@ namespace DivisionEngine.Rendering
         public uint[]? IconIds { get; private set; }
 
         /// <summary>
-        /// Buffer of all the custom shape IDs overlayed per pixel on screen.
-        /// </summary>
-        public uint[]? CustomShapeIds { get; private set; }
-
-        /// <summary>
         /// True once the editor ID buffers (<see cref="ObjectIDs"/>, <see cref="HandleIds"/>,
-        /// <see cref="IconIds"/> and <see cref="CustomShapeIds"/>) have been copied back for
-        /// the current render size. Picking code checks this before reading them: the
+        /// <see cref="IconIds"/>) have been copied back for the current render size.
+        /// Picking code checks this before reading them: the
         /// readback only happens on request, so before the first request the arrays are
         /// still the zero-initialised ones and would resolve to entity/gizmo 0.
         /// </summary>
@@ -501,13 +496,6 @@ namespace DivisionEngine.Rendering
         private RWBuffer<uint>? iconIdBuffer;
         private bool iconIdsDirty;
 
-        // Custom Shapes
-        private readonly Dictionary<uint, HandleShape> customShapes = [];
-        private RWBuffer<uint>? customShapeIdBuffer;
-        // One-element structured buffer used to hand a single HandleShape to the
-        // shape shader (struct uniforms are not supported by the packed cbuffer).
-        private StructuredBuffer<HandleShape>? customShapeBuffer;
-
         // Denoising
         private Buffer<float>? kernelBuffer; // Reconstruction kernel
         private RWTexture2D<float4>? postProcessTex;
@@ -773,39 +761,6 @@ namespace DivisionEngine.Rendering
         /// </summary>
         public bool TryGetIconAtPosition(int screenX, int screenY, out uint entityId)
             => TryGetIconAtPosition(screenX, screenY, out _, out entityId);
-
-        /// <summary>
-        /// Returns a custom shape index if there is one at a specified screen point.
-        /// </summary>
-        /// <param name="screenX">Rendered pixel X coord</param>
-        /// <param name="screenY">Rendered pixel Y coord</param>
-        /// <returns>Custom shape index</returns>
-        public uint GetCustomShapeAtPosition(int screenX, int screenY)
-        {
-            int flippedY, index;
-            if (Mode == RunMode.Embedded)
-            {
-                if (customShapeIdBuffer == null || CustomShapeIds == null || screenX < 0 || screenY < 0 ||
-                    screenX >= EmbeddedWidth || screenY >= EmbeddedHeight) return 0;
-
-                flippedY = EmbeddedHeight - 1 - screenY;
-                index = screenX + flippedY * EmbeddedWidth;
-
-                if (index < 0 || index >= CustomShapeIds.Length) return 0;
-                return CustomShapeIds[index];
-            }
-
-            if (RendererWindow == null || customShapeIdBuffer == null || CustomShapeIds == null || screenX < 0 || screenY < 0 ||
-                screenX >= RendererWindow.Size.X || screenY >= RendererWindow.Size.Y) return 0;
-
-            int width = RendererWindow.Size.X;
-            int height = RendererWindow.Size.Y;
-            flippedY = height - 1 - screenY;
-            index = screenX + flippedY * width;
-
-            if (index < 0 || index >= CustomShapeIds.Length) return 0;
-            return CustomShapeIds[index];
-        }
 
         /// <summary>
         /// Notifies the render pipeline of the current mouse position to update focused handles.
@@ -2525,15 +2480,6 @@ namespace DivisionEngine.Rendering
                         HasIdReadback = false;
                     }
 
-                    // Build custom shape ID buffer
-                    if (customShapeIdBuffer == null || customShapeIdBuffer.Length != (texWidth * texHeight))
-                    {
-                        customShapeIdBuffer?.Dispose();
-                        customShapeIdBuffer = Context!.CreateRWBuffer<uint>(texWidth * texHeight);
-                        CustomShapeIds = new uint[texWidth * texHeight];
-                        HasIdReadback = false;
-                    }
-
                     // Build icon ID buffer
                     if (iconIdBuffer == null || iconIdBuffer.Length != (texWidth * texHeight))
                     {
@@ -3073,36 +3019,6 @@ namespace DivisionEngine.Rendering
                     }
                 }
 
-                // Custom shapes (bounding boxes, etc.)
-                if (customShapes.Count > 0)
-                {
-                    lock (SyncLock)
-                    {
-                        foreach (var (shapeId, shape) in customShapes)
-                        {
-                            DivisionShader shapeShader = GetShader(typeof(CustomShapeShader));
-                            shapeShader.SetFloat("width", texWidth);
-                            shapeShader.SetFloat("height", texHeight);
-                            shapeShader.SetFloat("aspect", texWidth / (float)texHeight);
-                            shapeShader.SetFloat("camScreenDist", worldDTO.camScreenDist);
-                            shapeShader.SetVector("cameraOrigin", worldDTO.cameraOrigin);
-                            shapeShader.SetVector("camForward", worldDTO.camForward);
-                            shapeShader.SetVector("camRight", worldDTO.camRight);
-                            shapeShader.SetVector("camUp", worldDTO.camUp);
-                            shapeShader.SetUInt("shapeId", shapeId);
-
-                            // The shape is a struct, which the packed uniform buffer cannot
-                            // carry, so it travels in a one-element structured buffer.
-                            customShapeBuffer ??= Context!.CreateStructuredBuffer([shape]);
-                            customShapeBuffer.SetData([shape]);
-                            shapeShader.SetStructuredBuffer("shapeData", customShapeBuffer);
-                            shapeShader.SetRWTexture2D("renderTexture", currentTexture!);
-                            shapeShader.SetRWBuffer("shapeIdBuffer", customShapeIdBuffer!);
-                            shapeShader.Dispatch2D(shapeShader.FindKernel("Execute"), texWidth, texHeight);
-                        }
-                    }
-                }
-
                 // Editor Icons. The ID buffer is cleared before drawing because each
                 // icon pass only writes the pixels it covers: without the clear, an
                 // icon that moved or was hidden would leave pickable IDs behind.
@@ -3167,15 +3083,14 @@ namespace DivisionEngine.Rendering
                 // The editor ID buffers only drive picking. They are read back when the
                 // editor asks for them (a click, or the pointer moving over the render
                 // view) instead of every frame; offscreen renders keep the eager readback
-                // because the CLI tests inspect the IDs. At 4K the four buffers are
-                // 20 B/px, i.e. ~166 MB of copy per frame that on-demand readback avoids.
+                // because the CLI tests inspect the IDs. At 4K the three buffers are
+                // 16 B/px, i.e. ~133 MB of copy per frame that on-demand readback avoids.
                 if (idReadbackRequested || (offscreenRendering && ReadIdsOnOffscreen))
                 {
                     idReadbackRequested = false;
                     objectIdBuffer?.GetData(ObjectIDs!);
                     handleIdBuffer?.GetData(HandleIds!);
                     iconIdBuffer?.GetData(IconIds!);
-                    customShapeIdBuffer?.GetData(CustomShapeIds!);
                     HasIdReadback = true;
                 }
                 if (frameProfileEnabled)
@@ -3671,7 +3586,6 @@ namespace DivisionEngine.Rendering
             SafeDispose(objectIdBuffer, nameof(objectIdBuffer));
             SafeDispose(handleIdBuffer, nameof(handleIdBuffer));
             SafeDispose(iconIdBuffer, nameof(iconIdBuffer));
-            SafeDispose(customShapeIdBuffer, nameof(customShapeIdBuffer));
             SafeDispose(sdfObjBuffer, nameof(sdfObjBuffer));
             SafeDispose(lightsBuffer, nameof(lightsBuffer));
             SafeDispose(kernelBuffer, nameof(kernelBuffer));
@@ -3686,8 +3600,6 @@ namespace DivisionEngine.Rendering
             SafeDispose(fxaaInputTex, nameof(fxaaInputTex));
             SafeDispose(ctssEdgeTex, nameof(ctssEdgeTex));
             SafeDispose(ctssEdgeReadTex, nameof(ctssEdgeReadTex));
-            SafeDispose(customShapeBuffer, nameof(customShapeBuffer));
-
             // Post-process owns its own shaders and targets; drop it before the cached
             // shaders so nothing it shares is disposed after its owner.
             SafeDispose(divisionPostProcess, nameof(divisionPostProcess));
@@ -3765,7 +3677,6 @@ namespace DivisionEngine.Rendering
             handleIdBuffer = null;
             iconIdBuffer = null;
             iconIdsDirty = false;
-            customShapeIdBuffer = null;
             HasIdReadback = false;
             idReadbackRequested = false;
             sdfObjBuffer = null;
@@ -3781,7 +3692,6 @@ namespace DivisionEngine.Rendering
             dsdfMaterialBuffer = null;
             dsdfProgramVersion = -1;
             fxaaInputTex = null;
-            customShapeBuffer = null;
             divisionPostProcess = null;
 
             // Force the CPU-side upload caches to be rebuilt against the new device.

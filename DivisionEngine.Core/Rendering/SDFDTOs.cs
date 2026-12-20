@@ -83,7 +83,9 @@ namespace DivisionEngine.Rendering
         /// <summary>
         /// Bounding sphere used for early rejection during ray marching.
         /// xyz is the world-space center, w is the radius. Infinite objects
-        /// (planes, terrain) use a huge radius so they are never skipped.
+        /// (planes, terrain) use a huge radius so they are never skipped. This is the
+        /// runtime culling bound only; the editor's wireframe boxes are separately derived
+        /// AABBs (see HandlesShader3D.LocalBounds/WorldBounds), not these spheres.
         /// </summary>
         public float4 bounds; // 16b
         public float stepBias; // 4b
@@ -370,5 +372,4 @@ namespace DivisionEngine.Rendering
         public float heightFloor;
     }
 }
-
 

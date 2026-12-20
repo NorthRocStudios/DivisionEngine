@@ -606,15 +606,17 @@ namespace DivisionEngine.Editor
                 reflectance = 0f,
                 ambientOcclusion = 0f,
             });
-            world.AddComponent(ground, new Shadows
-            {
-                shadowStyle = Shadows.ShadowType.Soft,
-                shadowCaster = true,
-                shadowReceiver = true,
-                penumbraDistance = 2f,
-            });
+            world.AddComponent(ground, SoftShadowSettings());
             return ground;
         }
+
+        private static Shadows SoftShadowSettings() => new()
+        {
+            shadowStyle = Shadows.ShadowType.Soft,
+            shadowCaster = true,
+            shadowReceiver = true,
+            penumbraDistance = 2f,
+        };
 
         private static uint AddOccluderSphere(World world, float3 position, float radius)
         {
@@ -629,13 +631,7 @@ namespace DivisionEngine.Editor
                 reflectance = 0f,
                 ambientOcclusion = 0f,
             });
-            world.AddComponent(sphere, new Shadows
-            {
-                shadowStyle = Shadows.ShadowType.Soft,
-                shadowCaster = true,
-                shadowReceiver = true,
-                penumbraDistance = 2f,
-            });
+            world.AddComponent(sphere, SoftShadowSettings());
             return sphere;
         }
 
@@ -652,13 +648,7 @@ namespace DivisionEngine.Editor
                 reflectance = 0.2f,
                 ambientOcclusion = 0f,
             });
-            world.AddComponent(box, new Shadows
-            {
-                shadowStyle = Shadows.ShadowType.Soft,
-                shadowCaster = true,
-                shadowReceiver = true,
-                penumbraDistance = 2f,
-            });
+            world.AddComponent(box, SoftShadowSettings());
             return box;
         }
 

@@ -416,20 +416,7 @@ namespace DivisionEngine.Editor
                 World world = WorldManager.CurrentWorld!;
 
                 WorldWindow window = new();
-                host = new Window
-                {
-                    Width = 380,
-                    Height = 560,
-                    Content = window,
-                    Background = new SolidColorBrush(Color.FromRgb(34, 34, 34)),
-                    ShowInTaskbar = false,
-                    ShowActivated = false,
-                    WindowDecorations = WindowDecorations.None,
-                    WindowStartupLocation = WindowStartupLocation.Manual,
-                    Position = new PixelPoint(-20000, -20000),
-                };
-                host.Show();
-                Pump();
+                host = ShowOffscreenWindow(window, 380, 560);
                 LayOut(window, 380, 560);
                 window.RefreshEntityList();
                 Pump();
@@ -526,20 +513,7 @@ namespace DivisionEngine.Editor
                     return Fail("the target world is still loaded before the double-click");
 
                 AssetsWindow window = new();
-                host = new Window
-                {
-                    Width = 900,
-                    Height = 520,
-                    Content = window,
-                    Background = new SolidColorBrush(Color.FromRgb(34, 34, 34)),
-                    ShowInTaskbar = false,
-                    ShowActivated = false,
-                    WindowDecorations = WindowDecorations.None,
-                    WindowStartupLocation = WindowStartupLocation.Manual,
-                    Position = new PixelPoint(-20000, -20000),
-                };
-                host.Show();
-                Pump();
+                host = ShowOffscreenWindow(window, 900, 520);
                 AssetsWindow.LoadAssets(Path.Combine(ProjectManager.CurrentProjectPath!, "Assets", "Worlds"));
                 for (int i = 0; i < 4; i++) Pump();
 
@@ -754,6 +728,25 @@ namespace DivisionEngine.Editor
         {
             int index = Array.FindIndex(args, arg => string.Equals(arg, option, StringComparison.OrdinalIgnoreCase));
             return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
+        }
+
+        private static Window ShowOffscreenWindow(Control content, double width, double height)
+        {
+            Window host = new()
+            {
+                Width = width,
+                Height = height,
+                Content = content,
+                Background = new SolidColorBrush(Color.FromRgb(34, 34, 34)),
+                ShowInTaskbar = false,
+                ShowActivated = false,
+                WindowDecorations = WindowDecorations.None,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Position = new PixelPoint(-20000, -20000),
+            };
+            host.Show();
+            Pump();
+            return host;
         }
 
         private static void Pump()

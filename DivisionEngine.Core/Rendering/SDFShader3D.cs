@@ -2944,23 +2944,6 @@ namespace DivisionEngine
         }
 
         /// <summary>
-        /// Traces a ray that entered a refractive object and returns the radiance it carries.
-        /// </summary>
-        /// <remarks>
-        /// The loop is deliberately explicit: refract into the body, march only that body's
-        /// SDF to its exit, refract out, march the world, and then either shade the opaque
-        /// surface that was hit (terrain included, through <see cref="ShadeOpaqueHit"/>) or
-        /// continue through another refractive body. Two details matter and were previously
-        /// wrong:
-        /// <list type="bullet">
-        /// <item>the continuation ray starts along the <b>outgoing</b> direction, not along the
-        /// shading normal (which faces the incoming ray, so it started inside the body and the
-        /// march snapped straight back onto the glass);</item>
-        /// <item>a hit object is resolved even when the march reports none, because the
-        /// raymarcher reports "no object" for a near miss.</item>
-        /// </list>
-        /// </remarks>
-        /// <summary>
         /// Like <see cref="WorldSDF"/> but ignores refractive bodies.
         /// </summary>
         /// <remarks>

@@ -348,10 +348,9 @@ internal static class CliCommandCatalog
         new(
             "terrain",
             "terrain <command> [options]",
-            "Terrain tools and tests (image, bench, unit, gputest, preview and more).",
+            "Terrain tests, CPU/GPU bake conformance, streaming and capture.",
             [
-                "Subcommands: image, bench, unit, gputest, preview, shot, textures, glass,",
-                "             grass, stream, project, default",
+                "Subcommands: unit, gputest, stream, glass, shot, bench",
                 "Run '--cli terrain help' for the full option list.",
             ],
             TerrainTest.Run),

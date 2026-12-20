@@ -56,7 +56,9 @@ namespace DivisionEngine.Editor
     {
         private const string ProjectName = "CustomPostTest";
 
-        private const string ShaderSource = """
+        // Base lens distortion shader. The tinted and world-reload variants differ only in
+        // the final colour multiply, so they are generated from this template at startup.
+        private const string LensShaderTemplate = """
             using DivisionEngine;
             using DivisionEngine.Graphics;
             using DivisionEngine.MathLib;
@@ -92,97 +94,17 @@ namespace DivisionEngine.Editor
                         (int)(math.saturate(distorted.x) * (width - 1)),
                         (int)(math.saturate(distorted.y) * (height - 1)));
 
-                    outputTexture[pixel] = inputTexture[source];
+                    outputTexture[pixel] = inputTexture[source]__TINT__;
                 }
             }
             """;
 
-        private const string TintedShaderSource = """
-            using DivisionEngine;
-            using DivisionEngine.Graphics;
-            using DivisionEngine.MathLib;
-            using DivisionEngine.Rendering;
+        private static readonly string ShaderSource = LensShaderTemplate.Replace("__TINT__", "");
+        private static readonly string TintedShaderSource = LensShaderTemplate.Replace(
+            "__TINT__", " * new float4(1.0f, 0.6f, 0.3f, 1.0f)");
+        private static readonly string WorldReloadShaderSource = LensShaderTemplate.Replace(
+            "__TINT__", " * new float4(0.3f, 1.0f, 0.4f, 1.0f)");
 
-            [Shader]
-            [CustomPostProcess]
-            public struct LensDistortionShader
-            {
-                public float width;
-                public float height;
-                public float aspect;
-                public float intensity;
-
-                [ShaderResource] public RWTexture2D<float4> inputTexture;
-                [ShaderResource] public RWTexture2D<float4> outputTexture;
-
-                [Kernel(8, 8, 1)]
-                public void Execute(uint3 id)
-                {
-                    int2 pixel = new int2((int)id.x, (int)id.y);
-                    if (pixel.x >= width || pixel.y >= height) return;
-
-                    float2 uv = new float2((pixel.x + 0.5f) / width, (pixel.y + 0.5f) / height);
-                    float2 center = new float2(0.5f, 0.5f);
-                    float2 delta = uv - center;
-                    delta.x *= aspect;
-                    float r2 = math.dot(delta, delta);
-                    float2 distorted = center + delta * (1f + intensity * r2);
-                    distorted.x = center.x + (distorted.x - center.x) / aspect;
-
-                    int2 source = new int2(
-                        (int)(math.saturate(distorted.x) * (width - 1)),
-                        (int)(math.saturate(distorted.y) * (height - 1)));
-
-                    outputTexture[pixel] = inputTexture[source] * new float4(1.0f, 0.6f, 0.3f, 1.0f);
-                }
-            }
-            """;
-
-        // Third variant used by the world-reload test: a distinct green tint proves the
-        // newly compiled shader is active after ProjectManager rebuilds the world.
-        private const string WorldReloadShaderSource = """
-            using DivisionEngine;
-            using DivisionEngine.Graphics;
-            using DivisionEngine.MathLib;
-            using DivisionEngine.Rendering;
-
-            [Shader]
-            [CustomPostProcess]
-            public struct LensDistortionShader
-            {
-                public float width;
-                public float height;
-                public float aspect;
-                public float intensity;
-
-                [ShaderResource] public RWTexture2D<float4> inputTexture;
-                [ShaderResource] public RWTexture2D<float4> outputTexture;
-
-                [Kernel(8, 8, 1)]
-                public void Execute(uint3 id)
-                {
-                    int2 pixel = new int2((int)id.x, (int)id.y);
-                    if (pixel.x >= width || pixel.y >= height) return;
-
-                    float2 uv = new float2((pixel.x + 0.5f) / width, (pixel.y + 0.5f) / height);
-                    float2 center = new float2(0.5f, 0.5f);
-                    float2 delta = uv - center;
-                    delta.x *= aspect;
-                    float r2 = math.dot(delta, delta);
-                    float2 distorted = center + delta * (1f + intensity * r2);
-                    distorted.x = center.x + (distorted.x - center.x) / aspect;
-
-                    int2 source = new int2(
-                        (int)(math.saturate(distorted.x) * (width - 1)),
-                        (int)(math.saturate(distorted.y) * (height - 1)));
-
-                    outputTexture[pixel] = inputTexture[source] * new float4(0.3f, 1.0f, 0.4f, 1.0f);
-                }
-            }
-            """;
-
-        // Compiles as valid C#, but violates the custom post-process contract: there is
-        // no outputTexture. The engine must report and skip it instead of crashing.
         private const string BrokenShaderSource = """
             using DivisionEngine;
             using DivisionEngine.Graphics;

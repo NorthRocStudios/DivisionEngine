@@ -192,49 +192,34 @@ namespace DivisionEngine.Editor
             });
         }
 
-        private static float4[] CoordinateImage(int width, int height)
+        private static float4[] Image(int width, int height, Func<int, int, float4> pixel)
         {
             float4[] image = new float4[width * height];
             for (int y = 0; y < height; y++)
-            {
                 for (int x = 0; x < width; x++)
-                {
-                    image[y * width + x] = new float4(
-                        x / (float)(width - 1),
-                        y / (float)(height - 1),
-                        0.25f,
-                        1f);
-                }
-            }
+                    image[y * width + x] = pixel(x, y);
             return image;
         }
 
+        private static float4[] CoordinateImage(int width, int height)
+            => Image(width, height, (x, y) => new float4(x / (float)(width - 1), y / (float)(height - 1), 0.25f, 1f));
+
         private static float4[] RampImage(int width, int height)
         {
-            float4[] image = new float4[width * height];
-            for (int y = 0; y < height; y++)
+            return Image(width, height, (x, _) =>
             {
-                for (int x = 0; x < width; x++)
-                {
-                    float value = x / (float)(width - 1);
-                    image[y * width + x] = new float4(value, value, value, 1f);
-                }
-            }
-            return image;
+                float value = x / (float)(width - 1);
+                return new float4(value, value, value, 1f);
+            });
         }
 
         private static float4[] StripeImage(int width, int height)
         {
-            float4[] image = new float4[width * height];
-            for (int y = 0; y < height; y++)
+            return Image(width, height, (x, _) =>
             {
-                for (int x = 0; x < width; x++)
-                {
-                    float value = (x / 4) % 2 == 0 ? 0.85f : 0.15f;
-                    image[y * width + x] = new float4(value, value, value, 1f);
-                }
-            }
-            return image;
+                float value = (x / 4) % 2 == 0 ? 0.85f : 0.15f;
+                return new float4(value, value, value, 1f);
+            });
         }
 
         private static double MeanAbsoluteDifference(float4[] left, float4[] right)

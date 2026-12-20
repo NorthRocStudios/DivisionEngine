@@ -57,7 +57,10 @@ namespace DivisionEngine.Rendering
         /// <summary>1 to draw the selected object's transform handles, 0 for boxes only.</summary>
         public int drawHandles;
 
-        /// <summary>All SDF objects; their <c>bounds</c> are the boxes the overlay draws.</summary>
+        /// <summary>
+        /// All SDF objects. The overlay derives editor AABBs from primitive parameters (or
+        /// falls back to the culling sphere); the runtime <c>bounds</c> itself is a sphere.
+        /// </summary>
         [ShaderResource] public StructuredBuffer<SDFObjectDTO> sdfObjects;
 
         /// <summary>Render target.</summary>
@@ -162,6 +165,9 @@ namespace DivisionEngine.Rendering
         /// The renderer's <c>bounds.w</c> is a bounding-sphere radius used for culling; drawing
         /// a cube of that radius makes a 2000-unit-wide thin glass slab look like a 3000-unit
         /// cube. This derives the actual extents from the primitive parameters instead.
+        /// Types without parameter extents (pyramid, cone, ellipsoid, fractals, DSDF, …) fall
+        /// back to a cube of the culling radius; the editor box is a visual aid and is never
+        /// used as a runtime bound.
         /// </remarks>
         private static void LocalBounds(SDFObjectDTO obj, out float3 center, out float3 halfExtent)
         {
