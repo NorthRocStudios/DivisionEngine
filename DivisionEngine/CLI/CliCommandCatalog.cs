@@ -140,6 +140,26 @@ internal static class CliCommandCatalog
             ],
             DivisionComputeCLI.TryRun),
         new(
+            "counters",
+            "counters [--width N] [--height N] [--extra-objects N] [--mode all] [--out <file.json>]",
+            "Report per-pixel SDF object bound-test, candidate and evaluation counters (debug-only instrumentation).",
+            [
+                "Options: --width N --height N --extra-objects N",
+                "         --mode all|primary|shadow|ao|area|reflection|refraction",
+                "         --out <file.json>  also write the JSON summary to a file",
+                "Runs the benchmark scene with the debug counter shader modes; not a timing measurement.",
+            ],
+            SdfCountersCli.Run),
+        new(
+            "gputimings",
+            "gputimings [--width N] [--height N] [--extra-objects N] [--frames N] [--out <file.json>]",
+            "Measure per-kernel GPU timestamps for the SDF pipeline (debug-only query-heap path).",
+            [
+                "Options: --width N --height N --extra-objects N --frames N --out <file.json>",
+                "Prints per-dispatch GPU durations and the frame total.",
+            ],
+            GpuTimingsCli.Run),
+        new(
             "ctsstest",
             "ctsstest [--width N] [--height N] [--fixed-frame N] [--out <dir>]",
             "Compare CTSS edge quality against a supersampled reference.",
@@ -213,6 +233,17 @@ internal static class CliCommandCatalog
                 "         --no-gates --nan-test --donut-test",
             ],
             DenoiseTest.Run),
+        new(
+            "dsdfbench",
+            "dsdfbench --project <dir> [--dsdf enable|disable|as-is] [--mode bench,gputimings,counters] [--width N] [--height N] [--frames N] [--warmup N] [--out <file.json>]",
+            "Headless benchmark for a saved project world (e.g. TestTexturesProject): toggles DSDF instances, per-kernel timings, counters.",
+            [
+                "Options: --project <dir> --dsdf enable|disable|as-is --mode bench,gputimings,counters",
+                "         --modes primary,shadow,ao,reflection,refraction,edge,other,rays|all",
+                "         --width N --height N --frames N --warmup N --out <file.json>",
+                "Loads the project read-only (never saves); enables the saved scene camera if no camera is active.",
+            ],
+            DsdfProjectBenchCli.Run),
         new(
             "enabledtest",
             "enabledtest [--ui] [--render] [--out <dir>]",

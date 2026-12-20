@@ -86,3 +86,41 @@ jobs:
           path: artifacts/ci/
           if-no-files-found: ignore
           retention-days: 7
+
+  # Manual-only SDF complexity gate for the RTX 3060 machine.
+  # There is NO self-hosted runner registered yet: until a runner with the labels
+  # [self-hosted, windows, rtx-3060] exists, this job waits for one. It only runs on a
+  # manual dispatch with the repository variable RUN_PERF_GATE set to 'true'.
+  # Hosted windows-latest has no D3D12 GPU, so the gate can never run there.
+  perf-complexity:
+    name: SDF complexity gate (self-hosted RTX 3060)
+    if: github.event_name == 'workflow_dispatch' && vars.RUN_PERF_GATE == 'true'
+    runs-on: [self-hosted, windows, rtx-3060]
+    timeout-minutes: 20
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build Release
+        run: dotnet build DivisionEngine.sln --configuration Release
+
+      - name: Run SDF complexity gate
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/run-complexity-gate.ps1 -OutDir artifacts/perf-gate
+
+      - name: Upload gate artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sdf-complexity-gate
+          path: artifacts/perf-gate/
+          if-no-files-found: ignore
+          retention-days: 14

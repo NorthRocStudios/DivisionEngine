@@ -163,6 +163,12 @@ namespace DivisionEngine.Rendering
         public DebugMode CurrentDebugMode { get; set; } = DebugMode.None;
 
         /// <summary>
+        /// Optional debug-only per-kernel GPU timestamp capture for the SDF dispatch
+        /// sequence. Null (the default) leaves the normal per-dispatch path unchanged.
+        /// </summary>
+        public GpuTimingCapture? GpuTiming { get; set; }
+
+        /// <summary>
         /// Buffer of all of the object IDs per pixel on screen.
         /// </summary>
         public uint2[]? ObjectIDs { get; private set; }
@@ -278,6 +284,7 @@ namespace DivisionEngine.Rendering
 
         // Buffer storage
         private StructuredBuffer<SDFObjectDTO>? sdfObjBuffer;
+        private StructuredBuffer<float4>? sdfBoundsBuffer;
         private StructuredBuffer<SDFLightDTO>? lightsBuffer;
         private Buffer<uint>? textureBuffer;
         private StructuredBuffer<TextureMetadata>? textureMetaBuffer;
@@ -2333,6 +2340,11 @@ namespace DivisionEngine.Rendering
             int sceneObjectCount = sdfObjDTO.Length;
             if (sceneObjectCount < 1) sdfObjDTO = [EmptyWorldObject];
 
+            // Compact bounding spheres for the shader's per-ray candidate mask: one 16-byte
+            // float4 per object, parallel to sdfObjDTO and carrying the same inflated bounds.
+            float4[] sdfBoundDTO = new float4[sdfObjDTO.Length];
+            for (int i = 0; i < sdfObjDTO.Length; i++) sdfBoundDTO[i] = sdfObjDTO[i].bounds;
+
             try
             {
                 // Resolve the camera before the frame targets are created: whether the
@@ -2506,6 +2518,13 @@ namespace DivisionEngine.Rendering
                     }
                     else sdfObjBuffer.SetData(sdfObjDTO);
                     if (sdfObjBuffer == null) return;
+                    if (sdfBoundsBuffer?.Length != sdfBoundDTO.Length)
+                    {
+                        sdfBoundsBuffer?.Dispose();
+                        sdfBoundsBuffer = Context?.CreateStructuredBuffer(sdfBoundDTO);
+                    }
+                    else sdfBoundsBuffer.SetData(sdfBoundDTO);
+                    if (sdfBoundsBuffer == null) return;
                     profileObjEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
 
                     if (lightsBuffer?.Length != sdfLightsDTO.Length)
@@ -2643,6 +2662,7 @@ namespace DivisionEngine.Rendering
                     sdfShader.SetRWTexture2D("reflectionTexture", reflectionTex!);
                     sdfShader.SetRWTexture2D("refractionTexture", refractionTex!);
                     sdfShader.SetStructuredBuffer("sdfObjects", sdfObjBuffer);
+                    sdfShader.SetStructuredBuffer("sdfBounds", sdfBoundsBuffer);
                     sdfShader.SetStructuredBuffer("lights", lightsBuffer);
                     sdfShader.SetBuffer("textureData", textureBuffer!);
                     sdfShader.SetStructuredBuffer("textureMetadata", textureMetaBuffer!);
@@ -2652,42 +2672,102 @@ namespace DivisionEngine.Rendering
                     sdfShader.SetStructuredBuffer("dsdfNodes", dsdfNodeBuffer!);
                     sdfShader.SetStructuredBuffer("dsdfChains", dsdfChainBuffer!);
                     sdfShader.SetStructuredBuffer("dsdfMaterials", dsdfMaterialBuffer!);
-                    if (ctssEnabled)
+                    GpuTimingCapture? gpuTiming = GpuTiming;
+                    if (gpuTiming is not null && gpuTiming.BeginFrame(Context!))
                     {
-                        sdfShader.Dispatch2D(sdfShader.FindKernel("ExecuteEdge"), dispatchWidth, dispatchHeight);
-                        ctssEdgeTex!.CopyTo(ctssEdgeReadTex!);
-                    }
-                    // Three passes over the same bindings, in order: the primary trace
-                    // writes the G-buffer (colour, depth/normals, material, ids), the
-                    // reflection and refraction kernels read that G-buffer back and trace
-                    // their own rays. Each kernel compiles on its own and the smaller
-                    // kernels cache and compile in parallel with the primary.
-                    sdfShader.Dispatch2D(sdfShader.FindKernel("Execute"), dispatchWidth, dispatchHeight);
+                        // Debug-only timed path: record the SDF dispatch sequence into one
+                        // command list with a D3D12 timestamp query before and after every
+                        // kernel. GpuTiming is null in normal rendering, so the production
+                        // path below is untouched.
+                        DivisionCommandList? timedList = Context!.DirectQueue.CreateCommandList();
+                        void TimedKernel(string name, int slot)
+                        {
+                            int kernel = sdfShader.FindKernel(name);
+                            if (kernel < 0) return;
+                            gpuTiming!.BeginKernel(timedList!.Native, slot);
+                            sdfShader.Dispatch2D(timedList, kernel, dispatchWidth, dispatchHeight);
+                            gpuTiming.EndKernel(timedList.Native, slot);
+                        }
 
-                    // CTSS resolves its reconstructed silhouettes in two follow-up kernels:
-                    // the background side of a partially covered pixel, then sub-pixel edge
-                    // reconstruction for internal edges. They are separate kernels so the
-                    // primary kernel keeps a single inlined shading graph.
-                    if (ctssEnabled)
-                    {
-                        int serKernel = sdfShader.FindKernel("ExecuteSer");
-                        if (serKernel >= 0)
-                            sdfShader.Dispatch2D(serKernel, dispatchWidth, dispatchHeight);
-                    }
+                        try
+                        {
+                            if (ctssEnabled)
+                            {
+                                TimedKernel("ExecuteEdge", GpuTimingCapture.SlotExecuteEdge);
 
-                    // Gated so a shader compiled from an older HLSL dump (see
-                    // DIVISION_SHADER_HLSL_OVERRIDE) can still be dispatched.
-                    int reflectionKernel = sdfShader.FindKernel("ExecuteReflection");
-                    if (reflectionKernel >= 0)
-                        sdfShader.Dispatch2D(reflectionKernel, dispatchWidth, dispatchHeight);
-                    int refractionKernel = sdfShader.FindKernel("ExecuteRefraction");
-                    if (refractionKernel >= 0)
-                        sdfShader.Dispatch2D(refractionKernel, dispatchWidth, dispatchHeight);
-                    if (CurrentDebugMode != DebugMode.None)
+                                // The CTSS edge-mask copy is its own submission (it
+                                // cannot share our open command list), so close this
+                                // batch, copy, then reopen the timed batch.
+                                DivisionCommandList edgeBatch = timedList!;
+                                timedList = null;
+                                edgeBatch.Submit();
+                                edgeBatch.Dispose();
+                                ctssEdgeTex!.CopyTo(ctssEdgeReadTex!);
+                                timedList = Context!.DirectQueue.CreateCommandList();
+                            }
+
+                            TimedKernel("Execute", GpuTimingCapture.SlotExecute);
+
+                            if (ctssEnabled)
+                                TimedKernel("ExecuteSer", GpuTimingCapture.SlotExecuteSer);
+
+                            TimedKernel("ExecuteReflection", GpuTimingCapture.SlotExecuteReflection);
+                            TimedKernel("ExecuteRefraction", GpuTimingCapture.SlotExecuteRefraction);
+
+                            if (CurrentDebugMode != DebugMode.None)
+                                TimedKernel("ExecuteDebug", GpuTimingCapture.SlotExecuteDebug);
+                        }
+                        finally
+                        {
+                            if (timedList is not null)
+                            {
+                                gpuTiming.FinishFrameQueries(timedList.Native);
+                                DivisionCommandList closing = timedList;
+                                timedList = null;
+                                closing.Submit();
+                                closing.Dispose();
+                            }
+                        }
+                    }
+                    else
                     {
-                        int debugKernel = sdfShader.FindKernel("ExecuteDebug");
-                        if (debugKernel >= 0)
-                            sdfShader.Dispatch2D(debugKernel, dispatchWidth, dispatchHeight);
+                        if (ctssEnabled)
+                        {
+                            sdfShader.Dispatch2D(sdfShader.FindKernel("ExecuteEdge"), dispatchWidth, dispatchHeight);
+                            ctssEdgeTex!.CopyTo(ctssEdgeReadTex!);
+                        }
+                        // Three passes over the same bindings, in order: the primary trace
+                        // writes the G-buffer (colour, depth/normals, material, ids), the
+                        // reflection and refraction kernels read that G-buffer back and trace
+                        // their own rays. Each kernel compiles on its own and the smaller
+                        // kernels cache and compile in parallel with the primary.
+                        sdfShader.Dispatch2D(sdfShader.FindKernel("Execute"), dispatchWidth, dispatchHeight);
+
+                        // CTSS resolves its reconstructed silhouettes in two follow-up kernels:
+                        // the background side of a partially covered pixel, then sub-pixel edge
+                        // reconstruction for internal edges. They are separate kernels so the
+                        // primary kernel keeps a single inlined shading graph.
+                        if (ctssEnabled)
+                        {
+                            int serKernel = sdfShader.FindKernel("ExecuteSer");
+                            if (serKernel >= 0)
+                                sdfShader.Dispatch2D(serKernel, dispatchWidth, dispatchHeight);
+                        }
+
+                        // Gated so a shader compiled from an older HLSL dump (see
+                        // DIVISION_SHADER_HLSL_OVERRIDE) can still be dispatched.
+                        int reflectionKernel = sdfShader.FindKernel("ExecuteReflection");
+                        if (reflectionKernel >= 0)
+                            sdfShader.Dispatch2D(reflectionKernel, dispatchWidth, dispatchHeight);
+                        int refractionKernel = sdfShader.FindKernel("ExecuteRefraction");
+                        if (refractionKernel >= 0)
+                            sdfShader.Dispatch2D(refractionKernel, dispatchWidth, dispatchHeight);
+                        if (CurrentDebugMode != DebugMode.None)
+                        {
+                            int debugKernel = sdfShader.FindKernel("ExecuteDebug");
+                            if (debugKernel >= 0)
+                                sdfShader.Dispatch2D(debugKernel, dispatchWidth, dispatchHeight);
+                        }
                     }
                     profileSdfEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
                 }
@@ -3587,6 +3667,7 @@ namespace DivisionEngine.Rendering
             SafeDispose(handleIdBuffer, nameof(handleIdBuffer));
             SafeDispose(iconIdBuffer, nameof(iconIdBuffer));
             SafeDispose(sdfObjBuffer, nameof(sdfObjBuffer));
+            SafeDispose(sdfBoundsBuffer, nameof(sdfBoundsBuffer));
             SafeDispose(lightsBuffer, nameof(lightsBuffer));
             SafeDispose(kernelBuffer, nameof(kernelBuffer));
             SafeDispose(textureBuffer, nameof(textureBuffer));
@@ -3680,6 +3761,7 @@ namespace DivisionEngine.Rendering
             HasIdReadback = false;
             idReadbackRequested = false;
             sdfObjBuffer = null;
+            sdfBoundsBuffer = null;
             lightsBuffer = null;
             kernelBuffer = null;
             textureBuffer = null;
@@ -3850,6 +3932,295 @@ namespace DivisionEngine.Rendering
             {
                 Debug.Warning($"Renderer: failed to dispose '{name}' during cleanup", ex);
             }
+        }
+    }
+
+    /// <summary>
+    /// One per-kernel GPU timestamp sample from a single rendered frame.
+    /// </summary>
+    public readonly record struct GpuTimingKernelSample(
+        string Kernel, int Slot, double Milliseconds, ulong BeginTicks, ulong EndTicks);
+
+    /// <summary>
+    /// Per-kernel GPU timing samples captured for one rendered frame.
+    /// </summary>
+    public sealed class GpuTimingFrame
+    {
+        internal GpuTimingFrame(int frame, IReadOnlyList<GpuTimingKernelSample> kernels)
+        {
+            Frame = frame;
+            Kernels = kernels;
+        }
+
+        /// <summary>Zero-based index of the captured frame in the capture session.</summary>
+        public int Frame { get; }
+
+        /// <summary>The kernels recorded in this frame, in SDF dispatch order.</summary>
+        public IReadOnlyList<GpuTimingKernelSample> Kernels { get; }
+    }
+
+    /// <summary>
+    /// Debug-only per-kernel GPU timestamp capture for the SDF dispatch sequence.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Set <see cref="RenderPipeline.GpuTiming"/> to an instance before rendering; the
+    /// default <c>null</c> leaves the normal per-dispatch submission path untouched. While
+    /// enabled, the SDF kernels of a frame are recorded into one command list with a D3D12
+    /// timestamp query before and after each dispatch. The queries are resolved into a
+    /// readback buffer at the end of the list; call <see cref="CompleteReadback"/> after the
+    /// measured frames to decode them.
+    /// </para>
+    /// <para>
+    /// Slots are fixed in SDF dispatch order: ExecuteEdge, Execute, ExecuteSer,
+    /// ExecuteReflection, ExecuteRefraction, ExecuteDebug. A slot whose kernel did not
+    /// run in a frame is simply absent from that frame's samples. The measured span
+    /// includes the resource barriers the dispatch records (they are part of the
+    /// dispatch's command-list footprint).
+    /// </para>
+    /// </remarks>
+    public sealed class GpuTimingCapture : IDisposable
+    {
+        /// <summary>Query slot for the CTSS edge-mask kernel.</summary>
+        public const int SlotExecuteEdge = 0;
+        /// <summary>Query slot for the primary SDF trace.</summary>
+        public const int SlotExecute = 1;
+        /// <summary>Query slot for the CTSS sub-pixel edge reconstruction kernel.</summary>
+        public const int SlotExecuteSer = 2;
+        /// <summary>Query slot for the reflection ray kernel.</summary>
+        public const int SlotExecuteReflection = 3;
+        /// <summary>Query slot for the refraction ray kernel.</summary>
+        public const int SlotExecuteRefraction = 4;
+        /// <summary>Query slot for the debug-view kernel.</summary>
+        public const int SlotExecuteDebug = 5;
+        /// <summary>Number of kernel slots reserved per frame.</summary>
+        public const int SlotCount = 6;
+        /// <summary>Number of timestamp queries reserved per frame (two per slot).</summary>
+        public const int QueriesPerFrame = SlotCount * 2;
+
+        private static readonly string[] SlotNames =
+        [
+            "ExecuteEdge", "Execute", "ExecuteSer",
+            "ExecuteReflection", "ExecuteRefraction", "ExecuteDebug",
+        ];
+
+        private sealed class FrameState
+        {
+            public FrameState(int frame, int firstQuery)
+            {
+                Frame = frame;
+                FirstQuery = firstQuery;
+                Array.Fill(Begin, -1);
+                Array.Fill(End, -1);
+            }
+
+            public int Frame { get; }
+            public int FirstQuery { get; }
+            public int QueryCount { get; set; }
+            public int[] Begin { get; } = new int[SlotCount];
+            public int[] End { get; } = new int[SlotCount];
+        }
+
+        private readonly int _frameCapacity;
+        private readonly List<FrameState> _frameStates = [];
+        private readonly List<GpuTimingFrame> _frames = [];
+        private Vortice.Direct3D12.ID3D12QueryHeap? _queryHeap;
+        private Vortice.Direct3D12.ID3D12Resource? _readback;
+        private DivisionComputeContext? _context;
+        private ulong _timestampFrequency;
+        private int _nextFrame;
+        private FrameState? _current;
+        private bool _readbackDone;
+        private bool _disposed;
+
+        /// <summary>Creates a capture that can store <paramref name="frameCapacity"/> frames.</summary>
+        public GpuTimingCapture(int frameCapacity)
+        {
+            if (frameCapacity < 1)
+                throw new ArgumentOutOfRangeException(nameof(frameCapacity), "At least one frame must fit in the capture.");
+            _frameCapacity = frameCapacity;
+        }
+
+        /// <summary>The GPU timestamp frequency of the direct queue, in ticks per second.</summary>
+        public ulong TimestampFrequency => _timestampFrequency;
+
+        /// <summary>How many frames the pipeline started recording.</summary>
+        public int CapturedFrameCount => _frameStates.Count;
+
+        /// <summary>Decoded samples. Empty until <see cref="CompleteReadback"/> has run.</summary>
+        public IReadOnlyList<GpuTimingFrame> Frames => _frames;
+
+        /// <summary>True once <see cref="CompleteReadback"/> has decoded the readback buffer.</summary>
+        public bool ReadbackComplete => _readbackDone;
+
+        /// <summary>
+        /// Starts a captured frame. Returns false when the capture is full or already
+        /// read back, in which case the pipeline takes its normal untimed path.
+        /// </summary>
+        internal bool BeginFrame(DivisionComputeContext context)
+        {
+            ArgumentNullException.ThrowIfNull(context);
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_readbackDone || _nextFrame >= _frameCapacity) return false;
+
+            if (_context is null)
+                Initialize(context);
+            else if (!ReferenceEquals(_context, context))
+                throw new InvalidOperationException("A GpuTimingCapture cannot span two DivisionCompute contexts.");
+
+            var state = new FrameState(_frameStates.Count, _nextFrame * QueriesPerFrame);
+            _frameStates.Add(state);
+            _current = state;
+            _nextFrame++;
+            return true;
+        }
+
+        private void Initialize(DivisionComputeContext context)
+        {
+            _context = context;
+            int totalQueries = checked(_frameCapacity * QueriesPerFrame);
+            _queryHeap = context.Device.CreateQueryHeap<Vortice.Direct3D12.ID3D12QueryHeap>(
+                new Vortice.Direct3D12.QueryHeapDescription(
+                    Vortice.Direct3D12.QueryHeapType.Timestamp, (uint)totalQueries, 0));
+
+            ulong byteSize = (ulong)totalQueries * sizeof(ulong);
+            _readback = context.Device.CreateCommittedResource(
+                new Vortice.Direct3D12.HeapProperties(Vortice.Direct3D12.HeapType.Readback),
+                Vortice.Direct3D12.HeapFlags.None,
+                new Vortice.Direct3D12.ResourceDescription
+                {
+                    Dimension = Vortice.Direct3D12.ResourceDimension.Buffer,
+                    Alignment = 0,
+                    Width = byteSize,
+                    Height = 1,
+                    DepthOrArraySize = 1,
+                    MipLevels = 1,
+                    Format = Vortice.DXGI.Format.Unknown,
+                    SampleDescription = new Vortice.DXGI.SampleDescription(1, 0),
+                    Layout = Vortice.Direct3D12.TextureLayout.RowMajor,
+                    Flags = Vortice.Direct3D12.ResourceFlags.None,
+                },
+                Vortice.Direct3D12.ResourceStates.CopyDest,
+                null);
+            _readback.Name = "GpuTimingCapture.Readback";
+
+            _timestampFrequency = context.DirectQueue.GetTimestampFrequency();
+            if (_timestampFrequency == 0)
+                throw new InvalidOperationException("The direct queue reported a zero GPU timestamp frequency.");
+        }
+
+        /// <summary>Records the opening timestamp for <paramref name="slot"/>.</summary>
+        internal void BeginKernel(Vortice.Direct3D12.ID3D12GraphicsCommandList list, int slot)
+        {
+            FrameState state = RequireCurrentFrame();
+            ValidateSlot(slot);
+            if (state.Begin[slot] >= 0)
+                throw new InvalidOperationException($"A timestamp for {SlotNames[slot]} is already open this frame.");
+            int query = state.QueryCount++;
+            state.Begin[slot] = query;
+            list.EndQuery(_queryHeap!, Vortice.Direct3D12.QueryType.Timestamp, (uint)(state.FirstQuery + query));
+        }
+
+        /// <summary>Records the closing timestamp for <paramref name="slot"/>.</summary>
+        internal void EndKernel(Vortice.Direct3D12.ID3D12GraphicsCommandList list, int slot)
+        {
+            FrameState state = RequireCurrentFrame();
+            ValidateSlot(slot);
+            if (state.Begin[slot] < 0 || state.End[slot] >= 0)
+                throw new InvalidOperationException($"The timestamp for {SlotNames[slot]} was not opened this frame.");
+            int query = state.QueryCount++;
+            state.End[slot] = query;
+            list.EndQuery(_queryHeap!, Vortice.Direct3D12.QueryType.Timestamp, (uint)(state.FirstQuery + query));
+        }
+
+        /// <summary>
+        /// Records ResolveQueryData for this frame's timestamp queries. Call on the last
+        /// command list recorded for the frame, immediately before it is submitted.
+        /// </summary>
+        internal void FinishFrameQueries(Vortice.Direct3D12.ID3D12GraphicsCommandList list)
+        {
+            FrameState? state = _current;
+            _current = null;
+            if (state is null || state.QueryCount == 0) return;
+
+            list.ResolveQueryData(
+                _queryHeap!,
+                Vortice.Direct3D12.QueryType.Timestamp,
+                (uint)state.FirstQuery,
+                (uint)state.QueryCount,
+                _readback!,
+                (ulong)state.FirstQuery * sizeof(ulong));
+        }
+
+        /// <summary>
+        /// Waits for the GPU to finish the captured frames and decodes the timestamp
+        /// readback into <see cref="Frames"/>. Call after the last captured frame.
+        /// </summary>
+        public void CompleteReadback()
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_readbackDone) return;
+            if (_context is null || _readback is null || _queryHeap is null)
+            {
+                _readbackDone = true;
+                return;
+            }
+
+            _context.DirectQueue.WaitIdle();
+
+            ulong count = (ulong)_nextFrame * QueriesPerFrame;
+            if (count > 0)
+            {
+                Span<ulong> timestamps = _readback.Map<ulong>(0, checked((int)(count * sizeof(ulong))));
+                try
+                {
+                    foreach (FrameState state in _frameStates)
+                    {
+                        var samples = new List<GpuTimingKernelSample>(SlotCount);
+                        for (int slot = 0; slot < SlotCount; slot++)
+                        {
+                            int begin = state.Begin[slot];
+                            int end = state.End[slot];
+                            if (begin < 0 || end < 0) continue;
+                            ulong beginTicks = timestamps[state.FirstQuery + begin];
+                            ulong endTicks = timestamps[state.FirstQuery + end];
+                            double milliseconds = endTicks >= beginTicks
+                                ? (double)(endTicks - beginTicks) * 1000.0 / _timestampFrequency
+                                : double.NaN;
+                            samples.Add(new GpuTimingKernelSample(
+                                SlotNames[slot], slot, milliseconds, beginTicks, endTicks));
+                        }
+                        _frames.Add(new GpuTimingFrame(state.Frame, samples));
+                    }
+                }
+                finally
+                {
+                    _readback.Unmap(0, null);
+                }
+            }
+
+            _readbackDone = true;
+        }
+
+        private FrameState RequireCurrentFrame() =>
+            _current ?? throw new InvalidOperationException("No GPU timing frame is open. Call BeginFrame first.");
+
+        private static void ValidateSlot(int slot)
+        {
+            if ((uint)slot >= SlotCount)
+                throw new ArgumentOutOfRangeException(nameof(slot), slot, "Unknown GPU timing slot.");
+        }
+
+        /// <inheritdoc/>
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _queryHeap?.Dispose();
+            _readback?.Dispose();
+            _queryHeap = null;
+            _readback = null;
+            _context = null;
         }
     }
 }

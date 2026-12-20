@@ -117,6 +117,54 @@ foreach ($check in 'selftest', 'nodetest', 'assettest', 'curvetest', 'windowtest
 The editor is a WinExe, so `Start-Process -Wait` is deliberate: invoking it directly from
 PowerShell can return before the check finishes and lose its exit code.
 
+## SDF complexity gate (manual, RTX 3060)
+
+Hosted `windows-latest` CI has no D3D12 GPU, so it cannot run the rendering benchmarks.
+The SDF complexity gate is a manual / self-hosted check on the RTX 3060 machine. It guards
+the 3 -> 33 -> 103 object sweep: it fails when `--cli bench` regresses, or when the scene
+silently stops growing.
+
+Build Release, close any running editor window, then run from the repository root:
+
+```powershell
+dotnet build DivisionEngine.sln --configuration Release
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\run-complexity-gate.ps1
+# pwsh (PowerShell 7) works too: pwsh tools\run-complexity-gate.ps1
+```
+
+The script refuses to start while a `DivisionEngine.Editor` process is running (exit 2),
+takes the shared GPU lock directory `artifacts/sdf-performance-research/next0/.gpu-lock`
+for the whole run (waiting up to 20 minutes), and always releases it. It warms up with a
+short N=0 bench, then runs
+`--cli bench --width 1280 --height 720 --frames 60 --warmup 10 --extra-objects N` for
+N=0, 30 and 100 with 3 repeats each, using the median-of-3 avgMs.
+
+It parses the one-line bench JSON and asserts `extraObjects == N` and
+`sdfObjectCount == 3 + N` (read from the prepared frame, not inferred), plus the GPU
+name, build/source timestamps, finite numbers and fps consistency. Median avgMs and
+T(100)/T(0) are compared with `tools/perf-baselines/rtx3060-next1.json` (calibrated
+thresholds after Next 1: N=0 <= 24 ms, N=30 <= 26 ms, N=100 <= 31 ms, T100/T0 <= 1.6; the
+earlier Next 0 v2 calibration is kept at `tools/perf-baselines/rtx3060.json`). It prints every raw value
+and the exact commands, captures nvidia-smi GPU name/clocks/power before, after warm-up
+and after the sweep, and writes raw stdout/stderr, gate.log and summary.json under
+`artifacts/perf-gate/<label-timestamp>/` (override with `-OutDir`). It exits non-zero on
+failure and retries the sweep once only when a threshold fails with host-load evidence
+(p95 anomaly, busy GPU/CPU, low SM clock).
+
+To capture the same N scene for an image comparison, use
+`--cli shot --fixed-frame 8 --width 1280 --height 720 --extra-objects N`; it adds the same
+deterministic sphere cloud as `bench` and reports `sdfObjects` / `extraObjects` in the
+shot line. The baseline file holds the machine, scene, calibration measurements
+(avg/median/p95 per N), tolerances and thresholds; change thresholds only with new idle
+calibration runs. `-AllowStaleBuild` skips the source-newer-than-exe refusal.
+
+An optional self-hosted job (`perf-complexity`) in `.github/workflows/ci.yml` is
+workflow_dispatch-only and guarded by `vars.RUN_PERF_GATE == 'true'`; it targets
+`[self-hosted, windows, rtx-3060]`. **No such runner exists yet**, so the gate is manual
+for now; hosted CI keeps running only the GPU-free build and headless checks. The
+calibration record and injected-threshold failure proof are in
+`artifacts/sdf-performance-research/next0/gate/REPORT.md`.
+
 ## Shader passes
 
 The exact SDF renderer (`DivisionEngine.Core/Rendering/SDFShader3D.cs`) is one `[Shader]`

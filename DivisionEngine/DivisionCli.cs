@@ -153,13 +153,105 @@ namespace DivisionEngine.Editor
             ApplyTestRenderOptions(args);
             RenderPipeline.BenchmarkResult result = pipeline.Benchmark(width, height, frames, warmup, move);
 
+            // This single line is the bench JSON contract. tools/run-complexity-gate.ps1
+            // parses it, so keep it on one line, invariant-culture, and keep every existing
+            // key. sdfObjectCount is read from the prepared frame (not inferred from N) so a
+            // scene that silently drops objects fails the gate; gpuName is the real D3D12
+            // adapter description.
+            int sdfObjectCount = DivisionEngine.Systems.SDFRenderSystem.PreparedSDFObjectsDTO.Length;
+            string gpuName = pipeline.Context?.Features.AdapterName ?? string.Empty;
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "{{\"width\":{0},\"height\":{1},\"frames\":{2},\"move\":{3:F3},\"avgMs\":{4:F3},\"medianMs\":{5:F3},\"p95Ms\":{6:F3},\"fps\":{7:F2}}}",
+                "{{\"width\":{0},\"height\":{1},\"frames\":{2},\"move\":{3:F3},\"avgMs\":{4:F3},\"medianMs\":{5:F3},\"p95Ms\":{6:F3},\"fps\":{7:F2},\"extraObjects\":{8},\"sdfObjectCount\":{9},\"gpuName\":{10},\"buildUtc\":{11},\"sourceUtc\":{12}}}",
                 result.Width, result.Height, result.Frames, move,
-                result.AverageMs, result.MedianMs, result.P95Ms, result.Fps));
+                result.AverageMs, result.MedianMs, result.P95Ms, result.Fps,
+                extraObjects, sdfObjectCount,
+                JsonString(gpuName), JsonString(BuildTimestampUtc()), JsonString(SourceTimestampUtc())));
 
             ExitCode = 0;
             return true;
+        }
+
+        /// <summary>
+        /// Formats a string as a JSON string literal for the one-line bench output.
+        /// </summary>
+        private static string JsonString(string value) => System.Text.Json.JsonSerializer.Serialize(value);
+
+        /// <summary>
+        /// UTC timestamp of the newest built assembly: the apphost exe, the editor assembly
+        /// and the core assembly. An incremental build that only touches the Core project
+        /// updates DivisionEngine.Core.dll and leaves the apphost exe's timestamp alone, so
+        /// the exe time alone is not a reliable build timestamp.
+        /// </summary>
+        private static string BuildTimestampUtc()
+        {
+            try
+            {
+                DateTime newest = DateTime.MinValue;
+                string?[] paths =
+                [
+                    System.Environment.ProcessPath,
+                    typeof(DivisionCLI).Assembly.Location,
+                    typeof(DivisionEngine.Systems.SDFRenderSystem).Assembly.Location,
+                ];
+                foreach (string? path in paths)
+                {
+                    if (string.IsNullOrEmpty(path) || !File.Exists(path)) continue;
+                    DateTime stamp = File.GetLastWriteTimeUtc(path);
+                    if (stamp > newest) newest = stamp;
+                }
+                if (newest != DateTime.MinValue)
+                    return newest.ToString("O", CultureInfo.InvariantCulture);
+            }
+            catch
+            {
+                // Diagnostics must never break a benchmark.
+            }
+            return "unknown";
+        }
+
+        /// <summary>
+        /// UTC time of the newest SDF rendering source file, found relative to the
+        /// repository root (the directory holding DivisionEngine.sln). A source time later
+        /// than buildUtc means the binary predates a shader/renderer edit; the complexity
+        /// gate prints both so a stale build is obvious.
+        /// </summary>
+        private static string SourceTimestampUtc()
+        {
+            string[] files =
+            [
+                "DivisionEngine.Core/Rendering/SDFShader3D.cs",
+                "DivisionEngine.Core/Rendering/RenderPipeline.cs",
+                "DivisionEngine/DivisionCli.cs",
+            ];
+            try
+            {
+                DirectoryInfo? root = new(AppContext.BaseDirectory);
+                while (root != null && !File.Exists(Path.Combine(root.FullName, "DivisionEngine.sln")))
+                    root = root.Parent;
+                if (root == null)
+                {
+                    root = new DirectoryInfo(Directory.GetCurrentDirectory());
+                    while (root != null && !File.Exists(Path.Combine(root.FullName, "DivisionEngine.sln")))
+                        root = root.Parent;
+                }
+                if (root == null) return "unknown";
+
+                DateTime newest = DateTime.MinValue;
+                foreach (string file in files)
+                {
+                    string path = Path.Combine(root.FullName, file);
+                    if (!File.Exists(path)) continue;
+                    DateTime stamp = File.GetLastWriteTimeUtc(path);
+                    if (stamp > newest) newest = stamp;
+                }
+                return newest == DateTime.MinValue
+                    ? "unknown"
+                    : newest.ToString("O", CultureInfo.InvariantCulture);
+            }
+            catch
+            {
+                return "unknown";
+            }
         }
 
         /// <summary>
@@ -206,6 +298,9 @@ namespace DivisionEngine.Editor
                 throw new ArgumentException("--fixed-frame must be at least 1.");
             int seed = GetInt(args, "--seed", 12345);
             int debugMode = GetInt(args, "--debug-mode", 0);
+            int extraObjects = GetInt(args, "--extra-objects", 0);
+            if (extraObjects < 0)
+                throw new ArgumentException("--extra-objects must be zero or positive.");
             bool noCheckerboard = HasFlag(args, "--no-checkerboard");
             if (fixedFrame.HasValue || noCheckerboard)
             {
@@ -215,6 +310,10 @@ namespace DivisionEngine.Editor
 
             WorldManager.CreateDefaultWorld(makeCurrent: true);
             World world = WorldManager.CurrentWorld!;
+
+            // Same deterministic sphere cloud as `bench`, so a capture can be compared at
+            // N>0 (e.g. before/after a culling or BVH change). Deterministic for --fixed-frame.
+            if (extraObjects > 0) AddBenchmarkObjects(extraObjects);
 
             // Regression hook: remove the terrain so captures of the rest of the
             // default scene can be compared before and after terrain changes.
@@ -368,15 +467,16 @@ namespace DivisionEngine.Editor
             if (fixedFrame.HasValue)
             {
                 Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                    "shot: {0} ({1}x{2}, sky={3}, fixedFrame={4}, seed={5}, deterministic, frameCount={6}, time={7:F6}, sdfObjects={8}, worldHash={9}, objectHash={10})",
+                    "shot: {0} ({1}x{2}, sky={3}, fixedFrame={4}, seed={5}, deterministic, frameCount={6}, time={7:F6}, sdfObjects={8}, extraObjects={9}, worldHash={10}, objectHash={11})",
                     outPath, width, height, sky, fixedFrame.Value, seed,
                     DivisionEngine.Systems.TimeSystem.FrameCount, RenderPipeline.Time,
                     DivisionEngine.Systems.SDFRenderSystem.PreparedSDFObjectsDTO.Length,
+                    extraObjects,
                     HashBytes([DivisionEngine.Systems.SDFRenderSystem.PreparedWorldDTO]),
                     HashBytes(DivisionEngine.Systems.SDFRenderSystem.PreparedSDFObjectsDTO)));
                 RenderPipeline.DeterministicCapture = false;
             }
-            else Console.WriteLine($"shot: {outPath} ({width}x{height}, sky={sky})");
+            else Console.WriteLine($"shot: {outPath} ({width}x{height}, sky={sky}, extraObjects={extraObjects})");
             ExitCode = 0;
             return true;
         }
