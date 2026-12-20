@@ -46,6 +46,10 @@ namespace DivisionEngine.Rendering
             TerrainLod = 19, AmbientOcclusionBreakdown = 20,
             SecondaryRayDiagnostics = 21, TriplanarWeights = 22,
             NormalMapInfluence = 23,
+            // Next 1.5 DSDF bounds diagnostics (24..32 stay reserved for the counter modes).
+            DsdfCertification = 33,
+            DsdfLeafMask = 34,
+            BoundCandidates = 35,
         }
 
         /// <summary>One named entry in a debug-view selector.</summary>
@@ -82,6 +86,9 @@ namespace DivisionEngine.Rendering
             new(DebugMode.TerrainMasks, "Terrain", "Terrain Masks"),
             new(DebugMode.GrassMask, "Terrain", "Grass Mask"),
             new(DebugMode.GrassPlacement, "Terrain", "Grass Placement"),
+            new(DebugMode.DsdfCertification, "DSDF Bounds", "DSDF Certification"),
+            new(DebugMode.DsdfLeafMask, "DSDF Bounds", "DSDF Leaf Mask"),
+            new(DebugMode.BoundCandidates, "DSDF Bounds", "Bound Candidate Mask"),
         ];
 
         // Special variables
@@ -285,6 +292,8 @@ namespace DivisionEngine.Rendering
         // Buffer storage
         private StructuredBuffer<SDFObjectDTO>? sdfObjBuffer;
         private StructuredBuffer<float4>? sdfBoundsBuffer;
+        private StructuredBuffer<DsdfLeafBound>? sdfLeafBoundsBuffer;
+        private StructuredBuffer<int4>? sdfLeafMetaBuffer;
         private StructuredBuffer<SDFLightDTO>? lightsBuffer;
         private Buffer<uint>? textureBuffer;
         private StructuredBuffer<TextureMetadata>? textureMetaBuffer;
@@ -317,7 +326,9 @@ namespace DivisionEngine.Rendering
         private StructuredBuffer<DsdfPreviewNode>? dsdfNodeBuffer;
         private StructuredBuffer<DsdfPreviewChainOp>? dsdfChainBuffer;
         private StructuredBuffer<DSDFMaterialDTO>? dsdfMaterialBuffer;
+        private StructuredBuffer<DsdfPreviewNode>? dsdfUnionNodeBuffer;
         private int dsdfProgramVersion = -1;
+        private DsdfLeafBound[] dsdfLeafBoundTemplate = [];
 
         // Post-processing storage
         private RWTexture2D<float4>? fxaaInputTex;
@@ -2228,13 +2239,16 @@ namespace DivisionEngine.Rendering
             if (Context == null) return;
             int programVersion = DsdfScenePrograms.Version;
             if (dsdfProgramVersion == programVersion &&
-                dsdfNodeBuffer != null && dsdfChainBuffer != null && dsdfMaterialBuffer != null)
+                dsdfNodeBuffer != null && dsdfChainBuffer != null && dsdfMaterialBuffer != null &&
+                dsdfUnionNodeBuffer != null)
                 return;
 
             DsdfSceneSnapshot snapshot = DsdfScenePrograms.Snapshot();
+            dsdfLeafBoundTemplate = snapshot.LeafBounds;
             dsdfNodeBuffer?.Dispose();
             dsdfChainBuffer?.Dispose();
             dsdfMaterialBuffer?.Dispose();
+            dsdfUnionNodeBuffer?.Dispose();
             dsdfNodeBuffer = Context.CreateStructuredBuffer(snapshot.Instructions.Length > 0
                 ? snapshot.Instructions
                 : new DsdfPreviewNode[1]);
@@ -2244,7 +2258,40 @@ namespace DivisionEngine.Rendering
             dsdfMaterialBuffer = Context.CreateStructuredBuffer(snapshot.Materials.Length > 0
                 ? snapshot.Materials
                 : new DSDFMaterialDTO[1]);
+            dsdfUnionNodeBuffer = Context.CreateStructuredBuffer(snapshot.UnionLeafNodes.Length > 0
+                ? snapshot.UnionLeafNodes
+                : new DsdfPreviewNode[1]);
             dsdfProgramVersion = snapshot.Version;
+        }
+
+        /// <summary>
+        /// Transforms one program-local DSDF leaf bound lobe into world space. The object
+        /// DTO's scaling is the world-to-local multiplier (1 / world scale), so the local
+        /// corner is divided by it, rotated by the instance quaternion and translated.
+        /// </summary>
+        private static DsdfLeafBound ToWorldLeafBound(SDFObjectDTO obj, DsdfLeafBound local)
+        {
+            float sx = MathF.Abs(obj.scaling.x) < 1e-8f ? 1f : obj.scaling.x;
+            float sy = MathF.Abs(obj.scaling.y) < 1e-8f ? 1f : obj.scaling.y;
+            float sz = MathF.Abs(obj.scaling.z) < 1e-8f ? 1f : obj.scaling.z;
+            float minX = float.MaxValue, minY = float.MaxValue, minZ = float.MaxValue;
+            float maxX = float.MinValue, maxY = float.MinValue, maxZ = float.MinValue;
+            for (int corner = 0; corner < 8; corner++)
+            {
+                float3 p = new(
+                    ((corner & 1) == 0 ? local.Min.x : local.Max.x) / sx,
+                    ((corner & 2) == 0 ? local.Min.y : local.Max.y) / sy,
+                    ((corner & 4) == 0 ? local.Min.z : local.Max.z) / sz);
+                p = DivisionEngine.MathUtilities.Quaternion.RotateVector(obj.rotation, p) + obj.position;
+                minX = MathF.Min(minX, p.x); minY = MathF.Min(minY, p.y); minZ = MathF.Min(minZ, p.z);
+                maxX = MathF.Max(maxX, p.x); maxY = MathF.Max(maxY, p.y); maxZ = MathF.Max(maxZ, p.z);
+            }
+            return new DsdfLeafBound
+            {
+                Min = new float4(minX, minY, minZ, 0f),
+                Max = new float4(maxX, maxY, maxZ, 0f),
+                LeafIndex = local.LeafIndex,
+            };
         }
 
         private void RenderFrame(double delta, int texWidth, int texHeight, bool presentToGL)
@@ -2344,6 +2391,46 @@ namespace DivisionEngine.Rendering
             // float4 per object, parallel to sdfObjDTO and carrying the same inflated bounds.
             float4[] sdfBoundDTO = new float4[sdfObjDTO.Length];
             for (int i = 0; i < sdfObjDTO.Length; i++) sdfBoundDTO[i] = sdfObjDTO[i].bounds;
+
+            // Next 1.5 per-ray leaf mask: expand each certified DSDF program's local leaf
+            // bounding lobes into world-space records and give every masked DSDF instance
+            // its own 32-bit leaf-mask word (up to four instances; the rest stay unmasked).
+            // `sdfLeafMeta` is the compact per-object record the candidate-mask loop reads
+            // without touching the 300-byte object DTO: (bound offset, bound count, word, leaves).
+            EnsureDsdfBuffers();
+            sdfObjDTO = (SDFObjectDTO[])sdfObjDTO.Clone();
+            List<DsdfLeafBound> leafBoundDTO = [];
+            int4[] sdfLeafMetaDTO = new int4[sdfObjDTO.Length];
+            int nextLeafWord = 0;
+            for (int i = 0; i < sdfObjDTO.Length; i++)
+            {
+                SDFObjectDTO leafObj = sdfObjDTO[i];
+                leafObj.dsdfLeafWord = -1;
+                if (leafObj.type != 16 || leafObj.dsdfLeafBoundCount <= 0 ||
+                    dsdfLeafBoundTemplate.Length == 0 ||
+                    leafObj.dsdfLeafBoundOffset < 0 ||
+                    leafObj.dsdfLeafBoundOffset + leafObj.dsdfLeafBoundCount > dsdfLeafBoundTemplate.Length ||
+                    nextLeafWord >= DsdfLeafBoundsBuilder.MaxLeafMaskInstances)
+                {
+                    sdfObjDTO[i] = leafObj;
+                    continue;
+                }
+
+                int word = nextLeafWord++;
+                int worldOffset = leafBoundDTO.Count;
+                int leafCount = 0;
+                for (int k = 0; k < leafObj.dsdfLeafBoundCount; k++)
+                {
+                    DsdfLeafBound local = dsdfLeafBoundTemplate[leafObj.dsdfLeafBoundOffset + k];
+                    leafBoundDTO.Add(ToWorldLeafBound(leafObj, local));
+                    leafCount = Math.Max(leafCount, local.LeafIndex + 1);
+                }
+                leafObj.dsdfLeafWord = word;
+                leafObj.dsdfLeafBoundOffset = worldOffset;
+                sdfObjDTO[i] = leafObj;
+                sdfLeafMetaDTO[i] = new int4(worldOffset, leafObj.dsdfLeafBoundCount, word, leafCount);
+            }
+            DsdfLeafBound[] leafBoundArray = leafBoundDTO.Count > 0 ? [.. leafBoundDTO] : new DsdfLeafBound[1];
 
             try
             {
@@ -2525,6 +2612,20 @@ namespace DivisionEngine.Rendering
                     }
                     else sdfBoundsBuffer.SetData(sdfBoundDTO);
                     if (sdfBoundsBuffer == null) return;
+                    if (sdfLeafBoundsBuffer?.Length != leafBoundArray.Length)
+                    {
+                        sdfLeafBoundsBuffer?.Dispose();
+                        sdfLeafBoundsBuffer = Context?.CreateStructuredBuffer(leafBoundArray);
+                    }
+                    else sdfLeafBoundsBuffer.SetData(leafBoundArray);
+                    if (sdfLeafBoundsBuffer == null) return;
+                    if (sdfLeafMetaBuffer?.Length != sdfLeafMetaDTO.Length)
+                    {
+                        sdfLeafMetaBuffer?.Dispose();
+                        sdfLeafMetaBuffer = Context?.CreateStructuredBuffer(sdfLeafMetaDTO);
+                    }
+                    else sdfLeafMetaBuffer.SetData(sdfLeafMetaDTO);
+                    if (sdfLeafMetaBuffer == null) return;
                     profileObjEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
 
                     if (lightsBuffer?.Length != sdfLightsDTO.Length)
@@ -2663,6 +2764,8 @@ namespace DivisionEngine.Rendering
                     sdfShader.SetRWTexture2D("refractionTexture", refractionTex!);
                     sdfShader.SetStructuredBuffer("sdfObjects", sdfObjBuffer);
                     sdfShader.SetStructuredBuffer("sdfBounds", sdfBoundsBuffer);
+                    sdfShader.SetStructuredBuffer("sdfLeafBounds", sdfLeafBoundsBuffer);
+                    sdfShader.SetStructuredBuffer("sdfLeafMeta", sdfLeafMetaBuffer);
                     sdfShader.SetStructuredBuffer("lights", lightsBuffer);
                     sdfShader.SetBuffer("textureData", textureBuffer!);
                     sdfShader.SetStructuredBuffer("textureMetadata", textureMetaBuffer!);
@@ -2672,6 +2775,7 @@ namespace DivisionEngine.Rendering
                     sdfShader.SetStructuredBuffer("dsdfNodes", dsdfNodeBuffer!);
                     sdfShader.SetStructuredBuffer("dsdfChains", dsdfChainBuffer!);
                     sdfShader.SetStructuredBuffer("dsdfMaterials", dsdfMaterialBuffer!);
+                    sdfShader.SetStructuredBuffer("dsdfUnionNodes", dsdfUnionNodeBuffer!);
                     GpuTimingCapture? gpuTiming = GpuTiming;
                     if (gpuTiming is not null && gpuTiming.BeginFrame(Context!))
                     {
@@ -3093,6 +3197,7 @@ namespace DivisionEngine.Rendering
                         handleShader.SetInt("drawHandles", drawSelectionHandles ? 1 : 0);
                         handleShader.SetInt("boundingBoxCount", drawBoundingBoxes ? sceneObjectCount : 0);
                         handleShader.SetStructuredBuffer("sdfObjects", sdfObjBuffer!);
+                        handleShader.SetStructuredBuffer("dsdfLeafBounds", sdfLeafBoundsBuffer!);
                         handleShader.SetRWTexture2D("renderTexture", currentTexture!);
                         handleShader.SetRWBuffer("handleIdBuffer", handleIdBuffer!);
                         handleShader.Dispatch2D(handleShader.FindKernel("Execute"), texWidth, texHeight);
@@ -3668,6 +3773,8 @@ namespace DivisionEngine.Rendering
             SafeDispose(iconIdBuffer, nameof(iconIdBuffer));
             SafeDispose(sdfObjBuffer, nameof(sdfObjBuffer));
             SafeDispose(sdfBoundsBuffer, nameof(sdfBoundsBuffer));
+            SafeDispose(sdfLeafBoundsBuffer, nameof(sdfLeafBoundsBuffer));
+            SafeDispose(sdfLeafMetaBuffer, nameof(sdfLeafMetaBuffer));
             SafeDispose(lightsBuffer, nameof(lightsBuffer));
             SafeDispose(kernelBuffer, nameof(kernelBuffer));
             SafeDispose(textureBuffer, nameof(textureBuffer));
@@ -3678,6 +3785,7 @@ namespace DivisionEngine.Rendering
             SafeDispose(dsdfNodeBuffer, nameof(dsdfNodeBuffer));
             SafeDispose(dsdfChainBuffer, nameof(dsdfChainBuffer));
             SafeDispose(dsdfMaterialBuffer, nameof(dsdfMaterialBuffer));
+            SafeDispose(dsdfUnionNodeBuffer, nameof(dsdfUnionNodeBuffer));
             SafeDispose(fxaaInputTex, nameof(fxaaInputTex));
             SafeDispose(ctssEdgeTex, nameof(ctssEdgeTex));
             SafeDispose(ctssEdgeReadTex, nameof(ctssEdgeReadTex));
@@ -3762,6 +3870,8 @@ namespace DivisionEngine.Rendering
             idReadbackRequested = false;
             sdfObjBuffer = null;
             sdfBoundsBuffer = null;
+            sdfLeafBoundsBuffer = null;
+            sdfLeafMetaBuffer = null;
             lightsBuffer = null;
             kernelBuffer = null;
             textureBuffer = null;
@@ -3772,6 +3882,7 @@ namespace DivisionEngine.Rendering
             dsdfNodeBuffer = null;
             dsdfChainBuffer = null;
             dsdfMaterialBuffer = null;
+            dsdfUnionNodeBuffer = null;
             dsdfProgramVersion = -1;
             fxaaInputTex = null;
             divisionPostProcess = null;
@@ -4104,9 +4215,34 @@ namespace DivisionEngine.Rendering
                 null);
             _readback.Name = "GpuTimingCapture.Readback";
 
-            _timestampFrequency = context.DirectQueue.GetTimestampFrequency();
+            _timestampFrequency = QueryTimestampFrequency(context);
             if (_timestampFrequency == 0)
                 throw new InvalidOperationException("The direct queue reported a zero GPU timestamp frequency.");
+        }
+
+        /// <summary>
+        /// Queries the GPU timestamp counter frequency for the direct queue.
+        /// </summary>
+        /// <remarks>
+        /// Direct3D 12 exposes the timestamp frequency on a command queue, not on the
+        /// device. DivisionCompute 0.9.0 (the NuGet package CI compiles against) does not
+        /// yet expose <c>DivisionCommandQueue.GetTimestampFrequency()</c>, so ask a
+        /// short-lived direct queue created from the same device and dispose it without
+        /// submitting work. The timestamp counter is device-wide, so its frequency is the
+        /// same one the render queue's timestamps are measured in.
+        /// </remarks>
+        private static ulong QueryTimestampFrequency(DivisionComputeContext context)
+        {
+            using Vortice.Direct3D12.ID3D12CommandQueue queue = context.Device.CreateCommandQueue(
+                Vortice.Direct3D12.CommandListType.Direct,
+                Vortice.Direct3D12.CommandQueuePriority.Normal,
+                Vortice.Direct3D12.CommandQueueFlags.None,
+                0);
+            var result = queue.GetTimestampFrequency(out ulong frequency);
+            if (result.Failure)
+                throw new InvalidOperationException(
+                    $"Could not query the GPU timestamp frequency: {result.Description}");
+            return frequency;
         }
 
         /// <summary>Records the opening timestamp for <paramref name="slot"/>.</summary>

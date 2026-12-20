@@ -152,6 +152,26 @@ namespace DivisionEngine.Rendering
         public int dsdfChainOffset;
         public int dsdfMaterialOffset;
         public int dsdfMaterialCount;
+
+        // Next 1.5 per-ray leaf mask metadata (type 16 only).
+        /// <summary>
+        /// Which 32-bit word of the per-ray leaf mask holds this instance's leaf bits
+        /// (0..3, assigned per frame by the render pipeline). -1 = no leaf mask for this
+        /// instance (uncertified / too many instances / too many leaves).
+        /// </summary>
+        public int dsdfLeafWord;
+        /// <summary>
+        /// First leaf-bound lobe record for this instance in <c>sdfLeafBounds</c>.
+        /// The renderer fills this with the program-local offset while building the DTO,
+        /// then replaces it with the per-frame world-space record offset at upload time.
+        /// </summary>
+        public int dsdfLeafBoundOffset;
+        /// <summary>Number of leaf-bound lobe records for this instance's program.</summary>
+        public int dsdfLeafBoundCount;
+        /// <summary>First leaf-only instruction in the compact certified-union evaluator (0 = none).</summary>
+        public int dsdfUnionOffset;
+        /// <summary>Number of leaf-only instructions; 0 when the program is not a certified union.</summary>
+        public int dsdfUnionCount;
     }
 
     /// <summary>
@@ -372,4 +392,3 @@ namespace DivisionEngine.Rendering
         public float heightFloor;
     }
 }
-

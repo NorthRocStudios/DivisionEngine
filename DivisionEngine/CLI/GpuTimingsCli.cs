@@ -75,7 +75,7 @@ namespace DivisionEngine.Editor
             RenderPipeline pipeline = new();
             if (!pipeline.BindCurrentWorld())
                 throw new InvalidOperationException("Failed to bind the current world.");
-            if (debugMode < 0 || debugMode > (int)RenderPipeline.DebugMode.NormalMapInfluence)
+            if (debugMode < 0 || debugMode > (int)RenderPipeline.DebugMode.BoundCandidates)
                 throw new ArgumentException("--debug-mode is outside the known RenderPipeline.DebugMode range.");
             pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)debugMode;
 

@@ -82,7 +82,7 @@ namespace DivisionEngine.Rendering.Denoising
 
         private static bool IsFinite(float value)
         {
-            return value == value && math.abs(value) < 1e30f;
+            return math.abs(value) < 1e30f;
         }
 
         private static bool IsFinite(float3 value)

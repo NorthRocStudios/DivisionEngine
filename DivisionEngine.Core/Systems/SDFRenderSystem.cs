@@ -648,12 +648,20 @@ namespace DivisionEngine.Systems
                         program != null)
                     {
                         curSDF.type = 16; // DSDF graph
-                        curSDF.parameters = new float4(0f, 0f, 0f, 0f);
+                        // parameters.x carries the conservative program certification bits
+                        // (see DsdfCertification), read by the scene shader's exact-field
+                        // fast paths. The rest of parameters is unused for type 16.
+                        curSDF.parameters = new float4(program.Flags, 0f, 0f, 0f);
                         curSDF.dsdfInstructionOffset = program.InstructionOffset;
                         curSDF.dsdfInstructionCount = program.InstructionCount;
                         curSDF.dsdfChainOffset = program.ChainOffset;
                         curSDF.dsdfMaterialOffset = program.MaterialOffset;
                         curSDF.dsdfMaterialCount = program.MaterialCount;
+                        curSDF.dsdfLeafWord = -1;
+                        curSDF.dsdfLeafBoundOffset = program.LeafBoundOffset;
+                        curSDF.dsdfLeafBoundCount = program.LeafBoundCount;
+                        curSDF.dsdfUnionOffset = program.UnionLeafOffset;
+                        curSDF.dsdfUnionCount = program.UnionLeafCount;
                         curSDF.bounds = DsdfBounds(position: curSDF.position, program.Bounds,
                             transform.rotation, transform.scaling);
 

@@ -16,6 +16,8 @@ using System.Threading;
 using DivisionEngine.Components;
 using DivisionEngine.Components.SDFs;
 using DivisionEngine.Dsdf;
+using DivisionEngine.MathUtilities;
+using Math = System.Math;
 using DivisionEngine.Projects;
 using DivisionEngine.Projects.Assets;
 using DivisionEngine.Projects.Scripting;
@@ -63,6 +65,8 @@ namespace DivisionEngine.Editor
             int debugMode = GetInt(args, "--debug-mode", 0);
             bool noShadows = HasFlag(args, "--no-shadows");
             bool noAo = HasFlag(args, "--no-ao");
+            bool noReflections = HasFlag(args, "--no-reflections");
+            bool showBounds = HasFlag(args, "--show-bounds");
             string selfAoArg = GetString(args, "--self-ao", "").ToLowerInvariant();
             string dsdfIdsArg = GetString(args, "--dsdf-ids", "");
             HashSet<uint>? allowedDsdfIds = null;
@@ -121,7 +125,7 @@ namespace DivisionEngine.Editor
                     if (allowedDsdfIds != null && !allowedDsdfIds.Contains(id)) continue;
                     Enabled? enabled = world.GetComponent<Enabled>(id);
                     if (enabled != null) enabled.isEnabled = on;
-                    else if (on) world.AddComponent(id, new Enabled(true));
+                    else world.AddComponent(id, new Enabled(on));
                 }
             }
 
@@ -137,6 +141,32 @@ namespace DivisionEngine.Editor
                     cam.isActive = true;
             }
 
+            // Optional headless camera override for focused benchmarks (e.g. the Clockwork
+            // Warden close-up): --cam-pos x,y,z and --cam-target x,y,z in world space.
+            // Replaces the saved camera transform in memory only, exactly like the GUI's
+            // EditorCamera would look around.
+            string camPosArg = GetString(args, "--cam-pos", "");
+            string camTargetArg = GetString(args, "--cam-target", "");
+            if (!string.IsNullOrWhiteSpace(camPosArg) && !string.IsNullOrWhiteSpace(camTargetArg) &&
+                TryParseFloat3(camPosArg, out float3 camPos) && TryParseFloat3(camTargetArg, out float3 camTarget))
+            {
+                float3 camDir = camTarget - camPos;
+                if (camDir.x * camDir.x + camDir.y * camDir.y + camDir.z * camDir.z > 1e-12f)
+                {
+                    camDir = camDir.Normalize();
+                    float camPitch = MathF.Asin(Math.Clamp(camDir.y, -1f, 1f));
+                    float camYaw = MathF.Atan2(-camDir.x, -camDir.z);
+                    foreach ((uint camId, Camera _) in world.QueryData<Camera>())
+                    {
+                        Transform? camTransform = world.GetComponent<Transform>(camId);
+                        if (camTransform == null) continue;
+                        camTransform.position = camPos;
+                        camTransform.rotation = new float3(camPitch, camYaw, 0f).EulerToQuaternion().Normalize();
+                        break;
+                    }
+                }
+            }
+
             if (noShadows)
             {
                 foreach ((uint _, Shadows shadows) in world.QueryData<Shadows>())
@@ -149,6 +179,11 @@ namespace DivisionEngine.Editor
             {
                 foreach ((uint _, SDFMaterial material) in world.QueryData<SDFMaterial>())
                     material.ambientOcclusion = 0f;
+            }
+            if (noReflections)
+            {
+                foreach ((uint _, Reflections reflections) in world.QueryData<Reflections>())
+                    reflections.hasReflections = false;
             }
             if (selfAoArg == "off") RenderPipeline.SelfAoModeOverride = SelfAoMode.Off;
             else if (selfAoArg == "sdf") RenderPipeline.SelfAoModeOverride = SelfAoMode.SdfSamples;
@@ -222,6 +257,10 @@ namespace DivisionEngine.Editor
                             ["materialCount"] = o.dsdfMaterialCount,
                             ["boundsCenter"] = new[] { o.bounds.x, o.bounds.y, o.bounds.z },
                             ["boundsRadius"] = o.bounds.w,
+                            ["certificationFlags"] = o.parameters.x,
+                            ["leafWord"] = o.dsdfLeafWord,
+                            ["leafBoundCount"] = o.dsdfLeafBoundCount,
+                            ["leafBoundOffset"] = o.dsdfLeafBoundOffset,
                         });
                     }
                     root["dsdfObjects"] = dsdfStats;
@@ -288,8 +327,20 @@ namespace DivisionEngine.Editor
             if (!string.IsNullOrWhiteSpace(shotPath))
             {
                 pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)debugMode;
-                WriteShot(pipeline, width, height, shotPath!);
-                pipeline.CurrentDebugMode = RenderPipeline.DebugMode.None;
+                // Debug views must be captured without the checkerboard path: only one
+                // column parity per row would hold debug values. (Beauty shots keep the
+                // production checkerboard path so they stay comparable with earlier goldens.)
+                bool wasDeterministic = RenderPipeline.DeterministicCapture;
+                bool wasShowBounds = RenderPipeline.ShowBoundingBoxes;
+                if (debugMode != 0) RenderPipeline.DeterministicCapture = true;
+                if (showBounds) RenderPipeline.ShowBoundingBoxes = true;
+                try { WriteShot(pipeline, width, height, shotPath!); }
+                finally
+                {
+                    RenderPipeline.DeterministicCapture = wasDeterministic;
+                    RenderPipeline.ShowBoundingBoxes = wasShowBounds;
+                    pipeline.CurrentDebugMode = RenderPipeline.DebugMode.None;
+                }
             }
 
             string json = JsonSerializer.Serialize(root,
@@ -323,7 +374,10 @@ namespace DivisionEngine.Editor
                     bytes[i + 0] = (byte)System.Math.Clamp((int)(p.x * 255f), 0, 255);
                     bytes[i + 1] = (byte)System.Math.Clamp((int)(p.y * 255f), 0, 255);
                     bytes[i + 2] = (byte)System.Math.Clamp((int)(p.z * 255f), 0, 255);
-                    bytes[i + 3] = 255;
+                    // Debug views use alpha as data (e.g. mode 20's combined AO channel).
+                    bytes[i + 3] = pipeline.CurrentDebugMode != RenderPipeline.DebugMode.None
+                        ? (byte)System.Math.Clamp((int)(p.w * 255f), 0, 255)
+                        : (byte)255;
                 }
             }
             Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
@@ -490,6 +544,19 @@ namespace DivisionEngine.Editor
             int index = Array.IndexOf(args, name);
             return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
         }
+        private static bool TryParseFloat3(string text, out float3 value)
+        {
+            value = default;
+            string[] parts = text.Split(',');
+            if (parts.Length != 3) return false;
+            if (!float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float x) ||
+                !float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float y) ||
+                !float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float z))
+                return false;
+            value = new float3(x, y, z);
+            return true;
+        }
+
         private static string? GetOptionalString(string[] args, string name)
         {
             int index = Array.IndexOf(args, name);

@@ -128,6 +128,19 @@ namespace DivisionEngine
         /// </summary>
         [ShaderResource] public StructuredBuffer<float4> sdfBounds;
 
+        /// <summary>
+        /// World-space AABB lobes of the certified DSDF programs' leaves for the per-ray
+        /// leaf mask (see DsdfLeafBoundsBuilder): xyz min/max and the leaf ordinal bit.
+        /// </summary>
+        [ShaderResource] public StructuredBuffer<DsdfLeafBound> sdfLeafBounds;
+
+        /// <summary>
+        /// Compact per-object leaf-mask metadata (parallel to <see cref="sdfObjects"/>):
+        /// x = first leaf bound record, y = record count (0 = object has no leaf mask),
+        /// z = leaf-mask word index (0..3), w = leaf count.
+        /// </summary>
+        [ShaderResource] public StructuredBuffer<int4> sdfLeafMeta;
+
         /// <summary>All lights in the scene.</summary>
         [ShaderResource] public StructuredBuffer<SDFLightDTO> lights;
 
@@ -155,6 +168,12 @@ namespace DivisionEngine
         /// <summary>DSDF surface materials referenced by set_material instructions.</summary>
         [ShaderResource] public StructuredBuffer<DSDFMaterialDTO> dsdfMaterials;
 
+        /// <summary>
+        /// Compact leaf-only instruction list for certified exact-union programs (see
+        /// DsdfScenePrograms.Build). Used by the distance-only union evaluator.
+        /// </summary>
+        [ShaderResource] public StructuredBuffer<DsdfPreviewNode> dsdfUnionNodes;
+
         // Main constants
         const float EPSILON = 0.0001f;
         const float PI = 3.141592654f;
@@ -180,6 +199,35 @@ namespace DivisionEngine
         const int SELF_AO_SDF_SAMPLES = 5;
         const int SELF_AO_RAY_COUNT = 6;
         const int SELF_AO_RAY_STEPS = 8;
+        // Certified exact DSDF self-AO calibration: the raw SDF-sample estimator over-darkens
+        // crevices on the Torii (CPU Monte-Carlo fit: occlusion gain 0.45 minimises MAE).
+        const float DSDF_SELF_AO_GAIN = 0.45f;
+
+        // Certification bits stored in SDFObjectDTO.parameters.x for type 16 (see
+        // DsdfCertification on the CPU side): a hard union of exact primitive leaves
+        // under isometric transforms, whose field is an exact signed distance.
+        const int DSDF_FLAG_EXACT_UNION = 1;
+        // The document's declared AABB is an advisory hint in the format spec; this bit is
+        // only set when the CPU proved it contains the analytic union of the leaf bounds.
+        const int DSDF_FLAG_BOUNDS_VERIFIED = 2;
+
+        /// <summary>True when the object is a certified exact-union DSDF program and its
+        /// instance-level preconditions (unit step bias, uniform scale) hold too.</summary>
+        private static bool DsdfIsCertified(SDFObjectDTO obj)
+        {
+            if (obj.type != 16 || ((int)obj.parameters.x & DSDF_FLAG_EXACT_UNION) == 0) return false;
+            if (math.abs(obj.stepBias - 1f) > 0.001f) return false;
+            float3 s = obj.scaling;
+            float smallest = math.min(s.x, math.min(s.y, s.z));
+            float largest = math.max(s.x, math.max(s.y, s.z));
+            return largest <= smallest * 1.02f;
+        }
+
+        /// <summary>True when a certified DSDF's declared bound also passed the containment proof.</summary>
+        private static bool DsdfBoundsVerified(SDFObjectDTO obj)
+        {
+            return obj.type == 16 && ((int)obj.parameters.x & DSDF_FLAG_BOUNDS_VERIFIED) != 0;
+        }
 
         // ── Next 0 candidate-count instrumentation (debug-only) ────────────────────
         // Debug modes 24..32 repurpose outputTexture as a per-pixel counter target.
@@ -219,6 +267,24 @@ namespace DivisionEngine
         private bool CountingPhase(int phase)
         {
             return debugMode == COUNTER_MODE_PRIMARY + phase;
+        }
+
+        /// <summary>True for the 24..32 candidate-count debug modes (not the DSDF bound views).</summary>
+        private static bool IsCounterDebugMode(int mode)
+        {
+            return mode >= COUNTER_MODE_PRIMARY && mode <= COUNTER_MODE_RAYS;
+        }
+
+        /// <summary>Number of set bits in a 32-bit leaf mask word.</summary>
+        private static int PopCount(uint bits)
+        {
+            int count = 0;
+            while (bits != 0u)
+            {
+                bits &= bits - 1u;
+                count++;
+            }
+            return count;
         }
 
         /// <summary>
@@ -588,7 +654,7 @@ namespace DivisionEngine
         /// correct (a blade should not occlude itself in the AO probe) and much cheaper,
         /// because the blade field is then inlined into one march loop instead of every
         /// sampling site.</param>
-        private float ObjectSDF(float3 pt, SDFObjectDTO obj, int grass)
+        private float ObjectSDF(float3 pt, SDFObjectDTO obj, int grass, uint leafMask)
         {
             float3 curPoint = pt - obj.position;
             // obj.rotation is local->world, so the world->local transform is its inverse.
@@ -645,10 +711,21 @@ namespace DivisionEngine
             }
             else if (obj.type == 16) // DSDF graph
             {
-                int material;
-                float dist = DsdfField(curPoint.x, curPoint.y, curPoint.z,
-                    obj.dsdfInstructionOffset, obj.dsdfInstructionCount,
-                    obj.dsdfChainOffset, obj.dsdfMaterialOffset, out material);
+                float dist;
+                if (obj.dsdfUnionCount > 0)
+                {
+                    // Certified exact-union program: its distance is the minimum of the
+                    // leaf distances, so skip the stack machine / union ops / materials.
+                    dist = DsdfUnionField(curPoint.x, curPoint.y, curPoint.z,
+                        obj.dsdfUnionOffset, obj.dsdfUnionCount, obj.dsdfChainOffset, leafMask);
+                }
+                else
+                {
+                    int material;
+                    dist = DsdfField(curPoint.x, curPoint.y, curPoint.z,
+                        obj.dsdfInstructionOffset, obj.dsdfInstructionCount,
+                        obj.dsdfChainOffset, obj.dsdfMaterialOffset, leafMask, out material);
+                }
                 float dsdfScale = math.max(obj.scaling.x, math.max(obj.scaling.y, obj.scaling.z));
                 return dist / math.max(dsdfScale, EPSILON) * obj.stepBias;
             }
@@ -862,7 +939,7 @@ namespace DivisionEngine
         /// </remarks>
         [NoInline]
         private float DsdfField(float px, float py, float pz, int start, int count,
-            int chainOffset, int materialOffset, out int materialOut)
+            int chainOffset, int materialOffset, uint leafMask, out int materialOut)
         {
             float3 localPoint = new float3(px, py, pz);
             float4 d0 = new float4(0f, 0f, 0f, 0f);
@@ -874,6 +951,7 @@ namespace DivisionEngine
             float4 m2 = new float4(0f, 0f, 0f, 0f);
             float4 m3 = new float4(0f, 0f, 0f, 0f);
             int sp = 0;
+            int leafOrdinal = 0;
 
             for (int n = 0; n < count; n++)
             {
@@ -881,11 +959,24 @@ namespace DivisionEngine
                 int op = node.Op;
                 if ((op >= 0x0001 && op <= 0x000C) || (op >= 0x0501 && op <= 0x0503))
                 {
-                    float3 local = DsdfApplyChain(localPoint,
-                        chainOffset + node.ChainStart, node.ChainCount);
-                    float distance = op <= 0x000C
-                        ? DsdfShader.Primitive(op, local, node.Parameters)
-                        : DsdfShader.Fractal(op, local, node.Parameters);
+                    int leafIndex = leafOrdinal++;
+                    bool leafActive = leafMask == 0xFFFFFFFFu || leafIndex >= 32;
+                    if (!leafActive) leafActive = ((leafMask >> leafIndex) & 1u) != 0u;
+                    float distance;
+                    if (leafActive)
+                    {
+                        float3 local = DsdfApplyChain(localPoint,
+                            chainOffset + node.ChainStart, node.ChainCount);
+                        distance = op <= 0x000C
+                            ? DsdfShader.Primitive(op, local, node.Parameters)
+                            : DsdfShader.Fractal(op, local, node.Parameters);
+                    }
+                    else
+                    {
+                        // Per-ray leaf mask: a leaf whose bound the ray misses cannot be
+                        // part of a hard union, so its neutral contribution is +INF.
+                        distance = 1e30f;
+                    }
                     DsdfWriteStack(ref d0, ref d1, ref d2, ref d3,
                         ref m0, ref m1, ref m2, ref m3, sp, distance, -1f);
                     sp++;
@@ -978,6 +1069,34 @@ namespace DivisionEngine
             return DsdfReadDistance(d0, d1, d2, d3, 0);
         }
 
+        /// <summary>
+        /// Distance-only evaluator for a certified exact-union DSDF program: the hard union
+        /// of exact leaf distances is simply their minimum, so the postfix stack machine,
+        /// the union instructions and all set_material bookkeeping can be skipped here.
+        /// Material lookup at the hit still uses the full program via ResolveDsdfMaterial.
+        /// </summary>
+        [NoInline]
+        private float DsdfUnionField(float px, float py, float pz, int start, int count,
+            int chainOffset, uint leafMask)
+        {
+            float3 localPoint = new float3(px, py, pz);
+            float best = 1e30f;
+            int leafIndex = 0;
+            for (int n = 0; n < count; n++)
+            {
+                DsdfPreviewNode node = dsdfUnionNodes[start + n];
+                bool leafActive = leafMask == 0xFFFFFFFFu || leafIndex >= 32;
+                if (!leafActive) leafActive = ((leafMask >> leafIndex) & 1u) != 0u;
+                leafIndex++;
+                if (!leafActive) continue;
+                float3 local = DsdfApplyChain(localPoint,
+                    chainOffset + node.ChainStart, node.ChainCount);
+                float distance = DsdfShader.Primitive(node.Op, local, node.Parameters);
+                best = math.min(best, distance);
+            }
+            return best;
+        }
+
         private static float DsdfReadDistance(float4 d0, float4 d1, float4 d2, float4 d3, int index)
         {
             if (index < 0) return 0f;
@@ -1064,7 +1183,7 @@ namespace DivisionEngine
             int materialIndex;
             DsdfField(local.x, local.y, local.z, sdf.dsdfInstructionOffset,
                 sdf.dsdfInstructionCount, sdf.dsdfChainOffset, sdf.dsdfMaterialOffset,
-                out materialIndex);
+                 0xFFFFFFFFu, out materialIndex);
             if (materialIndex < sdf.dsdfMaterialOffset ||
                 materialIndex >= sdf.dsdfMaterialOffset + sdf.dsdfMaterialCount)
                 return sdf;
@@ -1104,7 +1223,7 @@ namespace DivisionEngine
         /// WorldSDF loop body exactly (same tests, same order, same counter increments).
         /// </summary>
         private void EvalMaskedCandidate(int i, float3 pt, int grass, int phase, ref float4 ctr,
-            ref float4 state, bool transmission)
+            ref float4 state, bool transmission, uint4 leafMask)
         {
             bool counting = CountingPhase(phase);
             SDFObjectDTO obj = sdfObjects[i];
@@ -1117,7 +1236,22 @@ namespace DivisionEngine
             if (rejected) return;
             if (counting) ctr.y += 1f;
 
-            float dist = ObjectSDF(pt, obj, grass);
+            float dist;
+            if (obj.type == 16 && obj.dsdfLeafWord >= 0)
+            {
+                // Per-ray leaf mask: only the leaves whose world AABB the ray intersects.
+                uint leafWord = obj.dsdfLeafWord == 0 ? leafMask.x :
+                    obj.dsdfLeafWord == 1 ? leafMask.y :
+                    obj.dsdfLeafWord == 2 ? leafMask.z : leafMask.w;
+                // No leaf bound is hit by the whole ray segment: a hard union of those
+                // leaves cannot contribute to this ray at all - skip the interpreter.
+                if (leafWord == 0u) return;
+                dist = ObjectSDF(pt, obj, grass, leafWord);
+            }
+            else
+            {
+                dist = ObjectSDF(pt, obj, grass, 0xFFFFFFFFu);
+            }
             if (counting) ctr.z += 1f;
             float absDist = math.abs(dist);
             if (absDist < state.y) state.y = absDist;
@@ -1130,13 +1264,14 @@ namespace DivisionEngine
 
         /// <summary>Iterates the candidates set in one 32-bit word of a per-ray mask.</summary>
         private void EvalMaskedWord(uint bits, int baseIndex, float3 pt, int grass, int phase,
-            ref float4 ctr, ref float4 state, bool transmission)
+            ref float4 ctr, ref float4 state, bool transmission, uint4 leafMask)
         {
             while (bits != 0u)
             {
                 int bit = (int)math.firstbitlow(bits);
                 bits &= bits - 1u;
-                EvalMaskedCandidate(baseIndex + bit, pt, grass, phase, ref ctr, ref state, transmission);
+                EvalMaskedCandidate(baseIndex + bit, pt, grass, phase, ref ctr, ref state,
+                    transmission, leafMask);
             }
         }
 
@@ -1149,9 +1284,10 @@ namespace DivisionEngine
         /// included. The tiny radial and segment padding makes the test conservative against
         /// floating-point rounding; the bounds already carry the 5% + 0.01 inflation.
         /// </summary>
-        private uint4 RayCandidateMask(float3 rayOrigin, float3 rayDir, float farT)
+        private uint4 RayCandidateMask(float3 rayOrigin, float3 rayDir, float farT, out uint4 leafMask)
         {
             uint m0 = 0u, m1 = 0u, m2 = 0u, m3 = 0u;
+            uint lm0 = 0u, lm1 = 0u, lm2 = 0u, lm3 = 0u;
             int count = sdfObjects.Length;
             float limitT = farT + 0.01f;
             for (int i = 0; i < count && i < 128; i++)
@@ -1173,13 +1309,87 @@ namespace DivisionEngine
                 }
                 if (include)
                 {
-                    if (i < 32) m0 |= 1u << i;
-                    else if (i < 64) m1 |= 1u << (i - 32);
-                    else if (i < 96) m2 |= 1u << (i - 64);
-                    else m3 |= 1u << (i - 96);
+                    // Per-ray leaf mask for certified DSDF instances: a ray that misses every
+                    // leaf bound of the hard union cannot see the object at all. The record
+                    // range/word come from the compact per-object leaf metadata, so this
+                    // loop never touches the 300-byte object DTO.
+                    int4 meta = sdfLeafMeta[i];
+                    if (meta.y > 0)
+                    {
+                        uint bits = 0u;
+                        for (int j = 0; j < meta.y; j++)
+                        {
+                            DsdfLeafBound leaf = sdfLeafBounds[meta.x + j];
+                            if (RayTouchesAabb(rayOrigin, rayDir, leaf.Min.xyz, leaf.Max.xyz,
+                                    0.01f, -0.01f, limitT))
+                                bits |= 1u << leaf.LeafIndex;
+                        }
+                        if (bits == 0u) include = false;
+                        else if (meta.z == 0) lm0 |= bits;
+                        else if (meta.z == 1) lm1 |= bits;
+                        else if (meta.z == 2) lm2 |= bits;
+                        else lm3 |= bits;
+                    }
+                    if (include)
+                    {
+                        if (i < 32) m0 |= 1u << i;
+                        else if (i < 64) m1 |= 1u << (i - 32);
+                        else if (i < 96) m2 |= 1u << (i - 64);
+                        else m3 |= 1u << (i - 96);
+                    }
                 }
             }
+            leafMask = new uint4(lm0, lm1, lm2, lm3);
             return new uint4(m0, m1, m2, m3);
+        }
+
+        /// <summary>
+        /// Conservative ray-versus-AABB segment test (slab method, padded in world units).
+        /// Used by the per-ray leaf mask; the ray direction is the unit view direction and
+        /// the segment is the same one the object candidate sphere was tested against.
+        /// </summary>
+        private static bool RayTouchesAabb(float3 origin, float3 dir, float3 mn, float3 mx,
+            float padding, float minT, float maxT)
+        {
+            float3 inv = new float3(
+                math.abs(dir.x) < 1e-8f ? 1e8f : 1f / dir.x,
+                math.abs(dir.y) < 1e-8f ? 1e8f : 1f / dir.y,
+                math.abs(dir.z) < 1e-8f ? 1e8f : 1f / dir.z);
+            float3 t0 = (mn - padding - origin) * inv;
+            float3 t1 = (mx + padding - origin) * inv;
+            float3 tmin = math.min(t0, t1);
+            float3 tmax = math.max(t0, t1);
+            float tEnter = math.max(math.max(tmin.x, tmin.y), tmin.z);
+            float tExit = math.min(math.min(tmax.x, tmax.y), tmax.z);
+            return tEnter <= tExit && tExit >= minT && tEnter <= maxT;
+        }
+
+        /// <summary>
+        /// Leaf mask for one DSDF object along a ray segment: bits set for the leaf bound
+        /// lobes the segment touches. Returns all ones for objects without a leaf mask.
+        /// <paramref name="padding"/> lets soft shadows reuse the penumbra reach so a
+        /// near-miss leaf still contributes its distance to the penumbra estimate.
+        /// </summary>
+        private uint LeafMaskForObject(SDFObjectDTO obj, float3 origin, float3 dir,
+            float minT, float maxT, float padding)
+        {
+            if (obj.type != 16 || obj.dsdfLeafWord < 0) return 0xFFFFFFFFu;
+            int offset = obj.dsdfLeafBoundOffset;
+            int count = obj.dsdfLeafBoundCount;
+            uint bits = 0u;
+            for (int j = 0; j < count; j++)
+            {
+                DsdfLeafBound leaf = sdfLeafBounds[offset + j];
+                if (RayTouchesAabb(origin, dir, leaf.Min.xyz, leaf.Max.xyz, padding, minT, maxT))
+                    bits |= 1u << leaf.LeafIndex;
+            }
+            return bits;
+        }
+
+        /// <summary>Leaf mask with every bit set: equivalent to evaluating every leaf.</summary>
+        private static uint4 AllLeavesMask()
+        {
+            return new uint4(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
         }
 
         /// <summary>Mask with every object bit set: equivalent to the original full scan.</summary>
@@ -1197,15 +1407,16 @@ namespace DivisionEngine
         /// <param name="closest">Index of the closest object</param>
         /// <param name="grass">1 to include terrain grass blades (raymarched paths only)</param>
         /// <returns>Float2 representing the min distance, and closest object</returns>
-        private float WorldSDF(float3 pt, out int closest, int grass, int phase, ref float4 ctr, uint4 mask)
+        private float WorldSDF(float3 pt, out int closest, int grass, int phase, ref float4 ctr,
+            uint4 mask, uint4 leafMask)
         {
             float4 state = new float4(MIN_TRAVERSE_DIST, 1e9f, -1f, 0f);
-            EvalMaskedWord(mask.x, 0, pt, grass, phase, ref ctr, ref state, false);
-            EvalMaskedWord(mask.y, 32, pt, grass, phase, ref ctr, ref state, false);
-            EvalMaskedWord(mask.z, 64, pt, grass, phase, ref ctr, ref state, false);
-            EvalMaskedWord(mask.w, 96, pt, grass, phase, ref ctr, ref state, false);
+            EvalMaskedWord(mask.x, 0, pt, grass, phase, ref ctr, ref state, false, leafMask);
+            EvalMaskedWord(mask.y, 32, pt, grass, phase, ref ctr, ref state, false, leafMask);
+            EvalMaskedWord(mask.z, 64, pt, grass, phase, ref ctr, ref state, false, leafMask);
+            EvalMaskedWord(mask.w, 96, pt, grass, phase, ref ctr, ref state, false, leafMask);
             for (int i = 128; i < sdfObjects.Length; i++)
-                EvalMaskedCandidate(i, pt, grass, phase, ref ctr, ref state, false);
+                EvalMaskedCandidate(i, pt, grass, phase, ref ctr, ref state, false, leafMask);
             closest = (int)state.z;
             return state.x;
         }
@@ -1238,7 +1449,11 @@ namespace DivisionEngine
         /// </summary>
         private static bool CanUseBoundsForAuxiliaryCull(SDFObjectDTO sdf)
         {
-            if (sdf.type == 8 || (sdf.type >= 10 && sdf.type <= 13) || sdf.type == 16) return false;
+            if (sdf.type == 8 || (sdf.type >= 10 && sdf.type <= 13)) return false;
+            // A certified DSDF program is a hard union of exact primitives, so it has a
+            // proper distance field and a declared bounding volume just like the exact
+            // primitives. Uncertified graphs keep the historical full scan.
+            if (sdf.type == 16 && (!DsdfIsCertified(sdf) || !DsdfBoundsVerified(sdf))) return false;
             if (math.abs(sdf.stepBias - 1f) > 0.001f) return false;
             float3 s = sdf.scaling;
             float smallest = math.min(s.x, math.min(s.y, s.z));
@@ -1265,10 +1480,11 @@ namespace DivisionEngine
             float3 k2 = new float3(-1f, 1f, -1f);
             float3 k3 = new float3(1f, 1f, 1f);
             uint4 fullMask = AllObjectsMask();
-            return math.normalize(k0 * WorldSDF(pos + k0 * h, out _, 0, 6, ref ctr, fullMask) +
-                              k1 * WorldSDF(pos + k1 * h, out _, 0, 6, ref ctr, fullMask) +
-                              k2 * WorldSDF(pos + k2 * h, out _, 0, 6, ref ctr, fullMask) +
-                              k3 * WorldSDF(pos + k3 * h, out _, 0, 6, ref ctr, fullMask));
+            uint4 leafMask = AllLeavesMask();
+            return math.normalize(k0 * WorldSDF(pos + k0 * h, out _, 0, 6, ref ctr, fullMask, leafMask) +
+                              k1 * WorldSDF(pos + k1 * h, out _, 0, 6, ref ctr, fullMask, leafMask) +
+                              k2 * WorldSDF(pos + k2 * h, out _, 0, 6, ref ctr, fullMask, leafMask) +
+                              k3 * WorldSDF(pos + k3 * h, out _, 0, 6, ref ctr, fullMask, leafMask));
         }
 
         /// <summary>
@@ -1288,10 +1504,10 @@ namespace DivisionEngine
             float3 k2 = new float3(-1f, 1f, -1f);
             float3 k3 = new float3(1f, 1f, 1f);
             if (debugMode == COUNTER_MODE_OTHER) ctr.z += 4f;
-            return math.normalize(k0 * ObjectSDF(pos + k0 * h, sdf, 0) +
-                              k1 * ObjectSDF(pos + k1 * h, sdf, 0) +
-                              k2 * ObjectSDF(pos + k2 * h, sdf, 0) +
-                              k3 * ObjectSDF(pos + k3 * h, sdf, 0));
+            return math.normalize(k0 * ObjectSDF(pos + k0 * h, sdf, 0, 0xFFFFFFFFu) +
+                              k1 * ObjectSDF(pos + k1 * h, sdf, 0, 0xFFFFFFFFu) +
+                              k2 * ObjectSDF(pos + k2 * h, sdf, 0, 0xFFFFFFFFu) +
+                              k3 * ObjectSDF(pos + k3 * h, sdf, 0, 0xFFFFFFFFu));
         }
 
         /// <summary>
@@ -1359,10 +1575,10 @@ namespace DivisionEngine
             float3 k2 = new float3(-1f, 1f, -1f);
             float3 k3 = new float3(1f, 1f, 1f);
             if (debugMode == COUNTER_MODE_OTHER) ctr.z += 4f;
-            return math.normalize(k0 * ObjectSDF(pos + k0 * epsilon, sdf, 0) +
-                                  k1 * ObjectSDF(pos + k1 * epsilon, sdf, 0) +
-                                  k2 * ObjectSDF(pos + k2 * epsilon, sdf, 0) +
-                                  k3 * ObjectSDF(pos + k3 * epsilon, sdf, 0));
+            return math.normalize(k0 * ObjectSDF(pos + k0 * epsilon, sdf, 0, 0xFFFFFFFFu) +
+                                  k1 * ObjectSDF(pos + k1 * epsilon, sdf, 0, 0xFFFFFFFFu) +
+                                  k2 * ObjectSDF(pos + k2 * epsilon, sdf, 0, 0xFFFFFFFFu) +
+                                  k3 * ObjectSDF(pos + k3 * epsilon, sdf, 0, 0xFFFFFFFFu));
         }
 
         /// <summary>
@@ -1889,6 +2105,8 @@ namespace DivisionEngine
                     if (!boundRejected) ctr.y += 1f;
                 }
                 if (boundRejected) continue;
+                uint leafWord = LeafMaskForObject(sdf, pt, dir, depth, testEnd, padding + 0.01f);
+                if (leafWord == 0u) continue;
                 for (int i = 0; i < maxShadowRaySteps; ++i)
                 {
                     if (counting) ctr.w += 1f;
@@ -1896,7 +2114,7 @@ namespace DivisionEngine
                     // directional path bit-for-bit identical (it still samples at the
                     // far boundary, as it always did).
                     if (limited && depth > rayEnd) break;
-                    dist = ObjectSDF(pt + depth * dir, sdf, 0);
+                    dist = ObjectSDF(pt + depth * dir, sdf, 0, leafWord);
                     if (counting) ctr.z += 1f;
                     if (depth > rayEnd) break;
                     shadow = math.min(shadow, sdf.shadowDistances.z * dist / depth);
@@ -1947,11 +2165,13 @@ namespace DivisionEngine
                     if (!boundRejected) ctr.y += 1f;
                 }
                 if (boundRejected) continue;
+                uint leafWord = LeafMaskForObject(sdf, pt, dir, depth, testEnd, padding + 0.01f);
+                if (leafWord == 0u) continue;
                 for (int i = 0; i < maxShadowRaySteps; ++i)
                 {
                     if (counting) ctr.w += 1f;
                     if (depth > rayEnd) break;
-                    float dist = ObjectSDF(pt + depth * dir, sdf, 0);
+                    float dist = ObjectSDF(pt + depth * dir, sdf, 0, leafWord);
                     if (counting) ctr.z += 1f;
 
                     if (isGlass)
@@ -2019,6 +2239,9 @@ namespace DivisionEngine
                     if (counting) ctr.x += 1f;
                     if (!RayTouchesShadowBounds(pt, dir, sdf.bounds, 0f, depth, rayEnd)) continue;
                 }
+                float hardLeafEnd = math.max(rayEnd + 100f, depth);
+                uint hardLeafWord = LeafMaskForObject(sdf, pt, dir, depth, hardLeafEnd, 0.01f);
+                if (hardLeafWord == 0u) continue;
                 if (counting) ctr.y += 1f;
                 for (int i = 0; i < maxShadowRaySteps; ++i)
                 {
@@ -2026,7 +2249,7 @@ namespace DivisionEngine
                     // See SoftShadow: point lights stop before sampling past the light,
                     // directional lights keep the original far-boundary behaviour.
                     if (limited && depth >= rayEnd) break;
-                    dist = ObjectSDF(pt + depth * dir, sdf, 0);
+                    dist = ObjectSDF(pt + depth * dir, sdf, 0, hardLeafWord);
                     if (counting) ctr.z += 1f;
                     if (dist < EPSILON) return 0f;
                     if (depth >= rayEnd) break;
@@ -2160,7 +2383,7 @@ namespace DivisionEngine
             for (int i = 0; i < 256; i++)
             {
                 if (debugMode == COUNTER_MODE_SHADOW) { ctr.w += 1f; ctr.z += 1f; }
-                float d = ObjectSDF(p, sdf, 0);
+                float d = ObjectSDF(p, sdf, 0, 0xFFFFFFFFu);
                 if (d >= 0f) // Stepped back outside -> this is our exit
                 {
                     foundExit = true;
@@ -2222,12 +2445,14 @@ namespace DivisionEngine
                         if (counting) ctr.x += 1f;
                         if (!RayTouchesShadowBounds(p, dir, sdf.bounds, 0f, td, rayEnd)) continue;
                     }
+                    uint leafWord = LeafMaskForObject(sdf, p, dir, td, rayEnd, 0.01f);
+                    if (leafWord == 0u) continue;
                     if (counting) ctr.y += 1f;
                     for (int i = 0; i < maxShadowRaySteps; i++)
                     {
                         if (counting) ctr.w += 1f;
                         if (td > rayEnd) break;
-                        float dist = ObjectSDF(p + td * dir, sdf, 0);
+                        float dist = ObjectSDF(p + td * dir, sdf, 0, leafWord);
                         if (counting) ctr.z += 1f;
                         if (dist < EPSILON)
                         {
@@ -2311,7 +2536,7 @@ namespace DivisionEngine
                 }
 
                 if (counting) ctr.y += 1f;
-                float dist = ObjectSDF(samplePoint, curSDF, 0);
+                float dist = ObjectSDF(samplePoint, curSDF, 0, 0xFFFFFFFFu);
                 if (counting) ctr.z += 1f;
                 float absDist = math.abs(dist);
                 if (absDist < worldDist)
@@ -2346,7 +2571,7 @@ namespace DivisionEngine
             {
                 float t = (i + 1f) / SELF_AO_SDF_SAMPLES;
                 float h = range * t;
-                float dist = ObjectSDF(origin + normal * h, sdf, 0);
+                float dist = ObjectSDF(origin + normal * h, sdf, 0, 0xFFFFFFFFu);
                 if (debugMode == COUNTER_MODE_OTHER) { ctr.z += 1f; ctr.w += 1f; }
                 // On a flat or convex surface the probe is at least h from the object.
                 // Anything closer means geometry crosses the tangent plane above the hit.
@@ -2357,6 +2582,7 @@ namespace DivisionEngine
             }
 
             occlusion /= math.max(weightSum, 0.0001f);
+            if (DsdfIsCertified(sdf)) occlusion *= DSDF_SELF_AO_GAIN;
             return 1f - math.saturate(occlusion);
         }
 
@@ -2407,7 +2633,7 @@ namespace DivisionEngine
                 for (int step = 0; step < SELF_AO_RAY_STEPS; step++)
                 {
                     if (t >= range) break;
-                    float dist = ObjectSDF(origin + dir * t, sdf, 0);
+                    float dist = ObjectSDF(origin + dir * t, sdf, 0, 0xFFFFFFFFu);
                     if (debugMode == COUNTER_MODE_OTHER) { ctr.z += 1f; ctr.w += 1f; }
                     if (dist < EPSILON * 2f)
                     {
@@ -2452,13 +2678,18 @@ namespace DivisionEngine
                 // underestimate as surface and draw contour bands. Trace the six short
                 // AO rays instead; they depend on actual surface hits, not field magnitude.
                 bool conservative = IsApproximateDistance(sdf);
+                // Certified exact DSDF fields support the cheap 5-sample SDF estimator in
+                // both modes: for them the ray estimator's quantised 6-ray cone is both
+                // slower and worse (see artifacts next1.5/ao-analysis). It is calibrated by
+                // DSDF_SELF_AO_GAIN. Other exact primitives keep the user-selected mode.
+                bool useSdfSamples = !conservative && (selfAoMode == SELF_AO_MODE_SDF || DsdfIsCertified(sdf));
                 float3 selfNormal = normal;
                 if (!conservative)
                 {
                     selfNormal = FastNormalSingleObject(hitPoint, sdf, ref ctr);
                     if (!IsFinite(selfNormal)) selfNormal = normal;
                 }
-                if (selfAoMode == SELF_AO_MODE_SDF && !conservative)
+                if (useSdfSamples)
                     self = CalculateSelfAOFromSdf(hitPoint, selfNormal, sdf, sdf.aoValues, ref ctr);
                 else if (selfAoMode == SELF_AO_MODE_RAYMARCH || conservative)
                     self = CalculateSelfAOFromRays(hitPoint, selfNormal, sdf, sdf.aoValues, ref ctr);
@@ -2523,7 +2754,7 @@ namespace DivisionEngine
                 }
 
                 if (counting) ctr.y += 1f;
-                float dist = ObjectSDF(pt, sdf, 0);
+                float dist = ObjectSDF(pt, sdf, 0, 0xFFFFFFFFu);
                 if (counting) ctr.z += 1f;
                 if (dist < minDist)
                 {
@@ -2968,13 +3199,13 @@ namespace DivisionEngine
             float lastSafeDepth = depth;
             int lastSafeObj = -1;
             float camScreenDist = worldData[0].camScreenDist;
-            uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, farClipPlane);
+            uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, farClipPlane, out uint4 leafMask);
 
             for (steps = 0; steps < maxSteps && depth < farClipPlane; steps++)
             {
                 if (CountingPhase(phase)) ctr.w += 1f;
                 hitPoint = rayOrigin + rayDir * depth;
-                float worldDist = WorldSDF(hitPoint, out closestObj, 1, phase, ref ctr, rayMask);
+                float worldDist = WorldSDF(hitPoint, out closestObj, 1, phase, ref ctr, rayMask, leafMask);
 
                 if (worldDist < 0f)
                 {
@@ -2983,7 +3214,7 @@ namespace DivisionEngine
                     // that starts inside has no outside sample yet; keep its object instead.
                     int outsideObj = lastSafeDepth == depth ? closestObj : lastSafeObj;
                     depth = RefineCross(rayOrigin, rayDir, lastSafeDepth, depth, outsideObj,
-                        REFINE_CROSS_STEPS, false, out closestObj, phase, ref ctr, rayMask);
+                        REFINE_CROSS_STEPS, false, out closestObj, phase, ref ctr, rayMask, leafMask);
                     return rayOrigin + rayDir * depth;
                 }
 
@@ -2997,7 +3228,7 @@ namespace DivisionEngine
                     // point (and the normal sampled around it) does not drift with the pixel
                     // footprint.
                     depth = RefineHit(rayOrigin, rayDir, depth, worldDist, closestObj,
-                        REFINE_HIT_STEPS, false, out closestObj, phase, ref ctr, rayMask);
+                        REFINE_HIT_STEPS, false, out closestObj, phase, ref ctr, rayMask, leafMask);
                     return rayOrigin + rayDir * depth;
                 }
 
@@ -3030,7 +3261,8 @@ namespace DivisionEngine
         /// <param name="closestObj">Object the refined hit belongs to</param>
         /// <returns>Distance of the last outside sample along the ray.</returns>
         private float RefineHit(float3 rayOrigin, float3 rayDir, float t, float distance,
-            int sampleObj, int maxSteps, bool transmission, out int closestObj, int phase, ref float4 ctr, uint4 rayMask)
+            int sampleObj, int maxSteps, bool transmission, out int closestObj, int phase, ref float4 ctr,
+            uint4 rayMask, uint4 leafMask)
         {
             closestObj = sampleObj;
 
@@ -3041,14 +3273,14 @@ namespace DivisionEngine
 
                 int nextObj;
                 float nextDist;
-                if (transmission) nextDist = WorldSDFTransmission(nextPoint, out nextObj, 1, phase, ref ctr, rayMask);
-                else nextDist = WorldSDF(nextPoint, out nextObj, 1, phase, ref ctr, rayMask);
+                if (transmission) nextDist = WorldSDFTransmission(nextPoint, out nextObj, 1, phase, ref ctr, rayMask, leafMask);
+                else nextDist = WorldSDF(nextPoint, out nextObj, 1, phase, ref ctr, rayMask, leafMask);
 
                 if (nextDist <= 0f)
                 {
                     // Stepped past the surface (an overestimated field): bisect back.
                     return RefineCross(rayOrigin, rayDir, t, next, closestObj,
-                        REFINE_CROSS_STEPS, transmission, out closestObj, phase, ref ctr, rayMask);
+                        REFINE_CROSS_STEPS, transmission, out closestObj, phase, ref ctr, rayMask, leafMask);
                 }
 
                 t = next;
@@ -3073,7 +3305,8 @@ namespace DivisionEngine
         /// <param name="transmission">Use the transmission field (refraction rays)</param>
         /// <param name="closestObj">Object the refined hit belongs to</param>
         private float RefineCross(float3 rayOrigin, float3 rayDir, float tOutside, float tInside,
-            int outsideObj, int maxRefine, bool transmission, out int closestObj, int phase, ref float4 ctr, uint4 rayMask)
+            int outsideObj, int maxRefine, bool transmission, out int closestObj, int phase, ref float4 ctr,
+            uint4 rayMask, uint4 leafMask)
         {
             float tMin = tOutside;
             float tMax = tInside;
@@ -3086,8 +3319,8 @@ namespace DivisionEngine
 
                 int midObj;
                 float midDist;
-                if (transmission) midDist = WorldSDFTransmission(midPoint, out midObj, 1, phase, ref ctr, rayMask);
-                else midDist = WorldSDF(midPoint, out midObj, 1, phase, ref ctr, rayMask);
+                if (transmission) midDist = WorldSDFTransmission(midPoint, out midObj, 1, phase, ref ctr, rayMask, leafMask);
+                else midDist = WorldSDF(midPoint, out midObj, 1, phase, ref ctr, rayMask, leafMask);
 
                 if (midDist > 0f)
                 {
@@ -3122,15 +3355,15 @@ namespace DivisionEngine
         /// and the glass itself would otherwise be the closest surface along it.
         /// </remarks>
         private float WorldSDFTransmission(float3 pt, out int closest, int grass, int phase, ref float4 ctr,
-            uint4 mask)
+            uint4 mask, uint4 leafMask)
         {
             float4 state = new float4(MIN_TRAVERSE_DIST, 1e9f, -1f, 0f);
-            EvalMaskedWord(mask.x, 0, pt, grass, phase, ref ctr, ref state, true);
-            EvalMaskedWord(mask.y, 32, pt, grass, phase, ref ctr, ref state, true);
-            EvalMaskedWord(mask.z, 64, pt, grass, phase, ref ctr, ref state, true);
-            EvalMaskedWord(mask.w, 96, pt, grass, phase, ref ctr, ref state, true);
+            EvalMaskedWord(mask.x, 0, pt, grass, phase, ref ctr, ref state, true, leafMask);
+            EvalMaskedWord(mask.y, 32, pt, grass, phase, ref ctr, ref state, true, leafMask);
+            EvalMaskedWord(mask.z, 64, pt, grass, phase, ref ctr, ref state, true, leafMask);
+            EvalMaskedWord(mask.w, 96, pt, grass, phase, ref ctr, ref state, true, leafMask);
             for (int i = 128; i < sdfObjects.Length; i++)
-                EvalMaskedCandidate(i, pt, grass, phase, ref ctr, ref state, true);
+                EvalMaskedCandidate(i, pt, grass, phase, ref ctr, ref state, true, leafMask);
             closest = (int)state.z;
             return state.x;
         }
@@ -3149,19 +3382,19 @@ namespace DivisionEngine
             float lastSafeDepth = depth;
             int lastSafeObj = -1;
             float camScreenDist = worldData[0].camScreenDist;
-            uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, farClipPlane);
+            uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, farClipPlane, out uint4 leafMask);
 
             for (steps = 0; steps < maxSteps && depth < farClipPlane; steps++)
             {
                 if (debugMode == COUNTER_MODE_REFRACTION) ctr.w += 1f;
                 hitPoint = rayOrigin + rayDir * depth;
-                float worldDist = WorldSDFTransmission(hitPoint, out closestObj, 1, 5, ref ctr, rayMask);
+                float worldDist = WorldSDFTransmission(hitPoint, out closestObj, 1, 5, ref ctr, rayMask, leafMask);
 
                 if (worldDist < 0f)
                 {
                     int outsideObj = lastSafeDepth == depth ? closestObj : lastSafeObj;
                     depth = RefineCross(rayOrigin, rayDir, lastSafeDepth, depth, outsideObj,
-                        REFINE_CROSS_STEPS, true, out closestObj, 5, ref ctr, rayMask);
+                        REFINE_CROSS_STEPS, true, out closestObj, 5, ref ctr, rayMask, leafMask);
                     return rayOrigin + rayDir * depth;
                 }
 
@@ -3169,7 +3402,7 @@ namespace DivisionEngine
                 if (worldDist < hitEps)
                 {
                     depth = RefineHit(rayOrigin, rayDir, depth, worldDist, closestObj,
-                        REFINE_HIT_STEPS, true, out closestObj, 5, ref ctr, rayMask);
+                        REFINE_HIT_STEPS, true, out closestObj, 5, ref ctr, rayMask, leafMask);
                     return rayOrigin + rayDir * depth;
                 }
 
@@ -3226,7 +3459,7 @@ namespace DivisionEngine
                 // reached the interior, the exit march saw d >= 0 immediately, and the
                 // absorption path length was zero. Use the field's own distance to step
                 // from the hit point onto (and just past) the surface.
-                float entryDistance = ObjectSDF(startOrigin, startMat, 0);
+                float entryDistance = ObjectSDF(startOrigin, startMat, 0, 0xFFFFFFFFu);
                 if (refrCounting) ctr.z += 1f;
                 float3 p = startOrigin;
                 if (entryDistance >= 0f)
@@ -3234,14 +3467,14 @@ namespace DivisionEngine
 
                 // If the hit point was already inside (or the normal estimate was poor),
                 // walk along the refracted direction until the field turns negative.
-                float entryProbe = ObjectSDF(p, startMat, 0);
+                float entryProbe = ObjectSDF(p, startMat, 0, 0xFFFFFFFFu);
                 if (refrCounting) ctr.z += 1f;
                 if (entryProbe >= 0f)
                 {
-                    for (int s = 0; s < 64 && ObjectSDF(p, startMat, 0) >= 0f; s++)
+                    for (int s = 0; s < 64 && ObjectSDF(p, startMat, 0, 0xFFFFFFFFu) >= 0f; s++)
                     {
                         if (refrCounting) { ctr.w += 1f; ctr.z += 1f; }
-                        p += refracted * math.max(ObjectSDF(p, startMat, 0), EPSILON * 4f);
+                        p += refracted * math.max(ObjectSDF(p, startMat, 0, 0xFFFFFFFFu), EPSILON * 4f);
                         if (refrCounting) ctr.z += 1f;
                     }
                 }
@@ -3266,7 +3499,7 @@ namespace DivisionEngine
                 for (int i = 0; i < startMat.refractionMaxSteps; i++)
                 {
                     if (refrCounting) ctr.w += 1f;
-                    float d = ObjectSDF(p, startMat, 0);
+                    float d = ObjectSDF(p, startMat, 0, 0xFFFFFFFFu);
                     if (refrCounting) ctr.z += 1f;
                     if (d >= 0f)
                     {
@@ -3277,7 +3510,7 @@ namespace DivisionEngine
                         {
                             float3 mid = (inside + outside) * 0.5f;
                             if (refrCounting) ctr.z += 1f;
-                            if (ObjectSDF(mid, startMat, 0) < 0f) inside = mid;
+                            if (ObjectSDF(mid, startMat, 0, 0xFFFFFFFFu) < 0f) inside = mid;
                             else outside = mid;
                         }
                         exitPoint = inside;
@@ -3978,7 +4211,10 @@ namespace DivisionEngine
         /// </summary>
         private bool IsApproximateDistance(SDFObjectDTO obj)
         {
-            if (obj.type == 10 || obj.type == 11 || obj.type == 12 || obj.type == 16) return true;
+            if (obj.type == 10 || obj.type == 11 || obj.type == 12) return true;
+            // A certified exact-union DSDF program is a true signed distance too. Any
+            // other graph remains a conservative estimator.
+            if (obj.type == 16) return !DsdfIsCertified(obj);
 
             // Non-uniform object scaling turns the local distance into a conservative
             // estimate too. Uniform scaling (including the terrain's unit scale) is exact.
@@ -4017,7 +4253,7 @@ namespace DivisionEngine
         {
             float tanTheta = ConeTangent();
             float farPlane = worldData[0].farPlane;
-            uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, farPlane);
+            uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, farPlane, out uint4 leafMask);
             int maxSteps = worldData[0].maxRaySteps;
             float t = math.max(worldData[0].nearPlane, EPSILON);
             bool inGroup = false;
@@ -4030,7 +4266,7 @@ namespace DivisionEngine
             for (int step = 0; step < maxSteps && t < farPlane; step++)
             {
                 if (debugMode == COUNTER_MODE_EDGE) ctr.w += 1f;
-                float d = WorldSDF(rayOrigin + rayDir * t, out int obj, 0, 6, ref ctr, rayMask);
+                float d = WorldSDF(rayOrigin + rayDir * t, out int obj, 0, 6, ref ctr, rayMask, leafMask);
                 float coneRadius = math.max(t * tanTheta, 1e-6f);
                 float omega = (1f - d / coneRadius) * 0.5f;
                 bool softHit = omega > 0f;
@@ -4176,14 +4412,14 @@ namespace DivisionEngine
             float3 secondaryPoint = hitPoint + search * coneRadius;
             for (int iteration = 0; iteration < 4; iteration++)
             {
-                float projection = ObjectSDF(secondaryPoint, sdf, 0);
+                float projection = ObjectSDF(secondaryPoint, sdf, 0, 0xFFFFFFFFu);
                 float3 gradient = ObjectNormal(secondaryPoint, sdf, coneRadius * 0.25f, ref ctr);
                 secondaryPoint -= gradient * projection;
             }
 
             // Not on this surface any more: this was curvature or a neighbour object, not a
             // crease. Blending in a sample from empty space is what darkened silhouettes.
-            float residual = ObjectSDF(secondaryPoint, sdf, 0);
+            float residual = ObjectSDF(secondaryPoint, sdf, 0, 0xFFFFFFFFu);
             if (!IsFinite(residual) || math.abs(residual) > coneRadius * 0.5f) return;
             if (math.dot(secondaryPoint - worldData[0].cameraOrigin, rayDir) <= 0f) return;
             SDFObjectDTO secondarySdf = sdf;
@@ -4362,7 +4598,7 @@ namespace DivisionEngine
             float3 rayDir = SampleDirection(pixel);
             float4 edgeCtr = new float4(0f, 0f, 0f, 0f);
             edgeMaskWrite[pixel] = ConeEdgeInfo(worldData[0].cameraOrigin, rayDir, ref edgeCtr);
-            if (debugMode >= COUNTER_MODE_PRIMARY) outputTexture[pixel] = edgeCtr;
+            if (IsCounterDebugMode(debugMode)) outputTexture[pixel] = edgeCtr;
         }
 
         /// <summary>
@@ -4388,7 +4624,7 @@ namespace DivisionEngine
             // Counter modes: ExecuteEdge wrote this pixel's CTSS-edge counter float4 here
             // (CTSS on), so capture it before the regular zero-init of the colour target.
             float4 counterCarry = new float4(0f, 0f, 0f, 0f);
-            if (debugMode >= COUNTER_MODE_PRIMARY && enableCtss == 1) counterCarry = outputTexture[pixel];
+            if (IsCounterDebugMode(debugMode) && enableCtss == 1) counterCarry = outputTexture[pixel];
             outputTexture[pixel] = new float4(0, 0, 0, 0);
             depthNormals[pixel] = new float4(0, 0, 0, 0);
             entityIdBuffer[pixel.x + pixel.y * (int)width] = new uint2(uint.MaxValue, uint.MaxValue);
@@ -4503,7 +4739,7 @@ namespace DivisionEngine
             if (useCaptured && gbufferObject >= 0)
                 entityIdBuffer[pixel.x + pixel.y * (int)width] = new uint2((uint)gbufferObject, gbufferEntity);
 
-            if (debugMode >= COUNTER_MODE_PRIMARY)
+            if (IsCounterDebugMode(debugMode))
                 outputTexture[pixel] = counterCarry + ctr;
             else
                 outputTexture[pixel] = new float4(baseRadiance, 1f);
@@ -4567,7 +4803,7 @@ namespace DivisionEngine
                 validSamples++;
             }
 
-            if (debugMode >= COUNTER_MODE_PRIMARY) outputTexture[pixel] = outputTexture[pixel] + ctr;
+            if (IsCounterDebugMode(debugMode)) outputTexture[pixel] = outputTexture[pixel] + ctr;
 
             if (steps > 0)
             {
@@ -4619,7 +4855,7 @@ namespace DivisionEngine
                 validSamples++;
             }
 
-            if (debugMode >= COUNTER_MODE_PRIMARY) outputTexture[pixel] = outputTexture[pixel] + ctr;
+            if (IsCounterDebugMode(debugMode)) outputTexture[pixel] = outputTexture[pixel] + ctr;
 
             // Preserve the trace cost so the debug kernel can report primary + reflection +
             // refraction without re-tracing. Only debug mode 4 reads this channel.
@@ -4663,7 +4899,7 @@ namespace DivisionEngine
         {
             // Mode 16 is produced by ExecuteRefraction, which still owns the absorption
             // path-length numbers it measures.
-            if (debugMode == 0 || debugMode == 16 || debugMode >= COUNTER_MODE_PRIMARY) return;
+            if (debugMode == 0 || debugMode == 16 || IsCounterDebugMode(debugMode)) return;
 
             int2 pixel;
             if (!ResolvePixel(id, out pixel)) return;
@@ -4825,13 +5061,14 @@ namespace DivisionEngine
                             // Same outward-normal hemisphere and estimator choice as
                             // CalculateAmbientOcclusion.
                             bool conservative = IsApproximateDistance(sdf);
+                            bool useSdfSamples = !conservative && (selfAoMode == SELF_AO_MODE_SDF || DsdfIsCertified(sdf));
                             float3 selfNormal = shadeNormal;
                             if (!conservative)
                             {
                                 selfNormal = FastNormalSingleObject(shadeHitPoint, sdf, ref dbgCtr);
                                 if (!IsFinite(selfNormal)) selfNormal = shadeNormal;
                             }
-                            if (selfAoMode == SELF_AO_MODE_SDF && !conservative)
+                            if (useSdfSamples)
                                 self = CalculateSelfAOFromSdf(shadeHitPoint, selfNormal, sdf, sdf.aoValues, ref dbgCtr);
                             else if (selfAoMode == SELF_AO_MODE_RAYMARCH || conservative)
                                 self = CalculateSelfAOFromRays(shadeHitPoint, selfNormal, sdf, sdf.aoValues, ref dbgCtr);
@@ -4881,6 +5118,69 @@ namespace DivisionEngine
                     }
                 }
                 outputTexture[pixel] = new float4(weights, 1f);
+            }
+            else if (debugMode == 33) // DSDF certification: R=exact union, G=bounds verified, B=leaf mask present
+            {
+                uint2 idData = entityIdBuffer[pixel.x + pixel.y * (int)width];
+                float3 color = new float3(0.04f, 0.04f, 0.05f);
+                if (idData.x != uint.MaxValue && (int)idData.x < sdfObjects.Length)
+                {
+                    SDFObjectDTO sdf = sdfObjects[(int)idData.x];
+                    if (sdf.type == 16)
+                    {
+                        int flags = (int)sdf.parameters.x;
+                        color = new float3(
+                            (flags & DSDF_FLAG_EXACT_UNION) != 0 ? 1f : 0f,
+                            (flags & DSDF_FLAG_BOUNDS_VERIFIED) != 0 ? 1f : 0f,
+                            sdf.dsdfLeafWord >= 0 ? 1f : 0f);
+                        // Uncertified DSDF stays dark red instead of indistinguishable black.
+                        if ((flags & DSDF_FLAG_EXACT_UNION) == 0) color = new float3(0.4f, 0.06f, 0.06f);
+                    }
+                    else color = new float3(0.12f, 0.12f, 0.12f);
+                }
+                outputTexture[pixel] = new float4(color, 1f);
+            }
+            else if (debugMode == 34) // DSDF leaf mask for the primary ray of the hit DSDF
+            {
+                uint2 idData = entityIdBuffer[pixel.x + pixel.y * (int)width];
+                float4 color = new float4(0f, 0f, 0f, 1f);
+                if (idData.x != uint.MaxValue && (int)idData.x < sdfObjects.Length)
+                {
+                    int objectIndex = (int)idData.x;
+                    SDFObjectDTO sdf = sdfObjects[objectIndex];
+                    if (sdf.type == 16 && sdf.dsdfLeafWord >= 0)
+                    {
+                        uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, worldData[0].farPlane, out uint4 leafMask);
+                        uint word = sdf.dsdfLeafWord == 0 ? leafMask.x :
+                            sdf.dsdfLeafWord == 1 ? leafMask.y :
+                            sdf.dsdfLeafWord == 2 ? leafMask.z : leafMask.w;
+                        int active = PopCount(word);
+                        int leafCount = sdfLeafMeta[objectIndex].w;
+                        color = new float4(
+                            math.saturate((float)active / math.max((float)leafCount, 1f)),
+                            math.saturate((float)active / 8f),
+                            1f,
+                            1f);
+                    }
+                    else if (sdf.type == 16)
+                    {
+                        color = new float4(0.4f, 0.06f, 0.06f, 1f); // uncertified DSDF: no leaf mask
+                    }
+                }
+                outputTexture[pixel] = color;
+            }
+            else if (debugMode == 35) // Bound candidate counts for the primary ray
+            {
+                uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, worldData[0].farPlane, out uint4 leafMask);
+                int objectCandidates = PopCount(rayMask.x) + PopCount(rayMask.y) + PopCount(rayMask.z) + PopCount(rayMask.w);
+                int leafCandidates = PopCount(leafMask.x) + PopCount(leafMask.y) + PopCount(leafMask.z) + PopCount(leafMask.w);
+                uint2 idData = entityIdBuffer[pixel.x + pixel.y * (int)width];
+                float hit = idData.x != uint.MaxValue ? 1f : 0f;
+                outputTexture[pixel] = new float4(
+                    math.saturate((float)objectCandidates / 8f),
+                    math.saturate((float)leafCandidates / 8f),
+                    hit,
+                    1f);
             }
         }
 

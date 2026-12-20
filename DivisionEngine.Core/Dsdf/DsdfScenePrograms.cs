@@ -19,7 +19,9 @@ namespace DivisionEngine.Dsdf
     public sealed class DsdfSceneProgram
     {
         internal DsdfSceneProgram(DSDFAsset asset, DsdfPreviewProgram program,
-            DsdfBounds? bounds, int instructionOffset, int chainOffset, int materialOffset)
+            DsdfBounds? bounds, int instructionOffset, int chainOffset, int materialOffset,
+            int flags, int leafCount, int leafBoundOffset, int leafBoundCount,
+            int unionLeafOffset, int unionLeafCount)
         {
             Asset = asset;
             Program = program;
@@ -27,6 +29,12 @@ namespace DivisionEngine.Dsdf
             InstructionOffset = instructionOffset;
             ChainOffset = chainOffset;
             MaterialOffset = materialOffset;
+            Flags = flags;
+            LeafCount = leafCount;
+            LeafBoundOffset = leafBoundOffset;
+            LeafBoundCount = leafBoundCount;
+            UnionLeafOffset = unionLeafOffset;
+            UnionLeafCount = unionLeafCount;
         }
 
         /// <summary>Loaded asset this program was built from.</summary>
@@ -52,6 +60,30 @@ namespace DivisionEngine.Dsdf
 
         /// <summary>Number of materials in the shared material table.</summary>
         public int MaterialCount => Program.Materials.Length;
+
+        /// <summary>
+        /// Conservative program classification bits (see <see cref="DsdfCertification"/>),
+        /// stored in <c>SDFObjectDTO.parameters.x</c> for the scene shader.
+        /// </summary>
+        public int Flags { get; }
+
+        /// <summary>Number of leaf instructions in the program (leaf-mask bits).</summary>
+        public int LeafCount { get; }
+
+        /// <summary>First leaf bound lobe record in the shared leaf-bound table.</summary>
+        public int LeafBoundOffset { get; }
+
+        /// <summary>Number of leaf bound lobe records for this program.</summary>
+        public int LeafBoundCount { get; }
+
+        /// <summary>
+        /// First leaf-only instruction of the compact certified-union evaluator in the
+        /// shared union-leaf table (0 = not a certified union program).
+        /// </summary>
+        public int UnionLeafOffset { get; }
+
+        /// <summary>Number of leaf-only instructions in the compact union program.</summary>
+        public int UnionLeafCount { get; }
     }
 
     /// <summary>Immutable snapshot of the shared DSDF GPU tables.</summary>
@@ -59,7 +91,9 @@ namespace DivisionEngine.Dsdf
         int Version,
         DsdfPreviewNode[] Instructions,
         DsdfPreviewChainOp[] Chains,
-        DSDFMaterialDTO[] Materials);
+        DSDFMaterialDTO[] Materials,
+        DsdfLeafBound[] LeafBounds,
+        DsdfPreviewNode[] UnionLeafNodes);
 
     /// <summary>
     /// Builds and caches flattened DSDF programs for scene instances. Programs are built
@@ -77,6 +111,8 @@ namespace DivisionEngine.Dsdf
         private static readonly List<DsdfPreviewNode> instructions = [];
         private static readonly List<DsdfPreviewChainOp> chains = [];
         private static readonly List<DSDFMaterialDTO> materials = [];
+        private static readonly List<DsdfLeafBound> leafBounds = [];
+        private static readonly List<DsdfPreviewNode> unionLeafNodes = [];
         private static readonly HashSet<string> pendingLoads = [];
         private static readonly HashSet<string> failedLoads = [];
         private static readonly HashSet<string> warnedPrograms = [];
@@ -97,6 +133,8 @@ namespace DivisionEngine.Dsdf
                 instructions.Clear();
                 chains.Clear();
                 materials.Clear();
+                leafBounds.Clear();
+                unionLeafNodes.Clear();
                 failedLoads.Clear();
                 warnedPrograms.Clear();
                 version++;
@@ -155,7 +193,8 @@ namespace DivisionEngine.Dsdf
         {
             lock (Gate)
             {
-                return new DsdfSceneSnapshot(version, [.. instructions], [.. chains], [.. materials]);
+                return new DsdfSceneSnapshot(version, [.. instructions], [.. chains], [.. materials],
+                    [.. leafBounds], [.. unionLeafNodes]);
             }
         }
 
@@ -186,6 +225,42 @@ namespace DivisionEngine.Dsdf
                 return null;
             }
 
+            // Conservative exact-union certification plus its analytic leaf bounds. Only
+            // certified programs get leaf bounds (and the derived bounds-verified bit);
+            // everything else keeps the full interpreter and the old auxiliary culls.
+            int flags = DsdfCertification.Classify(preview);
+            DsdfLeafBound[] leafBoundRecords = [];
+            int leafCount = 0;
+            if ((flags & DsdfCertification.ExactUnionFlag) != 0)
+            {
+                if (DsdfLeafBoundsBuilder.TryBuild(preview, out leafBoundRecords, out leafCount))
+                {
+                    if (DsdfCertification.BoundsContainLeafUnion(document.Bounds, leafBoundRecords))
+                        flags |= DsdfCertification.BoundsVerifiedFlag;
+                }
+                else
+                {
+                    // The builder and the classifier must agree; without bounds the
+                    // program stays uncertified and the old paths remain in effect.
+                    flags = 0;
+                    leafCount = 0;
+                    leafBoundRecords = [];
+                }
+            }
+
+            // Certified union programs also get a compact leaf-only instruction list: a
+            // hard union's distance is simply the minimum of its exact leaf distances, so
+            // the stack machine, the union ops and all set_material bookkeeping can be
+            // skipped for the distance-only path (see DsdfUnionField in the shader).
+            DsdfPreviewNode[] unionLeaves = [];
+            if ((flags & DsdfCertification.ExactUnionFlag) != 0)
+            {
+                List<DsdfPreviewNode> leaves = [];
+                foreach (DsdfPreviewNode node in preview.Nodes)
+                    if (DsdfCertification.IsExactLeaf(node.Op)) leaves.Add(node);
+                unionLeaves = [.. leaves];
+            }
+
             DSDFMaterialDTO[] converted = new DSDFMaterialDTO[document.Materials.Count];
             for (int i = 0; i < converted.Length; i++)
             {
@@ -212,12 +287,18 @@ namespace DivisionEngine.Dsdf
                 int instructionOffset = instructions.Count;
                 int chainOffset = chains.Count;
                 int materialOffset = materials.Count;
+                int leafBoundOffset = leafBounds.Count;
+                int unionLeafOffset = unionLeafNodes.Count;
                 instructions.AddRange(preview.Nodes);
                 chains.AddRange(preview.ChainOps);
                 materials.AddRange(converted);
+                leafBounds.AddRange(leafBoundRecords);
+                unionLeafNodes.AddRange(unionLeaves);
                 version++;
                 return new DsdfSceneProgram(asset, preview, document.Bounds,
-                    instructionOffset, chainOffset, materialOffset);
+                    instructionOffset, chainOffset, materialOffset, flags,
+                    leafCount, leafBoundOffset, leafBoundRecords.Length,
+                    unionLeafOffset, unionLeaves.Length);
             }
         }
 
