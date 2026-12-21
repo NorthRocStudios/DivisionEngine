@@ -27,14 +27,15 @@ it, pass an absolute path: `-p:DivisionComputeProject=<path to DivisionCompute.c
 
 The first launch can look like a hang while the shader cache warms up. It isn't. DXC compile
 time depends on the **Shader Optimization Level** selected in Settings ▸ Engine Settings
-(default **O2**): on the development machine the six SDF kernels take about a minute at O2
-after the DSDF outline/scalar-stack fix (a few minutes at Od; before that fix O2 took about
-five minutes). D3D12 pipeline-state (PSO) creation is a separate driver cost on first use: a
-cold O2 build of the six SDF kernels now takes about 2.2 minutes serial, or ~1.6 minutes with
-opt-in parallel PSO creation (DIVISION_COMPUTE_PSO_WORKERS=auto); it was ~12 minutes and
-peaked around 15 GB private before the shader shrank from 10.5 MB to 2.9 MB of DXIL). Later
-runs hit the driver's DXCache (per executable) and create all six in ~60 ms. The editor task
-list shows each DXC kernel and the driver pipeline-state phase, so the wait is visible.
+(default **O2**): on the development machine the six SDF kernels now take about 5.5 minutes
+at O2 (a few minutes at Od; before the DSDF outline/scalar-stack fix O2 took about five
+minutes). D3D12 pipeline-state (PSO) creation is a separate driver cost on first use: a
+cold O2 build of the six SDF kernels now takes about 5.8 minutes serial, or ~3.6 minutes
+with the default memory-budgeted parallel PSO scheduler (workers auto, measured 4,800 MB
+budget, measured launch order). It was ~12 minutes and peaked around 15 GB private before
+the shader shrank from 10.5 MB to 2.9 MB of DXIL). Later runs hit the driver's DXCache (per
+executable) and create all six in ~60 ms. The editor task list shows each DXC kernel and
+the driver pipeline-state phase, so the wait is visible.
 O2 is the default; it is also ~1.5x faster than the old FXC/D3D11 path at 1280x720. The
 details are in artifacts/dxc-runtime/dxc-runtime-report.md.
 
@@ -261,8 +262,8 @@ The switches below matter when measuring or isolating compile behavior:
 | `DIVISION_COMPUTE_SHADER_MODEL=6.0..6.9` | Override the saved Shader Model for one run |
 | `DIVISION_SHADER_HLSL_OVERRIDE=SDFShader3D=<file.hlsl>` | Render a dumped HLSL instead of the translated shader (A/B a refactor) |
 | `DIVISION_DISABLE_SHADER_CACHE=1` | Ignore and do not write the `.dxil` bytecode cache |
-| `DIVISION_COMPUTE_PSO_WORKERS=<n\|auto>` | Opt-in concurrent PSO creation (default 1 = serial; `auto` uses half the cores) |
-| `DIVISION_COMPUTE_PSO_MEMORY_BUDGET_MB=<n>` | Cap for the concurrent PSO scheduler (default: available physical memory minus a reserve) |
+| `DIVISION_COMPUTE_PSO_WORKERS=<n\|auto>` | Concurrent PSO workers (default `auto` = half the cores, capped at six; `1` restores serial creation) |
+| `DIVISION_COMPUTE_PSO_MEMORY_BUDGET_MB=<n>` | Cap for the concurrent PSO scheduler (default: measured 4,800 MB, clamped so at least 512 MB stays free; `0` disables concurrency) |
 | `DIVISION_COMPUTE_PSO_DIAGNOSTICS=1` | Log bytecode SHA-256 for warm PSO hits too (cold JITs always log it) |
 | `DIVISION_SIMULATE_DEVICE_LOSS=<frames>` | Exercise device removal and recovery after N frames |
 | `DIVISION_PROFILE_FRAME=1` | Log per-frame setup/SDF/post/readback timings |
