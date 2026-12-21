@@ -53,6 +53,24 @@ namespace DivisionEngine.Dsdf
         public const int BoundsVerifiedFlag = 2;
 
         /// <summary>
+        /// Bit value stored in <c>SDFObjectDTO.parameters.x</c> when a conservative DSDF
+        /// field is safe to evaluate with the calibrated 5-probe self-AO SDF estimator
+        /// (see <see cref="IsSelfAoProbeSafe"/>). This is a much weaker claim than
+        /// <see cref="ExactUnionFlag"/>: the field may underestimate distance (smooth
+        /// unions, subtraction, radial repetition), and only its magnitude near the
+        /// surface was quality-tested for the AO probe. The bit never licenses cone
+        /// tests, bounds culls or fixed-epsilon normals.
+        /// </summary>
+        public const int SelfAoProbeFlag = 4;
+
+        /// <summary>
+        /// Largest smoothing radius (k) a smooth CSG node may have for the self-AO probe
+        /// whitelist. The polynomial smin/smax error is at most k/4, so 0.05 keeps the
+        /// field's magnitude close to a distance without letting arbitrary blobs through.
+        /// </summary>
+        private const float MaxSelfAoProbeSmoothing = 0.05f;
+
+        /// <summary>
         /// Returns the exactness classification of a flattened program:
         /// <see cref="ExactUnionFlag"/> when it is a hard union of exact primitives
         /// with isometric domain chains, otherwise 0.
@@ -81,6 +99,84 @@ namespace DivisionEngine.Dsdf
             }
 
             return ExactUnionFlag;
+        }
+
+        /// <summary>
+        /// True when a conservative DSDF program may use the calibrated 5-probe SDF
+        /// self-AO estimator instead of the 6×8 ray march. The whitelist is narrow: exact
+        /// primitive leaves with valid parameters, hard/smooth CSG (smooth k ≤ 0.05),
+        /// isometric transforms, radial repetition and set_material. Noise, twist, scale,
+        /// other repetitions, unary modifiers and fractals are rejected. This is a quality
+        /// heuristic for one estimator only; it does not certify the field as exact.
+        /// </summary>
+        public static bool IsSelfAoProbeSafe(DsdfPreviewProgram program)
+        {
+            ArgumentNullException.ThrowIfNull(program);
+            DsdfPreviewNode[] nodes = program.Nodes;
+            if (nodes.Length == 0) return false;
+
+            for (int i = 0; i < nodes.Length; i++)
+            {
+                DsdfPreviewNode node = nodes[i];
+                int op = node.Op;
+                if (IsExactLeaf(op))
+                {
+                    if (!HasValidLeafParameters(op, node.Parameters)) return false;
+                    if (!HasSelfAoProbeSafeChain(program, node)) return false;
+                }
+                else if (op == 0x0601)
+                {
+                    // Material paint only; leaves the distance stack unchanged.
+                }
+                else if (op is 0x0201 or 0x0202 or 0x0203 or 0x0204 or 0x0205 or 0x0206)
+                {
+                    if (op is 0x0202 or 0x0204 or 0x0206)
+                    {
+                        float k = node.Parameters.x;
+                        if (!float.IsFinite(k) || k < 0f || k > MaxSelfAoProbeSmoothing) return false;
+                    }
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Domain chains allowed for a self-AO-probe-safe program: translate, unit-quaternion
+        /// rotate, mirror and radial repetition (count 1..64, radius ≥ 0, finite). Uniform
+        /// scale, twist, elongate, cartesian repetition and unary modifiers are rejected.
+        /// </summary>
+        private static bool HasSelfAoProbeSafeChain(DsdfPreviewProgram program, DsdfPreviewNode node)
+        {
+            if (node.ChainCount <= 0) return true;
+            if (node.ChainStart < 0 || node.ChainStart + node.ChainCount > program.ChainOps.Length)
+                return false;
+            for (int i = 0; i < node.ChainCount; i++)
+            {
+                DsdfPreviewChainOp op = program.ChainOps[node.ChainStart + i];
+                if (op.Op == 0x0402)
+                {
+                    float count = op.Parameters.x;
+                    float radius = op.Parameters.y;
+                    if (!float.IsFinite(count) || !float.IsFinite(radius)) return false;
+                    if (count < 1f || count > 64f || radius < 0f) return false;
+                    continue;
+                }
+                if (op.Op is not (0x0101 or 0x0102 or 0x0105)) return false;
+                if (op.Op == 0x0102)
+                {
+                    float n2 = op.Parameters.x * op.Parameters.x +
+                               op.Parameters.y * op.Parameters.y +
+                               op.Parameters.z * op.Parameters.z +
+                               op.Parameters.w * op.Parameters.w;
+                    if (MathF.Abs(n2 - 1f) > 1e-3f) return false;
+                }
+            }
+            return true;
         }
 
         /// <summary>

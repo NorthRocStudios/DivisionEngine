@@ -64,6 +64,7 @@ namespace DivisionEngine.Editor
             string? shotPath = GetOptionalString(args, "--shot");
             int debugMode = GetInt(args, "--debug-mode", 0);
             bool noShadows = HasFlag(args, "--no-shadows");
+            bool deterministicShot = HasFlag(args, "--deterministic");
             bool noAo = HasFlag(args, "--no-ao");
             bool noReflections = HasFlag(args, "--no-reflections");
             bool showBounds = HasFlag(args, "--show-bounds");
@@ -261,6 +262,11 @@ namespace DivisionEngine.Editor
                             ["leafWord"] = o.dsdfLeafWord,
                             ["leafBoundCount"] = o.dsdfLeafBoundCount,
                             ["leafBoundOffset"] = o.dsdfLeafBoundOffset,
+                            ["unionInstructionCount"] = o.dsdfUnionCount,
+                            ["distanceInstructionCount"] = o.dsdfDistanceCount,
+                            ["distanceInstructionOffset"] = o.dsdfDistanceOffset,
+                            ["spineStageCount"] = o.dsdfSpineStageCount,
+                            ["spineOffset"] = o.dsdfSpineOffset,
                         });
                     }
                     root["dsdfObjects"] = dsdfStats;
@@ -298,6 +304,8 @@ namespace DivisionEngine.Editor
                             {
                                 ["assetId"] = assetId,
                                 ["instructionCount"] = program.InstructionCount,
+                                ["distanceInstructionCount"] = program.DistanceInstructionCount,
+                                ["spineStageCount"] = program.SpineStageCount,
                                 ["expandedNodeCount"] = program.Program.ExpandedNodeCount,
                                 ["chainOpCount"] = program.Program.ChainOps.Length,
                                 ["materialCount"] = program.MaterialCount,
@@ -332,7 +340,7 @@ namespace DivisionEngine.Editor
                 // production checkerboard path so they stay comparable with earlier goldens.)
                 bool wasDeterministic = RenderPipeline.DeterministicCapture;
                 bool wasShowBounds = RenderPipeline.ShowBoundingBoxes;
-                if (debugMode != 0) RenderPipeline.DeterministicCapture = true;
+                if (debugMode != 0 || deterministicShot) RenderPipeline.DeterministicCapture = true;
                 if (showBounds) RenderPipeline.ShowBoundingBoxes = true;
                 try { WriteShot(pipeline, width, height, shotPath!); }
                 finally

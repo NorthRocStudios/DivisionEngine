@@ -21,7 +21,9 @@ namespace DivisionEngine.Dsdf
         internal DsdfSceneProgram(DSDFAsset asset, DsdfPreviewProgram program,
             DsdfBounds? bounds, int instructionOffset, int chainOffset, int materialOffset,
             int flags, int leafCount, int leafBoundOffset, int leafBoundCount,
-            int unionLeafOffset, int unionLeafCount)
+            int unionLeafOffset, int unionLeafCount,
+            int distanceInstructionOffset, int distanceInstructionCount,
+            int spineOffset, int spineStageCount)
         {
             Asset = asset;
             Program = program;
@@ -35,6 +37,10 @@ namespace DivisionEngine.Dsdf
             LeafBoundCount = leafBoundCount;
             UnionLeafOffset = unionLeafOffset;
             UnionLeafCount = unionLeafCount;
+            DistanceInstructionOffset = distanceInstructionOffset;
+            DistanceInstructionCount = distanceInstructionCount;
+            SpineOffset = spineOffset;
+            SpineStageCount = spineStageCount;
         }
 
         /// <summary>Loaded asset this program was built from.</summary>
@@ -84,6 +90,25 @@ namespace DivisionEngine.Dsdf
 
         /// <summary>Number of leaf-only instructions in the compact union program.</summary>
         public int UnionLeafCount { get; }
+
+        /// <summary>
+        /// First instruction of the material-free distance-only stream in the shared
+        /// <see cref="DsdfSceneSnapshot.Instructions"/> table. The stream is the full
+        /// postfix program with every set_material (0x0601) instruction removed.
+        /// </summary>
+        public int DistanceInstructionOffset { get; }
+
+        /// <summary>Number of instructions in the distance-only stream.</summary>
+        public int DistanceInstructionCount { get; }
+
+        /// <summary>
+        /// First record of the stage/operand table the smooth-union spine evaluator reads
+        /// (<see cref="DsdfSpineBuilder"/>), in the shared union-node table.
+        /// </summary>
+        public int SpineOffset { get; }
+
+        /// <summary>Number of spine stages; 0 when the program has no spine table.</summary>
+        public int SpineStageCount { get; }
     }
 
     /// <summary>Immutable snapshot of the shared DSDF GPU tables.</summary>
@@ -229,6 +254,10 @@ namespace DivisionEngine.Dsdf
             // certified programs get leaf bounds (and the derived bounds-verified bit);
             // everything else keeps the full interpreter and the old auxiliary culls.
             int flags = DsdfCertification.Classify(preview);
+            // Conservative programs whose field magnitude is safe for the 5-probe self-AO
+            // estimator get the separate (weaker) probe-safe bit; see IsSelfAoProbeSafe.
+            if (flags == 0 && DsdfCertification.IsSelfAoProbeSafe(preview))
+                flags |= DsdfCertification.SelfAoProbeFlag;
             DsdfLeafBound[] leafBoundRecords = [];
             int leafCount = 0;
             if ((flags & DsdfCertification.ExactUnionFlag) != 0)
@@ -261,6 +290,18 @@ namespace DivisionEngine.Dsdf
                 unionLeaves = [.. leaves];
             }
 
+            // Uncertified union/smooth-union roots get a stage/operand table so the shader can
+            // fold the spine without the postfix stack machine (see DsdfSpineBuilder). The
+            // residual operands index the distance stream relatively; the absolute base is
+            // added below once it is known.
+            DsdfPreviewNode[] spineNodes = [];
+            int spineStageCount = 0;
+            if ((flags & DsdfCertification.ExactUnionFlag) == 0 &&
+                DsdfSpineBuilder.TryBuild(preview, out DsdfPreviewNode[] builtSpine, out spineStageCount))
+            {
+                spineNodes = builtSpine;
+            }
+
             DSDFMaterialDTO[] converted = new DSDFMaterialDTO[document.Materials.Count];
             for (int i = 0; i < converted.Length; i++)
             {
@@ -290,15 +331,33 @@ namespace DivisionEngine.Dsdf
                 int leafBoundOffset = leafBounds.Count;
                 int unionLeafOffset = unionLeafNodes.Count;
                 instructions.AddRange(preview.Nodes);
+                int distanceInstructionOffset = instructions.Count;
+                instructions.AddRange(preview.DistanceNodes);
                 chains.AddRange(preview.ChainOps);
                 materials.AddRange(converted);
                 leafBounds.AddRange(leafBoundRecords);
                 unionLeafNodes.AddRange(unionLeaves);
+                if (spineNodes.Length > 0)
+                {
+                    for (int i = 0; i < spineNodes.Length; i++)
+                    {
+                        if (spineNodes[i].Op < 0)
+                        {
+                            DsdfPreviewNode operand = spineNodes[i];
+                            operand.ChainStart += distanceInstructionOffset;
+                            spineNodes[i] = operand;
+                        }
+                    }
+                }
+                int spineOffset = unionLeafNodes.Count;
+                unionLeafNodes.AddRange(spineNodes);
                 version++;
                 return new DsdfSceneProgram(asset, preview, document.Bounds,
                     instructionOffset, chainOffset, materialOffset, flags,
                     leafCount, leafBoundOffset, leafBoundRecords.Length,
-                    unionLeafOffset, unionLeaves.Length);
+                    unionLeafOffset, unionLeaves.Length,
+                    distanceInstructionOffset, preview.DistanceNodes.Length,
+                    spineOffset, spineStageCount);
             }
         }
 

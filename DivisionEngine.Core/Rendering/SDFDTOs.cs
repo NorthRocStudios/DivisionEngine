@@ -172,6 +172,28 @@ namespace DivisionEngine.Rendering
         public int dsdfUnionOffset;
         /// <summary>Number of leaf-only instructions; 0 when the program is not a certified union.</summary>
         public int dsdfUnionCount;
+        /// <summary>
+        /// First instruction of the material-free distance-only stream in <c>dsdfNodes</c>.
+        /// The stream is the full postfix program minus its set_material instructions.
+        /// Used for DSDF graphs without a certified-union leaf stream.
+        /// </summary>
+        public int dsdfDistanceOffset;
+        /// <summary>Number of distance-only instructions; 0 = fall back to the full stream.</summary>
+        public int dsdfDistanceCount;
+        /// <summary>
+        /// First record of the smooth-union spine stage/operand table in <c>dsdfUnionNodes</c>
+        /// (see DsdfSpineBuilder). Used only by uncertified union/smooth-union roots.
+        /// </summary>
+        public int dsdfSpineOffset;
+        /// <summary>Number of spine stages; 0 = no spine table (use the distance stream).</summary>
+        public int dsdfSpineStageCount;
+
+        /// <summary>
+        /// 1 / max(scaling): the world-space distance multiplier for the ObjectSDF scale
+        /// conversion, precomputed so the shader does not run a 3-way max + divide per
+        /// field evaluation. 0 = unset (hand-built DTO); the shader derives it from scaling.
+        /// </summary>
+        public float distanceScale;
     }
 
     /// <summary>

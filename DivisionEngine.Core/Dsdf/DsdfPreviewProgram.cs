@@ -18,10 +18,12 @@ namespace DivisionEngine.Dsdf
     /// </summary>
     public sealed class DsdfPreviewProgram
     {
-        private DsdfPreviewProgram(DsdfPreviewNode[] nodes, DsdfPreviewChainOp[] chainOps,
-            DsdfPreviewMaterial[] materials, int maxStackDepth, int expansion)
+        private DsdfPreviewProgram(DsdfPreviewNode[] nodes, DsdfPreviewNode[] distanceNodes,
+            DsdfPreviewChainOp[] chainOps, DsdfPreviewMaterial[] materials, int maxStackDepth,
+            int expansion)
         {
             Nodes = nodes;
+            DistanceNodes = distanceNodes;
             ChainOps = chainOps;
             Materials = materials;
             MaxStackDepth = maxStackDepth;
@@ -42,6 +44,16 @@ namespace DivisionEngine.Dsdf
 
         /// <summary>Expanded postfix instructions.</summary>
         public DsdfPreviewNode[] Nodes { get; }
+
+        /// <summary>
+        /// Material-free postfix stream: <see cref="Nodes"/> with every set_material
+        /// (0x0601) instruction removed. set_material only paints a material slot and
+        /// leaves the distance stack untouched, so this stream evaluates to exactly the
+        /// same distance as the full program without the material bookkeeping. The index
+        /// of a leaf (for the per-ray leaf mask) is unchanged because set_material is
+        /// never a leaf.
+        /// </summary>
+        public DsdfPreviewNode[] DistanceNodes { get; }
 
         /// <summary>Domain-transform chains referenced by point-dependent instructions.</summary>
         public DsdfPreviewChainOp[] ChainOps { get; }
@@ -93,8 +105,11 @@ namespace DivisionEngine.Dsdf
                 return false;
             }
 
-            program = new DsdfPreviewProgram([.. builder.Nodes], [.. builder.ChainOps],
-                builder.Materials, builder.MaxStackDepth, builder.Expansion);
+            List<DsdfPreviewNode> distanceNodes = new(builder.Nodes.Count);
+            foreach (DsdfPreviewNode node in builder.Nodes)
+                if (node.Op != 0x0601) distanceNodes.Add(node);
+            program = new DsdfPreviewProgram([.. builder.Nodes], [.. distanceNodes],
+                [.. builder.ChainOps], builder.Materials, builder.MaxStackDepth, builder.Expansion);
             return true;
         }
 

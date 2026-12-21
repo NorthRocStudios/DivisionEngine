@@ -2396,7 +2396,7 @@ namespace DivisionEngine.Rendering
             // bounding lobes into world-space records and give every masked DSDF instance
             // its own 32-bit leaf-mask word (up to four instances; the rest stay unmasked).
             // `sdfLeafMeta` is the compact per-object record the candidate-mask loop reads
-            // without touching the 300-byte object DTO: (bound offset, bound count, word, leaves).
+            // without touching the full object DTO: (bound offset, bound count, word, leaves).
             EnsureDsdfBuffers();
             sdfObjDTO = (SDFObjectDTO[])sdfObjDTO.Clone();
             List<DsdfLeafBound> leafBoundDTO = [];

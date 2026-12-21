@@ -124,7 +124,7 @@ namespace DivisionEngine
         /// <summary>
         /// Compact per-object bounding spheres (centre.xyz, radius), parallel to
         /// <see cref="sdfObjects"/> and in the same order. The per-ray candidate mask reads
-        /// this 16-byte record instead of the 300-byte object DTO at a 300-byte stride.
+        /// this 16-byte record instead of the full object DTO at its padded stride.
         /// </summary>
         [ShaderResource] public StructuredBuffer<float4> sdfBounds;
 
@@ -210,12 +210,28 @@ namespace DivisionEngine
         // The document's declared AABB is an advisory hint in the format spec; this bit is
         // only set when the CPU proved it contains the analytic union of the leaf bounds.
         const int DSDF_FLAG_BOUNDS_VERIFIED = 2;
+        // Next 2 self-AO probe-safe bit (see DsdfCertification.IsSelfAoProbeSafe): a
+        // conservative field whose magnitude may drive the calibrated 5-probe SDF self-AO.
+        // It never licenses cone reconstruction, bounds culls or fixed-epsilon normals.
+        const int DSDF_FLAG_SELF_AO_PROBE = 4;
 
         /// <summary>True when the object is a certified exact-union DSDF program and its
         /// instance-level preconditions (unit step bias, uniform scale) hold too.</summary>
         private static bool DsdfIsCertified(SDFObjectDTO obj)
         {
             if (obj.type != 16 || ((int)obj.parameters.x & DSDF_FLAG_EXACT_UNION) == 0) return false;
+            if (math.abs(obj.stepBias - 1f) > 0.001f) return false;
+            float3 s = obj.scaling;
+            float smallest = math.min(s.x, math.min(s.y, s.z));
+            float largest = math.max(s.x, math.max(s.y, s.z));
+            return largest <= smallest * 1.02f;
+        }
+
+        /// <summary>True when a conservative DSDF field is flagged safe for the calibrated
+        /// SDF-sample self-AO probe (the same instance preconditions as DsdfIsCertified).</summary>
+        private static bool DsdfIsSelfAoProbeSafe(SDFObjectDTO obj)
+        {
+            if (obj.type != 16 || ((int)obj.parameters.x & DSDF_FLAG_SELF_AO_PROBE) == 0) return false;
             if (math.abs(obj.stepBias - 1f) > 0.001f) return false;
             float3 s = obj.scaling;
             float smallest = math.min(s.x, math.min(s.y, s.z));
@@ -510,6 +526,67 @@ namespace DivisionEngine
         }
 
         /// <summary>
+        /// Reconstructs one terrain chunk's surface from its texel patch (bilinear or
+        /// Hermite). Shared by the fixed-terrain fast path and the streamed LOD loop, so
+        /// both perform exactly the same arithmetic in the same order.
+        /// </summary>
+        private float4 SampleTerrainInterp(TerrainDTO meta, float2 texel, int texelBase,
+            float texelWorldSize, float fade, int stride, int resolution, out int found)
+        {
+            found = 1;
+            if (meta.interpolation == 0)
+            {
+                int x0 = (int)math.floor(texel.x);
+                int z0 = (int)math.floor(texel.y);
+                if (x0 < 0) x0 = 0;
+                if (z0 < 0) z0 = 0;
+                if (x0 > stride - 2) x0 = stride - 2;
+                if (z0 > stride - 2) z0 = stride - 2;
+                int x1 = x0 + 1;
+                int z1 = z0 + 1;
+                float fx = texel.x - x0;
+                float fz = texel.y - z0;
+
+                float4 c00 = terrainHeightData[texelBase + z0 * stride + x0];
+                float4 c10 = terrainHeightData[texelBase + z0 * stride + x1];
+                float4 c01 = terrainHeightData[texelBase + z1 * stride + x0];
+                float4 c11 = terrainHeightData[texelBase + z1 * stride + x1];
+                float4 bilinear = TerrainRendering.BilinearTerrain4(c00, c10, c01, c11, fx, fz,
+                    texelWorldSize, texelWorldSize);
+                bilinear.x *= fade;
+                bilinear.y *= fade;
+                bilinear.z *= fade;
+                found = 1;
+                return bilinear;
+            }
+
+            // Cubic Hermite reconstruction: four texels plus the stored
+            // analytic slopes give a C1 surface without the sixteen-texel
+            // Catmull-Rom footprint.
+            int hx0 = (int)math.floor(texel.x);
+            int hz0 = (int)math.floor(texel.y);
+            if (hx0 < 0) hx0 = 0;
+            if (hz0 < 0) hz0 = 0;
+            if (hx0 > stride - 2) hx0 = stride - 2;
+            if (hz0 > stride - 2) hz0 = stride - 2;
+            float tx = texel.x - hx0;
+            float tz = texel.y - hz0;
+
+            float4 p00 = terrainHeightData[texelBase + hz0 * stride + hx0];
+            float4 p10 = terrainHeightData[texelBase + hz0 * stride + hx0 + 1];
+            float4 p01 = terrainHeightData[texelBase + (hz0 + 1) * stride + hx0];
+            float4 p11 = terrainHeightData[texelBase + (hz0 + 1) * stride + hx0 + 1];
+            float4 terrainSample = TerrainRendering.Hermite4(p00, p10, p01, p11, tx, tz,
+                texelWorldSize, texelWorldSize);
+            terrainSample.x *= fade;
+            terrainSample.y *= fade;
+            terrainSample.z *= fade;
+
+            found = 1;
+            return terrainSample;
+        }
+
+        /// <summary>
         /// Samples the terrain at a position relative to the terrain origin. Walks
         /// the quadtree from the camera-distance LOD down to coarser levels until a
         /// streamed chunk is found, then reconstructs the surface with bilinear or
@@ -523,6 +600,27 @@ namespace DivisionEngine
             found = 0;
             int stride = meta.chunkStride;
             int resolution = meta.resolution.x;
+
+            // Fixed terrains have one chunk at slot 0 (anchor at -size, the only grid cell
+            // is (0,0)) and a single LOD level, so the quadtree walk is dead work: go
+            // straight to the same texel reconstruction the loop would use. The metadata
+            // shape is guarded so a hand-built or future fixed-terrain variant still takes
+            // the general loop.
+            if (meta.worldSpace == 0 && meta.levels == 1 && meta.gridSize == 1)
+            {
+                float size = meta.size;
+                if (localXZ.x < -size || localXZ.x >= size ||
+                    localXZ.y < -size || localXZ.y >= size)
+                    return new float4(0f, 0f, 0f, 0f);
+                int4 fixedInfo = terrainChunkInfo[meta.chunkInfoOffset];
+                if (fixedInfo.z == 0 || fixedInfo.x != 0 || fixedInfo.y != 0)
+                    return new float4(0f, 0f, 0f, 0f);
+                float2 fixedTexel = (localXZ + new float2(size, size)) / meta.chunkSize
+                    * (resolution - 1) + 1.0f;
+                float fixedTexelWorldSize = meta.chunkSize / math.max(resolution - 1, 1.0f);
+                return SampleTerrainInterp(meta, fixedTexel, meta.bufferOffset,
+                    fixedTexelWorldSize, 1f, stride, resolution, out found);
+            }
             int gridSize = meta.gridSize;
             int gridArea = gridSize * gridSize;
             int gridHalf = gridSize / 2;
@@ -577,56 +675,8 @@ namespace DivisionEngine
                     fade = math.saturate((maxRadius - cameraDistance) / math.max(maxRadius - fadeStart, 1e-3f));
                 }
 
-                if (meta.interpolation == 0)
-                {
-                    int x0 = (int)math.floor(texel.x);
-                    int z0 = (int)math.floor(texel.y);
-                    if (x0 < 0) x0 = 0;
-                    if (z0 < 0) z0 = 0;
-                    if (x0 > stride - 2) x0 = stride - 2;
-                    if (z0 > stride - 2) z0 = stride - 2;
-                    int x1 = x0 + 1;
-                    int z1 = z0 + 1;
-                    float fx = texel.x - x0;
-                    float fz = texel.y - z0;
-
-                    float4 c00 = terrainHeightData[texelBase + z0 * stride + x0];
-                    float4 c10 = terrainHeightData[texelBase + z0 * stride + x1];
-                    float4 c01 = terrainHeightData[texelBase + z1 * stride + x0];
-                    float4 c11 = terrainHeightData[texelBase + z1 * stride + x1];
-                    float4 bilinear = TerrainRendering.BilinearTerrain4(c00, c10, c01, c11, fx, fz,
-                        texelWorldSize, texelWorldSize);
-                    bilinear.x *= fade;
-                    bilinear.y *= fade;
-                    bilinear.z *= fade;
-                    found = 1;
-                    return bilinear;
-                }
-
-                // Cubic Hermite reconstruction: four texels plus the stored
-                // analytic slopes give a C1 surface without the sixteen-texel
-                // Catmull-Rom footprint.
-                int hx0 = (int)math.floor(texel.x);
-                int hz0 = (int)math.floor(texel.y);
-                if (hx0 < 0) hx0 = 0;
-                if (hz0 < 0) hz0 = 0;
-                if (hx0 > stride - 2) hx0 = stride - 2;
-                if (hz0 > stride - 2) hz0 = stride - 2;
-                float tx = texel.x - hx0;
-                float tz = texel.y - hz0;
-
-                float4 p00 = terrainHeightData[texelBase + hz0 * stride + hx0];
-                float4 p10 = terrainHeightData[texelBase + hz0 * stride + hx0 + 1];
-                float4 p01 = terrainHeightData[texelBase + (hz0 + 1) * stride + hx0];
-                float4 p11 = terrainHeightData[texelBase + (hz0 + 1) * stride + hx0 + 1];
-                float4 terrainSample = TerrainRendering.Hermite4(p00, p10, p01, p11, tx, tz,
-                    texelWorldSize, texelWorldSize);
-                terrainSample.x *= fade;
-                terrainSample.y *= fade;
-                terrainSample.z *= fade;
-
-                found = 1;
-                return terrainSample;
+                return SampleTerrainInterp(meta, texel, texelBase, texelWorldSize,
+                    fade, stride, resolution, out found);
             }
 
             // No streamed chunk: bounded terrains end here.
@@ -660,6 +710,13 @@ namespace DivisionEngine
             // obj.rotation is local->world, so the world->local transform is its inverse.
             curPoint = ShaderMath.InverseRotateVector(curPoint, obj.rotation);
             curPoint *= obj.scaling;
+
+            // 1 / max(scaling) is precomputed in the DTO (distanceScale). 0 = unset
+            // (hand-built DTO), so derive it once here and keep the old arithmetic.
+            float distanceScale = obj.distanceScale;
+            if (distanceScale <= 0f)
+                distanceScale = 1f / math.max(math.max(obj.scaling.x,
+                    math.max(obj.scaling.y, obj.scaling.z)), EPSILON);
 
             if (obj.type == 9) // Terrain heightfield
             {
@@ -705,9 +762,7 @@ namespace DivisionEngine
 
                 // curPoint was scaled into local space, so convert the local distance
                 // back to world units conservatively before the raymarch can step with it.
-                float terrainScale = math.max(obj.scaling.x,
-                    math.max(obj.scaling.y, obj.scaling.z));
-                return distance / math.max(terrainScale, EPSILON);
+                return distance * distanceScale;
             }
             else if (obj.type == 16) // DSDF graph
             {
@@ -719,6 +774,22 @@ namespace DivisionEngine
                     dist = DsdfUnionField(curPoint.x, curPoint.y, curPoint.z,
                         obj.dsdfUnionOffset, obj.dsdfUnionCount, obj.dsdfChainOffset, leafMask);
                 }
+                else if (obj.dsdfSpineStageCount > 0 && leafMask == 0xFFFFFFFFu)
+                {
+                    // Uncertified union / smooth-union root: evaluate its compiled stage table
+                    // (see DsdfSpineBuilder). Materials still resolve via ResolveDsdfMaterial.
+                    dist = DsdfSpineField(curPoint.x, curPoint.y, curPoint.z,
+                        obj.dsdfSpineOffset, obj.dsdfSpineStageCount, obj.dsdfChainOffset);
+                }
+                else if (obj.dsdfDistanceCount > 0)
+                {
+                    // Uncertified graph: run its material-free postfix stream. set_material
+                    // never changes the distance, so dropping those instructions gives the
+                    // same field with no material stack traffic (see DsdfPreviewProgram).
+                    dist = DsdfDistanceField(curPoint.x, curPoint.y, curPoint.z,
+                        obj.dsdfDistanceOffset, obj.dsdfDistanceCount,
+                        obj.dsdfChainOffset, leafMask);
+                }
                 else
                 {
                     int material;
@@ -726,8 +797,7 @@ namespace DivisionEngine
                         obj.dsdfInstructionOffset, obj.dsdfInstructionCount,
                         obj.dsdfChainOffset, obj.dsdfMaterialOffset, leafMask, out material);
                 }
-                float dsdfScale = math.max(obj.scaling.x, math.max(obj.scaling.y, obj.scaling.z));
-                return dist / math.max(dsdfScale, EPSILON) * obj.stepBias;
+                return dist * distanceScale * obj.stepBias;
             }
             else
             {
@@ -735,10 +805,8 @@ namespace DivisionEngine
                 // distance divided by the applied local scale, not multiplied by it:
                 // multiplying made scaled-down objects return distances that were too
                 // large and let the ray march step through their surfaces.
-                float localScale = math.max(obj.scaling.x,
-                    math.max(obj.scaling.y, obj.scaling.z));
                 float dist = EvaluatePrimitiveDistanceFast(obj.type, obj.parameters, curPoint)
-                    / math.max(localScale, EPSILON);
+                    * distanceScale;
                 return dist * obj.stepBias;
             }
         }
@@ -1097,6 +1165,154 @@ namespace DivisionEngine
             return best;
         }
 
+        /// <summary>
+        /// Distance-only evaluator for DSDF graphs without a certified-union leaf stream.
+        /// It runs the material-free copy of the postfix program (see
+        /// <see cref="DsdfPreviewProgram.DistanceNodes"/>): every set_material instruction is
+        /// gone, so the material slots and their reads/writes disappear while the distance
+        /// operations are identical to <see cref="DsdfField"/>. Material lookup at the hit
+        /// still uses the full program via ResolveDsdfMaterial.
+        /// </summary>
+        [NoInline]
+        private float DsdfDistanceField(float px, float py, float pz, int start, int count,
+            int chainOffset, uint leafMask)
+        {
+            float3 localPoint = new float3(px, py, pz);
+            float4 d0 = new float4(0f, 0f, 0f, 0f);
+            float4 d1 = new float4(0f, 0f, 0f, 0f);
+            float4 d2 = new float4(0f, 0f, 0f, 0f);
+            float4 d3 = new float4(0f, 0f, 0f, 0f);
+            int sp = 0;
+            int leafOrdinal = 0;
+
+            for (int n = 0; n < count; n++)
+            {
+                DsdfPreviewNode node = dsdfNodes[start + n];
+                int op = node.Op;
+                if ((op >= 0x0001 && op <= 0x000C) || (op >= 0x0501 && op <= 0x0503))
+                {
+                    int leafIndex = leafOrdinal++;
+                    bool leafActive = leafMask == 0xFFFFFFFFu || leafIndex >= 32;
+                    if (!leafActive) leafActive = ((leafMask >> leafIndex) & 1u) != 0u;
+                    float distance;
+                    if (leafActive)
+                    {
+                        float3 local = DsdfApplyChain(localPoint,
+                            chainOffset + node.ChainStart, node.ChainCount);
+                        distance = op <= 0x000C
+                            ? DsdfShader.Primitive(op, local, node.Parameters)
+                            : DsdfShader.Fractal(op, local, node.Parameters);
+                    }
+                    else
+                    {
+                        distance = 1e30f;
+                    }
+                    DsdfWriteDistance(ref d0, ref d1, ref d2, ref d3, sp, distance);
+                    sp++;
+                }
+                else if (op == 0x0201 || op == 0x0202)
+                {
+                    sp--;
+                    float b = DsdfReadDistance(d0, d1, d2, d3, sp);
+                    float a = DsdfReadDistance(d0, d1, d2, d3, sp - 1);
+                    float distance = op == 0x0201 ? math.min(a, b)
+                        : DsdfShader.Smin(a, b, node.Parameters.x);
+                    DsdfWriteDistance(ref d0, ref d1, ref d2, ref d3, sp - 1, distance);
+                }
+                else if (op == 0x0203 || op == 0x0204)
+                {
+                    sp--;
+                    float b = DsdfReadDistance(d0, d1, d2, d3, sp);
+                    float a = DsdfReadDistance(d0, d1, d2, d3, sp - 1);
+                    float distance = op == 0x0203 ? math.max(a, -b)
+                        : DsdfShader.Smax(a, -b, node.Parameters.x);
+                    DsdfWriteDistance(ref d0, ref d1, ref d2, ref d3, sp - 1, distance);
+                }
+                else if (op == 0x0205 || op == 0x0206)
+                {
+                    sp--;
+                    float b = DsdfReadDistance(d0, d1, d2, d3, sp);
+                    float a = DsdfReadDistance(d0, d1, d2, d3, sp - 1);
+                    float distance = op == 0x0205 ? math.max(a, b)
+                        : DsdfShader.Smax(a, b, node.Parameters.x);
+                    DsdfWriteDistance(ref d0, ref d1, ref d2, ref d3, sp - 1, distance);
+                }
+                else if (op == 0x0301 || op == 0x0302 || op == 0x0306)
+                {
+                    float a = DsdfReadDistance(d0, d1, d2, d3, sp - 1);
+                    float distance = a;
+                    if (op == 0x0301) distance = a - node.Parameters.x;
+                    else if (op == 0x0302) distance = math.abs(a) - node.Parameters.x;
+                    else distance = DsdfShader.Onion(a, node.Parameters);
+                    DsdfWriteDistance(ref d0, ref d1, ref d2, ref d3, sp - 1, distance);
+                }
+                else if (op == 0x0303)
+                {
+                    float a = DsdfReadDistance(d0, d1, d2, d3, sp - 1);
+                    float3 local = DsdfApplyChain(localPoint,
+                        chainOffset + node.ChainStart, node.ChainCount);
+                    float noise = DsdfShader.Noise3(local * node.Parameters.y, (int)node.Parameters.w);
+                    DsdfWriteDistance(ref d0, ref d1, ref d2, ref d3, sp - 1,
+                        a + node.Parameters.x * noise);
+                }
+                else if (op == 0x0307)
+                {
+                    float a = DsdfReadDistance(d0, d1, d2, d3, sp - 1);
+                    float3 local = DsdfApplyChain(localPoint,
+                        chainOffset + node.ChainStart, node.ChainCount);
+                    DsdfWriteDistance(ref d0, ref d1, ref d2, ref d3, sp - 1,
+                        DsdfShader.Slice(a, local, node.Parameters));
+                }
+            }
+
+            if (sp <= 0) return 1e6f;
+            return DsdfReadDistance(d0, d1, d2, d3, 0);
+        }
+
+        /// <summary>
+        /// Stage/operand evaluator for uncertified union and smooth-union DSDF roots (see
+        /// DsdfSpineBuilder): a stage is a min group of operands folded into the running
+        /// accumulator with Smin(acc, group, k). Stage 0 has k=0 (hard min), and the smooth
+        /// chain keeps the interpreter's exact left-operand order. Operands are direct leaves
+        /// or a residual subtree evaluated over its distance-only stream slice (Op = -1).
+        /// Material selection is untouched: ResolveDsdfMaterial still runs the full program.
+        /// </summary>
+        [NoInline]
+        private float DsdfSpineField(float px, float py, float pz, int start, int stageCount,
+            int chainOffset)
+        {
+            float3 localPoint = new float3(px, py, pz);
+            float acc = 1e30f;
+            int p = start;
+            for (int s = 0; s < stageCount; s++)
+            {
+                DsdfPreviewNode stage = dsdfUnionNodes[p++];
+                float group = 1e30f;
+                int operandCount = stage.ChainCount;
+                for (int j = 0; j < operandCount; j++)
+                {
+                    DsdfPreviewNode o = dsdfUnionNodes[p++];
+                    float d;
+                    if (o.Op >= 0)
+                    {
+                        float3 local = DsdfApplyChain(localPoint,
+                            chainOffset + o.ChainStart, o.ChainCount);
+                        d = o.Op <= 0x000C
+                            ? DsdfShader.Primitive(o.Op, local, o.Parameters)
+                            : DsdfShader.Fractal(o.Op, local, o.Parameters);
+                    }
+                    else
+                    {
+                        d = DsdfDistanceField(localPoint.x, localPoint.y, localPoint.z,
+                            o.ChainStart, o.ChainCount, chainOffset, 0xFFFFFFFFu);
+                    }
+                    group = math.min(group, d);
+                }
+                acc = DsdfShader.Smin(acc, group, stage.Parameters.x);
+            }
+            return acc;
+        }
+
         private static float DsdfReadDistance(float4 d0, float4 d1, float4 d2, float4 d3, int index)
         {
             if (index < 0) return 0f;
@@ -1167,6 +1383,44 @@ namespace DivisionEngine
                 else if (local == 1) { d3.y = distance; m3.y = material; }
                 else if (local == 2) { d3.z = distance; m3.z = material; }
                 else { d3.w = distance; m3.w = material; }
+            }
+        }
+
+        /// <summary>Slot write for the distance-only stack (see DsdfWriteStack).</summary>
+        private static void DsdfWriteDistance(ref float4 d0, ref float4 d1, ref float4 d2,
+            ref float4 d3, int index, float distance)
+        {
+            if (index < 0 || index >= 16) return;
+            if (index < 4)
+            {
+                if (index == 0) d0.x = distance;
+                else if (index == 1) d0.y = distance;
+                else if (index == 2) d0.z = distance;
+                else d0.w = distance;
+            }
+            else if (index < 8)
+            {
+                int local = index - 4;
+                if (local == 0) d1.x = distance;
+                else if (local == 1) d1.y = distance;
+                else if (local == 2) d1.z = distance;
+                else d1.w = distance;
+            }
+            else if (index < 12)
+            {
+                int local = index - 8;
+                if (local == 0) d2.x = distance;
+                else if (local == 1) d2.y = distance;
+                else if (local == 2) d2.z = distance;
+                else d2.w = distance;
+            }
+            else
+            {
+                int local = index - 12;
+                if (local == 0) d3.x = distance;
+                else if (local == 1) d3.y = distance;
+                else if (local == 2) d3.z = distance;
+                else d3.w = distance;
             }
         }
 
@@ -1312,7 +1566,7 @@ namespace DivisionEngine
                     // Per-ray leaf mask for certified DSDF instances: a ray that misses every
                     // leaf bound of the hard union cannot see the object at all. The record
                     // range/word come from the compact per-object leaf metadata, so this
-                    // loop never touches the 300-byte object DTO.
+                    // loop never touches the full object DTO.
                     int4 meta = sdfLeafMeta[i];
                     if (meta.y > 0)
                     {
@@ -2582,7 +2836,7 @@ namespace DivisionEngine
             }
 
             occlusion /= math.max(weightSum, 0.0001f);
-            if (DsdfIsCertified(sdf)) occlusion *= DSDF_SELF_AO_GAIN;
+            if (DsdfIsCertified(sdf) || DsdfIsSelfAoProbeSafe(sdf)) occlusion *= DSDF_SELF_AO_GAIN;
             return 1f - math.saturate(occlusion);
         }
 
@@ -2678,13 +2932,19 @@ namespace DivisionEngine
                 // underestimate as surface and draw contour bands. Trace the six short
                 // AO rays instead; they depend on actual surface hits, not field magnitude.
                 bool conservative = IsApproximateDistance(sdf);
+                // Probe-safe conservative DSDF fields (Next 2: smooth unions/subtract with a
+                // small smoothing radius) also use the calibrated 5-probe SDF estimator; see
+                // DsdfCertification.IsSelfAoProbeSafe. It is a quality heuristic for this
+                // estimator only - it never enables cone tests, bounds culls or normal fast paths.
+                bool probeSafe = conservative && DsdfIsSelfAoProbeSafe(sdf);
                 // Certified exact DSDF fields support the cheap 5-sample SDF estimator in
                 // both modes: for them the ray estimator's quantised 6-ray cone is both
                 // slower and worse (see artifacts next1.5/ao-analysis). It is calibrated by
                 // DSDF_SELF_AO_GAIN. Other exact primitives keep the user-selected mode.
-                bool useSdfSamples = !conservative && (selfAoMode == SELF_AO_MODE_SDF || DsdfIsCertified(sdf));
+                bool useSdfSamples = (!conservative && (selfAoMode == SELF_AO_MODE_SDF || DsdfIsCertified(sdf)))
+                    || probeSafe;
                 float3 selfNormal = normal;
-                if (!conservative)
+                if (!conservative || probeSafe)
                 {
                     selfNormal = FastNormalSingleObject(hitPoint, sdf, ref ctr);
                     if (!IsFinite(selfNormal)) selfNormal = normal;
@@ -3912,14 +4172,11 @@ namespace DivisionEngine
                     if (throughput.x + throughput.y + throughput.z >= MIN_THROUGHPUT &&
                         roughness <= sdf.reflectionCutoff)
                     {
-                        // The bounce loop also rejected a reflection direction that grazes
-                        // the surface; reproduce that test here so the reflection kernel
-                        // traces exactly the pixels the single-kernel version traced.
-                        float3 halfVector = PBR.ImportanceSampleGGX(
-                            ReflectionSample(pixel, sampleIndexInPixel, 0), finalNormal, roughAlpha, PI);
-                        float3 reflectDir = math.normalize(math.reflect(rayDir, halfVector));
-                        if (math.dot(reflectDir, normal) >= 0.01f)
-                            primaryFlags |= 8; // reflection will be ray traced
+                        // The reflection kernel re-derives this lobe from the same inputs and
+                        // rejects the rare grazing direction itself (TraceReflection), so the
+                        // bookkeeping does not need to sample the lobe again: bit 8 only marks
+                        // "a reflection ray will be tried".
+                        primaryFlags |= 8; // reflection will be ray traced
                     }
                 }
             }
@@ -5061,9 +5318,11 @@ namespace DivisionEngine
                             // Same outward-normal hemisphere and estimator choice as
                             // CalculateAmbientOcclusion.
                             bool conservative = IsApproximateDistance(sdf);
-                            bool useSdfSamples = !conservative && (selfAoMode == SELF_AO_MODE_SDF || DsdfIsCertified(sdf));
+                            bool probeSafe = conservative && DsdfIsSelfAoProbeSafe(sdf);
+                            bool useSdfSamples = (!conservative && (selfAoMode == SELF_AO_MODE_SDF || DsdfIsCertified(sdf)))
+                                || probeSafe;
                             float3 selfNormal = shadeNormal;
-                            if (!conservative)
+                            if (!conservative || probeSafe)
                             {
                                 selfNormal = FastNormalSingleObject(shadeHitPoint, sdf, ref dbgCtr);
                                 if (!IsFinite(selfNormal)) selfNormal = shadeNormal;

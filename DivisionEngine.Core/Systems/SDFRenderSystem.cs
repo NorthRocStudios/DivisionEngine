@@ -467,6 +467,11 @@ namespace DivisionEngine.Systems
                     shadowDistances = new float3(0f, 100f, 40f),
                 };
 
+                // 1/max(scaling): the world-distance multiplier ObjectSDF needs. scaling is
+                // already clamped to >= EPSILON above, so the reciprocal is finite.
+                curSDF.distanceScale = 1f / math.max(curSDF.scaling.x,
+                    math.max(curSDF.scaling.y, curSDF.scaling.z));
+
                 // Effects
                 if (W.HasComponent<Shadows>(id))
                 {
@@ -662,6 +667,10 @@ namespace DivisionEngine.Systems
                         curSDF.dsdfLeafBoundCount = program.LeafBoundCount;
                         curSDF.dsdfUnionOffset = program.UnionLeafOffset;
                         curSDF.dsdfUnionCount = program.UnionLeafCount;
+                        curSDF.dsdfDistanceOffset = program.DistanceInstructionOffset;
+                        curSDF.dsdfDistanceCount = program.DistanceInstructionCount;
+                        curSDF.dsdfSpineOffset = program.SpineOffset;
+                        curSDF.dsdfSpineStageCount = program.SpineStageCount;
                         curSDF.bounds = DsdfBounds(position: curSDF.position, program.Bounds,
                             transform.rotation, transform.scaling);
 
