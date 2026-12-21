@@ -280,8 +280,7 @@ namespace DivisionEngine.Rendering
         private RWTexture2D<float>? lowResDepthTex;
         private RWTexture2D<float4>? lowResRenderTex; // Optional, for debugging
         private RWTexture2D<float4>? renderTex;
-        private RWTexture2D<float4>? ctssEdgeTex;
-        private RWTexture2D<float4>? ctssEdgeReadTex;
+        private RWTexture2D<float>? ctssEdgeTex;
         private RWTexture2D<float4>? depthNormalsTex;
 
         /// <summary>Primary hit position per pixel; the secondary SDF passes trace from it.</summary>
@@ -294,6 +293,7 @@ namespace DivisionEngine.Rendering
         private StructuredBuffer<float4>? sdfBoundsBuffer;
         private StructuredBuffer<DsdfLeafBound>? sdfLeafBoundsBuffer;
         private StructuredBuffer<int4>? sdfLeafMetaBuffer;
+        private StructuredBuffer<SDFGroupBound>? sdfGroupsBuffer;
         private StructuredBuffer<SDFLightDTO>? lightsBuffer;
         private Buffer<uint>? textureBuffer;
         private StructuredBuffer<TextureMetadata>? textureMetaBuffer;
@@ -2392,6 +2392,11 @@ namespace DivisionEngine.Rendering
             float4[] sdfBoundDTO = new float4[sdfObjDTO.Length];
             for (int i = 0; i < sdfObjDTO.Length; i++) sdfBoundDTO[i] = sdfObjDTO[i].bounds;
 
+            // B1 two-level candidate groups: a small conservative sphere per spatially
+            // clustered object set. Below SdfGroupMinObjects (40) this returns no groups and
+            // the shader runs its original flat mask scan.
+            SDFGroupBound[] sdfGroupDTO = BuildSdfGroups(sdfBoundDTO, out int sdfGroupCount);
+
             // Next 1.5 per-ray leaf mask: expand each certified DSDF program's local leaf
             // bounding lobes into world-space records and give every masked DSDF instance
             // its own 32-bit leaf-mask word (up to four instances; the rest stay unmasked).
@@ -2432,6 +2437,19 @@ namespace DivisionEngine.Rendering
             }
             DsdfLeafBound[] leafBoundArray = leafBoundDTO.Count > 0 ? [.. leafBoundDTO] : new DsdfLeafBound[1];
 
+            // A1 dispatch gates. These DTO flags are a safe superset of the per-hit flags in
+            // SDFShader3D: ResolveDsdfMaterial can only clear hasRefraction (never set it), and
+            // TracePrimary only sets the reflection bits when hasReflection != 0 and
+            // reflectionMaxBounces > 1.
+            bool anyReflection = false;
+            bool anyRefraction = false;
+            for (int i = 0; i < sdfObjDTO.Length; i++)
+            {
+                SDFObjectDTO dto = sdfObjDTO[i];
+                if (dto.hasReflection != 0 && dto.reflectionMaxBounces > 1) anyReflection = true;
+                if (dto.hasRefraction != 0) anyRefraction = true;
+            }
+
             try
             {
                 // Resolve the camera before the frame targets are created: whether the
@@ -2467,18 +2485,13 @@ namespace DivisionEngine.Rendering
                         Pixels = new float4[texWidth * texHeight];
                     }
 
-                    // Cone-edge mask for CTSS. ExecuteEdge writes the UAV; CopyTo makes
-                    // an SRV copy for Execute (a dispatch cannot consume the same texture
-                    // as a UAV and an SRV).
+                    // Cone-edge coverage for CTSS. ExecuteEdge writes it and Execute /
+                    // ExecuteSer read the same UAV back after the dispatch's UAV barrier
+                    // (DivisionCompute barriers every used UAV); no SRV copy is needed.
                     if (ctssEdgeTex == null || ctssEdgeTex.Width != texWidth || ctssEdgeTex.Height != texHeight)
                     {
                         ctssEdgeTex?.Dispose();
-                        ctssEdgeTex = Context!.CreateRWTexture2D<float4>(texWidth, texHeight);
-                    }
-                    if (ctssEdgeReadTex == null || ctssEdgeReadTex.Width != texWidth || ctssEdgeReadTex.Height != texHeight)
-                    {
-                        ctssEdgeReadTex?.Dispose();
-                        ctssEdgeReadTex = Context!.CreateRWTexture2D<float4>(texWidth, texHeight);
+                        ctssEdgeTex = Context!.CreateRWTexture2D<float>(texWidth, texHeight);
                     }
 
                     // Build low res depth prepass buffer
@@ -2626,6 +2639,17 @@ namespace DivisionEngine.Rendering
                     }
                     else sdfLeafMetaBuffer.SetData(sdfLeafMetaDTO);
                     if (sdfLeafMetaBuffer == null) return;
+
+                    // B1 groups: a sentinel record keeps the buffer bindable when the flat
+                    // path is active (sdfGroupCount == 0 means the shader ignores it).
+                    SDFGroupBound[] groupUpload = sdfGroupDTO.Length > 0 ? sdfGroupDTO : [default];
+                    if (sdfGroupsBuffer?.Length != groupUpload.Length)
+                    {
+                        sdfGroupsBuffer?.Dispose();
+                        sdfGroupsBuffer = Context?.CreateStructuredBuffer(groupUpload);
+                    }
+                    else sdfGroupsBuffer.SetData(groupUpload);
+                    if (sdfGroupsBuffer == null) return;
                     profileObjEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
 
                     if (lightsBuffer?.Length != sdfLightsDTO.Length)
@@ -2727,6 +2751,13 @@ namespace DivisionEngine.Rendering
                     }
                     bool ctssEnabled = sdfCamera?.enableCtss == true;
 
+                    // A1 secondary gates. Debug views 16/21 and counter modes 24..32 read the
+                    // kernels' own outputs; only the normal frame may skip them. The env A/B
+                    // hook DIVISION_DISABLE_SECONDARY_GATE=1 keeps the old unconditional dispatch.
+                    bool gateSecondaries = CurrentDebugMode == DebugMode.None && !s_disableSecondaryGate;
+                    bool runReflection = anyReflection || !gateSecondaries;
+                    bool runRefraction = anyRefraction || !gateSecondaries;
+
                     profileSetupEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
                     DivisionShader sdfShader = GetShader(typeof(SDFShader3D));
                     sdfShader.SetFloat("width", texWidth);
@@ -2750,12 +2781,14 @@ namespace DivisionEngine.Rendering
                     };
                     sdfShader.SetInt("ctssDebug", ctssEnabled ? ctssDebug : 0);
                     sdfShader.SetInt("enableSer", CtssSerEnabled ? 1 : 0);
+                    sdfShader.SetInt("anyReflection", anyReflection ? 1 : 0);
+                    sdfShader.SetInt("anyRefraction", anyRefraction ? 1 : 0);
+                    sdfShader.SetInt("sdfGroupCount", sdfGroupCount);
                     SelfAoMode selfAoMode = SelfAoModeOverride ?? EngineSettings.Instance.SelfAmbientOcclusionMode;
                     sdfShader.SetInt("selfAoMode", (int)selfAoMode);
                     sdfShader.SetStructuredBuffer("worldData", SDFRenderSystem.WorldDataBuffer!);
                     sdfShader.SetRWTexture2D("outputTexture", renderTex!);
                     sdfShader.SetRWTexture2D("edgeMaskWrite", ctssEdgeTex!);
-                    sdfShader.SetTexture2D("edgeMaskRead", ctssEdgeReadTex!);
                     sdfShader.SetRWTexture2D("depthNormals", depthNormalsTex!);
                     sdfShader.SetRWTexture2D("primaryPosition", primaryPositionTex!);
                     sdfShader.SetRWBuffer("entityIdBuffer", objectIdBuffer!);
@@ -2766,6 +2799,7 @@ namespace DivisionEngine.Rendering
                     sdfShader.SetStructuredBuffer("sdfBounds", sdfBoundsBuffer);
                     sdfShader.SetStructuredBuffer("sdfLeafBounds", sdfLeafBoundsBuffer);
                     sdfShader.SetStructuredBuffer("sdfLeafMeta", sdfLeafMetaBuffer);
+                    sdfShader.SetStructuredBuffer("sdfGroups", sdfGroupsBuffer);
                     sdfShader.SetStructuredBuffer("lights", lightsBuffer);
                     sdfShader.SetBuffer("textureData", textureBuffer!);
                     sdfShader.SetStructuredBuffer("textureMetadata", textureMetaBuffer!);
@@ -2796,27 +2830,19 @@ namespace DivisionEngine.Rendering
                         try
                         {
                             if (ctssEnabled)
-                            {
                                 TimedKernel("ExecuteEdge", GpuTimingCapture.SlotExecuteEdge);
-
-                                // The CTSS edge-mask copy is its own submission (it
-                                // cannot share our open command list), so close this
-                                // batch, copy, then reopen the timed batch.
-                                DivisionCommandList edgeBatch = timedList!;
-                                timedList = null;
-                                edgeBatch.Submit();
-                                edgeBatch.Dispose();
-                                ctssEdgeTex!.CopyTo(ctssEdgeReadTex!);
-                                timedList = Context!.DirectQueue.CreateCommandList();
-                            }
 
                             TimedKernel("Execute", GpuTimingCapture.SlotExecute);
 
-                            if (ctssEnabled)
+                            // CTSS SER has a static enable switch; when it is off the shader
+                            // returns immediately, so skip the dispatch (and its timing slot).
+                            if (ctssEnabled && CtssSerEnabled)
                                 TimedKernel("ExecuteSer", GpuTimingCapture.SlotExecuteSer);
 
-                            TimedKernel("ExecuteReflection", GpuTimingCapture.SlotExecuteReflection);
-                            TimedKernel("ExecuteRefraction", GpuTimingCapture.SlotExecuteRefraction);
+                            if (runReflection)
+                                TimedKernel("ExecuteReflection", GpuTimingCapture.SlotExecuteReflection);
+                            if (runRefraction)
+                                TimedKernel("ExecuteRefraction", GpuTimingCapture.SlotExecuteRefraction);
 
                             if (CurrentDebugMode != DebugMode.None)
                                 TimedKernel("ExecuteDebug", GpuTimingCapture.SlotExecuteDebug);
@@ -2836,10 +2862,7 @@ namespace DivisionEngine.Rendering
                     else
                     {
                         if (ctssEnabled)
-                        {
                             sdfShader.Dispatch2D(sdfShader.FindKernel("ExecuteEdge"), dispatchWidth, dispatchHeight);
-                            ctssEdgeTex!.CopyTo(ctssEdgeReadTex!);
-                        }
                         // Three passes over the same bindings, in order: the primary trace
                         // writes the G-buffer (colour, depth/normals, material, ids), the
                         // reflection and refraction kernels read that G-buffer back and trace
@@ -2851,7 +2874,7 @@ namespace DivisionEngine.Rendering
                         // the background side of a partially covered pixel, then sub-pixel edge
                         // reconstruction for internal edges. They are separate kernels so the
                         // primary kernel keeps a single inlined shading graph.
-                        if (ctssEnabled)
+                        if (ctssEnabled && CtssSerEnabled)
                         {
                             int serKernel = sdfShader.FindKernel("ExecuteSer");
                             if (serKernel >= 0)
@@ -2860,12 +2883,18 @@ namespace DivisionEngine.Rendering
 
                         // Gated so a shader compiled from an older HLSL dump (see
                         // DIVISION_SHADER_HLSL_OVERRIDE) can still be dispatched.
-                        int reflectionKernel = sdfShader.FindKernel("ExecuteReflection");
-                        if (reflectionKernel >= 0)
-                            sdfShader.Dispatch2D(reflectionKernel, dispatchWidth, dispatchHeight);
-                        int refractionKernel = sdfShader.FindKernel("ExecuteRefraction");
-                        if (refractionKernel >= 0)
-                            sdfShader.Dispatch2D(refractionKernel, dispatchWidth, dispatchHeight);
+                        if (runReflection)
+                        {
+                            int reflectionKernel = sdfShader.FindKernel("ExecuteReflection");
+                            if (reflectionKernel >= 0)
+                                sdfShader.Dispatch2D(reflectionKernel, dispatchWidth, dispatchHeight);
+                        }
+                        if (runRefraction)
+                        {
+                            int refractionKernel = sdfShader.FindKernel("ExecuteRefraction");
+                            if (refractionKernel >= 0)
+                                sdfShader.Dispatch2D(refractionKernel, dispatchWidth, dispatchHeight);
+                        }
                         if (CurrentDebugMode != DebugMode.None)
                         {
                             int debugKernel = sdfShader.FindKernel("ExecuteDebug");
@@ -3775,6 +3804,7 @@ namespace DivisionEngine.Rendering
             SafeDispose(sdfBoundsBuffer, nameof(sdfBoundsBuffer));
             SafeDispose(sdfLeafBoundsBuffer, nameof(sdfLeafBoundsBuffer));
             SafeDispose(sdfLeafMetaBuffer, nameof(sdfLeafMetaBuffer));
+            SafeDispose(sdfGroupsBuffer, nameof(sdfGroupsBuffer));
             SafeDispose(lightsBuffer, nameof(lightsBuffer));
             SafeDispose(kernelBuffer, nameof(kernelBuffer));
             SafeDispose(textureBuffer, nameof(textureBuffer));
@@ -3788,7 +3818,6 @@ namespace DivisionEngine.Rendering
             SafeDispose(dsdfUnionNodeBuffer, nameof(dsdfUnionNodeBuffer));
             SafeDispose(fxaaInputTex, nameof(fxaaInputTex));
             SafeDispose(ctssEdgeTex, nameof(ctssEdgeTex));
-            SafeDispose(ctssEdgeReadTex, nameof(ctssEdgeReadTex));
             // Post-process owns its own shaders and targets; drop it before the cached
             // shaders so nothing it shares is disposed after its owner.
             SafeDispose(divisionPostProcess, nameof(divisionPostProcess));
@@ -3839,7 +3868,6 @@ namespace DivisionEngine.Rendering
 
             renderTex = null;
             ctssEdgeTex = null;
-            ctssEdgeReadTex = null;
             postProcessTex = null;
             reflectionTex = null;
             refractionTex = null;
@@ -3872,6 +3900,7 @@ namespace DivisionEngine.Rendering
             sdfBoundsBuffer = null;
             sdfLeafBoundsBuffer = null;
             sdfLeafMetaBuffer = null;
+            sdfGroupsBuffer = null;
             lightsBuffer = null;
             kernelBuffer = null;
             textureBuffer = null;
@@ -4043,6 +4072,151 @@ namespace DivisionEngine.Rendering
             {
                 Debug.Warning($"Renderer: failed to dispose '{name}' during cleanup", ex);
             }
+        }
+
+        // ---- B1: two-level candidate groups --------------------------------------------
+        // A group is a conservative world sphere around up to SdfGroupLeafCap objects. The
+        // shader tests groups before the per-object bound tests; a group miss clears all its
+        // members at once. The member test itself still runs after a group hit, so the final
+        // candidate mask is bit-identical to the flat scan. Groups are only built from the
+        // first 128 objects (the mask width); objects beyond that keep the original tail loop.
+        private const int SdfGroupLeafCap = 12;
+        // Measured crossover on the benchmark cloud: N=30 (33 objects) grouped is ~0.3 ms
+        // slower than the flat scan, while N=50/80/100 grouped is faster (up to ~1 ms at
+        // N=100). Enable at 40 objects so the N=30 gate stays flat and N>=50 uses groups.
+        private const int SdfGroupMinObjects = 40;
+        private const int SdfGroupMaskLimit = 128;
+
+        /// <summary>Test-only A/B hook: set DIVISION_DISABLE_GROUP_CULL=1 to run the flat mask scan.</summary>
+        private static readonly bool s_disableGroupCull =
+            System.Environment.GetEnvironmentVariable("DIVISION_DISABLE_GROUP_CULL") == "1";
+
+        /// <summary>Test-only A/B hook: keep the old unconditional secondary dispatches.</summary>
+        private static readonly bool s_disableSecondaryGate =
+            System.Environment.GetEnvironmentVariable("DIVISION_DISABLE_SECONDARY_GATE") == "1";
+
+        private static bool AnyGroupBits(uint4 mask) => (mask.x | mask.y | mask.z | mask.w) != 0u;
+
+        private static uint4 SetGroupObjectBit(uint4 mask, int i)
+        {
+            if (i < 32) mask.x |= 1u << i;
+            else if (i < 64) mask.y |= 1u << (i - 32);
+            else if (i < 96) mask.z |= 1u << (i - 64);
+            else mask.w |= 1u << (i - 96);
+            return mask;
+        }
+
+        /// <summary>
+        /// Builds the two-level candidate groups for the current frame. Returns no groups
+        /// (sdfGroupCount = 0) below <see cref="SdfGroupMinObjects"/> objects so small scenes
+        /// keep the original flat mask scan unchanged.
+        /// </summary>
+        private static SDFGroupBound[] BuildSdfGroups(float4[] bounds, out int groupCount)
+        {
+            groupCount = 0;
+            if (s_disableGroupCull) return [];
+            if (bounds.Length < SdfGroupMinObjects) return [];
+
+            int eligible = Math.Min(bounds.Length, SdfGroupMaskLimit);
+            List<int> finite = new(eligible);
+            uint4 always = new(0u, 0u, 0u, 0u);
+            for (int i = 0; i < eligible; i++)
+            {
+                if (bounds[i].w > 1e7f) always = SetGroupObjectBit(always, i);
+                else finite.Add(i);
+            }
+
+            List<SDFGroupBound> groups = new();
+            PartitionSdfGroups(finite, bounds, groups);
+            // Infinite/uncullable bounds stay always-included in one group, so a 1e9 terrain
+            // never poisons a finite group's sphere.
+            if (AnyGroupBits(always))
+                groups.Add(new SDFGroupBound { sphere = new float4(0f, 0f, 0f, 1e9f), objectMask = always });
+
+            groupCount = groups.Count;
+            return [.. groups];
+        }
+
+        /// <summary>
+        /// Deterministic widest-axis median-split kd partition of the finite object indices,
+        /// leaving groups of at most <see cref="SdfGroupLeafCap"/> members. Object index order
+        /// is never changed; the members are only redistributed across group masks.
+        /// </summary>
+        private static void PartitionSdfGroups(List<int> members, float4[] bounds, List<SDFGroupBound> groups)
+        {
+            if (members.Count <= SdfGroupLeafCap)
+            {
+                groups.Add(MakeSdfGroup(members, bounds));
+                return;
+            }
+
+            float minX = float.MaxValue, minY = float.MaxValue, minZ = float.MaxValue;
+            float maxX = float.MinValue, maxY = float.MinValue, maxZ = float.MinValue;
+            foreach (int i in members)
+            {
+                float4 b = bounds[i];
+                minX = Math.Min(minX, b.x); maxX = Math.Max(maxX, b.x);
+                minY = Math.Min(minY, b.y); maxY = Math.Max(maxY, b.y);
+                minZ = Math.Min(minZ, b.z); maxZ = Math.Max(maxZ, b.z);
+            }
+            float spanX = maxX - minX, spanY = maxY - minY, spanZ = maxZ - minZ;
+            int axis;
+            if (spanX >= spanY && spanX >= spanZ) axis = 0;
+            else if (spanY >= spanZ) axis = 1;
+            else axis = 2;
+            float span = axis == 0 ? spanX : axis == 1 ? spanY : spanZ;
+            if (span <= 0f)
+            {
+                groups.Add(MakeSdfGroup(members, bounds));
+                return;
+            }
+
+            members.Sort((a, b) =>
+            {
+                float ca = axis == 0 ? bounds[a].x : axis == 1 ? bounds[a].y : bounds[a].z;
+                float cb = axis == 0 ? bounds[b].x : axis == 1 ? bounds[b].y : bounds[b].z;
+                int c = ca.CompareTo(cb);
+                return c != 0 ? c : a.CompareTo(b);
+            });
+            int mid = members.Count / 2;
+            PartitionSdfGroups(members.GetRange(0, mid), bounds, groups);
+            PartitionSdfGroups(members.GetRange(mid, members.Count - mid), bounds, groups);
+        }
+
+        /// <summary>
+        /// Makes one group: the midpoint of the union AABB and a radius covering every
+        /// member's object-test sphere (same 1.001 + 0.01 padding as the object test).
+        /// </summary>
+        private static SDFGroupBound MakeSdfGroup(List<int> members, float4[] bounds)
+        {
+            float minX = float.MaxValue, minY = float.MaxValue, minZ = float.MaxValue;
+            float maxX = float.MinValue, maxY = float.MinValue, maxZ = float.MinValue;
+            foreach (int i in members)
+            {
+                float4 b = bounds[i];
+                minX = Math.Min(minX, b.x - b.w); maxX = Math.Max(maxX, b.x + b.w);
+                minY = Math.Min(minY, b.y - b.w); maxY = Math.Max(maxY, b.y + b.w);
+                minZ = Math.Min(minZ, b.z - b.w); maxZ = Math.Max(maxZ, b.z + b.w);
+            }
+            float cx = (minX + maxX) * 0.5f;
+            float cy = (minY + maxY) * 0.5f;
+            float cz = (minZ + maxZ) * 0.5f;
+            double r0 = 0.0;
+            foreach (int i in members)
+            {
+                double dx = (double)bounds[i].x - cx;
+                double dy = (double)bounds[i].y - cy;
+                double dz = (double)bounds[i].z - cz;
+                double reach = Math.Sqrt(dx * dx + dy * dy + dz * dz) + bounds[i].w;
+                if (reach > r0) r0 = reach;
+            }
+            uint4 mask = new(0u, 0u, 0u, 0u);
+            foreach (int i in members) mask = SetGroupObjectBit(mask, i);
+            return new SDFGroupBound
+            {
+                sphere = new float4(cx, cy, cz, (float)(r0 * 1.001 + 0.01)),
+                objectMask = mask
+            };
         }
     }
 

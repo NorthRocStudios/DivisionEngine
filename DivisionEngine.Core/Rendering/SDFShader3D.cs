@@ -68,17 +68,31 @@ namespace DivisionEngine
         /// </summary>
         public float2 jitter;
 
+        /// <summary>
+        /// 1 when any DTO can trace a reflection ray (hasReflection != 0 and
+        /// reflectionMaxBounces > 1). When 0 the CPU skipped ExecuteReflection and Execute
+        /// writes the (0,0,0,1) channel value the kernel's early-out would have written.
+        /// </summary>
+        public int anyReflection;
+
+        /// <summary>1 when any DTO has hasRefraction != 0; 0 means ExecuteRefraction was skipped.</summary>
+        public int anyRefraction;
+
+        /// <summary>Number of two-level candidate groups; 0 = flat per-object mask scan.</summary>
+        public int sdfGroupCount;
+
         /// <summary>World/scene uniforms.</summary>
         [ShaderResource] public StructuredBuffer<SDFWorldDTO> worldData;
 
         /// <summary>Colour target. Named outputTexture because 'texture' is reserved in HLSL.</summary>
         [ShaderResource] public RWTexture2D<float4> outputTexture;
 
-        /// <summary>Per-pixel cone-edge mask written by the ExecuteEdge kernel (1 = supersample).</summary>
-        [ShaderResource] public RWTexture2D<float4> edgeMaskWrite;
-
-        /// <summary>Read-side copy of the cone-edge mask (separate texture for the SRV).</summary>
-        [ShaderResource] public Texture2D<float4> edgeMaskRead;
+        /// <summary>
+        /// Per-pixel CTSS cone-edge coverage written by ExecuteEdge (1 = fully covered).
+        /// Execute and ExecuteSer read it back as a UAV: DivisionCompute barriers every
+        /// dispatch's used UAVs, so the SRV copy of the mask is no longer needed.
+        /// </summary>
+        [ShaderResource] public RWTexture2D<float> edgeMaskWrite;
 
         /// <summary>Depth (r) and world normals (gba) target.</summary>
         [ShaderResource] public RWTexture2D<float4> depthNormals;
@@ -173,6 +187,9 @@ namespace DivisionEngine
         /// DsdfScenePrograms.Build). Used by the distance-only union evaluator.
         /// </summary>
         [ShaderResource] public StructuredBuffer<DsdfPreviewNode> dsdfUnionNodes;
+
+        /// <summary>Two-level candidate groups read by RayCandidateMask (see SDFGroupBound).</summary>
+        [ShaderResource] public StructuredBuffer<SDFGroupBound> sdfGroups;
 
         // Main constants
         const float EPSILON = 0.0001f;
@@ -1538,62 +1555,113 @@ namespace DivisionEngine
         /// included. The tiny radial and segment padding makes the test conservative against
         /// floating-point rounding; the bounds already carry the 5% + 0.01 inflation.
         /// </summary>
+        private static bool RayTouchesBoundSphere(float3 rayOrigin, float3 rayDir, float4 b, float limitT)
+        {
+            if (b.w > 1e7f) return true; // infinite/uncullable bound
+            float radius = b.w * 1.001f + 0.01f;
+            float3 oc = rayOrigin - b.xyz;
+            float bdot = math.dot(oc, rayDir);
+            float c = math.dot(oc, oc) - radius * radius;
+            float disc = bdot * bdot - c;
+            if (disc < 0f) return false;
+            float root = math.sqrt(disc);
+            return -bdot + root >= -0.01f && -bdot - root <= limitT;
+        }
+
+        /// <summary>Retests one 32-bit member word of a group against the object spheres.</summary>
+        private uint FilterObjectWord(uint bits, int baseIndex, float3 rayOrigin, float3 rayDir, float limitT)
+        {
+            uint kept = 0u;
+            while (bits != 0u)
+            {
+                int bit = (int)math.firstbitlow(bits);
+                bits &= bits - 1u;
+                if (RayTouchesBoundSphere(rayOrigin, rayDir, sdfBounds[baseIndex + bit], limitT))
+                    kept |= 1u << bit;
+            }
+            return kept;
+        }
+
+        /// <summary>Applies the per-object leaf-AABB filter to one 32-bit candidate word.</summary>
+        private uint FilterLeafWord(uint bits, int baseIndex, float3 rayOrigin, float3 rayDir,
+            float limitT, ref uint4 leafMask)
+        {
+            uint kept = 0u;
+            while (bits != 0u)
+            {
+                int bit = (int)math.firstbitlow(bits);
+                bits &= bits - 1u;
+                int i = baseIndex + bit;
+                int4 meta = sdfLeafMeta[i];
+                if (meta.y > 0)
+                {
+                    uint leafBits = 0u;
+                    for (int j = 0; j < meta.y; j++)
+                    {
+                        DsdfLeafBound leaf = sdfLeafBounds[meta.x + j];
+                        if (RayTouchesAabb(rayOrigin, rayDir, leaf.Min.xyz, leaf.Max.xyz,
+                                0.01f, -0.01f, limitT))
+                            leafBits |= 1u << leaf.LeafIndex;
+                    }
+                    if (leafBits == 0u) continue;
+                    if (meta.z == 0) leafMask.x |= leafBits;
+                    else if (meta.z == 1) leafMask.y |= leafBits;
+                    else if (meta.z == 2) leafMask.z |= leafBits;
+                    else leafMask.w |= leafBits;
+                }
+                kept |= 1u << bit;
+            }
+            return kept;
+        }
+
+        /// <summary>
+        /// Builds the per-ray candidate mask. When the CPU supplied two-level groups, their
+        /// conservative spheres are tested first, then each surviving group's members are
+        /// retested with the same object-sphere test as before, so the final object mask and
+        /// leaf mask stay bit-identical to the flat scan. With sdfGroupCount == 0 (below the
+        /// CPU threshold) the original flat loop runs unchanged.
+        /// </summary>
         private uint4 RayCandidateMask(float3 rayOrigin, float3 rayDir, float farT, out uint4 leafMask)
         {
             uint m0 = 0u, m1 = 0u, m2 = 0u, m3 = 0u;
-            uint lm0 = 0u, lm1 = 0u, lm2 = 0u, lm3 = 0u;
             int count = sdfObjects.Length;
             float limitT = farT + 0.01f;
-            for (int i = 0; i < count && i < 128; i++)
+
+            if (sdfGroupCount > 0)
             {
-                float4 b = sdfBounds[i];
-                bool include = b.w > 1e7f; // infinite/uncullable bound
-                if (!include)
+                for (int g = 0; g < sdfGroupCount; g++)
                 {
-                    float radius = b.w * 1.001f + 0.01f;
-                    float3 oc = rayOrigin - b.xyz;
-                    float bdot = math.dot(oc, rayDir);
-                    float c = math.dot(oc, oc) - radius * radius;
-                    float disc = bdot * bdot - c;
-                    if (disc >= 0f)
-                    {
-                        float root = math.sqrt(disc);
-                        include = -bdot + root >= -0.01f && -bdot - root <= limitT;
-                    }
-                }
-                if (include)
-                {
-                    // Per-ray leaf mask for certified DSDF instances: a ray that misses every
-                    // leaf bound of the hard union cannot see the object at all. The record
-                    // range/word come from the compact per-object leaf metadata, so this
-                    // loop never touches the full object DTO.
-                    int4 meta = sdfLeafMeta[i];
-                    if (meta.y > 0)
-                    {
-                        uint bits = 0u;
-                        for (int j = 0; j < meta.y; j++)
-                        {
-                            DsdfLeafBound leaf = sdfLeafBounds[meta.x + j];
-                            if (RayTouchesAabb(rayOrigin, rayDir, leaf.Min.xyz, leaf.Max.xyz,
-                                    0.01f, -0.01f, limitT))
-                                bits |= 1u << leaf.LeafIndex;
-                        }
-                        if (bits == 0u) include = false;
-                        else if (meta.z == 0) lm0 |= bits;
-                        else if (meta.z == 1) lm1 |= bits;
-                        else if (meta.z == 2) lm2 |= bits;
-                        else lm3 |= bits;
-                    }
-                    if (include)
-                    {
-                        if (i < 32) m0 |= 1u << i;
-                        else if (i < 64) m1 |= 1u << (i - 32);
-                        else if (i < 96) m2 |= 1u << (i - 64);
-                        else m3 |= 1u << (i - 96);
-                    }
+                    SDFGroupBound group = sdfGroups[g];
+                    if (!RayTouchesBoundSphere(rayOrigin, rayDir, group.sphere, limitT)) continue;
+                    // A group hit only selects work: retest every member with the unchanged
+                    // object-level test so a group sphere never adds or drops a candidate.
+                    m0 |= FilterObjectWord(group.objectMask.x, 0, rayOrigin, rayDir, limitT);
+                    m1 |= FilterObjectWord(group.objectMask.y, 32, rayOrigin, rayDir, limitT);
+                    m2 |= FilterObjectWord(group.objectMask.z, 64, rayOrigin, rayDir, limitT);
+                    m3 |= FilterObjectWord(group.objectMask.w, 96, rayOrigin, rayDir, limitT);
                 }
             }
-            leafMask = new uint4(lm0, lm1, lm2, lm3);
+            else
+            {
+                for (int i = 0; i < count && i < 128; i++)
+                {
+                    if (!RayTouchesBoundSphere(rayOrigin, rayDir, sdfBounds[i], limitT)) continue;
+                    if (i < 32) m0 |= 1u << i;
+                    else if (i < 64) m1 |= 1u << (i - 32);
+                    else if (i < 96) m2 |= 1u << (i - 64);
+                    else m3 |= 1u << (i - 96);
+                }
+            }
+
+            // Per-ray leaf mask for certified DSDF instances: a ray that misses every leaf
+            // bound of the hard union cannot see the object at all. Only object-test
+            // survivors are leaf-filtered; same metadata, same AABB test as the old loop.
+            uint4 lm = new uint4(0u, 0u, 0u, 0u);
+            m0 = FilterLeafWord(m0, 0, rayOrigin, rayDir, limitT, ref lm);
+            m1 = FilterLeafWord(m1, 32, rayOrigin, rayDir, limitT, ref lm);
+            m2 = FilterLeafWord(m2, 64, rayOrigin, rayDir, limitT, ref lm);
+            m3 = FilterLeafWord(m3, 96, rayOrigin, rayDir, limitT, ref lm);
+            leafMask = lm;
             return new uint4(m0, m1, m2, m3);
         }
 
@@ -1742,6 +1810,46 @@ namespace DivisionEngine
         }
 
         /// <summary>
+        /// Analytic world-space normal for the exact primitives with a closed-form gradient
+        /// (sphere, rounded box), when their scale is uniform within the 2 % tolerance used
+        /// elsewhere. Returns false so the caller falls back to the four-tap gradient.
+        /// </summary>
+        private static bool TryAnalyticPrimitiveNormal(float3 pos, SDFObjectDTO sdf, out float3 normal)
+        {
+            normal = new float3(0f);
+            float3 s = sdf.scaling;
+            float smallest = math.min(s.x, math.min(s.y, s.z));
+            float largest = math.max(s.x, math.max(s.y, s.z));
+            if (largest > smallest * 1.02f) return false;
+
+            float3 local = ShaderMath.WorldToLocalPoint(pos, sdf.position, sdf.rotation, sdf.scaling);
+            if (sdf.type == 0)
+            {
+                normal = LocalNormalToWorld(math.normalize(local), sdf);
+                return true;
+            }
+            if (sdf.type == 2)
+            {
+                float r = sdf.parameters.w;
+                float3 q = math.abs(local) - sdf.parameters.xyz + new float3(r);
+                float3 g = math.max(q, new float3(0f));
+                if (g.x + g.y + g.z <= 0f)
+                {
+                    if (q.x >= q.y && q.x >= q.z) g = new float3(math.sign(local.x), 0f, 0f);
+                    else if (q.y >= q.z) g = new float3(0f, math.sign(local.y), 0f);
+                    else g = new float3(0f, 0f, math.sign(local.z));
+                }
+                else
+                {
+                    g *= math.sign(local);
+                }
+                normal = LocalNormalToWorld(math.normalize(g), sdf);
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
         /// Computes a surface normal using only the known hit object's own primitive
         /// field, instead of the full multi-object WorldSDF. Cuts normal calculation
         /// from O(4 * totalObjectCount) world samples down to O(4) - since WorldSDF is
@@ -1752,6 +1860,7 @@ namespace DivisionEngine
         /// </summary>
         private float3 FastNormalSingleObject(float3 pos, SDFObjectDTO sdf, ref float4 ctr)
         {
+            if (TryAnalyticPrimitiveNormal(pos, sdf, out float3 analyticNormal)) return analyticNormal;
             float h = EPSILON * 50;
             float3 k0 = new float3(1f, -1f, -1f);
             float3 k1 = new float3(-1f, -1f, 1f);
@@ -1824,6 +1933,12 @@ namespace DivisionEngine
         /// </remarks>
         private float3 ObjectNormal(float3 pos, SDFObjectDTO sdf, float epsilon, ref float4 ctr)
         {
+            // The sphere's analytic gradient is smooth everywhere, so it is valid at the
+            // pixel-scale epsilon SER uses. The rounded box is left on the finite-difference
+            // path here: its gradient is discontinuous at the bevel, and that jump is exactly
+            // what SER's small-vs-large normal test looks for.
+            if (sdf.type == 0 && TryAnalyticPrimitiveNormal(pos, sdf, out float3 analyticNormal))
+                return analyticNormal;
             float3 k0 = new float3(1f, -1f, -1f);
             float3 k1 = new float3(-1f, -1f, 1f);
             float3 k2 = new float3(-1f, 1f, -1f);
@@ -2761,6 +2876,18 @@ namespace DivisionEngine
         // material's AO strength, range and falloff, so there are no extra material fields.
 
         /// <summary>
+        /// Applies the material's ambient-occlusion falloff exponent. The default is 2,
+        /// which DXC would otherwise lower to a log2/exp2 pair; a multiply is cheaper and
+        /// agrees within rounding for the bounded [0,1] inputs used by AO.
+        /// </summary>
+        private static float AoFalloff(float value, float falloff)
+        {
+            if (falloff == 2f) return value * value;
+            if (falloff == 1f) return value;
+            return math.pow(value, falloff);
+        }
+
+        /// <summary>
         /// Distance-to-the-second-closest-object ambient occlusion. The hit object is
         /// excluded so its own field cannot occlude itself here.
         /// </summary>
@@ -2805,7 +2932,7 @@ namespace DivisionEngine
 
             if (worldDist >= occlusionRadius) return 1f; // No object found within radius
             float occlusion = 1f - math.saturate(worldDist / occlusionRadius);
-            occlusion = math.pow(occlusion, aoValues.z);
+            occlusion = AoFalloff(occlusion, aoValues.z);
             return 1f - occlusion;
         }
 
@@ -2830,7 +2957,7 @@ namespace DivisionEngine
                 // On a flat or convex surface the probe is at least h from the object.
                 // Anything closer means geometry crosses the tangent plane above the hit.
                 float localOcclusion = math.saturate((h - dist) / h);
-                float weight = math.pow(math.saturate(1f - t), falloff);
+                float weight = AoFalloff(math.saturate(1f - t), falloff);
                 occlusion += localOcclusion * weight;
                 weightSum += weight;
             }
@@ -2899,7 +3026,7 @@ namespace DivisionEngine
                 }
 
                 if (occluded)
-                    occlusion += math.pow(math.saturate(1f - hitDistance / range), falloff);
+                    occlusion += AoFalloff(math.saturate(1f - hitDistance / range), falloff);
             }
 
             occlusion /= SELF_AO_RAY_COUNT;
@@ -4225,8 +4352,10 @@ namespace DivisionEngine
         /// </summary>
         private bool LoadPrimaryHit(int2 pixel, float3 rayDir, out int objectIndex,
             out float3 hitPoint, out float depth, out float3 normal, out float3 finalNormal,
-            out float3 albedo, out float metallic, out float roughness, out float terrainAO)
+            out float3 albedo, out float metallic, out float roughness, out float terrainAO,
+            out SDFObjectDTO resolvedSdf)
         {
+            resolvedSdf = default(SDFObjectDTO);
             finalNormal = new float3(0f);
             albedo = new float3(0f);
             metallic = 0f;
@@ -4238,6 +4367,9 @@ namespace DivisionEngine
 
             SDFObjectDTO sdf = sdfObjects[objectIndex];
             sdf = ResolveDsdfMaterial(sdf, hitPoint);
+            // Return the already-resolved DTO: reflection used to call ResolveDsdfMaterial a
+            // second time on the same hit (a full extra DSDF material program on Warden).
+            resolvedSdf = sdf;
             if (sdf.type == 9 && sdf.terrainDataIndex >= 0 && sdf.terrainDataIndex < terrainMetadata.Length)
             {
                 TerrainDTO terrainMeta = terrainMetadata[sdf.terrainDataIndex];
@@ -4317,11 +4449,10 @@ namespace DivisionEngine
             float roughness;
             float terrainAO;
             bool loaded = LoadPrimaryHit(pixel, rayDir, out objectIndex, out hitPoint, out depth,
-                out normal, out finalNormal, out albedo, out metallic, out roughness, out terrainAO);
+                out normal, out finalNormal, out albedo, out metallic, out roughness, out terrainAO,
+                out SDFObjectDTO sdf);
             if (!loaded) return new float3(0f);
 
-            SDFObjectDTO sdf = sdfObjects[objectIndex];
-            sdf = ResolveDsdfMaterial(sdf, hitPoint);
             float3 viewDir = -rayDir;
             float roughAlpha = roughness * roughness;
             float cosTheta = math.max(math.dot(normal, viewDir), 0f);
@@ -4854,7 +4985,7 @@ namespace DivisionEngine
 
             float3 rayDir = SampleDirection(pixel);
             float4 edgeCtr = new float4(0f, 0f, 0f, 0f);
-            edgeMaskWrite[pixel] = ConeEdgeInfo(worldData[0].cameraOrigin, rayDir, ref edgeCtr);
+            edgeMaskWrite[pixel] = ConeEdgeInfo(worldData[0].cameraOrigin, rayDir, ref edgeCtr).x;
             if (IsCounterDebugMode(debugMode)) outputTexture[pixel] = edgeCtr;
         }
 
@@ -4921,9 +5052,9 @@ namespace DivisionEngine
             // else takes a single centre sample. Both use the same trace call site, so this
             // kernel keeps one inlined shading graph (extra call sites here pushed its
             // compile time from ~100 s to over 12 minutes).
-            float4 silhouette = edgeMaskRead[pixel];
-            bool partial = enableCtss == 1 && silhouette.x < 0.998f;
-            if (enableCtss == 1) ctssCoverage = math.saturate(silhouette.x);
+            float silhouette = edgeMaskWrite[pixel];
+            bool partial = enableCtss == 1 && silhouette < 0.998f;
+            if (enableCtss == 1) ctssCoverage = math.saturate(silhouette);
 
             int sampleCount = enableCtss == 1 ? (partial ? 4 : 1) : math.max(samplesPerPixel, 1);
             ctssSamples = enableCtss == 1 ? sampleCount : 0;
@@ -5020,6 +5151,14 @@ namespace DivisionEngine
                 // random. Taking only the captured sample's flags dropped reflections.
                 accumulatedFlags,
                 surfaceFraction);
+
+            // A1 dispatch gating: the CPU skipped the trace kernel for this channel because
+            // no DTO can produce a ray. Write exactly the zero sample the kernel's early-out
+            // writes (alpha 1 for the denoiser) so no consumer sees last frame's/world's data.
+            if (anyReflection == 0)
+                reflectionTexture[pixel] = new float4(0f, 0f, 0f, 1f);
+            if (anyRefraction == 0)
+                refractionTexture[pixel] = new float4(0f, 0f, 0f, 1f);
 
             // CTSS debug views are shown linearly, so they replace the base shading and the
             // resolve pass is skipped for them.
@@ -5297,15 +5436,14 @@ namespace DivisionEngine
                 bool loaded = LoadPrimaryHit(pixel, rayDir, out int shadeObjectIndex,
                     out float3 shadeHitPoint, out float shadeDepth, out float3 shadeNormal,
                     out float3 shadeFinalNormal, out float3 shadeAlbedo, out float shadeMetallic,
-                    out float shadeRoughness, out float terrainAO);
+                    out float shadeRoughness, out float terrainAO, out SDFObjectDTO shadeSdf);
                 if (!loaded)
                 {
                     outputTexture[pixel] = new float4(0f, 0f, 0f, 1f);
                 }
                 else if (debugMode == 20) // AO breakdown: R = inter-object, G = self, B = terrain AO, A = combined
                 {
-                    SDFObjectDTO sdf = sdfObjects[shadeObjectIndex];
-                    sdf = ResolveDsdfMaterial(sdf, shadeHitPoint);
+                    SDFObjectDTO sdf = shadeSdf;
                     float strength = math.saturate(sdf.aoValues.x);
                     float inter = 1f;
                     float self = 1f;
@@ -5462,8 +5600,8 @@ namespace DivisionEngine
             bool valid = ResolvePixel(id, out pixel);
             if (!valid) return;
 
-            float4 silhouette = edgeMaskRead[pixel];
-            if (math.saturate(silhouette.x) < 0.998f) return;
+            float silhouette = edgeMaskWrite[pixel];
+            if (math.saturate(silhouette) < 0.998f) return;
 
             float3 rayDir = SampleDirection(pixel);
             float3 serColor;

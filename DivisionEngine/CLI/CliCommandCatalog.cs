@@ -234,6 +234,15 @@ internal static class CliCommandCatalog
             ],
             DenoiseTest.Run),
         new(
+            "gateswitchtest",
+            "gateswitchtest [--width N] [--height N]",
+            "A1 dispatch-gate regression: switching reflections off mid-run must clear the reflection channel.",
+            [
+                "Renders the default world with reflections on, clears Reflections/Refractions in",
+                "the same world and pipeline, then checks the reflection channel is zero.",
+            ],
+            DivisionCLI.RunGateSwitchTest),
+        new(
             "dsdfbench",
             "dsdfbench --project <dir> [--dsdf enable|disable|as-is] [--mode bench,gputimings,counters] [--width N] [--height N] [--frames N] [--warmup N] [--out <file.json>]",
             "Headless benchmark for a saved project world (e.g. TestTexturesProject): toggles DSDF instances, per-kernel timings, counters.",

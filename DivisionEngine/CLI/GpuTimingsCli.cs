@@ -78,6 +78,9 @@ namespace DivisionEngine.Editor
             if (debugMode < 0 || debugMode > (int)RenderPipeline.DebugMode.BoundCandidates)
                 throw new ArgumentException("--debug-mode is outside the known RenderPipeline.DebugMode range.");
             pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)debugMode;
+            // Apply the same bench toggles as RunBench (--no-ctss, --spp, --no-ser ...).
+            // gputimings used to ignore them silently; CTSS attribution needs the A/B.
+            DivisionCLI.ApplyTestRenderOptions(args);
 
             using GpuTimingCapture capture = new(warmup + frames + 8);
             pipeline.GpuTiming = capture;

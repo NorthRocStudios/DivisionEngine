@@ -197,6 +197,18 @@ namespace DivisionEngine.Rendering
     }
 
     /// <summary>
+    /// One two-level candidate group (B1): a conservative world sphere enclosing every
+    /// member's already-inflated sdfBounds test sphere, plus the global object-index bits
+    /// of its members (bit i = object i, same 128-bit layout as RayCandidateMask).
+    /// sphere.w &gt; 1e7 means always include (the infinite-bound group).
+    /// </summary>
+    public struct SDFGroupBound
+    {
+        public float4 sphere;      // xyz centre, w radius
+        public uint4 objectMask;   // global object-index bits, only indices < 128
+    }
+
+    /// <summary>
     /// One DSDF material row for the scene renderer. Field order and count match the
     /// HLSL struct in SDFShader3D; the three trailing floats keep the element 16-byte
     /// aligned so the CPU and GPU layouts agree.

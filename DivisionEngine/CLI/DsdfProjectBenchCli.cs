@@ -67,6 +67,7 @@ namespace DivisionEngine.Editor
             bool deterministicShot = HasFlag(args, "--deterministic");
             bool noAo = HasFlag(args, "--no-ao");
             bool noReflections = HasFlag(args, "--no-reflections");
+            bool noRefractions = HasFlag(args, "--no-refractions");
             bool showBounds = HasFlag(args, "--show-bounds");
             string selfAoArg = GetString(args, "--self-ao", "").ToLowerInvariant();
             string dsdfIdsArg = GetString(args, "--dsdf-ids", "");
@@ -185,6 +186,11 @@ namespace DivisionEngine.Editor
             {
                 foreach ((uint _, Reflections reflections) in world.QueryData<Reflections>())
                     reflections.hasReflections = false;
+            }
+            if (noRefractions)
+            {
+                foreach ((uint _, Refractions refractions) in world.QueryData<Refractions>())
+                    refractions.hasRefractions = false;
             }
             if (selfAoArg == "off") RenderPipeline.SelfAoModeOverride = SelfAoMode.Off;
             else if (selfAoArg == "sdf") RenderPipeline.SelfAoModeOverride = SelfAoMode.SdfSamples;

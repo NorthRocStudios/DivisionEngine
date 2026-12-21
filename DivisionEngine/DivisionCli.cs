@@ -855,7 +855,7 @@ namespace DivisionEngine.Editor
             }
         }
 
-        private static void ApplyTestRenderOptions(string[] args)
+        internal static void ApplyTestRenderOptions(string[] args)
         {
             // Per-run shader compilation overrides for benchmarking: the editor settings
             // remain the persistent defaults, while these let one CLI run compare DXC
@@ -958,6 +958,20 @@ namespace DivisionEngine.Editor
                 }
             }
 
+            // Test-only effect toggles for the A1 dispatch gates (shot/bench/gputimings all
+            // go through here): clear every Reflections / Refractions flag so the scene has
+            // no reflection or refraction rays to trace.
+            if (HasFlag(args, "--no-reflections") && WorldManager.CurrentWorld is not null)
+            {
+                foreach ((uint _, Reflections reflections) in WorldManager.CurrentWorld.QueryData<Reflections>())
+                    reflections.hasReflections = false;
+            }
+            if (HasFlag(args, "--no-refractions") && WorldManager.CurrentWorld is not null)
+            {
+                foreach ((uint _, Refractions refractions) in WorldManager.CurrentWorld.QueryData<Refractions>())
+                    refractions.hasRefractions = false;
+            }
+
             if (!HasFlag(args, "--effects")) return;
             if (WorldManager.CurrentWorld is null) return;
 
@@ -976,6 +990,64 @@ namespace DivisionEngine.Editor
                 postProcess.enableBloom = HasFlag(args, "--bloom");
                 break;
             }
+        }
+
+        /// <summary>
+        /// Regression for the A1 dispatch gate's stale-target clear: switch the default world's
+        /// reflections/refractions off mid-run (same pipeline, same targets, no history reset)
+        /// and confirm the reflection channel is cleared instead of keeping the last frame.
+        /// </summary>
+        internal static bool RunGateSwitchTest(string[] args)
+        {
+            int width = GetInt(args, "--width", 640);
+            int height = GetInt(args, "--height", 360);
+            RenderPipeline.DeterministicCapture = true;
+            RenderPipeline.FrameCountOverride = 0;
+            MathUtilities.Random.Seed(12345);
+            WorldManager.CreateDefaultWorld(makeCurrent: true);
+            World world = WorldManager.CurrentWorld!;
+
+            RenderPipeline pipeline = new();
+            if (!pipeline.BindCurrentWorld())
+                throw new InvalidOperationException("gateswitchtest: BindCurrentWorld failed.");
+
+            // 1. Render with both effects on so the secondary targets hold real radiance.
+            pipeline.RenderFixedFrames(width, height, 6, 1.0 / 60.0);
+            RenderPipeline.DenoiseChannelDebug = 1;
+            float4[]? beforeChannel = pipeline.RenderFixedFrames(width, height, 2, 1.0 / 60.0);
+            double beforeMax = MaxLuminance(beforeChannel);
+
+            // 2. Turn the effects off in the same world, same pipeline, no ResetDenoiseHistory.
+            foreach ((uint _, Reflections reflections) in world.QueryData<Reflections>())
+                reflections.hasReflections = false;
+            foreach ((uint _, Refractions refractions) in world.QueryData<Refractions>())
+                refractions.hasRefractions = false;
+
+            float4[]? afterChannel = pipeline.RenderFixedFrames(width, height, 4, 1.0 / 60.0);
+            double afterMax = MaxLuminance(afterChannel);
+            RenderPipeline.DenoiseChannelDebug = 0;
+
+            bool pass = beforeMax > 0.01 && afterMax < 0.001;
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "gateswitchtest: reflection channel max before={0:F4}, after switch={1:F4} -> {2}",
+                beforeMax, afterMax, pass ? "PASS" : "FAIL"));
+
+            RenderPipeline.FrameCountOverride = null;
+            RenderPipeline.DeterministicCapture = false;
+            DivisionCLI.SetExitCode(pass ? 0 : 1);
+            return true;
+        }
+
+        private static double MaxLuminance(float4[]? pixels)
+        {
+            if (pixels is null) return 0.0;
+            double max = 0.0;
+            foreach (float4 p in pixels)
+            {
+                double lum = (p.x + p.y + p.z) / 3.0;
+                if (lum > max) max = lum;
+            }
+            return max;
         }
 
         private static string GetString(string[] args, string name, string fallback)
