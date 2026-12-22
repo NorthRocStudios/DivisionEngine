@@ -78,11 +78,38 @@ namespace DivisionEngine
         /// <summary>1 when any DTO has hasRefraction != 0; 0 means ExecuteRefraction was skipped.</summary>
         public int anyRefraction;
 
+        /// <summary>1 when the projected cloud light-depth map has been built this frame.</summary>
+        public int cloudShadowEnabled;
+
+        /// <summary>0..1 blend of cloud-shadow transmittance applied to directional sunlight.</summary>
+        public float cloudShadowStrength;
+
+        /// <summary>Art gain on the sky-irradiance ambient (calibrated against the legacy path).</summary>
+        public float skyAmbientGain;
+
         /// <summary>Number of two-level candidate groups; 0 = flat per-object mask scan.</summary>
         public int sdfGroupCount;
 
-        /// <summary>World/scene uniforms.</summary>
-        [ShaderResource] public StructuredBuffer<SDFWorldDTO> worldData;
+       /// <summary>World/scene uniforms.</summary>
+       [ShaderResource] public StructuredBuffer<SDFWorldDTO> worldData;
+
+        /// <summary>Transmittance LUT built by AtmosphereLutsShader (RGB transmittance).</summary>
+        [ShaderResource] public Texture2D<float4> atmosphereTransmittance;
+
+        /// <summary>Multiple-scattering LUT built by AtmosphereLutsShader.</summary>
+        [ShaderResource] public Texture2D<float4> atmosphereMultiScatter;
+
+        /// <summary>Sky-view LUT built by AtmosphereLutsShader for the active camera altitude.</summary>
+        [ShaderResource] public Texture2D<float4> atmosphereSkyView;
+
+        /// <summary>32x16 diffuse sky irradiance LUT integrated from the final cloud-inclusive sky.</summary>
+        [ShaderResource] public Texture2D<float4> atmosphereSkyIrradiance;
+
+        /// <summary>256x256 top-down cloud light-depth map (R = sun transmittance).</summary>
+        [ShaderResource] public Texture2D<float4> atmosphereCloudShadow;
+
+        /// <summary>Camera-frustum aerial-perspective volume (RGB in-scatter, A opacity).</summary>
+        [ShaderResource] public Texture3D<float4> atmosphereAerialPerspective;
 
         /// <summary>Colour target. Named outputTexture because 'texture' is reserved in HLSL.</summary>
         [ShaderResource] public RWTexture2D<float4> outputTexture;
@@ -2679,6 +2706,8 @@ namespace DivisionEngine
 
                     // Shadows
                     if (shadowEffects.y != 0) lightShadow = CalculateShadow(hitPoint, geoNormal, lightDir, shadowType, excludeID, shadowBias, SHADOW_RAY_UNLIMITED, ref ctr);
+                    if (cloudShadowEnabled != 0)
+                        lightShadow *= SampleAtmosphereCloudShadow(hitPoint, lightDir);
                     float3 brdf = PBR.BRDFMicrofacetFunction(lightDir, viewDir,
                         finalNormal, baseCol, metallic, roughAlpha, specular, reflectance, RECIPROCAL_PI, EPSILON);
 
@@ -3399,6 +3428,35 @@ namespace DivisionEngine
         #endregion pbr_workflow
         #region sky
 
+        private const float AtmosphereSkyCalibration = 0.12f;
+
+        /// <summary>
+        /// Samples the prebuilt equirectangular procedural sky environment for <paramref name="viewDir"/>.
+        /// The atmosphere LUT builder writes rows compressed toward the horizon (v=0 is zenith,
+        /// v=0.5 the horizon, v=1 nadir); x wraps around world +Y. The map's alpha is the
+        /// scalar sun transmittance, used for the per-pixel sun disc (which would alias badly
+        /// in a 192x108 map).
+        /// </summary>
+        private float3 GetProceduralAtmosphereSky(float3 viewDir)
+        {
+            SDFWorldDTO world = worldData[0];
+            float3 dir = math.normalize(viewDir + new float3(1e-7f, 1e-7f, 1e-7f));
+            float3 sunDir = math.normalize(world.mainLightDir + new float3(1e-6f, 1e-6f, 1e-6f));
+            float y = math.clamp(dir.y, -1f, 1f);
+            float signY = y >= 0f ? 1f : -1f;
+            float v = 0.5f - 0.5f * signY * math.sqrt(math.abs(y));
+            float u = math.atan2(dir.x, dir.z) / 6.28318530718f + 0.5f;
+            float4 skySample = atmosphereSkyView.SampleLevel(new float2(u, v), 0f);
+            float3 sky = skySample.rgb * (world.sunColor.rgb * (world.sunIntensity * world.atmosphereExposure * AtmosphereSkyCalibration));
+
+            float disc = AtmosphereMath.LimbDarkenedSun(dir, sunDir, world.sunDiscSize, world.sunFalloff);
+            if (disc > 0f)
+            {
+                sky += world.sunColor.rgb * (world.sunIntensity * world.atmosphereExposure * 25f * disc * skySample.a);
+            }
+            return sky;
+        }
+
         /// <summary>
         /// Gets the sky color based on the configured sky mode.
         /// </summary>
@@ -3406,11 +3464,7 @@ namespace DivisionEngine
         {
             SDFWorldDTO world = worldData[0];
             if (world.skyType == 3)
-                return AtmosphereMath.ProceduralSky(viewDir, world.mainLightDir, world.sunColor.rgb,
-                    world.planetRadius, world.atmosphereHeight, world.atmosphereDensity, world.mieAnisotropy,
-                    1e9f, world.sunDiscSize, world.sunFalloff, world.sunIntensity, world.atmosphereExposure,
-                    world.cloudCoverage, world.cloudDensity, world.cloudBaseHeight, world.cloudThickness,
-                    world.cloudScale, world.cloudSpeed, world.time);
+                return GetProceduralAtmosphereSky(viewDir);
 
             float3 sky;
             if (world.skyType == 0) sky = AddAtmosphericScattering(viewDir, world.skyColor.rgb * world.skyIntensity, world.mainLightDir);
@@ -4004,9 +4058,8 @@ namespace DivisionEngine
 
             float roughAlpha = roughness * roughness;
 
-            // Same ambient term the primary path builds for this surface.
-            float3 ambientBase = math.lerp(albedo, worldData[0].skyColor.rgb, worldData[0].ambientStrength)
-                * worldData[0].ambientStrength;
+            // Same sky-irradiance ambient the primary path builds for this surface.
+            float3 ambientBase = AmbientBase(albedo, finalNormal);
 
             // Terrains need the larger bias the primary path uses, otherwise the
             // self-shadow march produces acne (a speckled, much darker surface) when the
@@ -4086,12 +4139,46 @@ namespace DivisionEngine
         }
 
         /// <summary>
-        /// Ambient term for a shaded surface, from the world's sky colour.
+        /// Ambient term for a shaded surface. The procedural sky now samples the diffuse sky
+        /// irradiance LUT for this surface normal instead of using the old flat sky-colour
+        /// ambient path. The LUT is integrated from the final cloud-inclusive sky view, so
+        /// overcast weather dims the ambient and sunsets colour it warm. Other sky modes keep
+        /// the legacy ambient formula.
         /// </summary>
-        private float3 AmbientBase(float3 albedo)
+        private float3 AmbientBase(float3 albedo, float3 normal)
         {
-            return math.lerp(albedo, worldData[0].skyColor.rgb, worldData[0].ambientStrength)
-                * worldData[0].ambientStrength;
+            SDFWorldDTO world = worldData[0];
+            if (world.skyType == 3)
+            {
+                float3 n = math.normalize(normal + new float3(1e-7f, 1e-7f, 1e-7f));
+                float y = math.clamp(n.y, -1f, 1f);
+                float signY = y >= 0f ? 1f : -1f;
+                float v = 0.5f - 0.5f * signY * math.sqrt(math.abs(y));
+                float u = math.atan2(n.x, n.z) / 6.28318530718f + 0.5f;
+                float3 irradiance = atmosphereSkyIrradiance.SampleLevel(new float2(u, v), 0f).rgb;
+                float3 scale = world.sunColor.rgb * (world.sunIntensity * world.atmosphereExposure *
+                    AtmosphereSkyCalibration) * world.ambientStrength * skyAmbientGain * RECIPROCAL_PI;
+                return albedo * irradiance * scale;
+            }
+            return math.lerp(albedo, world.skyColor.rgb, world.ambientStrength)
+                * world.ambientStrength;
+        }
+
+        /// <summary>
+        /// Samples the sun-projected cloud light-depth map at a world-space surface point. The
+        /// map is built for the reference plane world y=0 and centred on the camera xz, so the
+        /// hit point is first projected along the sun direction onto that plane.
+        /// </summary>
+        private float SampleAtmosphereCloudShadow(float3 worldPos, float3 lightDir)
+        {
+            SDFWorldDTO world = worldData[0];
+            if (lightDir.y <= 0.005f) return 1f;
+            float3 projected = worldPos + lightDir * ((0f - worldPos.y) / lightDir.y);
+            float2 center = new float2(world.cameraOrigin.x, world.cameraOrigin.z);
+            float2 uv = (new float2(projected.x, projected.z) - center) / 16000f + new float2(0.5f);
+            if (uv.x < 0f || uv.x > 1f || uv.y < 0f || uv.y > 1f) return 1f;
+            float transmittance = atmosphereCloudShadow.SampleLevel(uv, 0f).r;
+            return math.lerp(1f, transmittance, math.saturate(cloudShadowStrength));
         }
 
         /// <summary>
@@ -4261,7 +4348,7 @@ namespace DivisionEngine
                 | 4; // exact path: reflection/refraction channels are valid
 
             // AO
-            float3 ambientBase = AmbientBase(albedo);
+            float3 ambientBase = AmbientBase(albedo, finalNormal);
             float aoValue = CalculateAmbientOcclusion(sdf, hitPoint, normal, terrainAO, ref ctr);
 
             bool isRefractive = sdf.hasRefraction == 1;
@@ -4312,6 +4399,7 @@ namespace DivisionEngine
             // added it a second time at the end for non-refractive surfaces.
             if (isRefractive) baseColor = firstHitLighting * fresnel;
             else baseColor = firstHitLighting + surfaceColor;
+
 
             return baseColor;
         }
@@ -4461,7 +4549,7 @@ namespace DivisionEngine
             // Ambient is computed once at the primary hit and reused by every bounce, which
             // is what the single-kernel version always did.
             float aoValue = CalculateAmbientOcclusion(sdf, hitPoint, normal, terrainAO, ref ctr);
-            float3 ambientLight = AmbientBase(albedo) * aoValue;
+            float3 ambientLight = AmbientBase(albedo, finalNormal) * aoValue;
 
             float3 f0Refl = math.lerp(sdf.f0_reflectance, albedo, new float3(metallic, metallic, metallic));
             float3 F = PBR.FresnelSchlick(math.max(math.dot(finalNormal, viewDir), 0f), f0Refl, sdf.reflectance, 1f);
@@ -4829,7 +4917,7 @@ namespace DivisionEngine
                 secondarySdf.shadowEffects, secondarySdf.shadowType, secondarySdf.specular, secondarySdf.reflectance,
                 albedo, metallic, roughness * roughness, secondarySdf.entityID, shadowBias, pixel, ref ctr);
 
-            float3 ambientLight = AmbientBase(albedo) * aoValue;
+            float3 ambientLight = AmbientBase(albedo, finalNormal) * aoValue;
             // Half of the pixel is taken to lie on each side of the reconstructed edge. The
             // paper refines this with visibility masks; a 50/50 split already reproduces the
             // 4x-SSAA behaviour SER is documented to match.

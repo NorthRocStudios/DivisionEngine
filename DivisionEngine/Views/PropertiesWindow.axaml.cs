@@ -28,6 +28,7 @@ using DivisionEngine.Editor.Systems;
 using DivisionEngine.Editor.Undo;
 using DivisionEngine.Editor.ViewModels;
 using DivisionEngine.Rendering;
+using DivisionEngine.Rendering.Atmosphere;
 using DivisionEngine.MathLib;
 using DivisionEngine.MathUtilities;
 using DivisionEngine.Projects;
@@ -2069,8 +2070,27 @@ public partial class PropertiesWindow : EditorWindow
         // Update the panel's instance first so its bound editors stay in sync, then record the
         // change; ModifyFieldCommand.Do() re-applies the same value to the live component.
         field.SetValue(component, newValue);
+
+        // Switching a cloud layer's kind auto-applies that genus's profile (twelve fields).
+        // Write the companions directly (not through ApplyFieldEdit, which UndoManager.IsExecuting
+        // would skip) and push one command that carries kind + companions, so Ctrl+Z restores
+        // the whole switch at once. The enum handler refreshes the other rows next frame.
+        IReadOnlyList<CloudFieldEdit>? companions = null;
+        if (component is CloudSettings clouds &&
+            CloudKindProfiles.TryGetKindChangeEdits(clouds, field.Name, oldValue, newValue,
+                out List<CloudFieldEdit> kindEdits))
+        {
+            foreach (CloudFieldEdit edit in kindEdits)
+            {
+                FieldInfo? companion = typeof(CloudSettings).GetField(edit.name,
+                    BindingFlags.Public | BindingFlags.Instance);
+                companion?.SetValue(clouds, edit.newValue);
+            }
+            companions = kindEdits;
+        }
+
         UndoManager.Execute(new ModifyFieldCommand(entityId, component.GetType(), field.Name,
-            oldValue, newValue, world));
+            oldValue, newValue, world, companions));
 
         // Auto-key: the animation window may be armed to record this field's new value at its
         // playhead. Kept out of the undo command path so the scene edit stays one undo entry.

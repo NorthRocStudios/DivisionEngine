@@ -41,8 +41,11 @@ namespace DivisionEngine
             uint environmentEntity = world.CreateEntity("Environment");
             world.AddComponent(environmentEntity, new Environment
             {
-                skyType = Environment.SkyType.Gradient,
+                // New worlds start on the physical atmosphere. Clouds are their own optional
+                // component; the starter world attaches it with the master switch off.
+                skyType = Environment.SkyType.Procedural,
             });
+            world.AddComponent(environmentEntity, new CloudSettings { cloudsEnabled = false });
 
             // Sun
             uint sunEntity = world.CreateEntity("Sun");

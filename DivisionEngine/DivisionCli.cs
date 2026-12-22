@@ -10,6 +10,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Reflection;
 using EngineEnvironment = DivisionEngine.Components.Environment;
 using DivisionEngine.Projects;
 using DivisionEngine.Components;
@@ -20,6 +21,7 @@ using SkiaSharp;
 using DivisionEngine.Components.Lights;
 using DivisionEngine.MathUtilities;
 using DivisionEngine.Rendering;
+using DivisionEngine.Rendering.Atmosphere;
 using DivisionEngine.Settings;
 
 namespace DivisionEngine.Editor
@@ -296,6 +298,28 @@ namespace DivisionEngine.Editor
             int? fixedFrame = GetOptionalInt(args, "--fixed-frame");
             if (fixedFrame.HasValue && fixedFrame.Value < 1)
                 throw new ArgumentException("--fixed-frame must be at least 1.");
+
+            // Rotation ghosting test hook: --turn-per-frame yaws the active camera about
+            // world +Y before every fixed frame; --shot-frames writes each rendered frame
+            // (or every --shot-stride-th frame) to frame_0001.png, frame_0002.png, ...
+            // Both need the deterministic --fixed-frame path; absent, nothing changes.
+            float? turnPerFrame = GetOptionalFloat(args, "--turn-per-frame");
+            if (turnPerFrame.HasValue && !fixedFrame.HasValue)
+                throw new ArgumentException("--turn-per-frame requires --fixed-frame.");
+            if (turnPerFrame.HasValue && !float.IsFinite(turnPerFrame.Value))
+                throw new ArgumentException("--turn-per-frame must be a finite number of degrees.");
+            string? shotFramesDir = HasFlag(args, "--shot-frames")
+                ? GetOptionalString(args, "--shot-frames") : null;
+            if (shotFramesDir is not null && string.IsNullOrWhiteSpace(shotFramesDir))
+                throw new ArgumentException("--shot-frames requires a directory path.");
+            if (shotFramesDir is not null && !fixedFrame.HasValue)
+                throw new ArgumentException("--shot-frames requires --fixed-frame.");
+            if (shotFramesDir is not null) shotFramesDir = Path.GetFullPath(shotFramesDir);
+            int shotStride = GetInt(args, "--shot-stride", 1);
+            if (shotStride < 1)
+                throw new ArgumentException("--shot-stride must be at least 1.");
+            if (shotStride != 1 && shotFramesDir is null)
+                throw new ArgumentException("--shot-stride requires --shot-frames.");
             int seed = GetInt(args, "--seed", 12345);
             int debugMode = GetInt(args, "--debug-mode", 0);
             int extraObjects = GetInt(args, "--extra-objects", 0);
@@ -333,8 +357,11 @@ namespace DivisionEngine.Editor
                     material.grassEnabled = grassEnabled;
             }
 
-            string sky = GetString(args, "--sky", "gradient");
-            if (Enum.TryParse(sky, ignoreCase: true, out EngineEnvironment.SkyType skyType))
+            // With no --sky switch, keep whatever the world template calls its default
+            // (now Procedural with clouds off). --sky still explicitly overrides it.
+            string sky = "default";
+            string? skyArg = GetOptionalString(args, "--sky");
+            if (skyArg is not null && Enum.TryParse(skyArg, ignoreCase: true, out EngineEnvironment.SkyType skyType))
             {
                 foreach ((uint _, EngineEnvironment environment) in world.QueryData<EngineEnvironment>())
                 {
@@ -396,24 +423,56 @@ namespace DivisionEngine.Editor
             }
 
             ApplyTestRenderOptions(args);
+            foreach ((uint _, EngineEnvironment environment) in WorldManager.CurrentWorld!.QueryData<EngineEnvironment>())
+            {
+                sky = environment.skyType.ToString().ToLowerInvariant();
+                break;
+            }
             WarnIfShaderCacheCold();
             float4[]? pixels;
             if (fixedFrame.HasValue)
             {
+                // Rotation ghosting test hook: save the rendered sequence (1-based frame
+                // numbers; --shot-stride 2 keeps frames 1, 3, 5, ...).
+                int shotFrameNumber = 0;
+                int shotFramesSaved = 0;
+                float turn = turnPerFrame ?? 0f;
+                Action<int, float4[]>? frameRendered = null;
+                if (shotFramesDir is not null)
+                {
+                    Directory.CreateDirectory(shotFramesDir);
+                    frameRendered = (_, framePixels) =>
+                    {
+                        shotFrameNumber++;
+                        if ((shotFrameNumber - 1) % shotStride != 0) return;
+                        string framePath = Path.Combine(shotFramesDir,
+                            $"frame_{shotFrameNumber:D4}.png");
+                        SavePng(framePath, framePixels, width, height);
+                        shotFramesSaved++;
+                        Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                            "shot-frame: {0} (rendered frame {1}, cumulative turn {2:F3} deg)",
+                            framePath, shotFrameNumber, shotFrameNumber * turn));
+                    };
+                }
+
                 if (HasFlag(args, "--reload-shaders"))
                 {
                     // Test hook for Edit > Reload All Shaders: drop the compiled shaders
                     // halfway through the capture and prove the rebuilt ones render the
                     // same pixels.
                     int first = System.Math.Max(1, fixedFrame.Value / 2);
-                    pipeline.RenderFixedFrames(width, height, first, 1.0 / 60.0);
+                    pipeline.RenderFixedFrames(width, height, first, 1.0 / 60.0, turn, frameRendered);
                     pipeline.ReloadShaders();
-                    pixels = pipeline.RenderFixedFrames(width, height, System.Math.Max(1, fixedFrame.Value - first), 1.0 / 60.0);
+                    pixels = pipeline.RenderFixedFrames(width, height, System.Math.Max(1, fixedFrame.Value - first), 1.0 / 60.0, turn, frameRendered);
                 }
                 else
                 {
-                    pixels = pipeline.RenderFixedFrames(width, height, fixedFrame.Value, 1.0 / 60.0);
+                    pixels = pipeline.RenderFixedFrames(width, height, fixedFrame.Value, 1.0 / 60.0, turn, frameRendered);
                 }
+                if (shotFramesDir is not null)
+                    Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                        "shot-frames: {0} of {1} frame(s) saved to {2} (stride={3}, turnPerFrame={4:F3} deg)",
+                        shotFramesSaved, shotFrameNumber, shotFramesDir, shotStride, turn));
             }
             else
             {
@@ -421,31 +480,9 @@ namespace DivisionEngine.Editor
             }
             if (pixels is null)
                 throw new InvalidOperationException("Render produced no pixels.");
-            using SKBitmap bitmap = new(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
-            byte[] bytes = new byte[width * height * 4];
-            for (int y = 0; y < height; y++)
-            {
-                for (int x = 0; x < width; x++)
-                {
-                    float4 p = pixels[(height - 1 - y) * width + x];
-                    int i = (y * width + x) * 4;
-                    bytes[i + 0] = (byte)System.Math.Clamp((int)(p.x * 255f), 0, 255);
-                    bytes[i + 1] = (byte)System.Math.Clamp((int)(p.y * 255f), 0, 255);
-                    bytes[i + 2] = (byte)System.Math.Clamp((int)(p.z * 255f), 0, 255);
-                    bytes[i + 3] = 255;
-                }
-            }
-            Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
-
             // Test output belongs under artifacts/, which may not exist yet in a fresh
             // checkout; never write renders into the project root.
-            Directory.CreateDirectory(
-                Path.GetDirectoryName(Path.GetFullPath(outPath))!);
-
-            using SKImage image = SKImage.FromBitmap(bitmap);
-            using SKData data = image.Encode(SKEncodedImageFormat.Png, 90);
-            using FileStream fs = File.OpenWrite(outPath);
-            data.SaveTo(fs);
+            SavePng(outPath, pixels, width, height);
 
             // Pixel statistics make a black/NaN frame obvious in headless runs.
             float minLum = float.MaxValue, maxLum = float.MinValue;
@@ -479,6 +516,39 @@ namespace DivisionEngine.Editor
             else Console.WriteLine($"shot: {outPath} ({width}x{height}, sky={sky}, extraObjects={extraObjects})");
             ExitCode = 0;
             return true;
+        }
+
+        /// <summary>
+        /// Writes a frame buffer as a top-down RGBA PNG, creating the output directory.
+        /// Shared by the final --out image and the --shot-frames sequence frames.
+        /// </summary>
+        private static void SavePng(string path, float4[] pixels, int width, int height)
+        {
+            if (pixels.Length != width * height)
+                throw new InvalidOperationException(
+                    $"Pixels buffer has {pixels.Length} entries, expected {width}x{height}.");
+
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+            using SKBitmap bitmap = new(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
+            byte[] bytes = new byte[width * height * 4];
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    float4 p = pixels[(height - 1 - y) * width + x];
+                    int i = (y * width + x) * 4;
+                    bytes[i + 0] = (byte)System.Math.Clamp((int)(p.x * 255f), 0, 255);
+                    bytes[i + 1] = (byte)System.Math.Clamp((int)(p.y * 255f), 0, 255);
+                    bytes[i + 2] = (byte)System.Math.Clamp((int)(p.z * 255f), 0, 255);
+                    bytes[i + 3] = 255;
+                }
+            }
+            Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
+
+            using SKImage image = SKImage.FromBitmap(bitmap);
+            using SKData data = image.Encode(SKEncodedImageFormat.Png, 90);
+            using FileStream fs = File.Create(path);
+            data.SaveTo(fs);
         }
 
         /// <summary>
@@ -855,6 +925,252 @@ namespace DivisionEngine.Editor
             }
         }
 
+        /// <summary>CLI controls for the procedural atmosphere, cloud stack and sky presets.</summary>
+        private static void ApplySkyAndCloudOptions(string[] args)
+        {
+            if (WorldManager.CurrentWorld is not { } world) return;
+
+            string? preset = GetOptionalString(args, "--sky-preset");
+            if (preset is not null) SkyPresets.Apply(world, preset);
+
+            EngineEnvironment? env = null;
+            uint environmentEntityId = uint.MaxValue;
+            foreach ((uint id, EngineEnvironment e) in world.QueryData<EngineEnvironment>())
+            {
+                env = e;
+                environmentEntityId = id;
+                break;
+            }
+            if (env != null)
+            {
+                CloudSettings? clouds = null;
+                foreach ((uint id, CloudSettings candidate) in world.QueryData<CloudSettings>())
+                {
+                    if (!world.IsEntityEnabled(id)) continue;
+                    clouds = candidate;
+                    break;
+                }
+                if (clouds == null)
+                {
+                    // A CLI world can predate the cloud component; give the cloud flags a home.
+                    clouds = new CloudSettings();
+                    world.AddComponent(environmentEntityId, clouds);
+                }
+                // Old worlds: fill the five round-3 fields from each layer's current kind
+                // without overwriting the tuned classic fields. Fresh settings are a no-op
+                // because their literals already match the profiles.
+                CloudKindProfiles.EnsureMigrated(clouds);
+                int cloudIndex = Array.IndexOf(args, "--clouds");
+                if (cloudIndex >= 0)
+                {
+                    bool enabled = true;
+                    if (cloudIndex + 1 < args.Length && !args[cloudIndex + 1].StartsWith("--"))
+                    {
+                        enabled = args[cloudIndex + 1].Trim().ToLowerInvariant() switch
+                        {
+                            "on" or "true" or "1" or "yes" => true,
+                            "off" or "false" or "0" or "no" => false,
+                            _ => throw new ArgumentException("--clouds expects on or off."),
+                        };
+                    }
+                    clouds.cloudsEnabled = enabled;
+                }
+                if (HasFlag(args, "--no-clouds")) clouds.cloudsEnabled = false;
+
+                string? quality = GetOptionalString(args, "--cloud-quality");
+                if (quality is not null)
+                {
+                    clouds.cloudQuality = quality.Trim().ToLowerInvariant() switch
+                    {
+                        "low" or "0" => CloudSettings.CloudQuality.Low,
+                        "medium" or "med" or "1" => CloudSettings.CloudQuality.Medium,
+                        "high" or "2" => CloudSettings.CloudQuality.High,
+                        _ => throw new ArgumentException("--cloud-quality expects low, medium or high."),
+                    };
+                }
+
+                string? shadows = GetOptionalString(args, "--cloud-shadows");
+                if (shadows is not null)
+                {
+                    clouds.cloudShadows = shadows.Trim().ToLowerInvariant() switch
+                    {
+                        "on" or "true" or "1" or "yes" => true,
+                        "off" or "false" or "0" or "no" => false,
+                        _ => throw new ArgumentException("--cloud-shadows expects on or off."),
+                    };
+                }
+
+                int? count = GetOptionalInt(args, "--cloud-layer-count");
+                if (count is not null) clouds.cloudLayerCount = System.Math.Clamp(count.Value, 1, 4);
+
+                float? skyGain = GetOptionalFloat(args, "--sky-ambient-gain");
+                if (skyGain is not null) RenderPipeline.SkyAmbientGain = System.Math.Clamp(skyGain.Value, 0f, 8f);
+
+                // Kind pre-pass: an explicit kind flag replaces all twelve profile-owned fields
+                // for its layer first. Every other cloud flag is applied in the loop below, so
+                // argument order does not change the result (--cloud0-coverage x --cloud0-kind K
+                // and the reverse both end at K's profile with coverage x).
+                for (int i = 0; i < 4; i++)
+                {
+                    string? kindText = GetOptionalString(args, $"--cloud{i}-kind");
+                    if (kindText is null) continue;
+                    if (!Enum.TryParse<CloudLayerKind>(kindText, true, out CloudLayerKind k) ||
+                        !Enum.IsDefined(k))
+                        throw new ArgumentException($"--cloud{i}-kind expects cumulus, stratocumulus, stratus, altocumulus or cirrus.");
+                    SetCloudLayerKind(clouds, i, k);
+                    CloudKindProfiles.Apply(clouds, i);
+                }
+
+                for (int i = 0; i < 4; i++)
+                {
+                    string? layerEnabled = GetOptionalString(args, $"--cloud{i}-enabled");
+                    if (layerEnabled is not null)
+                    {
+                        bool le = layerEnabled.Trim().ToLowerInvariant() switch
+                        {
+                            "on" or "true" or "1" or "yes" => true,
+                            "off" or "false" or "0" or "no" => false,
+                            _ => throw new ArgumentException($"--cloud{i}-enabled expects on or off."),
+                        };
+                        SetCloudLayerEnabled(clouds, i, le);
+                    }
+
+                    // Legacy slot-0 shorthand: handled after the kind pre-pass so the profile
+                    // cannot overwrite it; --cloud0-coverage below still wins when both appear.
+                    if (i == 0)
+                    {
+                        float? coverage = GetOptionalFloat(args, "--cloud-coverage");
+                        if (coverage is not null)
+                            clouds.cloud0Coverage = System.Math.Clamp(coverage.Value, 0f, 1f);
+                    }
+
+                    foreach (var (flag, field, min, max) in CloudLayerFloatFlags)
+                    {
+                        float? layerValue = GetOptionalFloat(args, $"--cloud{i}-{flag}");
+                        if (layerValue is null) continue;
+                        SetCloudLayerField(clouds, i, field,
+                            System.Math.Clamp(layerValue.Value, min, max));
+                    }
+
+                    int? layerSteps = GetOptionalInt(args, $"--cloud{i}-steps");
+                    if (layerSteps is not null)
+                        SetCloudLayerField(clouds, i, "Steps", System.Math.Clamp(layerSteps.Value, 0, 48));
+                }
+
+                string? cloudTemporal = GetOptionalString(args, "--cloud-temporal");
+                if (cloudTemporal is not null)
+                {
+                    string ct = cloudTemporal.Trim().ToLowerInvariant();
+                    clouds.cloudTemporalStrength = ct switch
+                    {
+                        "on" or "true" or "yes" => 1f,
+                        "off" or "false" or "no" => 0f,
+                        _ => float.TryParse(ct, NumberStyles.Float, CultureInfo.InvariantCulture, out float ctv)
+                            ? System.Math.Clamp(ctv, 0f, 1f)
+                            : throw new ArgumentException("--cloud-temporal expects 0..1 or on/off."),
+                    };
+                }
+                if (HasFlag(args, "--no-cloud-temporal")) clouds.cloudTemporalStrength = 0f;
+
+                string? cloudCache = GetOptionalString(args, "--cloud-cache");
+                if (cloudCache is not null)
+                {
+                    clouds.cloudDensityCacheEnabled = cloudCache.Trim().ToLowerInvariant() switch
+                    {
+                        "on" or "true" or "1" => true,
+                        "off" or "false" or "0" => false,
+                        _ => throw new ArgumentException("--cloud-cache expects on or off."),
+                    };
+                }
+
+                string? orbitMode = GetOptionalString(args, "--orbit");
+                if (orbitMode is not null)
+                {
+                    RenderPipeline.OrbitalViewOverride = orbitMode.Trim().ToLowerInvariant() switch
+                    {
+                        "auto" or "default" => null,
+                        "on" or "true" or "1" => true,
+                        "off" or "false" or "0" => false,
+                        _ => throw new ArgumentException("--orbit expects auto, on or off."),
+                    };
+                }
+            }
+
+            string? sunDirText = GetOptionalString(args, "--sun-dir");
+            if (sunDirText is not null)
+            {
+                string[] parts = sunDirText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (parts.Length != 3 ||
+                    !float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float sx) ||
+                    !float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float sy) ||
+                    !float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float sz))
+                    throw new ArgumentException("--sun-dir expects x,y,z (direction toward the sun).");
+                float3 dir = new float3(sx, sy, sz).Normalize();
+                float pitch = MathF.Asin(System.Math.Clamp(dir.y, -1f, 1f));
+                float yaw = MathF.Atan2(-dir.x, -dir.z);
+                float4 rotation = new float3(pitch, yaw, 0f).EulerToQuaternion().Normalize();
+                foreach ((uint id, Transform transform, DirectionalLight light) in world.QueryData<Transform, DirectionalLight>())
+                {
+                    if (!world.IsEntityEnabled(id)) continue;
+                    transform.rotation = rotation;
+                    break;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Per-layer numeric cloud flags: CLI suffix, CloudSettings field suffix
+        /// (cloud{layer}{Field}) and the editor's [Range] bounds, which the CLI clamps to.
+        /// </summary>
+        private static readonly (string Flag, string Field, float Min, float Max)[] CloudLayerFloatFlags =
+        [
+            ("coverage", "Coverage", 0f, 1f),
+            ("density", "Density", 0f, 3f),
+            ("altitude", "BaseAltitude", 0f, 20f),
+            ("thickness", "Thickness", 0.2f, 12f),
+            ("scale", "Scale", 2f, 120f),
+            ("detail-scale", "DetailScale", 0.5f, 20f),
+            ("speed", "Speed", 0f, 10f),
+            ("anisotropy", "Anisotropy", 1f, 24f),
+            ("erosion", "Erosion", 0f, 1f),
+            ("warp", "Warp", 0f, 1f),
+            ("lighting", "Lighting", 0f, 1f),
+            ("seed", "Seed", -100f, 100f),
+        ];
+
+        private static void SetCloudLayerKind(CloudSettings clouds, int layer, CloudLayerKind kind)
+        {
+            switch (layer)
+            {
+                case 0: clouds.cloud0Kind = kind; break;
+                case 1: clouds.cloud1Kind = kind; break;
+                case 2: clouds.cloud2Kind = kind; break;
+                case 3: clouds.cloud3Kind = kind; break;
+                default: throw new ArgumentOutOfRangeException(nameof(layer));
+            }
+        }
+
+        private static void SetCloudLayerEnabled(CloudSettings clouds, int layer, bool enabled)
+        {
+            switch (layer)
+            {
+                case 0: clouds.cloud0Enabled = enabled; break;
+                case 1: clouds.cloud1Enabled = enabled; break;
+                case 2: clouds.cloud2Enabled = enabled; break;
+                case 3: clouds.cloud3Enabled = enabled; break;
+                default: throw new ArgumentOutOfRangeException(nameof(layer));
+            }
+        }
+
+        /// <summary>Sets cloud{layer}{fieldSuffix} by the shared flag table above.</summary>
+        private static void SetCloudLayerField(CloudSettings clouds, int layer, string fieldSuffix, object value)
+        {
+            string fieldName = $"cloud{layer}{fieldSuffix}";
+            FieldInfo field = typeof(CloudSettings).GetField(fieldName, BindingFlags.Public | BindingFlags.Instance)
+                ?? throw new InvalidOperationException($"CloudSettings has no field {fieldName}.");
+            field.SetValue(clouds, value);
+        }
+
         internal static void ApplyTestRenderOptions(string[] args)
         {
             // Per-run shader compilation overrides for benchmarking: the editor settings
@@ -876,6 +1192,8 @@ namespace DivisionEngine.Editor
                 System.Environment.SetEnvironmentVariable(
                     "DIVISION_COMPUTE_SHADER_MODEL", RenderPipeline.FormatShaderModel(model));
             }
+
+            ApplySkyAndCloudOptions(args);
 
             ApplyCtssOptions(args);
             ApplySmaaOptions(args);
@@ -1006,45 +1324,42 @@ namespace DivisionEngine.Editor
             MathUtilities.Random.Seed(12345);
             WorldManager.CreateDefaultWorld(makeCurrent: true);
             World world = WorldManager.CurrentWorld!;
-
-            RenderPipeline pipeline = new();
-            if (!pipeline.BindCurrentWorld())
+            RenderPipeline renderPipeline = new();
+            if (!renderPipeline.BindCurrentWorld())
                 throw new InvalidOperationException("gateswitchtest: BindCurrentWorld failed.");
 
-            // 1. Render with both effects on so the secondary targets hold real radiance.
-            pipeline.RenderFixedFrames(width, height, 6, 1.0 / 60.0);
+            // Warm up so the gate has real reflections to show before the switch.
+            renderPipeline.RenderFixedFrames(width, height, 6, 1.0 / 60.0);
             RenderPipeline.DenoiseChannelDebug = 1;
-            float4[]? beforeChannel = pipeline.RenderFixedFrames(width, height, 2, 1.0 / 60.0);
-            double beforeMax = MaxLuminance(beforeChannel);
+            double before = MaxLuminance(renderPipeline.RenderFixedFrames(width, height, 2, 1.0 / 60.0));
 
-            // 2. Turn the effects off in the same world, same pipeline, no ResetDenoiseHistory.
             foreach ((uint _, Reflections reflections) in world.QueryData<Reflections>())
                 reflections.hasReflections = false;
             foreach ((uint _, Refractions refractions) in world.QueryData<Refractions>())
                 refractions.hasRefractions = false;
 
-            float4[]? afterChannel = pipeline.RenderFixedFrames(width, height, 4, 1.0 / 60.0);
-            double afterMax = MaxLuminance(afterChannel);
+            // Re-render without any reflection/refraction rays. If the gate is correct the
+            // stale targets are cleared, so their channel debug must now be black.
+            double after = MaxLuminance(renderPipeline.RenderFixedFrames(width, height, 4, 1.0 / 60.0));
             RenderPipeline.DenoiseChannelDebug = 0;
-
-            bool pass = beforeMax > 0.01 && afterMax < 0.001;
+            bool pass = before > 0.01 && after < 0.001;
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "gateswitchtest: reflection channel max before={0:F4}, after switch={1:F4} -> {2}",
-                beforeMax, afterMax, pass ? "PASS" : "FAIL"));
-
+                before, after, pass ? "PASS" : "FAIL"));
             RenderPipeline.FrameCountOverride = null;
             RenderPipeline.DeterministicCapture = false;
-            DivisionCLI.SetExitCode(pass ? 0 : 1);
+            SetExitCode(pass ? 0 : 1);
             return true;
         }
 
         private static double MaxLuminance(float4[]? pixels)
         {
-            if (pixels is null) return 0.0;
+            if (pixels == null) return 0.0;
             double max = 0.0;
-            foreach (float4 p in pixels)
+            for (int i = 0; i < pixels.Length; i++)
             {
-                double lum = (p.x + p.y + p.z) / 3.0;
+                float4 pixel = pixels[i];
+                double lum = (pixel.x + pixel.y + pixel.z) / 3.0;
                 if (lum > max) max = lum;
             }
             return max;

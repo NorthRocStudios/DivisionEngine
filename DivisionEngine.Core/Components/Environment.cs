@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -21,17 +21,18 @@ namespace DivisionEngine.Components
             Solid = 0, Gradient = 1, HDRI = 2, Procedural = 3
         }
 
+
         /// <summary>
         /// Strength of the ambient lighting.
         /// </summary>
         [Header("Lighting")]
-        [Tooltip("Strength of the ambient lighting")]
+        [Tooltip("Strength of the ambient lighting (for Procedural sky it scales the sky-irradiance LUT ambient)")]
         [Range(0f, 1f)] public float ambientStrength = 0.15f;
         /// <summary>
         /// Type of sky rendered in the background
         /// </summary>
         [Tooltip("Type of sky rendered in the background")]
-        public SkyType skyType = SkyType.Solid;
+        public SkyType skyType = SkyType.Procedural;
         /// <summary>
         /// Intensity of the rendered sky.
         /// </summary>
@@ -79,6 +80,18 @@ namespace DivisionEngine.Components
         [Min(0f)] public float atmosphereExposure = 12f;
         [Tooltip("Mie forward-scattering term")]
         [Range(-0.99f, 0.99f)] public float mieAnisotropy = 0.6f;
+        [Tooltip("Mie aerosol density multiplier; higher values give a dustier, hazier sky")]
+        [Range(0f, 5f)] public float atmosphereAerosol = 1f;
+        [Tooltip("Ozone absorber multiplier; raises the blue hour after sunset")]
+        [Range(0f, 5f)] public float atmosphereOzone = 1f;
+        [Tooltip("Art multiplier for the multiple-scattering LUT contribution")]
+        [Range(0f, 3f)] public float atmosphereMultiScatter = 1f;
+        [Tooltip("Ground albedo used by the multiple-scattering sky calculation")]
+        [Range(0f, 1f)] public float atmosphereGroundAlbedo = 0.3f;
+        [Tooltip("Apply the camera-frustum aerial-perspective LUT to opaque surfaces")]
+        public bool atmosphereAerialPerspective = true;
+        [Tooltip("Art scale for the aerial-perspective amount; 0 = off, 1 = physical")]
+        [Range(0f, 2f)] public float atmosphereAerialStrength = 1f;
 
         [Header("Sun")]
         [Tooltip("Sun angular radius in radians")]
@@ -88,14 +101,6 @@ namespace DivisionEngine.Components
         [Tooltip("Sun radiance multiplier")]
         [Min(0f)] public float sunIntensity = 8f;
         [Color(false)] public float4 sunColor = new float4(1f, 0.95f, 0.85f, 1f);
-
-        [Header("Clouds")]
-        [Range(0f, 1f)] public float cloudCoverage = 0.40f;
-        [Min(0f)] public float cloudDensity = 1.2f;
-        [Min(0f)] public float cloudBaseHeight = 400f;
-        [Min(1f)] public float cloudThickness = 900f;
-        [Min(0.00001f)] public float cloudScale = 0.0012f;
-        [Min(0f)] public float cloudSpeed = 1f;
 
         [Header("Wind")]
         public float2 windDirection = new float2(0.5f, 0.5f);
@@ -119,29 +124,19 @@ namespace DivisionEngine.Components
             atmosphereDensity = atmosphereDensity,
             atmosphereExposure = atmosphereExposure,
             mieAnisotropy = mieAnisotropy,
+            atmosphereAerosol = atmosphereAerosol,
+            atmosphereOzone = atmosphereOzone,
+            atmosphereMultiScatter = atmosphereMultiScatter,
+            atmosphereGroundAlbedo = atmosphereGroundAlbedo,
+            atmosphereAerialPerspective = atmosphereAerialPerspective,
+            atmosphereAerialStrength = atmosphereAerialStrength,
             sunDiscSize = sunDiscSize,
             sunFalloff = sunFalloff,
             sunIntensity = sunIntensity,
             sunColor = sunColor,
-            cloudCoverage = cloudCoverage,
-            cloudDensity = cloudDensity,
-            cloudBaseHeight = cloudBaseHeight,
-            cloudThickness = cloudThickness,
-            cloudScale = cloudScale,
-            cloudSpeed = cloudSpeed,
-
             windDirection = windDirection,
             windStrength = windStrength,
             windFrequency = windFrequency,
         };
     }
 }
-
-
-
-
-
-
-
-
-

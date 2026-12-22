@@ -348,18 +348,24 @@ namespace DivisionEngine.Systems
                 worldData.sunFalloff = environment.sunFalloff;
                 worldData.sunIntensity = environment.sunIntensity;
                 worldData.sunColor = environment.sunColor;
-                worldData.cloudCoverage = environment.cloudCoverage;
-                worldData.cloudDensity = environment.cloudDensity;
-                worldData.cloudBaseHeight = environment.cloudBaseHeight;
-                worldData.cloudThickness = environment.cloudThickness;
-                worldData.cloudScale = environment.cloudScale;
-                worldData.cloudSpeed = environment.cloudSpeed;
-
                 // Wind
                 worldData.windDirection = environment.windDirection;
                 worldData.windStrength = environment.windStrength;
                 worldData.windFrequency = environment.windFrequency;
                 break; // Use first environment
+            }
+
+            // Legacy flat cloud fields live on the optional CloudSettings component now.
+            foreach (var (id, cloudSettings) in W.QueryData<CloudSettings>())
+            {
+                if (!W.IsEntityEnabled(id)) continue;
+                worldData.cloudCoverage = cloudSettings.cloudCoverage;
+                worldData.cloudDensity = cloudSettings.cloudDensity;
+                worldData.cloudBaseHeight = cloudSettings.cloudBaseHeight;
+                worldData.cloudThickness = cloudSettings.cloudThickness;
+                worldData.cloudScale = cloudSettings.cloudScale;
+                worldData.cloudSpeed = cloudSettings.cloudSpeed;
+                break;
             }
 
             // Gather and transform all lights

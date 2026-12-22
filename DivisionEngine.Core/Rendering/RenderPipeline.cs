@@ -28,7 +28,7 @@ namespace DivisionEngine.Rendering
     /// <summary>
     /// SDF Render pipeline for Division Engine.
     /// </summary>
-    public class RenderPipeline
+    public partial class RenderPipeline
     {
         /// <summary>
         /// Represents the debug mode of the render pipeline, if any.
@@ -1806,7 +1806,10 @@ namespace DivisionEngine.Rendering
         /// <param name="height">Render height in pixels</param>
         /// <param name="frameCount">Number of frames to advance the pipeline by</param>
         /// <param name="fixedDelta">Fixed time step, in seconds, used for every frame</param>
-        public float4[]? RenderFixedFrames(int width, int height, int frameCount, double fixedDelta)
+        /// <param name="turnPerFrameDegrees">Optional rotation test hook: yaw the active camera about world +Y by this many degrees before every frame (0 = off).</param>
+        /// <param name="frameRendered">Optional rotation test hook: called after every frame with its 1-based frame number and the current colour buffer.</param>
+        public float4[]? RenderFixedFrames(int width, int height, int frameCount, double fixedDelta,
+            float turnPerFrameDegrees = 0f, Action<int, float4[]>? frameRendered = null)
         {
             EnsureContext();
             if (boundWorld == null) BindCurrentWorld();
@@ -1821,12 +1824,39 @@ namespace DivisionEngine.Rendering
             try
             {
                 for (int i = 0; i < frameCount; i++)
+                {
+                    if (turnPerFrameDegrees != 0f) TurnActiveCamera(turnPerFrameDegrees);
                     RenderFrame(fixedDelta, width, height, presentToGL: false);
+                    frameRendered?.Invoke(i + 1, Pixels ?? []);
+                }
                 return Pixels;
             }
             finally
             {
                 offscreenRendering = wasOffscreen;
+            }
+        }
+
+        /// <summary>
+        /// Yaws the active camera about the world +Y up axis by <paramref name="degrees"/>.
+        /// The turn is left-multiplied onto the existing rotation (q' = Ry * q), the same
+        /// convention as PlayerSystem mouse look: pitch is preserved, the horizon stays level
+        /// and positive degrees follow the --look yaw sign (a camera facing -Z turns left).
+        /// Test hook for the CLI rotation ghosting capture only.
+        /// </summary>
+        private void TurnActiveCamera(float degrees)
+        {
+            if (boundWorld == null) return;
+            float4 yaw = DivisionEngine.MathUtilities.Quaternion.CreateFromAxisAngle(
+                new float3(0f, 1f, 0f), degrees * DivisionEngine.MathUtilities.Math.Deg2Rad);
+            foreach ((uint id, Transform transform) in boundWorld.QueryData<Transform>())
+            {
+                if (!boundWorld.HasComponent<Camera>(id)) continue;
+                Camera? camera = boundWorld.GetComponent<Camera>(id);
+                if (camera is not { isActive: true }) continue;
+                transform.rotation = DivisionEngine.MathUtilities.Quaternion.Normalize(
+                    DivisionEngine.MathUtilities.Quaternion.Multiply(yaw, transform.rotation));
+                return;
             }
         }
 
@@ -2475,6 +2505,8 @@ namespace DivisionEngine.Rendering
                     ? TaaJitter.Compute(frameIndex, renderCamera.taaJitterScale)
                     : float2.zero;
 
+                bool atmosphereDetailApplied = false;
+
                 lock (SyncLock)
                 {
                     // Build render texture
@@ -2759,6 +2791,9 @@ namespace DivisionEngine.Rendering
                     bool runRefraction = anyRefraction || !gateSecondaries;
 
                     profileSetupEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
+                    // Build the atmosphere look-up tables before binding the exact-SDF shader.
+                    BuildAtmosphereLuts(worldDTO, texWidth, texHeight);
+                    profileSetupEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
                     DivisionShader sdfShader = GetShader(typeof(SDFShader3D));
                     sdfShader.SetFloat("width", texWidth);
                     sdfShader.SetFloat("height", texHeight);
@@ -2787,6 +2822,7 @@ namespace DivisionEngine.Rendering
                     SelfAoMode selfAoMode = SelfAoModeOverride ?? EngineSettings.Instance.SelfAmbientOcclusionMode;
                     sdfShader.SetInt("selfAoMode", (int)selfAoMode);
                     sdfShader.SetStructuredBuffer("worldData", SDFRenderSystem.WorldDataBuffer!);
+                    BindAtmosphereLuts(sdfShader);
                     sdfShader.SetRWTexture2D("outputTexture", renderTex!);
                     sdfShader.SetRWTexture2D("edgeMaskWrite", ctssEdgeTex!);
                     sdfShader.SetRWTexture2D("depthNormals", depthNormalsTex!);
@@ -2902,10 +2938,23 @@ namespace DivisionEngine.Rendering
                                 sdfShader.Dispatch2D(debugKernel, dispatchWidth, dispatchHeight);
                         }
                     }
+                    bool ctssDebugViewForComposite = renderCamera is { enableCtss: true } &&
+                        (renderCamera.debugCTSS == Camera.AntiAliasingDebugMode.CtssSamples ||
+                         renderCamera.debugCTSS == Camera.AntiAliasingDebugMode.CtssCoverage);
+                    bool orbitalView = IsOrbitalView(worldDTO);
+                    if (orbitalView && CurrentDebugMode == DebugMode.None)
+                    {
+                        atmosphereDetailApplied = RunOrbitalSky(worldDTO, texWidth, texHeight, frameIndex);
+                    }
+                    else if (worldDTO.skyType == (int)Components.Environment.SkyType.Procedural &&
+                        CurrentDebugMode == DebugMode.None && !ctssDebugViewForComposite)
+                    {
+                        atmosphereDetailApplied = RunSkyDetailComposite(worldDTO, texWidth, texHeight, cameraJitter, frameIndex);
+                    }
                     profileSdfEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
                 }
 
-                RWTexture2D<float4>? currentTexture = renderTex;
+                RWTexture2D<float4>? currentTexture = atmosphereDetailApplied ? atmosphereCompositeTex : renderTex;
                 #region postProcessing
 
                 // The camera was resolved before the frame targets were created (it also
@@ -3134,7 +3183,7 @@ namespace DivisionEngine.Rendering
                         resolve.SetInt("enableAces",
                             (renderPostProcess?.enableAcesTonemapper ?? (worldDTO.enableAces == 1)) ? 1 : 0);
                         resolve.SetInt("channel", DenoiseChannelDebug);
-                        resolve.SetTexture2D("inputColor", renderTex);
+                        resolve.SetTexture2D("inputColor", currentTexture!);
                         resolve.SetTexture2D("reflection", filteredReflection);
                         resolve.SetTexture2D("refraction", filteredRefraction);
                         resolve.SetRWTexture2D("outputTexture", postProcessTex);
@@ -3818,6 +3867,7 @@ namespace DivisionEngine.Rendering
             SafeDispose(dsdfUnionNodeBuffer, nameof(dsdfUnionNodeBuffer));
             SafeDispose(fxaaInputTex, nameof(fxaaInputTex));
             SafeDispose(ctssEdgeTex, nameof(ctssEdgeTex));
+            DisposeAtmosphereLutResources();
             // Post-process owns its own shaders and targets; drop it before the cached
             // shaders so nothing it shares is disposed after its owner.
             SafeDispose(divisionPostProcess, nameof(divisionPostProcess));

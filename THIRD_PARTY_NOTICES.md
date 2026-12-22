@@ -58,6 +58,25 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+### Hillaire 2020 sky/atmosphere reference
+
+- **Files:** `DivisionEngine.Core/Rendering/Atmosphere/AtmosphereLutsShader.cs`,
+  `DivisionEngine.Core/Rendering/Atmosphere/SkyDetailShader.cs`
+- **Paper:** Sébastien Hillaire, *A Scalable and Production Ready Sky and Atmosphere
+  Rendering Technique*, EGSR 2020, Computer Graphics Forum 39(4).
+  <https://doi.org/10.1111/cgf.14050>
+- **Reference implementation:** <https://github.com/sebh/UnrealEngineSkyAtmosphere>
+  (MIT licence).
+- **License:** MIT.
+
+The transmittance/multiple-scattering/sky-view LUT parameterisations, the
+multiple-scattering approximation, sky-view integration, and aerial-perspective
+composition follow the paper and its MIT-licensed reference implementation. The
+C#/DivisionCompute translation and equirectangular sky adaptation are Division Engine
+code. The HZD/Nubis cloud-shaping formula was reimplemented from the published
+papers; no source was copied from the CC BY-NC-SA 4.0 `MdGfzh` (Himalayas) or
+CC BY-NC-SA 3.0 `XslGRr` Shadertoys.
+
 ## Runtime dependencies
 
 | Component | Version | License |

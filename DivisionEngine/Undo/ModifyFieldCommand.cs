@@ -6,7 +6,9 @@
 // for full license terms.
 //
 using System;
+using System.Collections.Generic;
 using System.Reflection;
+using DivisionEngine.Rendering.Atmosphere;
 
 namespace DivisionEngine.Editor.Undo
 {
@@ -22,9 +24,13 @@ namespace DivisionEngine.Editor.Undo
         private readonly object? oldValue;
         private object? newValue;
         private readonly World? targetWorld;
+        // Optional companion field edits applied and undone with the main field (the cloud
+        // kind auto-apply pushes all of them as one undo command).
+        private readonly CloudFieldEdit[]? companions;
 
         public ModifyFieldCommand(uint entityId, Type componentType, string fieldName,
-            object? oldValue, object? newValue, World? world = null)
+            object? oldValue, object? newValue, World? world = null,
+            IReadOnlyList<CloudFieldEdit>? companions = null)
         {
             this.entityId = entityId;
             this.componentType = componentType;
@@ -32,6 +38,11 @@ namespace DivisionEngine.Editor.Undo
             this.oldValue = oldValue;
             this.newValue = newValue;
             targetWorld = world ?? WorldManager.CurrentWorld;
+            if (companions != null && companions.Count > 0)
+            {
+                CloudFieldEdit[] copy = [.. companions];
+                this.companions = copy;
+            }
         }
 
         public string Description => $"Modify field {fieldName}_{entityId}";
@@ -41,11 +52,13 @@ namespace DivisionEngine.Editor.Undo
         public void Do()
         {
             SetField(newValue);
+            SetCompanions(useNewValue: true);
         }
 
         public void Undo()
         {
             SetField(oldValue);
+            SetCompanions(useNewValue: false);
         }
 
         /// <summary>
@@ -55,6 +68,9 @@ namespace DivisionEngine.Editor.Undo
         /// </summary>
         internal bool MergeWith(ModifyFieldCommand next)
         {
+            // A command with companion fields must stay a complete snapshot: merging a later
+            // edit would keep the first command's companions and lose the intermediate state.
+            if (companions != null || next.companions != null) return false;
             if (next.entityId != entityId) return false;
             if (next.componentType != componentType) return false;
             if (!string.Equals(next.fieldName, fieldName, StringComparison.Ordinal)) return false;
@@ -72,6 +88,20 @@ namespace DivisionEngine.Editor.Undo
             if (comp == null) return;
             FieldInfo? field = componentType.GetField(fieldName, BindingFlags.Public | BindingFlags.Instance);
             field?.SetValue(comp, value);
+        }
+
+        private void SetCompanions(bool useNewValue)
+        {
+            if (companions == null) return;
+            World? w = targetWorld;
+            if (w == null || !w.EntityExists(entityId)) return;
+            IComponent? comp = w.GetComponent(entityId, componentType);
+            if (comp == null) return;
+            foreach (CloudFieldEdit edit in companions)
+            {
+                FieldInfo? field = componentType.GetField(edit.name, BindingFlags.Public | BindingFlags.Instance);
+                field?.SetValue(comp, useNewValue ? edit.newValue : edit.oldValue);
+            }
         }
     }
 }

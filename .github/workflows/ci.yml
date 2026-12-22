@@ -25,6 +25,10 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
+      - name: Cloud genera source parity
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/check-cloud-parity.ps1
+
       - name: Set up .NET 10
         uses: actions/setup-dotnet@v6
         with:

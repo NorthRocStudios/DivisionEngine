@@ -971,11 +971,40 @@ namespace DivisionEngine
                     return;
                 }
 
-                Deserialize.SetComponentProperties(component, componentData.Properties);
+                // Worlds saved before clouds became their own component store cloud* fields on
+                // Environment. Move those values into a CloudSettings component on load.
+                Dictionary<string, string>? legacyCloudProperties = null;
+                if (component is Components.Environment)
+                {
+                    foreach (string key in componentData.Properties.Keys)
+                    {
+                        if (!key.StartsWith("cloud", StringComparison.Ordinal)) continue;
+                        legacyCloudProperties ??= [];
+                        legacyCloudProperties[key] = componentData.Properties[key];
+                    }
+                }
+
+                if (legacyCloudProperties is null)
+                {
+                    Deserialize.SetComponentProperties(component, componentData.Properties);
+                }
+                else
+                {
+                    Dictionary<string, string> environmentProperties = new(componentData.Properties);
+                    foreach (string key in legacyCloudProperties.Keys) environmentProperties.Remove(key);
+                    Deserialize.SetComponentProperties(component, environmentProperties);
+                }
 
                 MethodInfo? addMethod = GetType().GetMethod("AddComponent")!
                     .MakeGenericMethod(componentType);
                 addMethod.Invoke(this, [entityId, component]);
+
+                if (legacyCloudProperties is not null && !HasComponent<Components.CloudSettings>(entityId))
+                {
+                    var migratedClouds = new Components.CloudSettings();
+                    Deserialize.SetComponentProperties(migratedClouds, legacyCloudProperties);
+                    AddComponent(entityId, migratedClouds);
+                }
             }
             catch (Exception ex)
             {
