@@ -27,6 +27,8 @@ namespace DivisionEngine.Rendering.Atmosphere
         private const int BASE_SIZE = 64;
         private const int DETAIL_SIZE = 32;
         private const int WISP_SIZE = 32;
+        // 2D curl field (doc 29): 128^2, RG = curl vector packed 0..1, 0.5 = zero.
+        private const int CURL_SIZE = 128;
 
         /// <summary>64^3 base volume, RGBA float.</summary>
         [ShaderResource] public RWTexture3D<float4> baseNoise;
@@ -36,6 +38,9 @@ namespace DivisionEngine.Rendering.Atmosphere
 
         /// <summary>32^3 fine wisp volume (a third detail level, sampled at a much smaller world tile).</summary>
         [ShaderResource] public RWTexture3D<float4> wispNoise;
+
+        /// <summary>128^2 tileable 2D curl field: RG = (dpsi/dy, -dpsi/dx) packed 0..1.</summary>
+        [ShaderResource] public RWTexture2D<float4> curlNoise;
 
         private static uint HashUInt(uint x)
         {
@@ -200,6 +205,27 @@ namespace DivisionEngine.Rendering.Atmosphere
             float3 stretched = new float3(p.x, p.y * 2f, p.z);
             float pn = math.saturate(PerlinTileable(stretched, 8, 0x9a8b7c6du) * 0.8f + 0.5f);
             wispNoise[new int3((int)id.x, (int)id.y, (int)id.z)] = new float4(w16, w32, pn, 1f);
+        }
+
+        /// <summary>
+        /// 128^2 tileable 2D curl field (doc 29). The scalar potential is a periodic
+        /// 4-cell Perlin field at a fixed z slice; curl = (dpsi/dy, -dpsi/dx), packed to
+        /// 0..1 in RG (0.5 = zero) so the detail sampler can warp with one 4-load sample.
+        /// </summary>
+        [Kernel(8, 8, 1)]
+        public void BuildCurl(uint3 id)
+        {
+            if (id.x >= CURL_SIZE || id.y >= CURL_SIZE) return;
+            float2 p = new float2((id.x + 0.5f) / CURL_SIZE, (id.y + 0.5f) / CURL_SIZE);
+            float e = 1f / CURL_SIZE;
+            float py1 = PerlinTileable(new float3(p.x, p.y + e, 0.37f), 4, 0x3c5d6e7fu);
+            float py0 = PerlinTileable(new float3(p.x, p.y - e, 0.37f), 4, 0x3c5d6e7fu);
+            float px1 = PerlinTileable(new float3(p.x + e, p.y, 0.37f), 4, 0x3c5d6e7fu);
+            float px0 = PerlinTileable(new float3(p.x - e, p.y, 0.37f), 4, 0x3c5d6e7fu);
+            float cx = (py1 - py0) / (2f * e);
+            float cy = -(px1 - px0) / (2f * e);
+            curlNoise[new int2((int)id.x, (int)id.y)] =
+                new float4(math.saturate(cx * 0.125f + 0.5f), math.saturate(cy * 0.125f + 0.5f), 0f, 1f);
         }
     }
 }

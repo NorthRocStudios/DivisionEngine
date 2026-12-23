@@ -1072,16 +1072,41 @@ namespace DivisionEngine.Editor
                 }
                 if (HasFlag(args, "--no-cloud-temporal")) clouds.cloudTemporalStrength = 0f;
 
-                string? cloudCache = GetOptionalString(args, "--cloud-cache");
-                if (cloudCache is not null)
-                {
-                    clouds.cloudDensityCacheEnabled = cloudCache.Trim().ToLowerInvariant() switch
-                    {
-                        "on" or "true" or "1" => true,
-                        "off" or "false" or "0" => false,
-                        _ => throw new ArgumentException("--cloud-cache expects on or off."),
-                    };
-                }
+                float? weatherStrength = GetOptionalFloat(args, "--cloud-weather-strength");
+                if (weatherStrength is not null)
+                    clouds.cloudWeatherStrength = System.Math.Clamp(weatherStrength.Value, 0f, 1f);
+                if (HasFlag(args, "--no-cloud-weather")) clouds.cloudWeatherStrength = 0f;
+
+                float? weatherTypeStrength = GetOptionalFloat(args, "--cloud-weather-type-strength");
+                if (weatherTypeStrength is not null)
+                    clouds.cloudWeatherTypeStrength = System.Math.Clamp(weatherTypeStrength.Value, 0f, 1f);
+                if (HasFlag(args, "--no-cloud-weather-type")) clouds.cloudWeatherTypeStrength = 0f;
+
+                float? weatherDetailStrength = GetOptionalFloat(args, "--cloud-weather-detail-strength");
+                if (weatherDetailStrength is not null)
+                    clouds.cloudWeatherDetailStrength = System.Math.Clamp(weatherDetailStrength.Value, 0f, 1f);
+                if (HasFlag(args, "--no-cloud-weather-detail")) clouds.cloudWeatherDetailStrength = 0f;
+
+                float? detailWisp = GetOptionalFloat(args, "--cloud-detail-wisp");
+                if (detailWisp is not null)
+                    clouds.cloudDetailWisp = System.Math.Clamp(detailWisp.Value, 0f, 1f);
+                if (HasFlag(args, "--no-cloud-detail-wisp")) clouds.cloudDetailWisp = 0f;
+
+                float? weatherScale = GetOptionalFloat(args, "--cloud-weather-scale");
+                if (weatherScale is not null)
+                    clouds.cloudWeatherScaleKm = System.Math.Clamp(weatherScale.Value, 16f, 512f);
+
+                float? weatherSeed = GetOptionalFloat(args, "--cloud-weather-seed");
+                if (weatherSeed is not null)
+                    clouds.cloudWeatherSeed = System.Math.Clamp(weatherSeed.Value, -100f, 100f);
+
+                float? weatherWindScale = GetOptionalFloat(args, "--cloud-weather-wind-scale");
+                if (weatherWindScale is not null)
+                    clouds.cloudWeatherWindScale = System.Math.Clamp(weatherWindScale.Value, 0f, 4f);
+
+                float? weatherStreet = GetOptionalFloat(args, "--cloud-weather-street-stretch");
+                if (weatherStreet is not null)
+                    clouds.cloudWeatherStreetStretch = System.Math.Clamp(weatherStreet.Value, 1f, 8f);
 
                 string? orbitMode = GetOptionalString(args, "--orbit");
                 if (orbitMode is not null)
@@ -1094,7 +1119,42 @@ namespace DivisionEngine.Editor
                         _ => throw new ArgumentException("--orbit expects auto, on or off."),
                     };
                 }
+
+                // Doc 04 ambient-occlusion A/B switch: default on; off = the pre-04 ambient
+                // term exactly. Debug-only, not a CloudSettings field; hashed via CloudAoDebug().
+                string? cloudAo = GetOptionalString(args, "--cloud-ao");
+                if (cloudAo is not null)
+                {
+                    RenderPipeline.CloudAoOverride = cloudAo.Trim().ToLowerInvariant() switch
+                    {
+                        "1" or "on" or "true" or "yes" => true,
+                        "0" or "off" or "false" or "no" => false,
+                        _ => throw new ArgumentException("--cloud-ao expects on or off."),
+                    };
+                }
+
+                // Doc 05 cloud aerial-perspective A/B switch: default on; off = pre-05 output.
+                // AP is applied after temporal, so this switch is not part of the history signature.
+                string? cloudAerial = GetOptionalString(args, "--cloud-aerial");
+                if (cloudAerial is not null)
+                {
+                    RenderPipeline.CloudAerialOverride = cloudAerial.Trim().ToLowerInvariant() switch
+                    {
+                        "1" or "on" or "true" or "yes" => true,
+                        "0" or "off" or "false" or "no" => false,
+                        _ => throw new ArgumentException("--cloud-aerial expects on or off."),
+                    };
+                }
             }
+
+            // Doc 18: screen-space sun shafts. The Environment field is the source of truth;
+            // this CLI override is applied after the preset (presets set golden-hour /
+            // pink-sunset defaults). --sun-shafts 0 forces the exact pre-doc output.
+            float? sunShafts = GetOptionalFloat(args, "--sun-shafts");
+            if (sunShafts is not null && env != null)
+                env.sunShaftStrength = System.Math.Clamp(sunShafts.Value, 0f, 1f);
+            if (HasFlag(args, "--no-sun-shafts") && env != null)
+                env.sunShaftStrength = 0f;
 
             string? sunDirText = GetOptionalString(args, "--sun-dir");
             if (sunDirText is not null)
@@ -1136,6 +1196,7 @@ namespace DivisionEngine.Editor
             ("warp", "Warp", 0f, 1f),
             ("lighting", "Lighting", 0f, 1f),
             ("seed", "Seed", -100f, 100f),
+            ("weather-influence", "WeatherInfluence", 0f, 1f),
         ];
 
         private static void SetCloudLayerKind(CloudSettings clouds, int layer, CloudLayerKind kind)
@@ -1193,6 +1254,10 @@ namespace DivisionEngine.Editor
                     "DIVISION_COMPUTE_SHADER_MODEL", RenderPipeline.FormatShaderModel(model));
             }
 
+            // Doc 04 A/B override is per-invocation (a previous --cloud-ao must not leak
+            // into a later capture in the same process).
+            RenderPipeline.CloudAoOverride = null;
+            RenderPipeline.CloudAerialOverride = null;
             ApplySkyAndCloudOptions(args);
 
             ApplyCtssOptions(args);

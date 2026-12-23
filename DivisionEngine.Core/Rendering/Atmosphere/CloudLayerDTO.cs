@@ -45,12 +45,15 @@ namespace DivisionEngine.Rendering.Atmosphere
         public float lighting;
         public int steps;
         public float anvil;
-        public float padding;
+        // Round-4 weather hook: how strongly the global weather coverage map affects this
+        // layer (0 = ignore weather, 1 = full). Reuses the reserved slot that used to be
+        // `padding`, so the 68-byte layout is unchanged.
+        public float weatherInfluence;
     }
 
     /// <summary>
     /// Default fair-weather layer stack used until the Environment layer editor is wired.
-    /// Low cumulus, mid altocumulus and a thin high cirrus deck.
+    /// Low stratocumulus, mid altocumulus and a thin high cirrus deck.
     /// </summary>
     public static class CloudLayerDefaults
     {
@@ -58,7 +61,7 @@ namespace DivisionEngine.Rendering.Atmosphere
         {
             return
             [
-                FromProfile(CloudLayerKind.Cumulus, enabled: true, seed: 1.7f),
+                FromProfile(CloudLayerKind.Stratocumulus, enabled: true, seed: 1.7f),
                 FromProfile(CloudLayerKind.Altocumulus, enabled: true, seed: 4.3f),
                 FromProfile(CloudLayerKind.Cirrus, enabled: true, seed: 8.1f),
                 FromProfile(CloudLayerKind.Stratus, enabled: false, seed: 12.4f),
@@ -67,7 +70,8 @@ namespace DivisionEngine.Rendering.Atmosphere
 
         /// <summary>
         /// Builds one layer from the shared kind profile. <c>enabled</c> and <c>seed</c> are
-        /// deliberately caller-owned (they are not profile fields); anvil/padding stay zero.
+        /// deliberately caller-owned (they are not profile fields); anvil stays zero and
+        /// weatherInfluence defaults to full.
         /// </summary>
         private static CloudLayerDTO FromProfile(CloudLayerKind kind, bool enabled, float seed)
         {
@@ -89,6 +93,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 warp = p.warp,
                 lighting = p.lighting,
                 steps = p.steps,
+                weatherInfluence = 1f,
             };
         }
     }

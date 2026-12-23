@@ -172,7 +172,6 @@ public partial class SettingsWindow : EditorWindow
                     App.ApplyShaderCacheSetting();
                 }
             });
-        AddNote("Level recompiles; model rebuilds device.");
         AddEnumSetting("Self AO Mode (Exact SDF)", (int)settings.SelfAmbientOcclusionMode,
             ["Off", "SDF Samples", "Ray Marched"], selected => settings.SelfAmbientOcclusionMode = selected switch
             {

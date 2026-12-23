@@ -43,11 +43,8 @@ namespace DivisionEngine.Rendering.Atmosphere
         private const int CLOUD_BASE_SIZE = 64;
         private const int CLOUD_DETAIL_SIZE = 32;
         private const int CLOUD_WISP_SIZE = 32;
-        private const int CLOUD_CACHE_X = 96;
-        private const int CLOUD_CACHE_Z = 96;
-        private const int CLOUD_CACHE_Y = 24;
-        private const float CLOUD_CACHE_WORLD_KM = 48f;
-        private const float CLOUD_CACHE_HEIGHT_KM = 12f;
+        private const int CLOUD_CURL_SIZE = 128;
+        private const int CLOUD_WEATHER_SIZE = 256;
         private const int AERIAL_SIZE = 32;
         private const int IRRADIANCE_WIDTH = 32;
         private const int IRRADIANCE_HEIGHT = 16;
@@ -131,6 +128,20 @@ namespace DivisionEngine.Rendering.Atmosphere
         /// <summary>Width of the top-down cloud shadow light-depth map in kilometres (centred on the camera xz).</summary>
         public float cloudShadowWorldKm;
 
+        // Doc 30: camera world XZ (km) for the cloud field/weather in the sky-view LUT path
+        // only (set to the camera XZ before BuildSkyView and back to 0 after it).
+        public float2 cloudWorldOffset;
+
+        // Weather coverage field (doc 01), sampled once per layer ray at the layer entry.
+        public float cloudWeatherStrength;
+        public float cloudWeatherScaleKm;
+        public float cloudWeatherWindScale;
+        public float cloudWeatherStreetStretch;
+        // Weather type species (doc 02): global type-blend strength, sampled with the same lookup.
+        public float cloudWeatherTypeStrength;
+        // Deck wisp detail (doc 28): altocumulus wisp-detail blend weight; 0 = old path.
+        public float cloudDetailWisp;
+
         /// <summary>1 when procedural clouds are enabled.</summary>
         public int cloudsEnabled;
 
@@ -148,6 +159,12 @@ namespace DivisionEngine.Rendering.Atmosphere
 
         /// <summary>0 low, 1 medium, 2 high — scales view-step budgets.</summary>
         public int cloudQuality;
+
+        // Debug-only doc 03 old-formula A/B switch (DIVISION_DEBUG_LIGHT_LEGACY=1).
+        public int cloudLightLegacy;
+
+        // Debug-only doc 04 ambient-occlusion A/B switch (--cloud-ao 0|1; default on).
+        public int cloudAo;
 
         /// <summary>1 when the camera is at/above the top of the atmosphere (orbital path).</summary>
         public int orbitalView;
@@ -190,8 +207,9 @@ namespace DivisionEngine.Rendering.Atmosphere
         /// <summary>32^3 tileable fine wisp noise (sampled over a smaller repeating world tile).</summary>
         [ShaderResource] public Texture3D<float4> cloudWispNoise;
 
-        /// <summary>Optional baked per-layer density cache: R/G/B/A = layers 0..3 full density.</summary>
-        [ShaderResource] public RWTexture3D<float4> cloudDensityCache;
+        /// <summary>Tileable 256^2 weather field (R = coverage, G = precip, B = type, A = max height).</summary>
+        [ShaderResource] public Texture2D<float4> cloudWeatherMap;
+        [ShaderResource] public Texture2D<float4> cloudCurlNoise;
 
         /// <summary>SRV aliases of the T/MS LUTs used only by OrbitalSky (same shader; cannot rebind a UAV field as SRV).</summary>
         [ShaderResource] public Texture2D<float4> transmittanceLutRead;
@@ -605,7 +623,63 @@ namespace DivisionEngine.Rendering.Atmosphere
             float4 c11 = math.lerp(c011, c111, f.x);
             return math.lerp(math.lerp(c00, c10, f.y), math.lerp(c01, c11, f.y), f.z);
         }
+        private float2 SampleCloudCurl(float2 uv)
+        {
+            float2 q = math.frac(uv) * CLOUD_CURL_SIZE;
+            float2 fl = math.floor(q);
+            int x0 = (int)fl.x;
+            int y0 = (int)fl.y;
+            int x1 = (x0 + 1) & (CLOUD_CURL_SIZE - 1);
+            int y1 = (y0 + 1) & (CLOUD_CURL_SIZE - 1);
+            float2 f = q - fl;
+            float4 c00 = cloudCurlNoise.Load(new int2(x0, y0));
+            float4 c10 = cloudCurlNoise.Load(new int2(x1, y0));
+            float4 c01 = cloudCurlNoise.Load(new int2(x0, y1));
+            float4 c11 = cloudCurlNoise.Load(new int2(x1, y1));
+            float4 c = math.lerp(math.lerp(c00, c10, f.x), math.lerp(c01, c11, f.x), f.y);
+            return new float2(c.x, c.y) * 2f - 1f;
+        }
+
         // </cloud-parity:samplers>
+
+        // <cloud-parity:weather>
+        /// <summary>
+        /// Weather sample at world XZ (km). One wrapped bilinear lookup on the tileable
+        /// 256^2 field returns the coverage multiplier (R) and the cloud-type scalar (B:
+        /// 0 = streaky, .5 = neutral/round, 1 = round), plus the effective type strength.
+        /// World-anchored, wind-drifted exactly once, sampled once per layer ray at its
+        /// entry point (never inside the march step loop). Strength 0 (or a layer
+        /// influence of 0) returns exactly 1 / type .5 / strength 0, so the round-3
+        /// blanket output is unchanged. Coverage and type strengths are independent.
+        /// </summary>
+        private float CloudWeatherSample(float2 xzKm, float layerInfluence,
+            out float weatherType, out float typeStrength)
+        {
+            float influence = math.saturate(layerInfluence);
+            float covStrength = math.saturate(cloudWeatherStrength * influence);
+            typeStrength = math.saturate(cloudWeatherTypeStrength * influence);
+            weatherType = 0.5f;
+            if (covStrength <= 0f && typeStrength <= 0f) return 1f;
+            float2 windOffset = cloudWind * (cloudTime * cloudWeatherWindScale);
+            float2 uv = CloudGenera.WeatherStreetUV(xzKm, cloudWeatherScaleKm, windOffset,
+                cloudWind, cloudWeatherStreetStretch);
+            float2 q = math.frac(uv) * CLOUD_WEATHER_SIZE;
+            float2 fl = math.floor(q);
+            int x0 = (int)fl.x;
+            int y0 = (int)fl.y;
+            int x1 = (x0 + 1) & (CLOUD_WEATHER_SIZE - 1);
+            int y1 = (y0 + 1) & (CLOUD_WEATHER_SIZE - 1);
+            float2 f = q - fl;
+            float4 c00 = cloudWeatherMap.Load(new int2(x0, y0));
+            float4 c10 = cloudWeatherMap.Load(new int2(x1, y0));
+            float4 c01 = cloudWeatherMap.Load(new int2(x0, y1));
+            float4 c11 = cloudWeatherMap.Load(new int2(x1, y1));
+            float w = math.lerp(math.lerp(c00.r, c10.r, f.x), math.lerp(c01.r, c11.r, f.x), f.y);
+            float t = math.lerp(math.lerp(c00.b, c10.b, f.x), math.lerp(c01.b, c11.b, f.x), f.y);
+            weatherType = t;
+            return covStrength > 0f ? CloudGenera.WeatherCoverageMul(w, covStrength) : 1f;
+        }
+        // </cloud-parity:weather>
 
         // <cloud-parity:families>
         private float CumulusDensity(CloudLayerDTO layer, float2 h, float f, float altitude,
@@ -641,6 +715,16 @@ namespace DivisionEngine.Rendering.Atmosphere
             float hi = CloudGenera.WORLEY_MEAN;
             if (CloudGenera.LodVisible(footKm, detailTile))
                 hi = CloudGenera.DetailHi(SampleCloudDetail(qd), footKm, detailTile);
+            // Doc 29: second detail scale, distorted by the 2D curl field on the xz plane.
+            float detailTile2 = detailTile * CloudGenera.DETAIL2_TILE_MUL;
+            if (CloudGenera.LodVisible(footKm, detailTile2))
+            {
+                float2 curl = SampleCloudCurl(new float2(qd.x, qd.z) * CloudGenera.CURL_FREQ);
+                float3 qd2 = qd * (detailTile / detailTile2);
+                qd2.x += curl.x * CloudGenera.DETAIL_CURL_WARP;
+                qd2.z += curl.y * CloudGenera.DETAIL_CURL_WARP;
+                hi = math.saturate(hi + (CloudGenera.DetailHi(SampleCloudDetail(qd2), footKm, detailTile2) - CloudGenera.WORLEY_MEAN) * CloudGenera.DETAIL2_MIX);
+            }
             hi = math.lerp(hi, 1f - hi, math.saturate(f * 10f));
 
             float ws = detailTile * CloudGenera.WISP_TILE;
@@ -654,52 +738,100 @@ namespace DivisionEngine.Rendering.Atmosphere
             wi = math.lerp(wi, 1f - wi, math.saturate(f * 10f));
             hi = math.lerp(hi, wi, CloudGenera.WispMix(layer.kind));
 
-            return CloudGenera.Erode(shape, hi, layer.erosion) * layer.density;
+            return CloudGenera.ErodeValue(shape, hi, layer.erosion) * layer.density;
         }
 
         private float DeckDensity(CloudLayerDTO layer, float2 h, float f, float altitude,
-            bool useDetail, float footKm, float noiseScale, float coverageMul)
+            bool useDetail, float footKm, float noiseScale, float coverageMul,
+            float weatherType, float typeStrength)
         {
             float S = math.max(layer.scale, 0.1f) * noiseScale;
             float aniso = math.max(layer.anisotropy, 1f);
             float2 p2 = new float2(h.x / (S * aniso), h.y / S) + layer.seed * new float2(5.17f, 9.31f);
             float sy = 0.31f + 0.37f * math.frac(layer.seed * 0.173f);
 
+            // Species weights from the weather type scalar (doc 02): type 0 = streaky, .5..1 = round.
+            float wStreak;
+            float wRound;
+            CloudGenera.SpeciesWeights(weatherType, typeStrength, out wStreak, out wRound);
+
             // 2D domain warp: one low-frequency slice of the same volume.
             float4 w = SampleCloudBase(new float3(p2 * 0.5f + new float2(0.17f, 0.63f), sy + 0.23f));
             p2 += (new float2(w.b, w.a) - 0.5f) * (2.0f * layer.warp);
 
-            // 2D macro shape.
+            // 2D macro shape (round species: the round-3 deck).
             float4 s = SampleCloudBase(new float3(p2, sy));
             float low = 0.625f * s.g + 0.25f * s.b + 0.125f * s.a;
             float raw = math.saturate((s.r + (1f - low)) / (1f + (1f - low)));
             float sh = CloudGenera.Cdf(raw);
 
             // Cell field from the same slice: cells are Worley peaks (8 & 16 cells).
+            // Type nudges the mix too: streaky regions are less cellular, type 1 reads rounder.
             float cell = math.saturate((0.65f * s.b + 0.35f * s.a - 0.30f) / 0.55f);
-            sh = math.lerp(sh, cell, CloudGenera.DeckCellMix(layer.kind));
+            float cellMix = CloudGenera.DeckTypeCellMix(layer.kind, weatherType, typeStrength);
+            sh = math.lerp(sh, cell, cellMix);
+
+            // Streaky species (doc 02): the same slice sampled with a 2.5x along-wind stretch
+            // and a weakened cell field. One extra base sample, skipped where wStreak is ~0.
+            if (wStreak > 0.001f)
+            {
+                float4 sS = SampleCloudBase(new float3(p2.x / CloudGenera.DECK_STREAK_STRETCH, p2.y, sy));
+                float lowS = 0.625f * sS.g + 0.25f * sS.b + 0.125f * sS.a;
+                float rawS = math.saturate((sS.r + (1f - lowS)) / (1f + (1f - lowS)));
+                float shS = CloudGenera.Cdf(rawS);
+                float cellS = math.saturate((0.65f * sS.b + 0.35f * sS.a - 0.30f) / 0.55f);
+                shS = math.lerp(shS, cellS, cellMix * CloudGenera.DECK_STREAK_CELL_SCALE);
+                sh = CloudGenera.BlendShape(sh, shS, wStreak);
+            }
 
             float c = CloudGenera.Cover(sh, math.saturate(layer.coverage * coverageMul));
             if (c <= 0.001f) return 0f;
 
             // Top-heightfield slab: flat base, softly bounded, top rises with the column.
+            // Type nudges the top edge: streaky = sharper, rounder = softer.
             float top = math.lerp(0.30f, 1.0f, c);
             float baseRamp = math.smoothstep(0f, CloudGenera.DeckBaseSoft(layer.kind), f);
-            float slab = math.saturate((top - f) / CloudGenera.DeckTopSoft(layer.kind));
+            float topSoft = CloudGenera.DeckTypeTopSoft(layer.kind, weatherType, typeStrength);
+            float slab = math.saturate((top - f) / topSoft);
             float shape = c * baseRamp * slab;
             if (!useDetail || layer.erosion <= 0.001f) return shape * layer.density;
 
             // 2D detail in the same wind-stretched frame, tile = detailScale.
             float detailTile = math.max(layer.detailScale, 0.05f);
+            float2 pD = new float2(h.x / (detailTile * aniso), h.y / detailTile)
+                + layer.seed * new float2(3.7f, 8.3f);
             float hi = CloudGenera.WORLEY_MEAN;
             if (CloudGenera.LodVisible(footKm, detailTile))
             {
-                float2 pD = new float2(h.x / (detailTile * aniso), h.y / detailTile)
-                    + layer.seed * new float2(3.7f, 8.3f);
                 float4 d = SampleCloudDetail(new float3(pD, 0.43f + 0.21f * math.frac(layer.seed)));
                 hi = CloudGenera.DetailHi(d, footKm, detailTile);
             }
-            return CloudGenera.Erode(shape, hi, layer.erosion) * layer.density;
+            // Doc 29: a second, higher-frequency detail octave (tile x 0.37), curl-warped.
+            float detailTile2 = detailTile * CloudGenera.DETAIL2_TILE_MUL;
+            if (CloudGenera.LodVisible(footKm, detailTile2))
+            {
+                float2 curl = SampleCloudCurl(pD * CloudGenera.CURL_FREQ);
+                float2 pD2 = pD * (detailTile / detailTile2) + curl * CloudGenera.DETAIL_CURL_WARP;
+                float4 d2 = SampleCloudDetail(new float3(pD2, 0.61f + 0.17f * math.frac(layer.seed)));
+                hi = math.saturate(hi + (CloudGenera.DetailHi(d2, footKm, detailTile2) - CloudGenera.WORLEY_MEAN) * CloudGenera.DETAIL2_MIX);
+            }
+            // Doc 28: altocumulus takes the finer wisp volume as an extra detail layer.
+            // One wisp read per detail step, footprint-guarded exactly like cumulus; no
+            // other deck kind reads it (DeckWispMix is 0 there).
+            float wispMix = CloudGenera.DeckWispMix(layer.kind, cloudDetailWisp);
+            if (wispMix > 0.001f)
+            {
+                float ws = detailTile * CloudGenera.WISP_TILE;
+                if (CloudGenera.LodVisible(footKm, ws))
+                {
+                    float2 pW = new float2(h.x / (ws * aniso), h.y / ws)
+                        + layer.seed * new float2(1.3f, 2.7f);
+                    float wispHi = CloudGenera.WispHi(
+                        SampleCloudWisp(new float3(pW, 0.5f)), footKm, ws);
+                    hi = math.lerp(hi, wispHi, wispMix);
+                }
+            }
+            return CloudGenera.ErodeValue(shape, hi, layer.erosion) * layer.density;
         }
 
         private float CirrusDensity(CloudLayerDTO layer, float2 h, float f, float altitude,
@@ -757,14 +889,15 @@ namespace DivisionEngine.Rendering.Atmosphere
                     float4 d = SampleCloudDetail(new float3(pB * (S / detailTile), sy + 0.41f));
                     hi = CloudGenera.DetailHi(d, footKm, detailTile);
                 }
-                shape = CloudGenera.Erode(shape, hi, layer.erosion);
+                shape = CloudGenera.ErodeValue(shape, hi, layer.erosion);
             }
             return shape * layer.density;
         }
         // </cloud-parity:families>
 
         private float CloudDensityAt(CloudLayerDTO layer, float3 pos, bool useDetail,
-            float viewDistanceKm, float stepLenKm)
+            float viewDistanceKm, float stepLenKm, float coverageMul,
+            float weatherType, float typeStrength)
         {
             float altitude = math.length(pos) - bottomRadius;
             float f = (altitude - layer.baseAltitude) / math.max(layer.thickness, 1e-4f);
@@ -772,47 +905,48 @@ namespace DivisionEngine.Rendering.Atmosphere
 
             float footKm = CloudGenera.Footprint(viewDistanceKm, stepLenKm, camScreenDist, cloudLodResolution);
             float3 windOffset = new float3(cloudWind.x, 0f, cloudWind.y) * (cloudTime * layer.speed);
-            float2 h = CloudGenera.WindFrame(pos.xz + windOffset.xz, cloudWind);
+            float2 h = CloudGenera.WindFrame(pos.xz + cloudWorldOffset + windOffset.xz, cloudWind);
 
             // From orbit the 16 km ground tile repeats visibly and grazing rays cross
-            // many cells, reading as an overcast sheet. Use a continental-scale noise
-            // sample and a low-frequency weather mask there (the only orbital hooks left
-            // in the shared density policy; they are parameters of the family wrappers).
+            // many cells, reading as an overcast sheet: use a continental-scale shape
+            // noise there. The weather field is shared: it is sampled once by the caller
+            // (the old orbital-only 260 km mask is gone - one weather system).
             float noiseScale = orbitalView != 0 ? 5.5f : 1f;
-            float coverageMul = 1f;
-            if (orbitalView != 0)
-            {
-                float3 seedOffset = new float3(layer.seed * 13.17f, layer.seed * 5.21f, layer.seed * 7.63f);
-                float4 weather = SampleCloudBase((pos + seedOffset * 0.37f) / 260f
-                    + new float3(0.13f, 0.27f, 0.41f));
-                float wl = 0.60f * weather.r + 0.25f * weather.g + 0.15f * weather.b;
-                coverageMul = (0.25f + 0.9f * math.saturate(wl * 1.2f)) * 0.9f;
-            }
 
+            float d;
             if (layer.kind == 0)
-                return CumulusDensity(layer, h, f, altitude, useDetail, footKm, noiseScale, coverageMul);
-            if (layer.kind == 4)
-                return CirrusDensity(layer, h, f, altitude, useDetail, footKm, noiseScale, coverageMul);
-            return DeckDensity(layer, h, f, altitude, useDetail, footKm, noiseScale, coverageMul);
+                d = CumulusDensity(layer, h, f, altitude, useDetail, footKm, noiseScale, coverageMul);
+            else if (layer.kind == 4)
+                d = CirrusDensity(layer, h, f, altitude, useDetail, footKm, noiseScale, coverageMul);
+            else
+                d = DeckDensity(layer, h, f, altitude, useDetail, footKm, noiseScale, coverageMul, weatherType, typeStrength);
+            // Cheap-light erosion compensation only; the detail-visible view density is unchanged.
+            if (!useDetail && cloudLightLegacy == 0 && layer.erosion > 0.001f)
+                d = CloudGenera.LightErosionComp(d, layer.density, layer.erosion);
+            return d;
         }
 
         // <cloud-parity:light-tau>
         /// <summary>Optical depth from a cloud sample toward the sun: per-kind cone taps plus one far tap.</summary>
-        private float CloudLightTau(CloudLayerDTO layer, float3 pos, float3 sunDir, float lightJitter)
+        private float CloudLightTau(CloudLayerDTO layer, float3 pos, float3 sunDir, float lightJitter,
+            float coverageMul, float weatherType, float typeStrength, float viewDistanceKm)
         {
             int taps = CloudGenera.LightConeTaps(layer.kind);
             if (taps <= 0) return 0f;
             float stepLen = layer.thickness / 3.5f;
-            float coneJitter = math.frac(lightJitter + layer.seed * 0.173f);
+            float coneJitter = cloudLightLegacy != 0 ? math.frac(lightJitter + layer.seed * 0.173f) : 0.5f;
             float farJitter = math.frac(lightJitter * 1.618f + layer.seed * 0.291f + 0.37f);
             float tau = 0f;
             for (int i = 0; i < taps; i++)
             {
                 float t = stepLen * (i + 0.08f + 0.84f * coneJitter);
-                float d = CloudDensityAt(layer, pos + sunDir * t, false, 0f, stepLen);
+                bool detailLight = cloudLightLegacy == 0 && cloudQuality == 2 && i < CloudGenera.DETAIL_LIGHT_TAPS
+                    && viewDistanceKm < CloudGenera.DETAIL_LIGHT_VIEW_KM;
+                float d = CloudDensityAt(layer, pos + sunDir * t, detailLight,
+                    detailLight ? viewDistanceKm : 0f, stepLen, coverageMul, weatherType, typeStrength);
                 tau += d * cloudExtinction * stepLen;
             }
-            float dFar = CloudDensityAt(layer, pos + sunDir * (layer.thickness * (1.4f + 0.8f * farJitter)), false, 0f, stepLen);
+            float dFar = CloudDensityAt(layer, pos + sunDir * (layer.thickness * (1.4f + 0.8f * farJitter)), false, 0f, stepLen, coverageMul, weatherType, typeStrength);
             tau += dFar * cloudExtinction * layer.thickness;
             return tau;
         }
@@ -823,14 +957,23 @@ namespace DivisionEngine.Rendering.Atmosphere
         /// radiance for unit sun illuminance and reports the layer's view transmittance.
         /// </summary>
         private float3 IntegrateCloudLayer(CloudLayerDTO layer, float3 ro, float3 rd, float3 sunDir,
-            float cosSunView, float3 skyRadiance, float viewJitter, float lightJitter, out float layerTransmittance)
+            float cosSunView, float3 skyRadiance, float viewJitter, float lightJitter, out float layerTransmittance,
+            out float meanF, out float meanAo, out float meanDens, out float meanDepthKm)
         {
             layerTransmittance = 1f;
+            meanF = 0f;
+            meanAo = 0f;
+            meanDens = 0f;
+            meanDepthKm = 0f;
             if (layer.enabled == 0 || layer.thickness <= 0f || layer.coverage <= 0f) return new float3(0f);
 
             // Fade clouds out through the last few degrees above the horizon. Grazing rays
             // cut a huge span of the shell and the coarse march aliases into a blocky band there.
-            float horizonFade = orbitalView != 0 ? 1f : math.smoothstep(0.01f, 0.10f, rd.y);
+            // Doc 30: horizon fade only from below the layer (same gate as SkyDetailShader).
+            float camAlt = viewHeight - bottomRadius;
+            float horizonFade = 1f;
+            if (orbitalView == 0 && camAlt < layer.baseAltitude)
+                horizonFade = cloudLightLegacy != 0 ? math.smoothstep(0.01f, 0.10f, rd.y) : CloudGenera.CloudHorizonFade(layer.kind, rd.y);
             if (horizonFade <= 0.001f) return new float3(0f);
 
             float rBottom = bottomRadius + layer.baseAltitude;
@@ -846,7 +989,34 @@ namespace DivisionEngine.Rendering.Atmosphere
                 if (bottomRange.x > tStart) tEnd = math.min(tEnd, bottomRange.x);
                 if (tStart > bottomRange.x && tStart < bottomRange.y) tStart = bottomRange.y;
             }
+            // When the camera is inside a shell, cap grazing chords so the fixed step
+            // budget stays local instead of smearing a thin deck across the horizon.
+            bool insideLayer = camAlt >= layer.baseAltitude &&
+                camAlt <= layer.baseAltitude + layer.thickness;
+            bool insideSpanFade = false;
+            if (insideLayer)
+            {
+                float cappedEnd = tStart + CloudGenera.InsideCloudMaxSpan(layer.thickness);
+                if (tEnd > cappedEnd)
+                {
+                    tEnd = cappedEnd;
+                    insideSpanFade = true;
+                }
+            }
+            // Downward rays from below a layer first cross the planet before reaching
+            // that layer's far-side shell exit. Stop at the surface so the march does not
+            // render an inverted antipodal copy of the layer through the Earth.
+            float tPlanet = RaySphereNearest(ro, rd, bottomRadius);
+            if (tPlanet > 0f) tEnd = math.min(tEnd, tPlanet);
             if (tEnd <= tStart) return new float3(0f);
+
+            // Weather coverage: sample the world-anchored field ONCE per layer ray at the
+            // layer's entry point, then reuse the scalar for every density and light tap.
+            float3 entryPos = ro + rd * tStart;
+            float weatherType;
+            float typeStrength;
+            float weatherMul = CloudWeatherSample(entryPos.xz + cloudWorldOffset, layer.weatherInfluence,
+                out weatherType, out typeStrength);
 
             float span = tEnd - tStart;
             int steps = layer.steps > 0 ? layer.steps : CloudGenera.DefaultSteps(layer.kind);
@@ -858,13 +1028,18 @@ namespace DivisionEngine.Rendering.Atmosphere
 
             float3 accum = new float3(0f);
             float trans = 1f;
+            // Doc 04 diagnostic map accumulators; this shader discards them (the map is
+            // only written by SkyDetailShader) but keeps the IntegrateCloudLayer signature
+            // parallel to the screen-space pass.
+            float dbgW = 0f;
+            float dbgF = 0f;
+            float dbgAo = 0f;
+            float dbgD = 0f;
+            // Doc 05 mean cloud depth: opacity-weighted mean march distance (km).
+            float sumW = 0f;
+            float sumWt = 0f;
             float soft = math.saturate(layer.lighting);
             int taps = CloudGenera.LightConeTaps(layer.kind);
-            // A broad second lobe stands in for the forward-biased single-scattering
-            // plus higher scattering orders: pure g=0.8 leaves cloud sides almost black.
-            float phaseBroad = 0.55f * CloudGenera.CloudPhase(cosSunView, math.lerp(0.80f, 0.86f, soft))
-                + 0.45f * CloudGenera.CloudPhase(cosSunView, 0.25f);
-            float phaseMs = CloudGenera.CloudPhase(cosSunView, 0.35f);
 
             for (int i = 0; i < steps; i++)
             {
@@ -873,38 +1048,54 @@ namespace DivisionEngine.Rendering.Atmosphere
                 float f = (altitude - layer.baseAltitude) / math.max(layer.thickness, 1e-4f);
                 if (f >= 0f && f <= 1f)
                 {
-                    float dens = CloudDensityAt(layer, p, true, t, stepLen);
+                    float dens = CloudDensityAt(layer, p, true, t, stepLen, weatherMul, weatherType, typeStrength);
+                    if (insideSpanFade)
+                    {
+                        float range01 = (t - tStart) / span;
+                        dens *= 1f - math.smoothstep(CloudGenera.INSIDE_CLOUD_SPAN_FADE_START, 1f, range01);
+                    }
                     if (dens > 0.004f)
                     {
                         float sigma = dens * cloudExtinction;
-                        float lightTau = taps > 0 ? CloudLightTau(layer, p, sunDir, lightJitter) : 0f;
+                        float lightTau = taps > 0 ? CloudLightTau(layer, p, sunDir, lightJitter, weatherMul, weatherType, typeStrength, t) : 0f;
                         float earthShadow = RaySphereNearest(p, sunDir, bottomRadius) >= 0f ? 0f : 1f;
                         float3 sunTrans = orbitalView != 0
                             ? SampleTransmittanceToSunRead(p, sunDir) * earthShadow
                             : SampleTransmittanceToSun(p, sunDir) * earthShadow;
+                        // <cloud-parity:light>
                         float tau = lightTau * math.lerp(1.0f, 0.15f, soft);
-                        float sunT = math.exp(-tau);
-                        float powder = math.lerp(1f - math.exp(-2f * tau), 1f, soft);
-                        float sunGain = math.lerp(1f, 0.70f, soft);
-                        float msGain = math.lerp(1f, 1.50f, soft);
-                        float ambGain = math.lerp(1f, 1.50f, soft);
-                        float skyLum = math.dot(skyRadiance, new float3(0.2126f, 0.7152f, 0.0722f));
-                        float3 ambientTint = math.lerp(skyRadiance, new float3(skyLum), 0.75f);
-                        float3 ambient = (ambientTint * 1.2f + new float3(0.018f, 0.020f, 0.024f))
-                            * (0.30f + 0.70f * f) * ambGain;
-                        float3 direct = sunTrans * sunGain * (3.0f * phaseBroad * sunT * powder
-                            + 0.55f * msGain * phaseMs * math.exp(-0.35f * tau));
-                        float3 source = direct + ambient;
+                        float ao = cloudAo != 0
+                            ? CloudGenera.AmbientOcclusion(f, dens, layer.density, layer.coverage, soft)
+                            : 1f;
+                        float3 source = cloudLightLegacy != 0
+                            ? CloudGenera.CloudLightSourceLegacy(cosSunView, tau, soft, sunTrans, skyRadiance, f)
+                            : CloudGenera.CloudLightSource(cosSunView, tau, soft, sunTrans, skyRadiance, f, ao);
+                        // </cloud-parity:light>
 
                         float segTrans = math.exp(-sigma * stepLen);
-                        accum += (trans * (1f - segTrans)) * source;
+                        float sampleW = trans * (1f - segTrans);
+                        accum += sampleW * source;
                         trans *= segTrans;
+                        sumW += sampleW;
+                        sumWt += sampleW * t;
+                        dbgW += sampleW;
+                        dbgF += sampleW * f;
+                        dbgAo += sampleW * ao;
+                        dbgD += sampleW * math.saturate(dens / math.max(layer.density, 1e-3f));
                         if (trans < 0.02f) break;
                     }
                 }
                 t += stepLen;
             }
 
+            if (sumW > 1e-5f) meanDepthKm = sumWt / sumW;
+            if (dbgW > 1e-6f)
+            {
+                float invDbg = 1f / dbgW;
+                meanF = dbgF * invDbg;
+                meanAo = dbgAo * invDbg;
+                meanDens = dbgD * invDbg;
+            }
             layerTransmittance = math.lerp(1f, trans, horizonFade);
             return accum * horizonFade;
         }
@@ -1051,8 +1242,13 @@ namespace DivisionEngine.Rendering.Atmosphere
                 {
                     CloudLayerDTO layer = cloudLayers[li];
                     float layerTrans;
+                    float layerF;
+                    float layerAo;
+                    float layerDens;
+                    float layerDepth;
                     float3 layerColor = IntegrateCloudLayer(layer, ro, viewDirLocal, sunDirection,
-                        cosSunView, skyRadiance, viewJitter, lightJitter, out layerTrans);
+                        cosSunView, skyRadiance, viewJitter, lightJitter, out layerTrans,
+                        out layerF, out layerAo, out layerDens, out layerDepth);
                     cloudAccum += cloudTransmittance * layerColor;
                     cloudTransmittance *= layerTrans;
                     if (cloudTransmittance < 0.02f) break;
@@ -1110,13 +1306,19 @@ namespace DivisionEngine.Rendering.Atmosphere
             if (tEnd <= tStart) return 0f;
             tStart = math.max(tStart, 0f);
             tEnd = math.min(tEnd, 120f);
+            // Same shared weather field, sampled at this sun-ray's entry point.
+            float3 weatherEntry = origin + sunDir * tStart;
+            float weatherType;
+            float typeStrength;
+            float weatherMul = CloudWeatherSample(weatherEntry.xz, layer.weatherInfluence,
+                out weatherType, out typeStrength);
             int steps = cloudQuality >= 2 ? 10 : (cloudQuality >= 1 ? 8 : 5);
             float stepLen = (tEnd - tStart) / steps;
             float tau = 0f;
             for (int i = 0; i < steps; i++)
             {
                 float t = tStart + stepLen * (i + 0.5f);
-                float d = CloudDensityAt(layer, origin + sunDir * t, false, 0f, stepLen);
+                float d = CloudDensityAt(layer, origin + sunDir * t, false, 0f, stepLen, weatherMul, weatherType, typeStrength);
                 tau += d * cloudExtinction * stepLen;
             }
             return tau;
@@ -1262,7 +1464,12 @@ namespace DivisionEngine.Rendering.Atmosphere
                 {
                     CloudLayerDTO layer = cloudLayers[li];
                     float layerTrans;
-                    float3 layerColor = IntegrateCloudLayer(layer, ro, rd, sun, cosSunView, L, vj, lj, out layerTrans);
+                    float layerF;
+                    float layerAo;
+                    float layerDens;
+                    float layerDepth;
+                    float3 layerColor = IntegrateCloudLayer(layer, ro, rd, sun, cosSunView, L, vj, lj,
+                        out layerTrans, out layerF, out layerAo, out layerDens, out layerDepth);
                     cloudAccum += cloudTransmittance * layerColor;
                     cloudTransmittance *= layerTrans;
                     if (cloudTransmittance < 0.02f) break;
@@ -1278,38 +1485,6 @@ namespace DivisionEngine.Rendering.Atmosphere
                 color += sunColor * (sunIntensity * atmosphereExposure * 25f * disc * sunBlocked * cloudTransmittance);
 
             orbitalColor[id.xy] = new float4(color, 1f);
-        }
-        /// <summary>
-        /// Bakes the optional local 96x96x24 cloud density cache: 48x48 km centred on the
-        /// camera xz, 0-12 km altitude. Each RGBA channel is one cloud layer's full
-        /// (shape + detail + wisp) density. Rebuilt only when the layer stack or camera
-        /// region changes; the screen-space march can then replace up to three 24-load
-        /// procedural density lookups with one 8-load cached trilinear sample.
-        /// </summary>
-        [Kernel(8, 8, 1)]
-        public void BakeCloudDensityCache(uint3 id)
-        {
-            if (id.x >= CLOUD_CACHE_X || id.y >= CLOUD_CACHE_Z || id.z >= CLOUD_CACHE_Y) return;
-            float3 center = new float3(planetPosKm.x, bottomRadius, planetPosKm.z);
-            float3 p = center + new float3(
-                ((id.x + 0.5f) / CLOUD_CACHE_X - 0.5f) * CLOUD_CACHE_WORLD_KM, 0f,
-                ((id.y + 0.5f) / CLOUD_CACHE_Z - 0.5f) * CLOUD_CACHE_WORLD_KM);
-            p.y += (id.z + 0.5f) / CLOUD_CACHE_Y * CLOUD_CACHE_HEIGHT_KM;
-            float viewDistance = math.length(new float2(p.x - center.x, p.z - center.z));
-            // One cache voxel is 0.5 km: floor the footprint to it (stepLen = 0.5 / 0.35).
-            float cacheStepLen = 0.5f / CloudGenera.STEP_FOOTPRINT;
-            float4 d = new float4(0f, 0f, 0f, 0f);
-            for (int li = 0; li < cloudLayerCount && li < 4; li++)
-            {
-                CloudLayerDTO layer = cloudLayers[li];
-                if (layer.enabled == 0) continue;
-                float density = CloudDensityAt(layer, p, true, viewDistance, cacheStepLen);
-                if (li == 0) d.x = density;
-                else if (li == 1) d.y = density;
-                else if (li == 2) d.z = density;
-                else d.w = density;
-            }
-            cloudDensityCache[new int3((int)id.x, (int)id.y, (int)id.z)] = d;
         }
 
     }

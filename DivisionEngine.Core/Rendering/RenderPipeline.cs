@@ -2506,6 +2506,7 @@ namespace DivisionEngine.Rendering
                     : float2.zero;
 
                 bool atmosphereDetailApplied = false;
+                bool sunShaftsApplied = false;
 
                 lock (SyncLock)
                 {
@@ -2950,11 +2951,14 @@ namespace DivisionEngine.Rendering
                         CurrentDebugMode == DebugMode.None && !ctssDebugViewForComposite)
                     {
                         atmosphereDetailApplied = RunSkyDetailComposite(worldDTO, texWidth, texHeight, cameraJitter, frameIndex);
+                        if (atmosphereDetailApplied)
+                            sunShaftsApplied = RunSunShafts(worldDTO, texWidth, texHeight);
                     }
                     profileSdfEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
                 }
 
                 RWTexture2D<float4>? currentTexture = atmosphereDetailApplied ? atmosphereCompositeTex : renderTex;
+                if (sunShaftsApplied) currentTexture = sunShaftTex;
                 #region postProcessing
 
                 // The camera was resolved before the frame targets were created (it also

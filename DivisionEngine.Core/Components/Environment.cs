@@ -102,6 +102,10 @@ namespace DivisionEngine.Components
         [Min(0f)] public float sunIntensity = 8f;
         [Color(false)] public float4 sunColor = new float4(1f, 0.95f, 0.85f, 1f);
 
+        [Header("Sun Shafts")]
+        [Tooltip("Screen-space sun shafts through cloud gaps (0 = off, 1 = full artistic strength); on by default, self-gating when the sun is out of view")]
+        [Range(0f, 1f)] public float sunShaftStrength = 0.5f;
+
         [Header("Wind")]
         public float2 windDirection = new float2(0.5f, 0.5f);
         [Range(0f, 1f)] public float windStrength = 0.3f;
@@ -134,6 +138,7 @@ namespace DivisionEngine.Components
             sunFalloff = sunFalloff,
             sunIntensity = sunIntensity,
             sunColor = sunColor,
+            sunShaftStrength = sunShaftStrength,
             windDirection = windDirection,
             windStrength = windStrength,
             windFrequency = windFrequency,

@@ -47,45 +47,63 @@ namespace DivisionEngine.Components
         public bool cloudShadows = true;
         [Tooltip("Art strength of the cloud-shadow darkening; 1 = full shade, 0 = off")]
         [Range(0f, 1f)] public float cloudShadowStrength = 0.55f;
-        [Tooltip("Optional baked 48x48x12 km cloud density cache (snapshot; rebuilds on layer or camera change)")]
-        public bool cloudDensityCacheEnabled = false;
         [Tooltip("Cloud-only temporal accumulation strength; 0 = off (clear sky is never accumulated)")]
         [Range(0f, 1f)] public float cloudTemporalStrength = 1f;
         [Tooltip("Internal: cloud kind-profile migration version (0 = not yet migrated; old worlds)")]
         [HideInEditor] public int cloudProfileVersion = 0;
 
+        [Header("Weather Map")]
+        [Tooltip("Global weather coverage-map strength: 0 = uniform blanket (round-3 look), 1 = full clear/cloudy variation")]
+        [Range(0f, 1f)] public float cloudWeatherStrength = 0.65f;
+        [Tooltip("World-space size of one weather map tile, km (bigger = broader weather systems)")]
+        [Range(16f, 512f)] public float cloudWeatherScaleKm = 80f;
+        [Tooltip("Seed for the generated weather field; changing it re-bakes the map")]
+        [Range(-100f, 100f)] public float cloudWeatherSeed = 7.3f;
+        [Tooltip("Weather-map wind drift relative to the cloud wind (1 = same speed)")]
+        [Range(0f, 4f)] public float cloudWeatherWindScale = 1f;
+        [Tooltip("Stretch the weather lookup along the wind axis into cloud streets (1 = off)")]
+        [Range(1f, 8f)] public float cloudWeatherStreetStretch = 1f;
+        [Tooltip("How strongly the weather map's cloud-type channel blends the deck species (0 = round deck only, 1 = full type)")]
+        [Range(0f, 1f)] public float cloudWeatherTypeStrength = 0.55f;
+        [Tooltip("Weather-map detail: how strongly the generated field's 4x/8x octaves contribute (0 = the two-octave 01/02 field exactly, 1 = full four-octave detail)")]
+        [Range(0f, 1f)] public float cloudWeatherDetailStrength = 1f;
+        [Tooltip("Altocumulus wisp-detail blend weight (doc 28): 0 = round-3 detail path, 1 = full fine wisp erosion")]
+        [Range(0f, 1f)] public float cloudDetailWisp = 0.35f;
+
         [Header("Cloud Layer 1 - Low (Cumulus)")]
         public bool cloud0Enabled = true;
-        public CloudLayerKind cloud0Kind = CloudLayerKind.Cumulus;
-        [Range(0f, 1f)] public float cloud0Coverage = 0.30f;
-        [Range(0f, 3f)] public float cloud0Density = 0.45f;
+        public CloudLayerKind cloud0Kind = CloudLayerKind.Stratocumulus;
+        [Range(0f, 1f)] public float cloud0Coverage = 0.76f;
+        [Range(0f, 3f)] public float cloud0Density = 0.95f;
         [Tooltip("Base altitude above sea level, km")]
-        [Range(0f, 20f)] public float cloud0BaseAltitude = 1.5f;
+        [Range(0f, 20f)] public float cloud0BaseAltitude = 1.0f;
         [Tooltip("Cloud shell thickness, km")]
-        [Range(0.2f, 12f)] public float cloud0Thickness = 3.4f;
+        [Range(0.2f, 12f)] public float cloud0Thickness = 1.38f;
         [Tooltip("Base noise tile size, km")]
-        [Range(2f, 120f)] public float cloud0Scale = 15f;
+        [Range(2f, 120f)] public float cloud0Scale = 10f;
         [Tooltip("Detail noise tile size, km")]
-        [Range(0.5f, 20f)] public float cloud0DetailScale = 2f;
-        [Range(0f, 10f)] public float cloud0Speed = 1f;
+        [Range(0.5f, 20f)] public float cloud0DetailScale = 1.8f;
+        [Range(0f, 10f)] public float cloud0Speed = 2.8f;
         [Range(-100f, 100f)] public float cloud0Seed = 1.7f;
         [Tooltip("Wind-aligned horizontal stretch along the wind direction; 1 = round")]
-        [Range(1f, 24f)] public float cloud0Anisotropy = 1f;
+        [Range(1f, 24f)] public float cloud0Anisotropy = 2.84f;
         [Tooltip("Detail erosion strength (0 = no detail lookup)")]
-        [Range(0f, 1f)] public float cloud0Erosion = 0.18f;
+        [Range(0f, 1f)] public float cloud0Erosion = 0.22f;
         [Tooltip("Domain-warp amplitude for torn edges")]
-        [Range(0f, 1f)] public float cloud0Warp = 0.12f;
+        [Range(0f, 1f)] public float cloud0Warp = 0.38f;
         [Tooltip("Lighting softness: 0 = hard cumulus self-shadow, 1 = translucent ice")]
-        [Range(0f, 1f)] public float cloud0Lighting = 0f;
+        [Range(0f, 1f)] public float cloud0Lighting = 0.40f;
         [Tooltip("Medium-quality view steps for this layer (0 = kind default)")]
-        [Range(0, 48)] public int cloud0Steps = 36;
+        [Range(0, 48)] public int cloud0Steps = 20;
+        [Tooltip("How much the global weather map affects this layer (0 = ignore, 1 = full)")]
+        [Range(0f, 1f)] public float cloud0WeatherInfluence = 1f;
 
         [Header("Cloud Layer 2 - Mid (Altocumulus)")]
         public bool cloud1Enabled = true;
         public CloudLayerKind cloud1Kind = CloudLayerKind.Altocumulus;
-        [Range(0f, 1f)] public float cloud1Coverage = 0.30f;
+        [Range(0f, 1f)] public float cloud1Coverage = 1f;
         [Range(0f, 3f)] public float cloud1Density = 0.55f;
-        [Range(0f, 20f)] public float cloud1BaseAltitude = 3.8f;
+        [Range(0f, 20f)] public float cloud1BaseAltitude = 1.9f;
         [Range(0.2f, 12f)] public float cloud1Thickness = 0.55f;
         [Range(2f, 120f)] public float cloud1Scale = 6f;
         [Range(0.5f, 20f)] public float cloud1DetailScale = 1f;
@@ -101,6 +119,8 @@ namespace DivisionEngine.Components
         [Range(0f, 1f)] public float cloud1Lighting = 0.28f;
         [Tooltip("Medium-quality view steps for this layer (0 = kind default)")]
         [Range(0, 48)] public int cloud1Steps = 14;
+        [Tooltip("How much the global weather map affects this layer (0 = ignore, 1 = full)")]
+        [Range(0f, 1f)] public float cloud1WeatherInfluence = 1f;
 
         [Header("Cloud Layer 3 - High (Cirrus)")]
         public bool cloud2Enabled = true;
@@ -123,6 +143,8 @@ namespace DivisionEngine.Components
         [Range(0f, 1f)] public float cloud2Lighting = 1f;
         [Tooltip("Medium-quality view steps for this layer (0 = kind default)")]
         [Range(0, 48)] public int cloud2Steps = 6;
+        [Tooltip("How much the global weather map affects this layer (0 = ignore, 1 = full)")]
+        [Range(0f, 1f)] public float cloud2WeatherInfluence = 1f;
 
         [Header("Cloud Layer 4 - Optional")]
         public bool cloud3Enabled = false;
@@ -145,6 +167,8 @@ namespace DivisionEngine.Components
         [Range(0f, 1f)] public float cloud3Lighting = 0.60f;
         [Tooltip("Medium-quality view steps for this layer (0 = kind default)")]
         [Range(0, 48)] public int cloud3Steps = 12;
+        [Tooltip("How much the global weather map affects this layer (0 = ignore, 1 = full)")]
+        [Range(0f, 1f)] public float cloud3WeatherInfluence = 1f;
 
         public IComponent Clone() => new CloudSettings
         {
@@ -160,9 +184,20 @@ namespace DivisionEngine.Components
             cloudLayerCount = cloudLayerCount,
             cloudShadows = cloudShadows,
             cloudShadowStrength = cloudShadowStrength,
-            cloudDensityCacheEnabled = cloudDensityCacheEnabled,
             cloudTemporalStrength = cloudTemporalStrength,
             cloudProfileVersion = cloudProfileVersion,
+            cloudWeatherStrength = cloudWeatherStrength,
+            cloudWeatherScaleKm = cloudWeatherScaleKm,
+            cloudWeatherSeed = cloudWeatherSeed,
+            cloudWeatherWindScale = cloudWeatherWindScale,
+            cloudWeatherStreetStretch = cloudWeatherStreetStretch,
+            cloudWeatherTypeStrength = cloudWeatherTypeStrength,
+            cloudWeatherDetailStrength = cloudWeatherDetailStrength,
+            cloudDetailWisp = cloudDetailWisp,
+            cloud0WeatherInfluence = cloud0WeatherInfluence,
+            cloud1WeatherInfluence = cloud1WeatherInfluence,
+            cloud2WeatherInfluence = cloud2WeatherInfluence,
+            cloud3WeatherInfluence = cloud3WeatherInfluence,
             cloud0Enabled = cloud0Enabled, cloud0Kind = cloud0Kind, cloud0Coverage = cloud0Coverage,
             cloud0Density = cloud0Density, cloud0BaseAltitude = cloud0BaseAltitude,
             cloud0Thickness = cloud0Thickness, cloud0Scale = cloud0Scale,
