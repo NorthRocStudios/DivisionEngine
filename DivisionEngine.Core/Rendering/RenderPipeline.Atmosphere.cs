@@ -94,7 +94,8 @@ namespace DivisionEngine.Rendering
         private const float CloudHistoryRotationFullDegrees = 0.4f;
         private const float CloudHistoryRotationLimitDegrees = 4f;
         private const float CloudHistoryParallaxLimitDegrees = 1f;
-        private const int CloudHistorySchema = 3;
+        // 4 = doc 07 static hardware cloud-noise sampler (bumped on the shader change).
+        private const int CloudHistorySchema = 4;
 
         /// <summary>The enabled Environment whose values the active world rendered with.</summary>
         private Components.Environment? GetActiveAtmosphereEnvironment()

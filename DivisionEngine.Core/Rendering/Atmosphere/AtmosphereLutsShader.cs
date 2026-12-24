@@ -43,6 +43,10 @@ namespace DivisionEngine.Rendering.Atmosphere
         private const int CLOUD_BASE_SIZE = 64;
         private const int CLOUD_DETAIL_SIZE = 32;
         private const int CLOUD_WISP_SIZE = 32;
+        // Doc 07 static hardware-sampling A/B switch (both cloud shaders must match):
+        // 1 = hardware SampleLevel at LOD0, 0 = legacy manual 8-load trilinear.
+        // Change both constants and rebuild for the old-path comparison capture.
+        private const int CLOUD_MIPS_STATIC = 1;
         private const int CLOUD_CURL_SIZE = 128;
         private const int CLOUD_WEATHER_SIZE = 256;
         private const int AERIAL_SIZE = 32;
@@ -553,6 +557,8 @@ namespace DivisionEngine.Rendering.Atmosphere
         // <cloud-parity:samplers>
         private float4 SampleCloudBase(float3 uvw)
         {
+            if (CLOUD_MIPS_STATIC != 0)
+                return cloudBaseNoise.SampleLevel(math.frac(uvw) + new float3(0.5f / CLOUD_BASE_SIZE, 0.5f / CLOUD_BASE_SIZE, 0.5f / CLOUD_BASE_SIZE), 0f);
             float3 q = math.frac(uvw) * CLOUD_BASE_SIZE;
             float3 fl = math.floor(q);
             int x0 = (int)fl.x;
@@ -579,6 +585,8 @@ namespace DivisionEngine.Rendering.Atmosphere
 
         private float4 SampleCloudDetail(float3 uvw)
         {
+            if (CLOUD_MIPS_STATIC != 0)
+                return cloudDetailNoise.SampleLevel(math.frac(uvw) + new float3(0.5f / CLOUD_DETAIL_SIZE, 0.5f / CLOUD_DETAIL_SIZE, 0.5f / CLOUD_DETAIL_SIZE), 0f);
             float3 q = math.frac(uvw) * CLOUD_DETAIL_SIZE;
             float3 fl = math.floor(q);
             int x0 = (int)fl.x;
@@ -605,6 +613,8 @@ namespace DivisionEngine.Rendering.Atmosphere
 
         private float4 SampleCloudWisp(float3 uvw)
         {
+            if (CLOUD_MIPS_STATIC != 0)
+                return cloudWispNoise.SampleLevel(math.frac(uvw) + new float3(0.5f / CLOUD_WISP_SIZE, 0.5f / CLOUD_WISP_SIZE, 0.5f / CLOUD_WISP_SIZE), 0f);
             float3 q = math.frac(uvw) * CLOUD_WISP_SIZE;
             float3 fl = math.floor(q);
             int x0 = (int)fl.x;
