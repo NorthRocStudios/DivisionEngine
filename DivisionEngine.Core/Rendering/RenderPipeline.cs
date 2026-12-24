@@ -2830,7 +2830,7 @@ namespace DivisionEngine.Rendering
                     if (GpuTiming is { } gpuTimingCapture && gpuTimingCapture.BeginFrame(Context!))
                         timedCapture = gpuTimingCapture;
                     // Build the atmosphere look-up tables before binding the exact-SDF shader.
-                    BuildAtmosphereLuts(worldDTO, texWidth, texHeight, timedCapture);
+                    BuildAtmosphereLuts(worldDTO, texWidth, texHeight, frameIndex, timedCapture);
                     profileSetupEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
                     DivisionShader sdfShader = GetShader(typeof(SDFShader3D));
                     sdfShader.SetFloat("width", texWidth);

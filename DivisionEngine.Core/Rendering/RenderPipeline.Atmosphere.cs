@@ -101,6 +101,16 @@ namespace DivisionEngine.Rendering
         private float atmosphereCloudLoggedScale = -1f;
         private int atmosphereCloudLoggedW;
         private int atmosphereCloudLoggedH;
+        // Doc 12 — atmosphere LUT cadence cache state. The signature is computed from the
+        // atmosphere/cloud inputs but deliberately NOT cloudTime (that is the N-frame cloud
+        // staleness the cadence buys). A signature change or the first frame forces an immediate
+        // rebuild; LUT reallocation clears the signature set flag.
+        private int atmosphereLutCadenceSignature;
+        private bool atmosphereLutCadenceSignatureSet;
+        private int atmosphereLutCadenceCallIndex;
+        private int atmosphereLutCadenceLastRebuildCall;
+        private long atmosphereLutCadenceRebuilds;
+        private long atmosphereLutCadenceSkips;
         private const int CloudHistoryMaxSamples = 16;
         private const float CloudHistoryWeightCap = 0.90f;
         private const float CloudTemporalClipKDefault = 1.5f;
@@ -114,7 +124,8 @@ namespace DivisionEngine.Rendering
         // 5 = doc 08 mean-depth meta.y (km): historyMeta.y stores the previous frame's mean cloud depth.
         // 6 = doc 13: the anvil field is part of the layer DTO and history key.
         // 7 = doc 09: cloud trace resolution scale is part of the history key.
-        private const int CloudHistorySchema = 7;
+        // 8 = doc 12: tier footprint LOD bias + light-tap cap are part of the history key.
+        private const int CloudHistorySchema = 8;
 
         /// <summary>The enabled Environment whose values the active world rendered with.</summary>
         private Components.Environment? GetActiveAtmosphereEnvironment()
@@ -208,21 +219,36 @@ namespace DivisionEngine.Rendering
             return layers.ToArray();
         }
 
-        /// <summary>Ensures the LUT textures exist on the current context.</summary>
-        private void EnsureAtmosphereLutResources()
+        /// <summary>Ensures the LUT textures exist on the current context (sky-view and cloud-shadow sized per tier).</summary>
+        private void EnsureAtmosphereLutResources(CloudQualityBudget budget)
         {
             if (Context == null) return;
+            // Doc 12: sky-view + cloud-shadow LUTs are sized per quality tier. Consumers sample
+            // them by normalized UV (sky-view internally via the sky-view size uniforms), so
+            // only the texture dimensions change. Recreate on a tier change and force a rebuild.
+            if (atmosphereSkyViewLut == null || atmosphereSkyViewLut.Width != budget.SkyViewWidth ||
+                atmosphereSkyViewLut.Height != budget.SkyViewHeight || atmosphereClearSkyViewLut == null ||
+                atmosphereClearSkyViewLut.Width != budget.SkyViewWidth ||
+                atmosphereClearSkyViewLut.Height != budget.SkyViewHeight)
+            {
+                SafeDispose(atmosphereSkyViewLut, nameof(atmosphereSkyViewLut));
+                SafeDispose(atmosphereClearSkyViewLut, nameof(atmosphereClearSkyViewLut));
+                atmosphereSkyViewLut = Context.CreateRWTexture2D<float4>(budget.SkyViewWidth, budget.SkyViewHeight);
+                atmosphereClearSkyViewLut = Context.CreateRWTexture2D<float4>(budget.SkyViewWidth, budget.SkyViewHeight);
+                atmosphereLutCadenceSignatureSet = false;
+            }
+            if (cloudShadowMap == null || cloudShadowMap.Width != budget.CloudShadowMapSize)
+            {
+                SafeDispose(cloudShadowMap, nameof(cloudShadowMap));
+                cloudShadowMap = Context.CreateRWTexture2D<float4>(budget.CloudShadowMapSize, budget.CloudShadowMapSize);
+                atmosphereLutCadenceSignatureSet = false;
+            }
             atmosphereTransmittanceLut ??= Context.CreateRWTexture2D<float4>(
                 AtmosphereTransmittanceWidth, AtmosphereTransmittanceHeight);
             atmosphereMultiScatterLut ??= Context.CreateRWTexture2D<float4>(
                 AtmosphereMultiScatterSize, AtmosphereMultiScatterSize);
-            atmosphereSkyViewLut ??= Context.CreateRWTexture2D<float4>(
-                AtmosphereSkyViewWidth, AtmosphereSkyViewHeight);
-            atmosphereClearSkyViewLut ??= Context.CreateRWTexture2D<float4>(
-                AtmosphereSkyViewWidth, AtmosphereSkyViewHeight);
             atmosphereSkyIrradianceLut ??= Context.CreateRWTexture2D<float4>(
                 AtmosphereSkyIrradianceWidth, AtmosphereSkyIrradianceHeight);
-            cloudShadowMap ??= Context.CreateRWTexture2D<float4>(CloudShadowMapSize, CloudShadowMapSize);
             cloudWeatherMap ??= Context.CreateRWTexture2D<float4>(CloudWeatherSize, CloudWeatherSize);
             cloudCurlNoiseTexture ??= Context.CreateRWTexture2D<float4>(CloudCurlNoiseSize, CloudCurlNoiseSize);
             atmosphereAerialPerspectiveLut ??= Context.CreateRWTexture3D<float4>(
@@ -262,6 +288,11 @@ namespace DivisionEngine.Rendering
             SafeDispose(sunShaftBlurTex, nameof(sunShaftBlurTex));
             SafeDispose(sunShaftTex, nameof(sunShaftTex));
             cloudWeatherSignatureSet = false;
+            atmosphereLutCadenceSignatureSet = false;
+            atmosphereLutCadenceCallIndex = 0;
+            atmosphereLutCadenceLastRebuildCall = 0;
+            atmosphereLutCadenceRebuilds = 0;
+            atmosphereLutCadenceSkips = 0;
             SafeDispose(atmosphereCloudHistoryA, nameof(atmosphereCloudHistoryA));
             SafeDispose(atmosphereCloudHistoryB, nameof(atmosphereCloudHistoryB));
             SafeDispose(atmosphereCloudHistoryMetaA, nameof(atmosphereCloudHistoryMetaA));
@@ -487,14 +518,39 @@ namespace DivisionEngine.Rendering
         // requested scale is part of ComputeCloudHistorySignature.
         public static float? CloudResolutionScaleOverride { get; set; }
 
-        private static float CloudResolutionScaleValue()
+        // Doc 12: when no explicit --cloud-res override is given, the trace scale comes from the
+        // CloudQualityBudget (Low 0.5, Medium/High 1.0). --cloud-res still wins over the tier.
+        private static float CloudResolutionScaleValue(CloudQualityBudget budget)
         {
-            float value = CloudResolutionScaleOverride
-                ?? CloudTemporalDepthEnvFloat("DIVISION_DEBUG_CLOUD_RES", 1f);
+            float? forced = CloudResolutionScaleOverride;
+            if (forced is null)
+            {
+                string? text = System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_CLOUD_RES");
+                if (!string.IsNullOrEmpty(text) &&
+                    float.TryParse(text, System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out float envValue) &&
+                    float.IsFinite(envValue))
+                    forced = envValue;
+            }
+            float value = forced ?? budget.CloudResolutionScale;
             if (!float.IsFinite(value)) return 1f;
             value = Math.Clamp(value, 0.5f, 1f);
             // Snap the (0.999, 1) band to exact 1 so host and shader agree on the full-res branch.
             return value > 0.999f ? 1f : value;
+        }
+
+        // Doc 12: atmosphere LUT cadence override (--lut-cadence 1|2|4; 1 = rebuild every frame,
+        // the pre-doc-12 default). null = per-tier default (Low 2, Medium/High 1). Env fallback
+        // DIVISION_DEBUG_LUT_CADENCE. Only the cloud-bearing sky-view/irradiance/shadow LUTs are
+        // gated; transmittance, multiple scattering and aerial perspective rebuild every frame.
+        public static int? AtmosphereLutCadenceOverride { get; set; }
+
+        private static int AtmosphereLutCadenceValue(CloudQualityBudget budget)
+        {
+            if (AtmosphereLutCadenceOverride is int forced) return Math.Clamp(forced, 1, 4);
+            string? text = System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_LUT_CADENCE");
+            if (int.TryParse(text, out int envValue)) return Math.Clamp(envValue, 1, 4);
+            return Math.Clamp(budget.LutCadence, 1, 4);
         }
 
         // Doc 27: weather-field phase shift in texels (u,v), e.g. "40,136". The baked default
@@ -521,10 +577,27 @@ namespace DivisionEngine.Rendering
         /// LUTs for the active environment when it uses the Procedural sky type.
         /// </summary>
         /// <returns>True when the LUTs were dispatched this frame.</returns>
-        private bool BuildAtmosphereLuts(SDFWorldDTO worldData, int texWidth, int texHeight,
+        private bool BuildAtmosphereLuts(SDFWorldDTO worldData, int texWidth, int texHeight, int frameIndex,
             GpuTimingCapture? gpuTiming = null)
         {
-            EnsureAtmosphereLutResources();
+            Components.CloudSettings? clouds = GetActiveCloudSettings();
+            CloudLayerDTO[] cloudLayerData = GetCloudLayerData(clouds);
+            bool anyEnabledLayer = false;
+            for (int i = 0; i < cloudLayerData.Length; i++)
+            {
+                CloudLayerDTO layer = cloudLayerData[i];
+                if (layer.enabled != 0 && layer.coverage > 0f && layer.thickness > 0f && layer.density > 0f)
+                {
+                    anyEnabledLayer = true;
+                    break;
+                }
+            }
+            // Doc 12: tier settings apply only when clouds are actually on. Clouds-off or a
+            // no-active-layer world falls back to Medium exactly (clear-sky byte identity).
+            bool tierActive = clouds != null && clouds.cloudsEnabled && anyEnabledLayer;
+            CloudQualityBudget budget = tierActive
+                ? CloudQualityBudget.For(clouds!.cloudQuality) : CloudQualityBudget.Medium;
+            EnsureAtmosphereLutResources(budget);
             if (Context == null || atmosphereTransmittanceLut == null || atmosphereMultiScatterLut == null ||
                 atmosphereSkyViewLut == null || atmosphereAerialPerspectiveLut == null || cloudWeatherMap == null)
                 return false;
@@ -533,7 +606,6 @@ namespace DivisionEngine.Rendering
 
             DivisionShader shader = GetShader(typeof(AtmosphereLutsShader));
             Components.Environment? env = GetActiveAtmosphereEnvironment();
-            Components.CloudSettings? clouds = GetActiveCloudSettings();
             if (atmosphereDummyLut != null)
             {
                 shader.SetTexture2D("transmittanceLutRead", atmosphereDummyLut);
@@ -603,7 +675,6 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("cloudShadowWorldKm", CloudShadowWorldKm);
 
             // ---- Layered procedural clouds --------------------------------------
-            CloudLayerDTO[] cloudLayerData = GetCloudLayerData(clouds);
             cloudLayersBuffer.SetData(cloudLayerData);
             if (!cloudNoiseBuilt)
             {
@@ -683,8 +754,40 @@ namespace DivisionEngine.Rendering
             shader.SetTexture3D("cloudWispNoise", cloudWispNoiseVolume);
             shader.SetTexture2D("cloudCurlNoise", cloudCurlNoiseTexture);
             shader.SetStructuredBuffer("cloudLayers", cloudLayersBuffer);
-            // 256-high view scale for transmittance/sky-view/irradiance/shadow-map dispatches.
-            shader.SetFloat("cloudLodResolution", 256f);
+            // Doc 12 tier uniforms: footprint LOD bias, light-cone tap cap, sky-view and
+            // cloud-shadow LUT dimensions (the shader bounds + manual sky-view bilinear use
+            // the uniforms instead of the old fixed 512/256 constants).
+            shader.SetFloat("cloudLodBias", budget.LodBias);
+            shader.SetInt("cloudLightTapCap", budget.LightTapCap);
+            shader.SetInt("skyViewWidth", budget.SkyViewWidth);
+            shader.SetInt("skyViewHeight", budget.SkyViewHeight);
+            shader.SetInt("cloudShadowSize", budget.CloudShadowMapSize);
+
+            // Doc 12 LUT cadence: only the cloud-bearing sky-view, irradiance and shadow-map
+            // rebuilds are gated — the expensive part (~1.5-2 ms). Their cadence key covers
+            // every input except cloudTime (the N-frame cloud advection lag is the trade); a
+            // key change or the first frame rebuilds immediately. Transmittance, multiple
+            // scattering and the camera-frustum aerial perspective stay per-frame.
+            int lutCadence = orbital ? 1 : AtmosphereLutCadenceValue(budget);
+            HashCode cadenceHash = new();
+            cadenceHash.Add(ComputeCloudHistorySignature(worldData, env, clouds, cloudLayerData));
+            cadenceHash.Add(BitConverter.SingleToInt32Bits(viewHeightKm));
+            cadenceHash.Add(BitConverter.SingleToInt32Bits(planetPosKm.x));
+            cadenceHash.Add(BitConverter.SingleToInt32Bits(planetPosKm.z));
+            cadenceHash.Add(BitConverter.SingleToInt32Bits(worldData.mieAnisotropy));
+            // Sky-view cloud footprint depends on camScreenDist (FOV); a FOV change must rebuild.
+            cadenceHash.Add(BitConverter.SingleToInt32Bits(worldData.camScreenDist));
+            cadenceHash.Add(budget.SkyViewWidth); cadenceHash.Add(budget.SkyViewHeight);
+            cadenceHash.Add(budget.CloudShadowMapSize);
+            cadenceHash.Add(budget.LightTapCap);
+            cadenceHash.Add(BitConverter.SingleToInt32Bits(budget.LodBias));
+            cadenceHash.Add(CloudLightLegacyDebug());
+            int lutSignature = cadenceHash.ToHashCode();
+            int cadenceCallIndex = atmosphereLutCadenceCallIndex++;
+            bool lutRebuild = lutCadence <= 1 || !atmosphereLutCadenceSignatureSet ||
+                lutSignature != atmosphereLutCadenceSignature ||
+                cadenceCallIndex - atmosphereLutCadenceLastRebuildCall >= lutCadence;
+
             int transmittanceKernel = shader.FindKernel("BuildTransmittance");
             if (transmittanceKernel >= 0)
                 TimedDispatch2D(gpuTiming, shader, transmittanceKernel,
@@ -697,30 +800,46 @@ namespace DivisionEngine.Rendering
                     AtmosphereMultiScatterSize, AtmosphereMultiScatterSize,
                     GpuTimingCapture.SlotBuildMultipleScattering);
 
-            // Doc 30: the sky-view cloud path is world-anchored for this dispatch only; the
-            // shadow map / orbital paths already use world XZ, so the offset is reset after.
-            shader.SetVector("cloudWorldOffset", orbital ? new float2(0f, 0f)
-                : new float2(worldData.cameraOrigin.x, worldData.cameraOrigin.z) * 0.001f);
-            int skyViewKernel = shader.FindKernel("BuildSkyView");
-            if (skyViewKernel >= 0)
-                TimedDispatch2D(gpuTiming, shader, skyViewKernel,
-                    AtmosphereSkyViewWidth, AtmosphereSkyViewHeight,
-                    GpuTimingCapture.SlotBuildSkyView);
-            shader.SetVector("cloudWorldOffset", new float2(0f, 0f));
-
-            int irradianceKernel = shader.FindKernel("BuildSkyIrradiance");
-            if (irradianceKernel >= 0)
-                TimedDispatch2D(gpuTiming, shader, irradianceKernel,
-                    AtmosphereSkyIrradianceWidth, AtmosphereSkyIrradianceHeight,
-                    GpuTimingCapture.SlotBuildSkyIrradiance);
-
-            if (clouds != null && clouds.cloudsEnabled && clouds.cloudShadows)
+            if (lutRebuild)
             {
-                int shadowKernel = shader.FindKernel("BuildCloudShadowMap");
-                if (shadowKernel >= 0)
-                    TimedDispatch2D(gpuTiming, shader, shadowKernel,
-                        CloudShadowMapSize, CloudShadowMapSize,
-                        GpuTimingCapture.SlotBuildCloudShadowMap);
+                // Sky-view cloud density footprint tracks the tier sky-view height
+                // (Medium: 256, exactly the old constant); the shadow map uses its own size.
+                shader.SetFloat("cloudLodResolution", budget.SkyViewHeight);
+                // Doc 30: the sky-view cloud path is world-anchored for this dispatch only; the
+                // shadow map / orbital paths already use world XZ, so the offset is reset after.
+                shader.SetVector("cloudWorldOffset", orbital ? new float2(0f, 0f)
+                    : new float2(worldData.cameraOrigin.x, worldData.cameraOrigin.z) * 0.001f);
+                int skyViewKernel = shader.FindKernel("BuildSkyView");
+                if (skyViewKernel >= 0)
+                    TimedDispatch2D(gpuTiming, shader, skyViewKernel,
+                        budget.SkyViewWidth, budget.SkyViewHeight,
+                        GpuTimingCapture.SlotBuildSkyView);
+                shader.SetVector("cloudWorldOffset", new float2(0f, 0f));
+
+                int irradianceKernel = shader.FindKernel("BuildSkyIrradiance");
+                if (irradianceKernel >= 0)
+                    TimedDispatch2D(gpuTiming, shader, irradianceKernel,
+                        AtmosphereSkyIrradianceWidth, AtmosphereSkyIrradianceHeight,
+                        GpuTimingCapture.SlotBuildSkyIrradiance);
+
+                if (clouds != null && clouds.cloudsEnabled && clouds.cloudShadows)
+                {
+                    shader.SetFloat("cloudLodResolution", budget.CloudShadowMapSize);
+                    int shadowKernel = shader.FindKernel("BuildCloudShadowMap");
+                    if (shadowKernel >= 0)
+                        TimedDispatch2D(gpuTiming, shader, shadowKernel,
+                            budget.CloudShadowMapSize, budget.CloudShadowMapSize,
+                            GpuTimingCapture.SlotBuildCloudShadowMap);
+                }
+
+                atmosphereLutCadenceSignature = lutSignature;
+                atmosphereLutCadenceSignatureSet = true;
+                atmosphereLutCadenceLastRebuildCall = cadenceCallIndex;
+                atmosphereLutCadenceRebuilds++;
+            }
+            else
+            {
+                atmosphereLutCadenceSkips++;
             }
 
             int aerialKernel = shader.FindKernel("BuildAerialPerspective");
@@ -730,6 +849,11 @@ namespace DivisionEngine.Rendering
                     (uint)((AtmosphereAerialSize + 7) / 8),
                     (uint)AtmosphereAerialSize, GpuTimingCapture.SlotBuildAerialPerspective);
 
+            // Periodic summary only (every 30 calls): a per-frame line would spam the log.
+            if (lutCadence > 1 && cadenceCallIndex % 30 == 0)
+                Debug.Info($"Renderer: atmosphere LUT cadence {lutCadence}: frame {frameIndex} " +
+                    $"{(lutRebuild ? "rebuild" : "skip")} (rebuilds {atmosphereLutCadenceRebuilds}, " +
+                    $"skips {atmosphereLutCadenceSkips})");
             return true;
         }
 
@@ -948,8 +1072,13 @@ namespace DivisionEngine.Rendering
         {
             HashCode h = new();
             h.Add(CloudHistorySchema);
+            CloudQualityBudget budget = clouds != null && clouds.cloudsEnabled
+                ? CloudQualityBudget.For(clouds.cloudQuality) : CloudQualityBudget.Medium;
             // Doc 09: trace resolution scale changes cloud C/T -> part of the history key.
-            h.Add((int)MathF.Round(CloudResolutionScaleValue() * 1000f));
+            h.Add((int)MathF.Round(CloudResolutionScaleValue(budget) * 1000f));
+            // Doc 12: tier-derived footprint LOD bias and light-tap cap change cloud C/T.
+            h.Add((int)MathF.Round(budget.LodBias * 100f));
+            h.Add(budget.LightTapCap);
             h.Add(w.mainLightDir.x); h.Add(w.mainLightDir.y); h.Add(w.mainLightDir.z);
             h.Add(w.sunColor.x); h.Add(w.sunColor.y); h.Add(w.sunColor.z);
             h.Add(w.sunIntensity); h.Add(w.atmosphereExposure); h.Add(w.sunDiscSize); h.Add(w.sunFalloff);
@@ -1066,6 +1195,9 @@ namespace DivisionEngine.Rendering
                     break;
                 }
             }
+            // Doc 12 tier budget: clouds-off / no-active-layer always uses Medium exactly.
+            CloudQualityBudget cloudBudget = clouds != null && clouds.cloudsEnabled && anyEnabledLayer
+                ? CloudQualityBudget.For(clouds.cloudQuality) : CloudQualityBudget.Medium;
             float cloudTemporalStrength = clouds?.cloudTemporalStrength ?? 0f;
             bool temporalWanted = clouds != null && clouds.cloudsEnabled && anyEnabledLayer &&
                 cloudTemporalStrength > 0f;
@@ -1075,7 +1207,7 @@ namespace DivisionEngine.Rendering
             // Clear-sky / clouds-off / no-layer paths force the full-res scale so the clear
             // Hillaire sky stays byte-identical to the pre-09 output. Debug maps and the
             // legacy Execute kernel also stay full-res.
-            float requestedCloudRes = CloudResolutionScaleValue();
+            float requestedCloudRes = CloudResolutionScaleValue(cloudBudget);
             bool cloudHalfRes = requestedCloudRes < 0.999f && clouds != null && clouds.cloudsEnabled &&
                 anyEnabledLayer && CloudSkyLegacyDebug() == 0 && CloudAoMapDebug() == 0 &&
                 CloudAerialMapDebug() == 0 && traceHalfKernel >= 0 && resolveHalfKernel >= 0;
@@ -1206,6 +1338,9 @@ namespace DivisionEngine.Rendering
             shader.SetVector("cloudWind", wind2 * windSpeedKm);
             shader.SetFloat("cloudExtinction", 45f);
             shader.SetInt("cloudQuality", (int)(clouds?.cloudQuality ?? Components.CloudSettings.CloudQuality.Medium));
+            // Doc 12 tier uniforms for the view trace.
+            shader.SetFloat("cloudLodBias", cloudBudget.LodBias);
+            shader.SetInt("cloudLightTapCap", cloudBudget.LightTapCap);
             shader.SetInt("cloudLightLegacy", CloudLightLegacyDebug());
             shader.SetInt("cloudAo", CloudAoDebug());
             shader.SetInt("cloudShapeV2", CloudShapeV2Debug());

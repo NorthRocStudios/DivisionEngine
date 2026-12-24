@@ -82,6 +82,10 @@ namespace DivisionEngine.Rendering.Atmosphere
         // Footprint-LOD inputs: tan(field-of-view / 2) and the consuming pass's height in pixels.
         public float camScreenDist;
         public float cloudLodResolution;
+        // Doc 12 tier budget: footprint LOD bias multiplier (1 = Medium; >1 coarser detail) and
+        // a cap on self-shadow cone taps per sample (0 = per-kind uncapped).
+        public float cloudLodBias;
+        public int cloudLightTapCap;
 
         // Cloud-only temporal accumulation (previous-frame reprojection). History stores only
         // the cloud contribution, never the Hillaire sky radiance or the sun disc.
@@ -1127,7 +1131,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             float f = (altitude - layer.baseAltitude) / math.max(layer.thickness, 1e-4f);
             if (f < 0f || f > 1f) return 0f;
 
-            float footKm = CloudGenera.Footprint(viewDistanceKm, stepLenKm, camScreenDist, cloudLodResolution);
+            float footKm = CloudGenera.Footprint(viewDistanceKm, stepLenKm, camScreenDist, cloudLodResolution) * cloudLodBias;
             float3 windOffset = new float3(cloudWind.x, 0f, cloudWind.y) * (cloudTime * layer.speed);
             float2 h = CloudGenera.WindFrame(pos.xz + cloudWorldOffset + windOffset.xz, cloudWind);
 
@@ -1167,6 +1171,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             float coverageMul, float weatherType, float typeStrength, float viewDistanceKm)
         {
             int taps = CloudGenera.LightConeTaps(layer.kind);
+            if (cloudLightTapCap > 0 && taps > cloudLightTapCap) taps = cloudLightTapCap;
             if (taps <= 0) return 0f;
             float stepLen = layer.thickness / 3.5f;
             float coneJitter = cloudLightLegacy != 0 ? math.frac(lightJitter + layer.seed * 0.173f) : 0.5f;

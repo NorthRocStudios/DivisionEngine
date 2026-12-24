@@ -38,7 +38,7 @@ namespace DivisionEngine.Components
         [Header("Clouds")]
         [Tooltip("Master switch for all procedural cloud layers. The clear atmosphere and sun disc remain.")]
         public bool cloudsEnabled = false;
-        [Tooltip("Low = fewer, softer steps; Medium = default; High = more steps")]
+        [Tooltip("Quality tier (doc 12): Low = half-res trace, fewer/softer steps, 1 light tap, coarser detail, 256x128 sky LUT, 128 shadow, 2-frame LUT cadence; Medium = validated default (full-res, per-kind taps, 512x256 sky LUT, 256 shadow); High = 1.5x steps, sharper detail (LOD bias 0.75), same LUT sizes as Medium (the bigger optional LUTs measured +4.5ms and were dropped)")]
         public CloudQuality cloudQuality = CloudQuality.High;
         [Tooltip("Number of typed cloud layers to evaluate (1-4; higher slots are ignored)")]
         [Range(1, 4)] public int cloudLayerCount = 1;

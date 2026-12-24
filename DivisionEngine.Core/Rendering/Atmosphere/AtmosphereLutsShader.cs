@@ -38,8 +38,8 @@ namespace DivisionEngine.Rendering.Atmosphere
         private const int TRANSMITTANCE_WIDTH = 256;
         private const int TRANSMITTANCE_HEIGHT = 64;
         private const int MULTI_SCATTER_SIZE = 32;
-        private const int SKY_VIEW_WIDTH = 512;
-        private const int SKY_VIEW_HEIGHT = 256;
+        // Doc 12: sky-view LUT dimensions are per-tier uniforms (skyViewWidth/skyViewHeight);
+        // the Medium tier value is the old 512x256.
         private const int CLOUD_BASE_SIZE = 64;
         private const int CLOUD_DETAIL_SIZE = 32;
         private const int CLOUD_WISP_SIZE = 32;
@@ -52,7 +52,7 @@ namespace DivisionEngine.Rendering.Atmosphere
         private const int AERIAL_SIZE = 32;
         private const int IRRADIANCE_WIDTH = 32;
         private const int IRRADIANCE_HEIGHT = 16;
-        private const int CLOUD_SHADOW_SIZE = 256;
+        // Doc 12: cloud shadow-map size is the per-tier cloudShadowSize uniform (Medium: 256).
 
         /// <summary>Planet radius at sea level, in kilometres.</summary>
         public float bottomRadius;
@@ -110,6 +110,15 @@ namespace DivisionEngine.Rendering.Atmosphere
 
         /// <summary>Effective vertical resolution of the consuming pass for the footprint LOD.</summary>
         public float cloudLodResolution;
+
+        // Doc 12 tier budget: footprint LOD bias multiplier and light-cone tap cap (0 = uncapped)
+        // plus the per-tier sky-view LUT dimensions and cloud shadow-map size (replacing the old
+        // fixed 512x256 and 256 constants). Host sets these from CloudQualityBudget every frame.
+        public float cloudLodBias;
+        public int cloudLightTapCap;
+        public int skyViewWidth;
+        public int skyViewHeight;
+        public int cloudShadowSize;
 
         /// <summary>Camera forward axis.</summary>
         public float3 camForward;
@@ -331,16 +340,16 @@ namespace DivisionEngine.Rendering.Atmosphere
             float signY = y >= 0f ? 1f : -1f;
             float v = 0.5f - 0.5f * signY * math.sqrt(math.abs(y));
             float u = math.atan2(dir.x, dir.z) / TAU + 0.5f;
-            float fx = u * SKY_VIEW_WIDTH - 0.5f;
-            float fy = v * SKY_VIEW_HEIGHT - 0.5f;
+            float fx = u * skyViewWidth - 0.5f;
+            float fy = v * skyViewHeight - 0.5f;
             int x0 = (int)math.floor(fx);
             int y0 = (int)math.floor(fy);
             float tx = fx - x0;
             float ty = fy - y0;
-            int x1 = math.clamp(x0 + 1, 0, SKY_VIEW_WIDTH - 1);
-            int y1 = math.clamp(y0 + 1, 0, SKY_VIEW_HEIGHT - 1);
-            x0 = math.clamp(x0, 0, SKY_VIEW_WIDTH - 1);
-            y0 = math.clamp(y0, 0, SKY_VIEW_HEIGHT - 1);
+            int x1 = math.clamp(x0 + 1, 0, skyViewWidth - 1);
+            int y1 = math.clamp(y0 + 1, 0, skyViewHeight - 1);
+            x0 = math.clamp(x0, 0, skyViewWidth - 1);
+            y0 = math.clamp(y0, 0, skyViewHeight - 1);
             float4 c00 = skyViewLut[new int2(x0, y0)];
             float4 c10 = skyViewLut[new int2(x1, y0)];
             float4 c01 = skyViewLut[new int2(x0, y1)];
@@ -1396,7 +1405,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             float f = (altitude - layer.baseAltitude) / math.max(layer.thickness, 1e-4f);
             if (f < 0f || f > 1f) return 0f;
 
-            float footKm = CloudGenera.Footprint(viewDistanceKm, stepLenKm, camScreenDist, cloudLodResolution);
+            float footKm = CloudGenera.Footprint(viewDistanceKm, stepLenKm, camScreenDist, cloudLodResolution) * cloudLodBias;
             float3 windOffset = new float3(cloudWind.x, 0f, cloudWind.y) * (cloudTime * layer.speed);
             float2 h = CloudGenera.WindFrame(pos.xz + cloudWorldOffset + windOffset.xz, cloudWind);
 
@@ -1442,6 +1451,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             float coverageMul, float weatherType, float typeStrength, float viewDistanceKm)
         {
             int taps = CloudGenera.LightConeTaps(layer.kind);
+            if (cloudLightTapCap > 0 && taps > cloudLightTapCap) taps = cloudLightTapCap;
             if (taps <= 0) return 0f;
             float stepLen = layer.thickness / 3.5f;
             float coneJitter = cloudLightLegacy != 0 ? math.frac(lightJitter + layer.seed * 0.173f) : 0.5f;
@@ -2181,9 +2191,9 @@ namespace DivisionEngine.Rendering.Atmosphere
         [Kernel(8, 8, 1)]
         public void BuildSkyView(uint3 id)
         {
-            if (id.x >= SKY_VIEW_WIDTH || id.y >= SKY_VIEW_HEIGHT) return;
-            float2 uv = new float2((id.x + 0.5f) / SKY_VIEW_WIDTH,
-                (id.y + 0.5f) / SKY_VIEW_HEIGHT);
+            if (id.x >= skyViewWidth || id.y >= skyViewHeight) return;
+            float2 uv = new float2((id.x + 0.5f) / skyViewWidth,
+                (id.y + 0.5f) / skyViewHeight);
 
             // v=0 is the zenith, v=0.5 the horizon and v=1 the nadir. Rows below the
             // horizon reuse the horizon direction so the terrain-free sky edge stays a
@@ -2323,8 +2333,8 @@ namespace DivisionEngine.Rendering.Atmosphere
         [Kernel(8, 8, 1)]
         public void BuildCloudShadowMap(uint3 id)
         {
-            if (id.x >= CLOUD_SHADOW_SIZE || id.y >= CLOUD_SHADOW_SIZE) return;
-            float2 uv = new float2((id.x + 0.5f) / CLOUD_SHADOW_SIZE, (id.y + 0.5f) / CLOUD_SHADOW_SIZE);
+            if (id.x >= cloudShadowSize || id.y >= cloudShadowSize) return;
+            float2 uv = new float2((id.x + 0.5f) / cloudShadowSize, (id.y + 0.5f) / cloudShadowSize);
             float worldSize = math.max(cloudShadowWorldKm, 0.1f);
             float3 center = new float3(planetPosKm.x, bottomRadius, planetPosKm.z);
             float3 origin = center + new float3((uv.x - 0.5f) * worldSize, 0f, (uv.y - 0.5f) * worldSize);

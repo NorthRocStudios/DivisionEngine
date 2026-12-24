@@ -1271,6 +1271,12 @@ namespace DivisionEngine.Editor
                 float? cloudRes = GetOptionalFloat(args, "--cloud-res");
                 if (cloudRes is not null)
                     RenderPipeline.CloudResolutionScaleOverride = cloudRes.Value;
+
+                // Doc 12: atmosphere LUT cadence (1 = rebuild every frame; 2/4 = reuse the
+                // cloud-bearing sky-view/irradiance/shadow LUTs for up to N frames).
+                int? lutCadence = GetOptionalInt(args, "--lut-cadence");
+                if (lutCadence is not null)
+                    RenderPipeline.AtmosphereLutCadenceOverride = System.Math.Clamp(lutCadence.Value, 1, 4);
             }
 
             // Doc 18: screen-space sun shafts. The Environment field is the source of truth;
@@ -1397,6 +1403,8 @@ namespace DivisionEngine.Editor
             RenderPipeline.CloudSkyLegacyOverride = null;
             // Doc 09: cloud trace resolution scale is per-invocation too.
             RenderPipeline.CloudResolutionScaleOverride = null;
+            // Doc 12: atmosphere LUT cadence override is per-invocation as well.
+            RenderPipeline.AtmosphereLutCadenceOverride = null;
             ApplySkyAndCloudOptions(args);
 
             ApplyCtssOptions(args);
