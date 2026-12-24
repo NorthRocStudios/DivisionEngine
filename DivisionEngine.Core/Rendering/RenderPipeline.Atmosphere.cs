@@ -82,6 +82,14 @@ namespace DivisionEngine.Rendering
         private RWTexture2D<float4>? atmosphereCloudHistoryB;
         private RWTexture2D<float4>? atmosphereCloudHistoryMetaA;
         private RWTexture2D<float4>? atmosphereCloudHistoryMetaB;
+        // Doc 08 Trace->Resolve split: raw cloud C/T (RGBA32F: rgb=C, a=T) and the packed
+        // mean depths (RGBA32F: x=reprojection km, y=aerial km, z=aerial valid, w=0). They are
+        // per-frame scratch (no history); atmosphereCloudRawParkTex is the 1x1 dummy that
+        // parks the unused SRV/UAV field of each pair so DivisionShader never sees one
+        // resource as both SRV and UAV in the same dispatch.
+        private RWTexture2D<float4>? atmosphereCloudRawTex;
+        private RWTexture2D<float4>? atmosphereCloudRawDepthTex;
+        private RWTexture2D<float4>? atmosphereCloudRawParkTex;
         private int atmosphereCloudHistoryFlip;
         private bool atmosphereCloudHistoryReady;
         private bool atmosphereHasPreviousCloudCamera;
@@ -91,11 +99,16 @@ namespace DivisionEngine.Rendering
         private int atmosphereLastCloudFrameIndex = int.MinValue;
         private const int CloudHistoryMaxSamples = 16;
         private const float CloudHistoryWeightCap = 0.90f;
+        private const float CloudTemporalClipKDefault = 1.5f;
+        // Doc 08 depth-gate fallback: tol 1.0 chosen from the walk trials (tol .25/.5 over-rejected).
+        private const float CloudTemporalDepthToleranceDefault = 1.0f;
+        private const float CloudTemporalDepthWeightDefault = 0f;
         private const float CloudHistoryRotationFullDegrees = 0.4f;
         private const float CloudHistoryRotationLimitDegrees = 4f;
         private const float CloudHistoryParallaxLimitDegrees = 1f;
         // 4 = doc 07 static hardware cloud-noise sampler (bumped on the shader change).
-        private const int CloudHistorySchema = 4;
+        // 5 = doc 08 mean-depth meta.y (km): historyMeta.y stores the previous frame's mean cloud depth.
+        private const int CloudHistorySchema = 5;
 
         /// <summary>The enabled Environment whose values the active world rendered with.</summary>
         private Components.Environment? GetActiveAtmosphereEnvironment()
@@ -250,6 +263,13 @@ namespace DivisionEngine.Rendering
             atmosphereCloudHistoryB = null;
             atmosphereCloudHistoryMetaA = null;
             atmosphereCloudHistoryMetaB = null;
+            // Doc 08 split raw targets + park dummy.
+            SafeDispose(atmosphereCloudRawTex, nameof(atmosphereCloudRawTex));
+            SafeDispose(atmosphereCloudRawDepthTex, nameof(atmosphereCloudRawDepthTex));
+            SafeDispose(atmosphereCloudRawParkTex, nameof(atmosphereCloudRawParkTex));
+            atmosphereCloudRawTex = null;
+            atmosphereCloudRawDepthTex = null;
+            atmosphereCloudRawParkTex = null;
             ResetCloudHistoryState();
             sunShaftMaskTex = null;
             sunShaftBlurTex = null;
@@ -370,6 +390,88 @@ namespace DivisionEngine.Rendering
         {
             string? env = System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_CLOUD_REPROJ");
             return env is "0" or "off" or "false" ? 0 : 1;
+        }
+
+        // Doc 08 3x3 variance clip A/B switch: --cloud-temporal-clip 0|1, default 1.
+        // Env fallback DIVISION_DEBUG_CLOUD_TEMPORAL_CLIP. Debug-only; not hashed.
+        public static bool? CloudTemporalClipOverride { get; set; }
+
+        private static int CloudTemporalClipDebug()
+        {
+            if (CloudTemporalClipOverride is bool forced) return forced ? 1 : 0;
+            string? env = System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_CLOUD_TEMPORAL_CLIP");
+            return env is "0" or "off" or "false" ? 0 : 1;
+        }
+
+        // Doc 08 mean-depth consistency gate A/B switch: --cloud-temporal-depth 0|1, default 1.
+        // Env fallback DIVISION_DEBUG_CLOUD_TEMPORAL_DEPTH. Debug-only; not hashed.
+        public static bool? CloudTemporalDepthOverride { get; set; }
+
+        private static int CloudTemporalDepthDebug()
+        {
+            if (CloudTemporalDepthOverride is bool forced) return forced ? 1 : 0;
+            string? env = System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_CLOUD_TEMPORAL_DEPTH");
+            return env is "0" or "off" or "false" ? 0 : 1;
+        }
+
+        // Doc 08 depth-gate fallback trial knobs: tolerance multiplier and weight scale.
+        // --cloud-temporal-depth-tolerance (default 1.0, clamp .05-2.0) and
+        // --cloud-temporal-depth-weight (default 0 = reject, clamp 0-1; >0 scales the weight).
+        // Env fallbacks DIVISION_DEBUG_CLOUD_TEMPORAL_DEPTH_TOL / _WEIGHT. Debug-only; not hashed.
+        public static float? CloudTemporalDepthToleranceOverride { get; set; }
+        public static float? CloudTemporalDepthWeightOverride { get; set; }
+
+        private static float CloudTemporalDepthEnvFloat(string name, float fallback)
+        {
+            string? text = System.Environment.GetEnvironmentVariable(name);
+            if (!string.IsNullOrEmpty(text) &&
+                float.TryParse(text, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out float value) &&
+                float.IsFinite(value))
+                return value;
+            return fallback;
+        }
+
+        private static float CloudTemporalDepthToleranceValue()
+        {
+            float value = CloudTemporalDepthToleranceOverride
+                ?? CloudTemporalDepthEnvFloat("DIVISION_DEBUG_CLOUD_TEMPORAL_DEPTH_TOL", CloudTemporalDepthToleranceDefault);
+            return Math.Clamp(value, 0.05f, 2f);
+        }
+
+        private static float CloudTemporalDepthWeightValue()
+        {
+            float value = CloudTemporalDepthWeightOverride
+                ?? CloudTemporalDepthEnvFloat("DIVISION_DEBUG_CLOUD_TEMPORAL_DEPTH_WEIGHT", CloudTemporalDepthWeightDefault);
+            return Math.Clamp(value, 0f, 1f);
+        }
+
+        // Doc 08 clip sigma multiplier (--cloud-temporal-clip-k, default 1.5, clamped .5-3).
+        public static float? CloudTemporalClipKOverride { get; set; }
+
+        private static float CloudTemporalClipKValue()
+        {
+            return Math.Clamp(CloudTemporalClipKOverride ?? CloudTemporalClipKDefault, 0.5f, 3f);
+        }
+
+        // Doc 08 steady-history weight cap (--cloud-history-weight-cap, default .90, clamped
+        // .5-.94). Clip off keeps the legacy .90 cap unless an explicit override is given.
+        public static float? CloudHistoryWeightCapOverride { get; set; }
+
+        private static float CloudHistoryWeightCapValue()
+        {
+            return Math.Clamp(CloudHistoryWeightCapOverride ?? CloudHistoryWeightCap, 0.5f, 0.94f);
+        }
+
+        // Doc 08 A/B switch: --cloud-sky-legacy 1 runs the pre-split single Execute kernel.
+        // Env fallback DIVISION_DEBUG_CLOUD_SKY_LEGACY; default 0 = TraceClouds -> ResolveClouds.
+        public static bool? CloudSkyLegacyOverride { get; set; }
+
+        private static int CloudSkyLegacyDebug()
+        {
+            if (CloudSkyLegacyOverride is bool forced) return forced ? 1 : 0;
+            string? env = System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_CLOUD_SKY_LEGACY");
+            return env is "1" or "on" or "true" or "yes" ? 1 : 0;
         }
 
         // Doc 27: weather-field phase shift in texels (u,v), e.g. "40,136". The baked default
@@ -674,6 +776,19 @@ namespace DivisionEngine.Rendering
                 atmosphereCloudHistoryMetaB = Context.CreateRWTexture2D<float4>(texWidth, texHeight);
                 changed = true;
             }
+            if (atmosphereCloudRawTex == null || atmosphereCloudRawTex.Width != texWidth ||
+                atmosphereCloudRawTex.Height != texHeight || atmosphereCloudRawDepthTex == null ||
+                atmosphereCloudRawDepthTex.Width != texWidth || atmosphereCloudRawDepthTex.Height != texHeight ||
+                atmosphereCloudRawParkTex == null)
+            {
+                SafeDispose(atmosphereCloudRawTex, nameof(atmosphereCloudRawTex));
+                SafeDispose(atmosphereCloudRawDepthTex, nameof(atmosphereCloudRawDepthTex));
+                SafeDispose(atmosphereCloudRawParkTex, nameof(atmosphereCloudRawParkTex));
+                atmosphereCloudRawTex = Context.CreateRWTexture2D<float4>(texWidth, texHeight);
+                atmosphereCloudRawDepthTex = Context.CreateRWTexture2D<float4>(texWidth, texHeight);
+                atmosphereCloudRawParkTex = Context.CreateRWTexture2D<float4>(1, 1);
+                changed = true;
+            }
             if (changed)
             {
                 atmosphereCloudHistoryFlip = 0;
@@ -857,7 +972,8 @@ namespace DivisionEngine.Rendering
                 cloudWeatherMap == null || cloudCurlNoiseTexture == null)
                 return false;
 
-            if (!EnsureAtmosphereCompositeTarget(texWidth, texHeight) || atmosphereCompositeTex == null)
+            if (!EnsureAtmosphereCompositeTarget(texWidth, texHeight) || atmosphereCompositeTex == null ||
+                atmosphereCloudRawTex == null || atmosphereCloudRawDepthTex == null || atmosphereCloudRawParkTex == null)
                 return false;
 
             DivisionShader shader = GetShader(typeof(SkyDetailShader));
@@ -977,6 +1093,18 @@ namespace DivisionEngine.Rendering
             shader.SetInt("historyValid", historyValid ? 1 : 0);
             shader.SetFloat("historyWeight", historyWeight);
             shader.SetInt("cloudReprojV2", CloudReprojDebug());
+            // Doc 08 flags: clip on by default, depth gate on by default; clip off keeps the
+            // legacy .90 weight cap unless the cap was explicitly overridden.
+            int cloudTemporalClip = CloudTemporalClipDebug();
+            shader.SetInt("cloudTemporalClip", cloudTemporalClip);
+            shader.SetFloat("cloudTemporalClipK", CloudTemporalClipKValue());
+            shader.SetInt("cloudTemporalDepth", CloudTemporalDepthDebug());
+            shader.SetFloat("cloudTemporalDepthTolerance", CloudTemporalDepthToleranceValue());
+            shader.SetFloat("cloudTemporalDepthWeightScale", CloudTemporalDepthWeightValue());
+            float cloudHistoryWeightCap = CloudHistoryWeightCapValue();
+            if (cloudTemporalClip == 0 && CloudHistoryWeightCapOverride is null)
+                cloudHistoryWeightCap = Math.Min(cloudHistoryWeightCap, 0.90f);
+            shader.SetFloat("cloudHistoryWeightCap", cloudHistoryWeightCap);
             shader.SetVector("prevCamForward", prevFrame.forward);
             shader.SetVector("prevCamRight", prevFrame.right);
             shader.SetVector("prevCamUp", prevFrame.up);
@@ -1039,8 +1167,50 @@ namespace DivisionEngine.Rendering
             shader.SetTexture3D("aerialPerspective", atmosphereAerialPerspectiveLut);
             shader.SetRWTexture2D("outputTexture", atmosphereCompositeTex);
 
-            TimedDispatch2D(gpuTiming, shader, shader.FindKernel("Execute"), texWidth, texHeight,
-                GpuTimingCapture.SlotSkyDetailExecute);
+            int traceKernel = shader.FindKernel("TraceClouds");
+            int resolveKernel = shader.FindKernel("ResolveClouds");
+            int legacyKernel = shader.FindKernel("Execute");
+            bool wantLegacy = CloudSkyLegacyDebug() != 0;
+            if (wantLegacy && legacyKernel < 0)
+                Debug.Warning("Renderer: --cloud-sky-legacy was requested but SkyDetailShader has no Execute kernel; using the split kernels.");
+            if (wantLegacy && legacyKernel >= 0)
+            {
+                TimedDispatch2D(gpuTiming, shader, legacyKernel, texWidth, texHeight,
+                    GpuTimingCapture.SlotSkyDetailExecute);
+            }
+            else if (traceKernel >= 0 && resolveKernel >= 0)
+            {
+                // TraceClouds: raw targets are the two UAV writes; the two SRV read fields
+                // must point elsewhere (DivisionShader treats every bound field as used and
+                // rejects the same resource bound as both SRV and UAV in one dispatch).
+                shader.SetTexture2D("cloudRawRead", atmosphereCloudRawParkTex!);
+                shader.SetTexture2D("cloudRawDepthRead", atmosphereCloudRawParkTex!);
+                shader.SetRWTexture2D("cloudRawWrite", atmosphereCloudRawTex!);
+                shader.SetRWTexture2D("cloudRawDepthWrite", atmosphereCloudRawDepthTex!);
+                TimedDispatch2D(gpuTiming, shader, traceKernel, texWidth, texHeight,
+                    GpuTimingCapture.SlotSkyDetailTrace);
+
+                // ResolveClouds: raw targets are SRV reads; park the two UAV write fields.
+                // All four fields are set on every dispatch because the binding dictionary
+                // persists across dispatches and frames.
+                shader.SetRWTexture2D("cloudRawWrite", atmosphereCloudRawParkTex!);
+                shader.SetRWTexture2D("cloudRawDepthWrite", atmosphereCloudRawParkTex!);
+                shader.SetTexture2D("cloudRawRead", atmosphereCloudRawTex!);
+                shader.SetTexture2D("cloudRawDepthRead", atmosphereCloudRawDepthTex!);
+                TimedDispatch2D(gpuTiming, shader, resolveKernel, texWidth, texHeight,
+                    GpuTimingCapture.SlotSkyDetailResolve);
+            }
+            else if (legacyKernel >= 0)
+            {
+                Debug.Warning("Renderer: SkyDetailShader split kernels missing; falling back to the legacy Execute kernel (clear the shader cache).");
+                TimedDispatch2D(gpuTiming, shader, legacyKernel, texWidth, texHeight,
+                    GpuTimingCapture.SlotSkyDetailExecute);
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    "SkyDetailShader has neither TraceClouds/ResolveClouds nor the legacy Execute kernel; clear the shader cache.");
+            }
             atmosphereCloudHistoryFlip ^= 1;
             if (temporalWanted)
             {

@@ -1808,15 +1808,19 @@ namespace DivisionEngine.Rendering
         /// <param name="fixedDelta">Fixed time step, in seconds, used for every frame</param>
         /// <param name="turnPerFrameDegrees">Optional rotation test hook: yaw the active camera about world +Y by this many degrees before every frame (0 = off).</param>
         /// <param name="frameRendered">Optional rotation test hook: called after every frame with its 1-based frame number and the current colour buffer.</param>
+        /// <param name="movePerFrame">Optional translation test hook: world-space metres moved before every moving frame (existing x,y,z form; null/zero = off).</param>
+        /// <param name="moveForwardPerFrame">Optional walk test hook: metres moved along the active camera's current Forward before every moving frame (0 = off).</param>
+        /// <param name="moveFromFrame">1-based frame number of the first move: earlier frames are static; the move is applied before rendering frame N when N >= moveFromFrame (default 1 = move every frame).</param>
         public float4[]? RenderFixedFrames(int width, int height, int frameCount, double fixedDelta,
             float turnPerFrameDegrees = 0f, Action<int, float4[]>? frameRendered = null,
-            float3? movePerFrame = null)
+            float3? movePerFrame = null, float moveForwardPerFrame = 0f, int moveFromFrame = 1)
         {
             EnsureContext();
             if (boundWorld == null) BindCurrentWorld();
             if (boundWorld == null) throw new InvalidOperationException("No world is bound.");
             if (frameCount < 1) throw new ArgumentOutOfRangeException(nameof(frameCount), "At least one frame must be rendered.");
             if (width < 1 || height < 1) throw new ArgumentOutOfRangeException(nameof(width), "The render resolution must be positive.");
+            if (moveFromFrame < 1) throw new ArgumentOutOfRangeException(nameof(moveFromFrame), "moveFromFrame is a 1-based frame number and must be at least 1.");
 
             // Offscreen callers need a complete frame: wait for the large shader instead
             // of skipping frames the way the editor's embedded loop does.
@@ -1826,11 +1830,16 @@ namespace DivisionEngine.Rendering
             {
                 for (int i = 0; i < frameCount; i++)
                 {
+                    int frameNumber = i + 1;
                     if (turnPerFrameDegrees != 0f) TurnActiveCamera(turnPerFrameDegrees);
-                    if (movePerFrame is float3 move && (move.x != 0f || move.y != 0f || move.z != 0f))
-                        MoveActiveCameraBy(move);
+                    if (frameNumber >= moveFromFrame)
+                    {
+                        if (movePerFrame is float3 move && (move.x != 0f || move.y != 0f || move.z != 0f))
+                            MoveActiveCameraBy(move);
+                        if (moveForwardPerFrame != 0f) MoveActiveCameraForward(moveForwardPerFrame);
+                    }
                     RenderFrame(fixedDelta, width, height, presentToGL: false);
-                    frameRendered?.Invoke(i + 1, Pixels ?? []);
+                    frameRendered?.Invoke(frameNumber, Pixels ?? []);
                 }
                 return Pixels;
             }
@@ -1984,6 +1993,20 @@ namespace DivisionEngine.Rendering
                 Camera? camera = boundWorld.GetComponent<Camera>(id);
                 if (camera is not { isActive: true }) continue;
                 transform.position += delta;
+                return;
+            }
+        }
+
+        /// <summary>Moves the active camera <paramref name="metres"/> along its current Forward (-Z local).</summary>
+        private void MoveActiveCameraForward(float metres)
+        {
+            if (boundWorld == null) return;
+            foreach ((uint id, Transform transform) in boundWorld.QueryData<Transform>())
+            {
+                if (!boundWorld.HasComponent<Camera>(id)) continue;
+                Camera? camera = boundWorld.GetComponent<Camera>(id);
+                if (camera is not { isActive: true }) continue;
+                transform.position += transform.Forward * metres;
                 return;
             }
         }
@@ -4427,8 +4450,9 @@ namespace DivisionEngine.Rendering
         /// <summary>Query slot for the debug-view kernel.</summary>
         public const int SlotExecuteDebug = 5;
 
-        // Doc 06: the passes that complete the frame after the SDF batch. Slots are fixed
-        // and contiguous after the six SDF kernels, so a report can name every pass.
+        // Doc 06: the passes that complete the frame after the SDF batch. Slots 0-21 are fixed
+        // and contiguous after the six SDF kernels, so a report can name every pass. Doc 08
+        // appends slots 22-23 (SkyDetail.Trace / SkyDetail.Resolve) outside that dispatch order.
         /// <summary>Query slot for the atmosphere transmittance LUT rebuild.</summary>
         public const int SlotBuildTransmittance = 6;
         /// <summary>Query slot for the atmosphere multiple-scattering LUT rebuild.</summary>
@@ -4443,7 +4467,7 @@ namespace DivisionEngine.Rendering
         public const int SlotBuildAerialPerspective = 11;
         /// <summary>Query slot for the orbital-space sky dispatch.</summary>
         public const int SlotOrbitalSky = 12;
-        /// <summary>Query slot for the full-resolution sky detail pass.</summary>
+        /// <summary>Query slot for the legacy single-kernel sky detail pass (--cloud-sky-legacy 1).</summary>
         public const int SlotSkyDetailExecute = 13;
         /// <summary>Query slot for the sun-shaft luminance mask.</summary>
         public const int SlotSunShaftMask = 14;
@@ -4461,8 +4485,12 @@ namespace DivisionEngine.Rendering
         public const int SlotPostChain = 20;
         /// <summary>Query slot for the blocking colour readback (GPU copy plus its wait).</summary>
         public const int SlotReadback = 21;
+        /// <summary>Query slot for the doc 08 split TraceClouds kernel.</summary>
+        public const int SlotSkyDetailTrace = 22;
+        /// <summary>Query slot for the doc 08 split ResolveClouds kernel.</summary>
+        public const int SlotSkyDetailResolve = 23;
         /// <summary>Number of kernel slots reserved per frame.</summary>
-        public const int SlotCount = 22;
+        public const int SlotCount = 24;
         /// <summary>Number of timestamp queries reserved per frame (two per slot).</summary>
         public const int QueriesPerFrame = SlotCount * 2;
 
@@ -4476,6 +4504,8 @@ namespace DivisionEngine.Rendering
             "SunShaft.Mask", "SunShaft.Blur", "SunShaft.Composite",
             "Denoise.Spatial", "Denoise.Temporal", "Denoise.Resolve", "Post.Chain",
             "Readback",
+            // Doc 08: appended out-of-order slots (they are pass ids, not dispatch order).
+            "SkyDetail.Trace", "SkyDetail.Resolve",
         ];
 
         /// <summary>Display names for the fixed GPU timing slots, in slot order.</summary>

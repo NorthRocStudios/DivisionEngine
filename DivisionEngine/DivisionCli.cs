@@ -308,22 +308,41 @@ namespace DivisionEngine.Editor
                 throw new ArgumentException("--turn-per-frame requires --fixed-frame.");
             if (turnPerFrame.HasValue && !float.IsFinite(turnPerFrame.Value))
                 throw new ArgumentException("--turn-per-frame must be a finite number of degrees.");
-            // Translation ghosting test hook (doc 31 follow-up): --move-per-frame x,y,z
-            // moves the active camera by this many metres before every fixed frame.
+            // Translation ghosting test hook (doc 31 follow-up): --move-per-frame is either
+            // a scalar (metres along the active camera's current Forward) or x,y,z world-space
+            // metres. --move-from-frame N (1-based) makes the first N-1 fixed frames static
+            // (default 1 = move before every frame, the original vector behaviour).
             string? movePerFrameText = GetOptionalString(args, "--move-per-frame");
             float3 movePerFrame = default;
+            float moveForwardPerFrame = 0f;
             if (movePerFrameText is not null)
             {
                 if (!fixedFrame.HasValue)
                     throw new ArgumentException("--move-per-frame requires --fixed-frame.");
-                string[] mp = movePerFrameText.Split(',');
-                if (mp.Length != 3 ||
-                    !float.TryParse(mp[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float mpx) ||
-                    !float.TryParse(mp[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float mpy) ||
-                    !float.TryParse(mp[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float mpz))
-                    throw new ArgumentException("--move-per-frame expects x,y,z metres.");
-                movePerFrame = new float3(mpx, mpy, mpz);
+                if (movePerFrameText.Contains(','))
+                {
+                    string[] mp = movePerFrameText.Split(',');
+                    if (mp.Length != 3 ||
+                        !float.TryParse(mp[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float mpx) ||
+                        !float.TryParse(mp[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float mpy) ||
+                        !float.TryParse(mp[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float mpz))
+                        throw new ArgumentException("--move-per-frame expects a number (metres forward) or x,y,z metres.");
+                    movePerFrame = new float3(mpx, mpy, mpz);
+                }
+                else
+                {
+                    if (!float.TryParse(movePerFrameText, NumberStyles.Float, CultureInfo.InvariantCulture, out float mf) ||
+                        !float.IsFinite(mf))
+                        throw new ArgumentException("--move-per-frame expects a number (metres forward) or x,y,z metres.");
+                    moveForwardPerFrame = mf;
+                }
             }
+            int? moveFromFrameArg = GetOptionalInt(args, "--move-from-frame");
+            int moveFromFrame = moveFromFrameArg ?? 1;
+            if (moveFromFrame < 1)
+                throw new ArgumentException("--move-from-frame must be at least 1 (it is a 1-based frame number).");
+            if (moveFromFrameArg.HasValue && (!fixedFrame.HasValue || movePerFrameText is null))
+                throw new ArgumentException("--move-from-frame requires --fixed-frame and --move-per-frame.");
             string? shotFramesDir = HasFlag(args, "--shot-frames")
                 ? GetOptionalString(args, "--shot-frames") : null;
             if (shotFramesDir is not null && string.IsNullOrWhiteSpace(shotFramesDir))
@@ -477,18 +496,24 @@ namespace DivisionEngine.Editor
                     // halfway through the capture and prove the rebuilt ones render the
                     // same pixels.
                     int first = System.Math.Max(1, fixedFrame.Value / 2);
-                    pipeline.RenderFixedFrames(width, height, first, 1.0 / 60.0, turn, frameRendered, movePerFrame);
+                    pipeline.RenderFixedFrames(width, height, first, 1.0 / 60.0, turn, frameRendered, movePerFrame,
+                        moveForwardPerFrame, moveFromFrame);
                     pipeline.ReloadShaders();
-                    pixels = pipeline.RenderFixedFrames(width, height, System.Math.Max(1, fixedFrame.Value - first), 1.0 / 60.0, turn, frameRendered, movePerFrame);
+                    // The second call restarts local frame numbering at 1: offset moveFromFrame
+                    // by `first` so a --move-from-frame gate still lands on the global frame.
+                    pixels = pipeline.RenderFixedFrames(width, height, System.Math.Max(1, fixedFrame.Value - first), 1.0 / 60.0,
+                        turn, frameRendered, movePerFrame, moveForwardPerFrame, System.Math.Max(1, moveFromFrame - first));
                 }
                 else
                 {
-                    pixels = pipeline.RenderFixedFrames(width, height, fixedFrame.Value, 1.0 / 60.0, turn, frameRendered, movePerFrame);
+                    pixels = pipeline.RenderFixedFrames(width, height, fixedFrame.Value, 1.0 / 60.0, turn, frameRendered,
+                        movePerFrame, moveForwardPerFrame, moveFromFrame);
                 }
                 if (shotFramesDir is not null)
                     Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                        "shot-frames: {0} of {1} frame(s) saved to {2} (stride={3}, turnPerFrame={4:F3} deg)",
-                        shotFramesSaved, shotFrameNumber, shotFramesDir, shotStride, turn));
+                        "shot-frames: {0} of {1} frame(s) saved to {2} (stride={3}, turnPerFrame={4:F3} deg, moveFromFrame={5}, moveForwardPerFrame={6:F3} m, movePerFrame={7})",
+                        shotFramesSaved, shotFrameNumber, shotFramesDir, shotStride, turn, moveFromFrame,
+                        moveForwardPerFrame, movePerFrame));
             }
             else
             {
@@ -1188,6 +1213,58 @@ namespace DivisionEngine.Editor
                         _ => throw new ArgumentException("--cloud-aerial expects on or off."),
                     };
                 }
+
+                // Doc 08 temporal 3x3 variance clip / mean-depth gate / legacy-kernel switches.
+                // Defaults: clip on, depth gate on, split Trace->Resolve path (legacy off).
+                string? cloudTemporalClip = GetOptionalString(args, "--cloud-temporal-clip");
+                if (cloudTemporalClip is not null)
+                {
+                    RenderPipeline.CloudTemporalClipOverride = cloudTemporalClip.Trim().ToLowerInvariant() switch
+                    {
+                        "1" or "on" or "true" or "yes" => true,
+                        "0" or "off" or "false" or "no" => false,
+                        _ => throw new ArgumentException("--cloud-temporal-clip expects on or off."),
+                    };
+                }
+
+                string? cloudTemporalDepth = GetOptionalString(args, "--cloud-temporal-depth");
+                if (cloudTemporalDepth is not null)
+                {
+                    RenderPipeline.CloudTemporalDepthOverride = cloudTemporalDepth.Trim().ToLowerInvariant() switch
+                    {
+                        "1" or "on" or "true" or "yes" => true,
+                        "0" or "off" or "false" or "no" => false,
+                        _ => throw new ArgumentException("--cloud-temporal-depth expects on or off."),
+                    };
+                }
+
+                // Doc 08 depth-gate fallback trial knobs (clamped in the value helpers).
+                float? cloudTemporalDepthTolerance = GetOptionalFloat(args, "--cloud-temporal-depth-tolerance");
+                if (cloudTemporalDepthTolerance is not null)
+                    RenderPipeline.CloudTemporalDepthToleranceOverride = cloudTemporalDepthTolerance.Value;
+
+                float? cloudTemporalDepthWeight = GetOptionalFloat(args, "--cloud-temporal-depth-weight");
+                if (cloudTemporalDepthWeight is not null)
+                    RenderPipeline.CloudTemporalDepthWeightOverride = cloudTemporalDepthWeight.Value;
+
+                float? cloudTemporalClipK = GetOptionalFloat(args, "--cloud-temporal-clip-k");
+                if (cloudTemporalClipK is not null)
+                    RenderPipeline.CloudTemporalClipKOverride = cloudTemporalClipK.Value;
+
+                float? cloudHistoryWeightCap = GetOptionalFloat(args, "--cloud-history-weight-cap");
+                if (cloudHistoryWeightCap is not null)
+                    RenderPipeline.CloudHistoryWeightCapOverride = cloudHistoryWeightCap.Value;
+
+                string? cloudSkyLegacy = GetOptionalString(args, "--cloud-sky-legacy");
+                if (cloudSkyLegacy is not null)
+                {
+                    RenderPipeline.CloudSkyLegacyOverride = cloudSkyLegacy.Trim().ToLowerInvariant() switch
+                    {
+                        "1" or "on" or "true" or "yes" => true,
+                        "0" or "off" or "false" or "no" => false,
+                        _ => throw new ArgumentException("--cloud-sky-legacy expects on or off."),
+                    };
+                }
             }
 
             // Doc 18: screen-space sun shafts. The Environment field is the source of truth;
@@ -1303,6 +1380,14 @@ namespace DivisionEngine.Editor
             RenderPipeline.CloudAerialOverride = null;
             RenderPipeline.CloudShapeV2Override = null;
             RenderPipeline.CloudLayerUnionOverride = null;
+            // Doc 08: clip/depth/k/cap/legacy overrides are per-invocation as well.
+            RenderPipeline.CloudTemporalClipOverride = null;
+            RenderPipeline.CloudTemporalDepthOverride = null;
+            RenderPipeline.CloudTemporalDepthToleranceOverride = null;
+            RenderPipeline.CloudTemporalDepthWeightOverride = null;
+            RenderPipeline.CloudTemporalClipKOverride = null;
+            RenderPipeline.CloudHistoryWeightCapOverride = null;
+            RenderPipeline.CloudSkyLegacyOverride = null;
             ApplySkyAndCloudOptions(args);
 
             ApplyCtssOptions(args);
