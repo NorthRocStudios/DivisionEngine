@@ -79,10 +79,10 @@ namespace DivisionEngine.Rendering.Atmosphere
         /// <summary>Current <see cref="CloudSettings.cloudProfileVersion"/> after migration.</summary>
         public const int CurrentVersion = 1;
 
-        /// <summary>The default slot kinds: 0 Stratocumulus, 1 Altocumulus, 2 Cirrus, 3 Stratus.</summary>
+        /// <summary>The default slot kinds: 0 Cumulus, 1 Altocumulus, 2 Cirrus, 3 Stratus.</summary>
         public static readonly CloudLayerKind[] DefaultKinds =
         [
-            CloudLayerKind.Stratocumulus,
+            CloudLayerKind.Cumulus,
             CloudLayerKind.Altocumulus,
             CloudLayerKind.Cirrus,
             CloudLayerKind.Stratus,
@@ -92,15 +92,15 @@ namespace DivisionEngine.Rendering.Atmosphere
         // coverage, density, baseAltitude, thickness, scale, detailScale, speed,
         // anisotropy, erosion, warp, lighting, steps.
         private static readonly CloudLayerProfile CumulusProfile = new(
-            0.30f, 0.45f, 1.5f, 4.0f, 12f, 2.0f, 1.00f, 1.0f, 0.28f, 0.18f, 0.00f, 36);
+            0.50f, 0.60f, 1.5f, 2.0f, 12f, 2.0f, 1.00f, 1.0f, 0.65f, 0.17f, 0.00f, 36);
         private static readonly CloudLayerProfile StratocumulusProfile = new(
-            0.76f, 0.95f, 1.0f, 1.38f, 10f, 1.8f, 2.80f, 2.84f, 0.22f, 0.38f, 0.40f, 20);
+            0.82f, 0.95f, 1.0f, 1.38f, 10f, 1.8f, 2.80f, 2.84f, 0.22f, 0.38f, 0.40f, 20);
         private static readonly CloudLayerProfile StratusProfile = new(
-            0.95f, 0.75f, 0.6f, 0.45f, 40f, 4.0f, 0.60f, 1.0f, 0.15f, 0.08f, 0.60f, 12);
+            0.69f, 0.75f, 0.6f, 0.45f, 40f, 4.0f, 0.60f, 1.0f, 0.15f, 0.08f, 0.60f, 12);
         private static readonly CloudLayerProfile AltocumulusProfile = new(
-            1.00f, 0.55f, 1.9f, 0.55f, 6f, 1.0f, 0.55f, 1.6f, 0.30f, 0.25f, 0.28f, 14);
+            0.90f, 0.55f, 1.9f, 0.55f, 6f, 1.0f, 0.55f, 1.6f, 0.30f, 0.25f, 0.28f, 14);
         private static readonly CloudLayerProfile CirrusProfile = new(
-            0.45f, 0.85f, 8.0f, 0.45f, 90f, 8.0f, 0.30f, 12.0f, 0.20f, 0.60f, 1.00f, 6);
+            0.523f, 0.85f, 8.0f, 0.45f, 90f, 8.0f, 0.30f, 12.0f, 0.20f, 0.60f, 1.00f, 6);
 
         /// <summary>Returns the profile for <paramref name="kind"/>; unknown values fall back to Cumulus.</summary>
         public static CloudLayerProfile Get(CloudLayerKind kind) => kind switch

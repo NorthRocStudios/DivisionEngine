@@ -1809,7 +1809,8 @@ namespace DivisionEngine.Rendering
         /// <param name="turnPerFrameDegrees">Optional rotation test hook: yaw the active camera about world +Y by this many degrees before every frame (0 = off).</param>
         /// <param name="frameRendered">Optional rotation test hook: called after every frame with its 1-based frame number and the current colour buffer.</param>
         public float4[]? RenderFixedFrames(int width, int height, int frameCount, double fixedDelta,
-            float turnPerFrameDegrees = 0f, Action<int, float4[]>? frameRendered = null)
+            float turnPerFrameDegrees = 0f, Action<int, float4[]>? frameRendered = null,
+            float3? movePerFrame = null)
         {
             EnsureContext();
             if (boundWorld == null) BindCurrentWorld();
@@ -1826,6 +1827,8 @@ namespace DivisionEngine.Rendering
                 for (int i = 0; i < frameCount; i++)
                 {
                     if (turnPerFrameDegrees != 0f) TurnActiveCamera(turnPerFrameDegrees);
+                    if (movePerFrame is float3 move && (move.x != 0f || move.y != 0f || move.z != 0f))
+                        MoveActiveCameraBy(move);
                     RenderFrame(fixedDelta, width, height, presentToGL: false);
                     frameRendered?.Invoke(i + 1, Pixels ?? []);
                 }
@@ -1969,13 +1972,18 @@ namespace DivisionEngine.Rendering
 
         private void MoveActiveCamera(float deltaX)
         {
+            MoveActiveCameraBy(new float3(deltaX, 0f, 0f));
+        }
+
+        private void MoveActiveCameraBy(float3 delta)
+        {
             if (boundWorld == null) return;
             foreach ((uint id, Transform transform) in boundWorld.QueryData<Transform>())
             {
                 if (!boundWorld.HasComponent<Camera>(id)) continue;
                 Camera? camera = boundWorld.GetComponent<Camera>(id);
                 if (camera is not { isActive: true }) continue;
-                transform.position += new float3(deltaX, 0f, 0f);
+                transform.position += delta;
                 return;
             }
         }
@@ -2507,6 +2515,10 @@ namespace DivisionEngine.Rendering
 
                 bool atmosphereDetailApplied = false;
                 bool sunShaftsApplied = false;
+                // Doc 06: open the GPU timing frame before the atmosphere LUTs so the
+                // timestamp slots cover the whole frame, not just the SDF kernels. Declared
+                // outside the lock block so the post-processing stage can use it too.
+                GpuTimingCapture? timedCapture = null;
 
                 lock (SyncLock)
                 {
@@ -2792,8 +2804,10 @@ namespace DivisionEngine.Rendering
                     bool runRefraction = anyRefraction || !gateSecondaries;
 
                     profileSetupEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
+                    if (GpuTiming is { } gpuTimingCapture && gpuTimingCapture.BeginFrame(Context!))
+                        timedCapture = gpuTimingCapture;
                     // Build the atmosphere look-up tables before binding the exact-SDF shader.
-                    BuildAtmosphereLuts(worldDTO, texWidth, texHeight);
+                    BuildAtmosphereLuts(worldDTO, texWidth, texHeight, timedCapture);
                     profileSetupEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
                     DivisionShader sdfShader = GetShader(typeof(SDFShader3D));
                     sdfShader.SetFloat("width", texWidth);
@@ -2847,8 +2861,7 @@ namespace DivisionEngine.Rendering
                     sdfShader.SetStructuredBuffer("dsdfChains", dsdfChainBuffer!);
                     sdfShader.SetStructuredBuffer("dsdfMaterials", dsdfMaterialBuffer!);
                     sdfShader.SetStructuredBuffer("dsdfUnionNodes", dsdfUnionNodeBuffer!);
-                    GpuTimingCapture? gpuTiming = GpuTiming;
-                    if (gpuTiming is not null && gpuTiming.BeginFrame(Context!))
+                    if (timedCapture is not null)
                     {
                         // Debug-only timed path: record the SDF dispatch sequence into one
                         // command list with a D3D12 timestamp query before and after every
@@ -2859,9 +2872,9 @@ namespace DivisionEngine.Rendering
                         {
                             int kernel = sdfShader.FindKernel(name);
                             if (kernel < 0) return;
-                            gpuTiming!.BeginKernel(timedList!.Native, slot);
+                            timedCapture.BeginKernel(timedList!.Native, slot);
                             sdfShader.Dispatch2D(timedList, kernel, dispatchWidth, dispatchHeight);
-                            gpuTiming.EndKernel(timedList.Native, slot);
+                            timedCapture.EndKernel(timedList.Native, slot);
                         }
 
                         try
@@ -2888,7 +2901,7 @@ namespace DivisionEngine.Rendering
                         {
                             if (timedList is not null)
                             {
-                                gpuTiming.FinishFrameQueries(timedList.Native);
+                                timedCapture.FinishFrameQueries(timedList.Native);
                                 DivisionCommandList closing = timedList;
                                 timedList = null;
                                 closing.Submit();
@@ -2945,14 +2958,14 @@ namespace DivisionEngine.Rendering
                     bool orbitalView = IsOrbitalView(worldDTO);
                     if (orbitalView && CurrentDebugMode == DebugMode.None)
                     {
-                        atmosphereDetailApplied = RunOrbitalSky(worldDTO, texWidth, texHeight, frameIndex);
+                        atmosphereDetailApplied = RunOrbitalSky(worldDTO, texWidth, texHeight, frameIndex, timedCapture);
                     }
                     else if (worldDTO.skyType == (int)Components.Environment.SkyType.Procedural &&
                         CurrentDebugMode == DebugMode.None && !ctssDebugViewForComposite)
                     {
-                        atmosphereDetailApplied = RunSkyDetailComposite(worldDTO, texWidth, texHeight, cameraJitter, frameIndex);
+                        atmosphereDetailApplied = RunSkyDetailComposite(worldDTO, texWidth, texHeight, cameraJitter, frameIndex, timedCapture);
                         if (atmosphereDetailApplied)
-                            sunShaftsApplied = RunSunShafts(worldDTO, texWidth, texHeight);
+                            sunShaftsApplied = RunSunShafts(worldDTO, texWidth, texHeight, timedCapture);
                     }
                     profileSdfEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
                 }
@@ -2993,6 +3006,7 @@ namespace DivisionEngine.Rendering
                         bool spatialDenoise = postCamera.enableDenoise && postCamera.denoiseStrength > 0f &&
                             reflectionA != null && reflectionB != null &&
                             refractionA != null && refractionB != null && denoiseScratch != null;
+                        if (spatialDenoise) TimedSectionBegin(timedCapture, GpuTimingCapture.SlotDenoiseSpatial);
                         if (spatialDenoise)
                         {
                             DivisionShader denoise = GetShader(typeof(UnifiedDenoiseShader));
@@ -3067,6 +3081,7 @@ namespace DivisionEngine.Rendering
                             }
                             filteredRefraction = refractionSource;
                         }
+                        if (spatialDenoise) TimedSectionEnd(timedCapture, GpuTimingCapture.SlotDenoiseSpatial);
 
                         // Temporal accumulation. The spatial filter has a small per-frame
                         // residual; reprojecting and blending the previous frame removes it
@@ -3156,7 +3171,8 @@ namespace DivisionEngine.Rendering
                             temporal.SetTexture2D("materialBuffer", materialTex);
                             temporal.SetRWTexture2D("outputReflection", historyWriteReflection);
                             temporal.SetRWTexture2D("outputRefraction", historyWriteRefraction);
-                            temporal.Dispatch2D(temporal.FindKernel("Execute"), texWidth, texHeight);
+                            TimedDispatch2D(timedCapture, temporal, temporal.FindKernel("Execute"),
+                                texWidth, texHeight, GpuTimingCapture.SlotDenoiseTemporal);
 
                             if (!temporalDenoiseReported)
                             {
@@ -3191,7 +3207,8 @@ namespace DivisionEngine.Rendering
                         resolve.SetTexture2D("reflection", filteredReflection);
                         resolve.SetTexture2D("refraction", filteredRefraction);
                         resolve.SetRWTexture2D("outputTexture", postProcessTex);
-                        resolve.Dispatch2D(resolve.FindKernel("Execute"), texWidth, texHeight);
+                        TimedDispatch2D(timedCapture, resolve, resolve.FindKernel("Execute"),
+                            texWidth, texHeight, GpuTimingCapture.SlotDenoiseResolve);
 
                         currentTexture = postProcessTex;
                     }
@@ -3222,8 +3239,10 @@ namespace DivisionEngine.Rendering
                         nearPlane = worldDTO.nearPlane,
                         farPlane = worldDTO.farPlane,
                     };
+                    TimedSectionBegin(timedCapture, GpuTimingCapture.SlotPostChain);
                     currentTexture = RunDivisionPostProcess(renderPostProcess, renderCamera, texWidth, texHeight,
                         currentTexture, depthNormalsTex, customEffects, postView, cameraJitter, frameIndex);
+                    TimedSectionEnd(timedCapture, GpuTimingCapture.SlotPostChain);
                 }
 
                 #endregion postProcessing
@@ -3335,10 +3354,15 @@ namespace DivisionEngine.Rendering
 
                 #endregion handlesAndIcons
 
+                // Doc 06: resolve any timestamp queries recorded after the SDF batch (sky
+                // detail, sun shafts, denoise) before the colour readback synchronises the GPU.
+                if (timedCapture is not null) timedCapture.FlushQueries(Context!);
+
                 profilePostEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
                 // Copy the final colour (OpenGL display / editor view) back every frame. The
                 // depth+normal buffer is only needed by DOF autofocus when it is enabled;
                 // reading it unconditionally cost an extra full-frame GPU->CPU sync.
+                if (timedCapture is not null) TimedSectionBegin(timedCapture, GpuTimingCapture.SlotReadback);
                 if (depthReadbackRequested)
                 {
                     depthReadbackRequested = false;
@@ -3346,6 +3370,11 @@ namespace DivisionEngine.Rendering
                 }
                 if (!skipColorReadbackForBenchmark)
                     currentTexture?.GetData(Pixels!);
+                if (timedCapture is not null)
+                {
+                    TimedSectionEnd(timedCapture, GpuTimingCapture.SlotReadback);
+                    timedCapture.FlushQueries(Context!);
+                }
 
                 // The editor ID buffers only drive picking. They are read back when the
                 // editor asks for them (a click, or the pointer moving over the render
@@ -4272,6 +4301,71 @@ namespace DivisionEngine.Rendering
                 objectMask = mask
             };
         }
+
+        // ---- Doc 06: timestamped dispatch helpers --------------------------------
+        // GpuTiming is null in normal rendering, so every helper below takes the exact
+        // existing untimed path; only GpuTimingsCli sets it.
+
+        /// <summary>
+        /// Dispatches a 2D kernel and, when <paramref name="capture"/> is set, brackets the
+        /// dispatch with its timing slot in one command list (the normal path also records
+        /// one list per dispatch, so the timed path adds little beyond the two queries).
+        /// </summary>
+        private void TimedDispatch2D(GpuTimingCapture? capture, DivisionShader shader, int kernel,
+            int width, int height, int slot)
+        {
+            if (capture is null)
+            {
+                shader.Dispatch2D(kernel, width, height);
+                return;
+            }
+
+            using DivisionCommandList list = Context!.DirectQueue.CreateCommandList();
+            capture.BeginKernel(list.Native, slot);
+            shader.Dispatch2D(list, kernel, width, height);
+            capture.EndKernel(list.Native, slot);
+            list.Submit();
+        }
+
+        /// <summary>Dispatches an explicit 3D thread-group grid with a timing bracket.</summary>
+        private void TimedDispatch(GpuTimingCapture? capture, DivisionShader shader, int kernel,
+            uint groupX, uint groupY, uint groupZ, int slot)
+        {
+            if (capture is null)
+            {
+                shader.Dispatch(kernel, groupX, groupY, groupZ);
+                return;
+            }
+
+            using DivisionCommandList list = Context!.DirectQueue.CreateCommandList();
+            capture.BeginKernel(list.Native, slot);
+            shader.Dispatch(list, kernel, groupX, groupY, groupZ);
+            capture.EndKernel(list.Native, slot);
+            list.Submit();
+        }
+
+        /// <summary>
+        /// Opens a timestamp section for work that runs several dispatches (for example the
+        /// spatial denoise loop). The opening query is recorded on its own tiny command list
+        /// submitted before the section; <see cref="TimedSectionEnd"/> records the closing one
+        /// after it, so the pair measures the whole GPU span in between.
+        /// </summary>
+        private void TimedSectionBegin(GpuTimingCapture? capture, int slot)
+        {
+            if (capture is null) return;
+            using DivisionCommandList list = Context!.DirectQueue.CreateCommandList();
+            capture.BeginKernel(list.Native, slot);
+            list.Submit();
+        }
+
+        /// <summary>Closes a timestamp section opened by <see cref="TimedSectionBegin"/>.</summary>
+        private void TimedSectionEnd(GpuTimingCapture? capture, int slot)
+        {
+            if (capture is null) return;
+            using DivisionCommandList list = Context!.DirectQueue.CreateCommandList();
+            capture.EndKernel(list.Native, slot);
+            list.Submit();
+        }
     }
 
     /// <summary>
@@ -4332,8 +4426,43 @@ namespace DivisionEngine.Rendering
         public const int SlotExecuteRefraction = 4;
         /// <summary>Query slot for the debug-view kernel.</summary>
         public const int SlotExecuteDebug = 5;
+
+        // Doc 06: the passes that complete the frame after the SDF batch. Slots are fixed
+        // and contiguous after the six SDF kernels, so a report can name every pass.
+        /// <summary>Query slot for the atmosphere transmittance LUT rebuild.</summary>
+        public const int SlotBuildTransmittance = 6;
+        /// <summary>Query slot for the atmosphere multiple-scattering LUT rebuild.</summary>
+        public const int SlotBuildMultipleScattering = 7;
+        /// <summary>Query slot for the atmosphere sky-view LUT rebuild.</summary>
+        public const int SlotBuildSkyView = 8;
+        /// <summary>Query slot for the atmosphere sky-irradiance LUT rebuild.</summary>
+        public const int SlotBuildSkyIrradiance = 9;
+        /// <summary>Query slot for the cloud shadow-map rebuild.</summary>
+        public const int SlotBuildCloudShadowMap = 10;
+        /// <summary>Query slot for the aerial-perspective LUT rebuild.</summary>
+        public const int SlotBuildAerialPerspective = 11;
+        /// <summary>Query slot for the orbital-space sky dispatch.</summary>
+        public const int SlotOrbitalSky = 12;
+        /// <summary>Query slot for the full-resolution sky detail pass.</summary>
+        public const int SlotSkyDetailExecute = 13;
+        /// <summary>Query slot for the sun-shaft luminance mask.</summary>
+        public const int SlotSunShaftMask = 14;
+        /// <summary>Query slot for the sun-shaft radial blur.</summary>
+        public const int SlotSunShaftBlur = 15;
+        /// <summary>Query slot for the sun-shaft additive composite.</summary>
+        public const int SlotSunShaftComposite = 16;
+        /// <summary>Query slot for the whole spatial reflection/refraction denoise block.</summary>
+        public const int SlotDenoiseSpatial = 17;
+        /// <summary>Query slot for the temporal reflection/refraction denoise pass.</summary>
+        public const int SlotDenoiseTemporal = 18;
+        /// <summary>Query slot for the always-on denoise resolve / tonemap pass.</summary>
+        public const int SlotDenoiseResolve = 19;
+        /// <summary>Query slot for the optional DivisionPostProcess chain (TAA/FXAA/effects).</summary>
+        public const int SlotPostChain = 20;
+        /// <summary>Query slot for the blocking colour readback (GPU copy plus its wait).</summary>
+        public const int SlotReadback = 21;
         /// <summary>Number of kernel slots reserved per frame.</summary>
-        public const int SlotCount = 6;
+        public const int SlotCount = 22;
         /// <summary>Number of timestamp queries reserved per frame (two per slot).</summary>
         public const int QueriesPerFrame = SlotCount * 2;
 
@@ -4341,7 +4470,16 @@ namespace DivisionEngine.Rendering
         [
             "ExecuteEdge", "Execute", "ExecuteSer",
             "ExecuteReflection", "ExecuteRefraction", "ExecuteDebug",
+            "BuildTransmittance", "BuildMultipleScattering", "BuildSkyView",
+            "BuildSkyIrradiance", "BuildCloudShadowMap", "BuildAerialPerspective",
+            "OrbitalSky", "SkyDetail.Execute",
+            "SunShaft.Mask", "SunShaft.Blur", "SunShaft.Composite",
+            "Denoise.Spatial", "Denoise.Temporal", "Denoise.Resolve", "Post.Chain",
+            "Readback",
         ];
+
+        /// <summary>Display names for the fixed GPU timing slots, in slot order.</summary>
+        public static IReadOnlyList<string> SlotNameList => SlotNames;
 
         private sealed class FrameState
         {
@@ -4356,6 +4494,7 @@ namespace DivisionEngine.Rendering
             public int Frame { get; }
             public int FirstQuery { get; }
             public int QueryCount { get; set; }
+            public int ResolvedQueryCount { get; set; }
             public int[] Begin { get; } = new int[SlotCount];
             public int[] End { get; } = new int[SlotCount];
         }
@@ -4498,22 +4637,50 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
-        /// Records ResolveQueryData for this frame's timestamp queries. Call on the last
-        /// command list recorded for the frame, immediately before it is submitted.
+        /// Records ResolveQueryData for every timestamp written since the previous resolve.
+        /// Call on the SDF batch's command list immediately before it is submitted.
         /// </summary>
         internal void FinishFrameQueries(Vortice.Direct3D12.ID3D12GraphicsCommandList list)
+            => ResolveCompletedQueries(list);
+
+        /// <summary>
+        /// Resolves the timestamp queries written since the last resolve and keeps the frame
+        /// open. Doc 06 adds slots after the SDF batch (sky detail, sun shafts, post), so the
+        /// frame is resolved in pieces instead of all at once; <see cref="FlushQueries"/>
+        /// handles whatever is still outstanding at the end of the frame.
+        /// </summary>
+        internal void ResolveCompletedQueries(Vortice.Direct3D12.ID3D12GraphicsCommandList list)
         {
-            FrameState? state = _current;
-            _current = null;
-            if (state is null || state.QueryCount == 0) return;
+            FrameState state = RequireCurrentFrame();
+            int start = state.ResolvedQueryCount;
+            int count = state.QueryCount - start;
+            if (count <= 0) return;
 
             list.ResolveQueryData(
                 _queryHeap!,
                 Vortice.Direct3D12.QueryType.Timestamp,
-                (uint)state.FirstQuery,
-                (uint)state.QueryCount,
+                (uint)(state.FirstQuery + start),
+                (uint)count,
                 _readback!,
-                (ulong)state.FirstQuery * sizeof(ulong));
+                (ulong)(state.FirstQuery + start) * sizeof(ulong));
+            state.ResolvedQueryCount = state.QueryCount;
+        }
+
+        /// <summary>
+        /// Resolves any queries recorded after the last list-level resolve by submitting a
+        /// tiny command list of its own. Call before the frame's colour readback, whose GPU
+        /// synchronisation guarantees the resolved timestamps are visible to
+        /// <see cref="CompleteReadback"/>.
+        /// </summary>
+        public void FlushQueries(DivisionComputeContext context)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_readbackDone) return;
+            FrameState? state = _current;
+            if (state is null || state.QueryCount <= state.ResolvedQueryCount) return;
+            using DivisionCommandList list = context.DirectQueue.CreateCommandList();
+            ResolveCompletedQueries(list.Native);
+            list.Submit();
         }
 
         /// <summary>

@@ -43,16 +43,38 @@ namespace DivisionEngine.Rendering.Atmosphere
         public const float CUMULUS_VERT_STRETCH = 2.5f;
 
         // Inside a layer, near-tangent rays otherwise cross tens of kilometres of a thin
-        // deck with only a handful of steps. Keep the marched span proportional to the
-        // layer thickness with a 2 km floor, and fade the final third so there is no
-        // hard shell-shaped cutoff. Cameras outside the shell are left unchanged.
-        public const float INSIDE_CLOUD_SPAN_THICKNESS_MULTIPLE = 1.5f;
-        public const float INSIDE_CLOUD_MIN_SPAN_KM = 2f;
-        public const float INSIDE_CLOUD_SPAN_FADE_START = 0.65f;
+        // deck with only a handful of steps. The old 1.5x-thickness / 2 km cap left only
+        // 2-6 km of visible cloud once the camera flew inside a layer (doc 31 follow-up).
+        // Span is now 8x thickness, 8 km floor, 32 km clamp; only the near-horizon strip is
+        // clipped and its last 25 % faded, and an inside-layer step floor keeps sampling
+        // at >= 0.5 km per step. The inside state is blended over the altitude/cap transition
+        // bands below, so cameras farther than that band outside the shell are unchanged.
+        public const float INSIDE_CLOUD_SPAN_THICKNESS_MULTIPLE = 8f;
+        public const float INSIDE_CLOUD_MIN_SPAN_KM = 8f;
+        public const float INSIDE_CLOUD_MAX_SPAN_KM = 32f;
+        public const float INSIDE_CLOUD_SPAN_FADE_START = 0.75f;
+        public const float INSIDE_CLOUD_MAX_STEP_KM = 0.5f;
+        // Entering a layer switches on the span cap and its step budget. Blending those
+        // over an altitude band and over the first few kilometres of cap excess prevents
+        // a whole sky band from changing state in a single frame at the base/top/contour.
+        public const float INSIDE_CLOUD_ALTITUDE_BLEND_KM = 0.25f;
+        public const float INSIDE_CLOUD_CAP_BLEND_KM = 4f;
 
         public static float InsideCloudMaxSpan(float thickness)
         {
-            return math.max(thickness * INSIDE_CLOUD_SPAN_THICKNESS_MULTIPLE, INSIDE_CLOUD_MIN_SPAN_KM);
+            return math.min(math.max(thickness * INSIDE_CLOUD_SPAN_THICKNESS_MULTIPLE, INSIDE_CLOUD_MIN_SPAN_KM),
+                INSIDE_CLOUD_MAX_SPAN_KM);
+        }
+
+        /// <summary>
+        /// Continuous 0..1 layer-membership weight. Zero outside the layer, one through
+        /// its interior, and smooth where the old boolean flipped at base/top altitude.
+        /// </summary>
+        public static float InsideCloudWeight(float camAlt, float baseAltitude, float thickness)
+        {
+            float lower = math.saturate((camAlt - (baseAltitude - INSIDE_CLOUD_ALTITUDE_BLEND_KM)) / INSIDE_CLOUD_ALTITUDE_BLEND_KM);
+            float upper = math.saturate(((baseAltitude + thickness) + INSIDE_CLOUD_ALTITUDE_BLEND_KM - camAlt) / INSIDE_CLOUD_ALTITUDE_BLEND_KM);
+            return math.smoothstep(0f, 1f, math.min(lower, upper));
         }
 
         /// <summary>
@@ -244,6 +266,158 @@ namespace DivisionEngine.Rendering.Atmosphere
             float t = math.saturate(erosion * hi * VALUE_EROSION_GAIN);
             float v = math.saturate(shape - t);
             return math.pow(v, VALUE_EROSION_GAMMA);
+        }
+
+        // ---- Doc 31 Stage A: cloud shape model v2 --------------------------------
+        // HZD coverage erosion (GPU Pro 7 p107): after the coverage remap the shape
+        // amplitude is multiplied by coverage. Shape only: the gate and the top source
+        // keep the normalised Cover() value. COVERAGE_TO_SHAPE is the source factor.
+        public const float COVERAGE_TO_SHAPE = 1.0f;
+        // Cumulus height field: top = lerp(CUMULUS_TOP_LOW, 1, c); the slab fades to
+        // zero at that column top. Replaces the single fixed dome.
+        public const float CUMULUS_TOP_LOW = 0.32f;
+        public const float CUMULUS_TOP_SOFT = 0.28f;
+        // v2 detail erosion: source-faithful exponent/gain, kept separate from the old
+        // ErodeValue constants so the byte-identical stratocumulus path keeps .8 / 2.0.
+        public const float VALUE_EROSION_GAMMA_V2 = 0.27f;
+        public const float VALUE_EROSION_GAIN_V2 = 3.0f;
+        // HDRP-style coverage weighting of the erosion strength: erosionFactor*.75*coverage.
+        public const float EROSION_COVERAGE_SCALE = 0.75f;
+        // 0 = erosion strength is coverage-independent (old ErodeValue parity); 1 = full HDRP weighting.
+        public const float EROSION_COVERAGE_WEIGHT = 1.0f;
+        // HZD fades the curl displacement toward the top: *(1 - f).
+        public const float DETAIL_CURL_HEIGHT_FADE = 1.0f;
+
+        /// <summary>Doc 31 v2: coverage-eroded shape amplitude (cH = c*cov); old path c.</summary>
+        public static float ShapeAmplitude(float c, float cov, int shapeV2)
+        {
+            if (shapeV2 == 0) return c;
+            return c * math.saturate(cov) * COVERAGE_TO_SHAPE;
+        }
+
+        /// <summary>Doc 31 v2: cumulus top-heightfield slab; old path is the fixed dome.</summary>
+        public static float CumulusTopSlab(float c, float f, int shapeV2)
+        {
+            if (shapeV2 == 0) return 1f - math.smoothstep(0.62f, 1f, f);
+            float top = math.lerp(CUMULUS_TOP_LOW, 1f, math.saturate(c));
+            return math.saturate((top - f) / CUMULUS_TOP_SOFT);
+        }
+
+        /// <summary>Doc 31 v2: coverage-weighted value erosion (source-faithful gamma/gain).</summary>
+        public static float ErodeValueV2(float shape, float hi, float erosion, float coverage)
+        {
+            float e = erosion * math.lerp(1f, EROSION_COVERAGE_SCALE * math.saturate(coverage), EROSION_COVERAGE_WEIGHT);
+            float t = math.saturate(e * hi * VALUE_EROSION_GAIN_V2);
+            float v = math.saturate(shape - t);
+            return math.pow(v, VALUE_EROSION_GAMMA_V2);
+        }
+
+        /// <summary>Doc 31 v2: curl height fade (1 at f=0, 1-DETAIL_CURL_HEIGHT_FADE at f=1).</summary>
+        public static float DetailCurlFade(float f)
+        {
+            return math.lerp(1f, 1f - math.saturate(f), DETAIL_CURL_HEIGHT_FADE);
+        }
+
+        // ---- Doc 31 Stage B: 3-D altocumulus deck -------------------------------
+        // The 0.55 km altocumulus layer spans only ~0.09 of a 6 km base tile, so f is
+        // stretched 3x through the volume: a zenith column then sees real billows, not
+        // a fixed 2-D slice. Start 3 (doc 31 suggests 2-4).
+        public const float ALTOCUMULUS_VERT_STRETCH = 3.0f;
+        // Altocumulus top heightfield: per-column top from the coverage value.
+        public const float ALTOCUMULUS_TOP_LOW = 0.30f;
+        public const float ALTOCUMULUS_TOP_SOFT = 0.30f;
+
+        /// <summary>Doc 31 Stage B: altocumulus top-heightfield slab (3-D deck only).</summary>
+        public static float AltocumulusTopSlab(float c, float f)
+        {
+            float top = math.lerp(ALTOCUMULUS_TOP_LOW, 1f, math.saturate(c));
+            return math.saturate((top - f) / ALTOCUMULUS_TOP_SOFT);
+        }
+
+        // ---- Doc 32A: per-kind volumetric cloud generators ------------------------
+        // Stratocumulus (kind 1): a volumetric cell/roll deck. Cell mix .55 (higher
+        // than the legacy shared deck), 2.8x vertical stretch and a 0.30 -> 1 top
+        // heightfield with a .35 soft edge over a 6 % soft base ramp.
+        public const float STRATOCUMULUS_VERT_STRETCH = 2.8f;
+        public const float STRATOCUMULUS_TOP_LOW = 0.30f;
+        public const float STRATOCUMULUS_TOP_SOFT = 0.35f;
+        public const float STRATOCUMULUS_BASE_SOFT = 0.06f;
+        public const float STRATOCUMULUS_CELL_MIX = 0.55f;
+
+        /// <summary>Doc 32A: stratocumulus top-heightfield slab (3-D deck only).</summary>
+        public static float StratocumulusTopSlab(float c, float f)
+        {
+            float top = math.lerp(STRATOCUMULUS_TOP_LOW, 1f, math.saturate(c));
+            return math.saturate((top - f) / STRATOCUMULUS_TOP_SOFT);
+        }
+
+        /// <summary>Doc 32A: kind-1 cell mix with the shared weather-type nudges.</summary>
+        public static float StratocumulusCellMix(float type, float strength)
+        {
+            float d = (math.saturate(type) - 0.5f) * 2f;
+            return STRATOCUMULUS_CELL_MIX * (1f + d * math.saturate(strength) * DECK_TYPE_CELL_AMOUNT);
+        }
+
+        /// <summary>Doc 32A: kind-1 wisp-detail blend weight (same scale as altocumulus).</summary>
+        public static float StratocumulusWispMix(float weight)
+        {
+            return math.saturate(weight);
+        }
+
+        // Stratus (kind 2): a soft, wide 3-D layer - 1.8x vertical stretch, low cell
+        // mix (.30), a wide base ramp and a soft top (0.40 -> 1 over .55). Wisp is
+        // halved so the smooth base stays low contrast.
+        public const float STRATUS_VERT_STRETCH = 14f;
+        public const float STRATUS_TOP_LOW = 0.40f;
+        public const float STRATUS_TOP_SOFT = 0.55f;
+        public const float STRATUS_BASE_SOFT = 0.12f;
+        public const float STRATUS_CELL_MIX = 0.30f;
+        public const float STRATUS_WISP_SCALE = 0.5f;
+
+        /// <summary>Doc 32A: stratus top-heightfield slab (3-D layer only).</summary>
+        public static float StratusTopSlab(float c, float f)
+        {
+            float top = math.lerp(STRATUS_TOP_LOW, 1f, math.saturate(c));
+            return math.saturate((top - f) / STRATUS_TOP_SOFT);
+        }
+
+        /// <summary>Doc 32A: kind-2 cell mix with the shared weather-type nudges.</summary>
+        public static float StratusCellMix(float type, float strength)
+        {
+            float d = (math.saturate(type) - 0.5f) * 2f;
+            return STRATUS_CELL_MIX * (1f + d * math.saturate(strength) * DECK_TYPE_CELL_AMOUNT);
+        }
+
+        /// <summary>Doc 32A: kind-2 wisp-detail blend weight (halved: soft, low contrast).</summary>
+        public static float StratusWispMix(float weight)
+        {
+            return math.saturate(weight) * STRATUS_WISP_SCALE;
+        }
+
+        // Cirrus (kind 4): a true 3-D two-sheet volume. The .45 km layer spans only
+        // ~.005 of the 90 km tile, so the altitude axis is stretched 24x; the sheets
+        // keep the old .42x strand scale, +.17 seed slice and .35 drift. The top
+        // envelope keeps the old .40 -> 1 slab (soft .60) and .20 base ramp.
+        public const float CIRRUS_VOLUME_VERT_STRETCH = 24f;
+        public const float CIRRUS_VOLUME_TOP_LOW = 0.40f;
+        public const float CIRRUS_VOLUME_TOP_SOFT = 0.60f;
+        public const float CIRRUS_VOLUME_BASE_SOFT = 0.20f;
+        public const float CIRRUS_VOLUME_SHEET_SCALE = 0.42f;
+        public const float CIRRUS_VOLUME_STRAND_DRIFT = 0.35f;
+        public const float CIRRUS_VOLUME_FIBRE_BASE = 0.35f;
+        public const float CIRRUS_VOLUME_FIBRE_GAIN = 0.90f;
+
+        /// <summary>Doc 32A: cirrus volume top-heightfield slab.</summary>
+        public static float CirrusVolumeTopSlab(float c, float f)
+        {
+            float top = math.lerp(CIRRUS_VOLUME_TOP_LOW, 1f, math.saturate(c));
+            return math.saturate((top - f) / CIRRUS_VOLUME_TOP_SOFT);
+        }
+
+        /// <summary>Doc 32A: cirrus volume wisp-detail blend weight.</summary>
+        public static float CirrusVolumeWispMix(float weight)
+        {
+            return math.saturate(weight);
         }
 
         /// <summary>Cumulus-only wisp blend weight (other families use wisp differently).</summary>

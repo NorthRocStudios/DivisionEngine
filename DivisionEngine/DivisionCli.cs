@@ -308,6 +308,22 @@ namespace DivisionEngine.Editor
                 throw new ArgumentException("--turn-per-frame requires --fixed-frame.");
             if (turnPerFrame.HasValue && !float.IsFinite(turnPerFrame.Value))
                 throw new ArgumentException("--turn-per-frame must be a finite number of degrees.");
+            // Translation ghosting test hook (doc 31 follow-up): --move-per-frame x,y,z
+            // moves the active camera by this many metres before every fixed frame.
+            string? movePerFrameText = GetOptionalString(args, "--move-per-frame");
+            float3 movePerFrame = default;
+            if (movePerFrameText is not null)
+            {
+                if (!fixedFrame.HasValue)
+                    throw new ArgumentException("--move-per-frame requires --fixed-frame.");
+                string[] mp = movePerFrameText.Split(',');
+                if (mp.Length != 3 ||
+                    !float.TryParse(mp[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float mpx) ||
+                    !float.TryParse(mp[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float mpy) ||
+                    !float.TryParse(mp[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float mpz))
+                    throw new ArgumentException("--move-per-frame expects x,y,z metres.");
+                movePerFrame = new float3(mpx, mpy, mpz);
+            }
             string? shotFramesDir = HasFlag(args, "--shot-frames")
                 ? GetOptionalString(args, "--shot-frames") : null;
             if (shotFramesDir is not null && string.IsNullOrWhiteSpace(shotFramesDir))
@@ -461,13 +477,13 @@ namespace DivisionEngine.Editor
                     // halfway through the capture and prove the rebuilt ones render the
                     // same pixels.
                     int first = System.Math.Max(1, fixedFrame.Value / 2);
-                    pipeline.RenderFixedFrames(width, height, first, 1.0 / 60.0, turn, frameRendered);
+                    pipeline.RenderFixedFrames(width, height, first, 1.0 / 60.0, turn, frameRendered, movePerFrame);
                     pipeline.ReloadShaders();
-                    pixels = pipeline.RenderFixedFrames(width, height, System.Math.Max(1, fixedFrame.Value - first), 1.0 / 60.0, turn, frameRendered);
+                    pixels = pipeline.RenderFixedFrames(width, height, System.Math.Max(1, fixedFrame.Value - first), 1.0 / 60.0, turn, frameRendered, movePerFrame);
                 }
                 else
                 {
-                    pixels = pipeline.RenderFixedFrames(width, height, fixedFrame.Value, 1.0 / 60.0, turn, frameRendered);
+                    pixels = pipeline.RenderFixedFrames(width, height, fixedFrame.Value, 1.0 / 60.0, turn, frameRendered, movePerFrame);
                 }
                 if (shotFramesDir is not null)
                     Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
@@ -1133,6 +1149,33 @@ namespace DivisionEngine.Editor
                     };
                 }
 
+                // Doc 31 cloud-shape-v2 A/B switch: default on; off = the pre-31 shape
+                // exactly. Debug-only, not a CloudSettings field; hashed via CloudShapeV2Debug().
+                string? cloudShapeV2 = GetOptionalString(args, "--cloud-shape-v2");
+                if (cloudShapeV2 is not null)
+                {
+                    RenderPipeline.CloudShapeV2Override = cloudShapeV2.Trim().ToLowerInvariant() switch
+                    {
+                        "1" or "on" or "true" or "yes" => true,
+                        "0" or "off" or "false" or "no" => false,
+                        _ => throw new ArgumentException("--cloud-shape-v2 expects on or off."),
+                    };
+                }
+
+                // Doc 32B shared-layer union A/B switch: default on; off = the 32A
+                // mean-depth-sort path exactly. Debug-only, not a CloudSettings field;
+                // hashed via CloudLayerUnionDebug().
+                string? cloudLayerUnion = GetOptionalString(args, "--cloud-layer-union");
+                if (cloudLayerUnion is not null)
+                {
+                    RenderPipeline.CloudLayerUnionOverride = cloudLayerUnion.Trim().ToLowerInvariant() switch
+                    {
+                        "1" or "on" or "true" or "yes" => true,
+                        "0" or "off" or "false" or "no" => false,
+                        _ => throw new ArgumentException("--cloud-layer-union expects on or off."),
+                    };
+                }
+
                 // Doc 05 cloud aerial-perspective A/B switch: default on; off = pre-05 output.
                 // AP is applied after temporal, so this switch is not part of the history signature.
                 string? cloudAerial = GetOptionalString(args, "--cloud-aerial");
@@ -1258,6 +1301,8 @@ namespace DivisionEngine.Editor
             // into a later capture in the same process).
             RenderPipeline.CloudAoOverride = null;
             RenderPipeline.CloudAerialOverride = null;
+            RenderPipeline.CloudShapeV2Override = null;
+            RenderPipeline.CloudLayerUnionOverride = null;
             ApplySkyAndCloudOptions(args);
 
             ApplyCtssOptions(args);

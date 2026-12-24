@@ -103,7 +103,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 case "clear-midday":
                     elevationDeg = 52f; azimuthDeg = -62f; exposure = 12.5f;
                     aerosol = 0.7f; ozone = 1.0f;
-                    clouds.cloud0Coverage = 0.30f;
+                    clouds.cloud0Coverage = 0.35f;
                     clouds.cloud1Coverage = 0.24f;
                     clouds.cloud2Coverage = 0.45f;
                     // Retuned from the doc's .65 after the contrast curve: .65 gave 1.91x the
@@ -119,7 +119,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     elevationDeg = 9f; azimuthDeg = -70f; exposure = 15.5f;
                     sunColor = new float4(1.0f, 0.76f, 0.55f, 1f); sunIntensity = 8f; lightIntensity = 1.15f;
                     aerosol = 1.35f; ozone = 1.15f; multiScatter = 1.15f;
-                    clouds.cloud0Coverage = 0.34f; clouds.cloud1Coverage = 0.288f; clouds.cloud2Coverage = 0.42f;
+                    clouds.cloud0Coverage = 0.396f; clouds.cloud1Coverage = 0.288f; clouds.cloud2Coverage = 0.42f;
                     clouds.cloud0Thickness = 3.7f; clouds.cloud0Scale = 16f; clouds.cloud0DetailScale = 2.4f;
                     clouds.cloud0Density = 1.25f;
                     weatherStrength = 0.65f;
@@ -130,7 +130,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     elevationDeg = 2.4f; azimuthDeg = -76f; exposure = 20f;
                     sunColor = new float4(1.0f, 0.62f, 0.52f, 1f); sunIntensity = 8f; lightIntensity = 0.9f;
                     aerosol = 1.9f; ozone = 1.45f; multiScatter = 1.15f;
-                    clouds.cloud0Coverage = 0.33f; clouds.cloud1Coverage = 0.336f; clouds.cloud2Coverage = 0.42f;
+                    clouds.cloud0Coverage = 0.385f; clouds.cloud1Coverage = 0.336f; clouds.cloud2Coverage = 0.42f;
                     clouds.cloud0Thickness = 3.8f; clouds.cloud0Scale = 16f; clouds.cloud0DetailScale = 2.4f;
                     clouds.cloud0Density = 1.25f;
                     weatherStrength = 0.65f;
@@ -141,7 +141,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     elevationDeg = 24f; azimuthDeg = -70f; exposure = 13.5f;
                     sunColor = new float4(1.0f, 0.84f, 0.72f, 1f); sunIntensity = 8f; lightIntensity = 0.8f;
                     aerosol = 2.5f; ozone = 0.8f; multiScatter = 0.85f;
-                    clouds.cloud0Coverage = 0.50f; clouds.cloud1Coverage = 0.384f; clouds.cloud2Coverage = 0.30f;
+                    clouds.cloud0Coverage = 0.583f; clouds.cloud1Coverage = 0.384f; clouds.cloud2Coverage = 0.30f;
                     clouds.cloud0Thickness = 4.6f; clouds.cloud0Scale = 22f; clouds.cloud0DetailScale = 3.0f;
                     clouds.cloud0Density = 1.45f; clouds.cloud1Density = 0.70f;
                     weatherStrength = 0.85f;
@@ -151,7 +151,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     elevationDeg = -5f; azimuthDeg = -76f; exposure = 20f;
                     sunColor = new float4(1.0f, 0.57f, 0.42f, 1f); sunIntensity = 4.5f; lightIntensity = 0.35f;
                     aerosol = 1.4f; ozone = 1.7f; multiScatter = 1.0f;
-                    clouds.cloud0Coverage = 0.26f; clouds.cloud1Coverage = 0.216f; clouds.cloud2Coverage = 0.28f;
+                    clouds.cloud0Coverage = 0.315f; clouds.cloud1Coverage = 0.216f; clouds.cloud2Coverage = 0.28f;
                     clouds.cloud0Thickness = 3.2f; clouds.cloud0Density = 0.9f;
                     weatherStrength = 0.5f;
                     weatherTypeStrength = 0.40f;
@@ -159,7 +159,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 case "high-cirrus":
                     elevationDeg = 34f; azimuthDeg = -50f; exposure = 12.5f;
                     aerosol = 0.55f; ozone = 1.0f;
-                    clouds.cloud0Coverage = 0.08f;
+                    clouds.cloud0Coverage = 0.094f;
                     clouds.cloud1Coverage = 0.24f;
                     clouds.cloud2Coverage = 0.55f;
                     weatherStrength = 0.45f;
@@ -169,7 +169,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     elevationDeg = 21f; azimuthDeg = -68f; exposure = 14f;
                     sunColor = new float4(1.0f, 0.86f, 0.72f, 1f); sunIntensity = 8f; lightIntensity = 1.0f;
                     aerosol = 2.8f; ozone = 1.1f; multiScatter = 1.2f; groundAlbedo = 0.32f;
-                    clouds.cloud0Coverage = 0.28f;
+                    clouds.cloud0Coverage = 0.326f;
                     clouds.cloud1Coverage = 0.216f;
                     clouds.cloud2Coverage = 0.25f;
                     weatherStrength = 0.45f;
@@ -194,6 +194,9 @@ namespace DivisionEngine.Rendering.Atmosphere
                     break;
                 case "alto-field":
                     ApplySingleFamily(clouds, CloudLayerKind.Altocumulus);
+                    // Doc 31 Stage B retune: with the 3-D deck the profile coverage (0.90)
+                    // fills 78.6% of the sky here; 0.83 restores the 72.8% pre-Stage-B cover.
+                    clouds.cloud0Coverage = 0.83f;
                     weatherStrength = 0.45f;
                     weatherScaleKm = 50f;
                     weatherTypeStrength = 0.55f;

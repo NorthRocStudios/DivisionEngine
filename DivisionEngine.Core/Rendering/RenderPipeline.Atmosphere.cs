@@ -94,7 +94,7 @@ namespace DivisionEngine.Rendering
         private const float CloudHistoryRotationFullDegrees = 0.4f;
         private const float CloudHistoryRotationLimitDegrees = 4f;
         private const float CloudHistoryParallaxLimitDegrees = 1f;
-        private const int CloudHistorySchema = 2;
+        private const int CloudHistorySchema = 3;
 
         /// <summary>The enabled Environment whose values the active world rendered with.</summary>
         private Components.Environment? GetActiveAtmosphereEnvironment()
@@ -336,6 +336,41 @@ namespace DivisionEngine.Rendering
             return (System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_CLOUD_AERIAL_MAP") is "1" or "true" or "on") ? 1 : 0;
         }
 
+        // Debug-only doc 31 cloud-shape-v2 A/B switch. --cloud-shape-v2 on|off sets the
+        // override; DIVISION_DEBUG_CLOUD_SHAPE=0 is the env fallback. null / unset = on.
+        // Not a CloudSettings field; its value IS hashed into cloud history through
+        // CloudShapeV2Debug() in ComputeCloudHistorySignature (it changes C/T).
+        public static bool? CloudShapeV2Override { get; set; }
+
+        private static int CloudShapeV2Debug()
+        {
+            if (CloudShapeV2Override is bool forced) return forced ? 1 : 0;
+            string? env = System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_CLOUD_SHAPE");
+            return env is "0" or "off" or "false" ? 0 : 1;
+        }
+
+        // Debug-only doc 32B shared-layer union A/B switch. --cloud-layer-union on|off sets
+        // the override; DIVISION_DEBUG_CLOUD_LAYER_UNION=0 is the env fallback. null / unset
+        // = on. Not a CloudSettings field; its value IS hashed into cloud history through
+        // CloudLayerUnionDebug() in ComputeCloudHistorySignature (it changes C/T).
+        public static bool? CloudLayerUnionOverride { get; set; }
+
+        private static int CloudLayerUnionDebug()
+        {
+            if (CloudLayerUnionOverride is bool forced) return forced ? 1 : 0;
+            string? env = System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_CLOUD_LAYER_UNION");
+            return env is "0" or "off" or "false" ? 0 : 1;
+        }
+
+        // Debug-only doc 31 follow-up A/B switch for the depth-aware cloud history
+        // reprojection: DIVISION_DEBUG_CLOUD_REPROJ=0 restores the old infinity (basis-only)
+        // reprojection exactly. Env only; not part of the history signature.
+        private static int CloudReprojDebug()
+        {
+            string? env = System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_CLOUD_REPROJ");
+            return env is "0" or "off" or "false" ? 0 : 1;
+        }
+
         // Doc 27: weather-field phase shift in texels (u,v), e.g. "40,136". The baked default
         // keeps the default camera in a mixed weather region after the detail octaves break up
         // the old single cloud hemisphere. Env var is a tuning override only, not hashed.
@@ -360,7 +395,8 @@ namespace DivisionEngine.Rendering
         /// LUTs for the active environment when it uses the Procedural sky type.
         /// </summary>
         /// <returns>True when the LUTs were dispatched this frame.</returns>
-        private bool BuildAtmosphereLuts(SDFWorldDTO worldData, int texWidth, int texHeight)
+        private bool BuildAtmosphereLuts(SDFWorldDTO worldData, int texWidth, int texHeight,
+            GpuTimingCapture? gpuTiming = null)
         {
             EnsureAtmosphereLutResources();
             if (Context == null || atmosphereTransmittanceLut == null || atmosphereMultiScatterLut == null ||
@@ -505,6 +541,8 @@ namespace DivisionEngine.Rendering
             shader.SetInt("cloudQuality", (int)(clouds?.cloudQuality ?? Components.CloudSettings.CloudQuality.Medium));
             shader.SetInt("cloudLightLegacy", CloudLightLegacyDebug());
             shader.SetInt("cloudAo", CloudAoDebug());
+            shader.SetInt("cloudShapeV2", CloudShapeV2Debug());
+            shader.SetInt("cloudLayerUnion", CloudLayerUnionDebug());
             shader.SetFloat("cloudWeatherStrength", clouds?.cloudWeatherStrength ?? 0.65f);
             // Orbital path: same field/helper, tile scaled x3 (240 km) to keep the old
             // continental ~260 km look; the ground path uses the authored tile size.
@@ -523,11 +561,15 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("cloudLodResolution", 256f);
             int transmittanceKernel = shader.FindKernel("BuildTransmittance");
             if (transmittanceKernel >= 0)
-                shader.Dispatch2D(transmittanceKernel, AtmosphereTransmittanceWidth, AtmosphereTransmittanceHeight);
+                TimedDispatch2D(gpuTiming, shader, transmittanceKernel,
+                    AtmosphereTransmittanceWidth, AtmosphereTransmittanceHeight,
+                    GpuTimingCapture.SlotBuildTransmittance);
 
             int multiKernel = shader.FindKernel("BuildMultipleScattering");
             if (multiKernel >= 0)
-                shader.Dispatch2D(multiKernel, AtmosphereMultiScatterSize, AtmosphereMultiScatterSize);
+                TimedDispatch2D(gpuTiming, shader, multiKernel,
+                    AtmosphereMultiScatterSize, AtmosphereMultiScatterSize,
+                    GpuTimingCapture.SlotBuildMultipleScattering);
 
             // Doc 30: the sky-view cloud path is world-anchored for this dispatch only; the
             // shadow map / orbital paths already use world XZ, so the offset is reset after.
@@ -535,26 +577,32 @@ namespace DivisionEngine.Rendering
                 : new float2(worldData.cameraOrigin.x, worldData.cameraOrigin.z) * 0.001f);
             int skyViewKernel = shader.FindKernel("BuildSkyView");
             if (skyViewKernel >= 0)
-                shader.Dispatch2D(skyViewKernel, AtmosphereSkyViewWidth, AtmosphereSkyViewHeight);
+                TimedDispatch2D(gpuTiming, shader, skyViewKernel,
+                    AtmosphereSkyViewWidth, AtmosphereSkyViewHeight,
+                    GpuTimingCapture.SlotBuildSkyView);
             shader.SetVector("cloudWorldOffset", new float2(0f, 0f));
 
             int irradianceKernel = shader.FindKernel("BuildSkyIrradiance");
             if (irradianceKernel >= 0)
-                shader.Dispatch2D(irradianceKernel, AtmosphereSkyIrradianceWidth, AtmosphereSkyIrradianceHeight);
+                TimedDispatch2D(gpuTiming, shader, irradianceKernel,
+                    AtmosphereSkyIrradianceWidth, AtmosphereSkyIrradianceHeight,
+                    GpuTimingCapture.SlotBuildSkyIrradiance);
 
             if (clouds != null && clouds.cloudsEnabled && clouds.cloudShadows)
             {
                 int shadowKernel = shader.FindKernel("BuildCloudShadowMap");
                 if (shadowKernel >= 0)
-                    shader.Dispatch2D(shadowKernel, CloudShadowMapSize, CloudShadowMapSize);
+                    TimedDispatch2D(gpuTiming, shader, shadowKernel,
+                        CloudShadowMapSize, CloudShadowMapSize,
+                        GpuTimingCapture.SlotBuildCloudShadowMap);
             }
 
             int aerialKernel = shader.FindKernel("BuildAerialPerspective");
             if (aerialKernel >= 0)
-                shader.Dispatch(aerialKernel,
+                TimedDispatch(gpuTiming, shader, aerialKernel,
                     (uint)((AtmosphereAerialSize + 7) / 8),
                     (uint)((AtmosphereAerialSize + 7) / 8),
-                    (uint)AtmosphereAerialSize);
+                    (uint)AtmosphereAerialSize, GpuTimingCapture.SlotBuildAerialPerspective);
 
             return true;
         }
@@ -668,7 +716,8 @@ namespace DivisionEngine.Rendering
         /// with no allocation and no dispatch when the strength is zero, the sun is behind the
         /// camera, or its screen position is beyond the screen margin.
         /// </summary>
-        private bool RunSunShafts(SDFWorldDTO worldData, int texWidth, int texHeight)
+        private bool RunSunShafts(SDFWorldDTO worldData, int texWidth, int texHeight,
+            GpuTimingCapture? gpuTiming = null)
         {
             if (Context == null || atmosphereCompositeTex == null || depthNormalsTex == null) return false;
             Components.Environment? env = GetActiveAtmosphereEnvironment();
@@ -705,7 +754,8 @@ namespace DivisionEngine.Rendering
             mask.SetTexture2D("depthNormals", depthNormalsTex);
             mask.SetStructuredBuffer("worldData", SDFRenderSystem.WorldDataBuffer!);
             mask.SetRWTexture2D("maskOut", sunShaftMaskTex);
-            mask.Dispatch2D(mask.FindKernel("Execute"), halfWidth, halfHeight);
+            TimedDispatch2D(gpuTiming, mask, mask.FindKernel("Execute"), halfWidth, halfHeight,
+                GpuTimingCapture.SlotSunShaftMask);
 
             DivisionShader blur = GetShader(typeof(SunShaftBlurShader));
             blur.SetFloat("width", halfWidth);
@@ -717,7 +767,8 @@ namespace DivisionEngine.Rendering
             blur.SetFloat("gain", SunShaftBlurGain);
             blur.SetTexture2D("maskIn", sunShaftMaskTex);
             blur.SetRWTexture2D("blurOut", sunShaftBlurTex);
-            blur.Dispatch2D(blur.FindKernel("Execute"), halfWidth, halfHeight);
+            TimedDispatch2D(gpuTiming, blur, blur.FindKernel("Execute"), halfWidth, halfHeight,
+                GpuTimingCapture.SlotSunShaftBlur);
 
             int debugView = 0;
             if (System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_SUN_SHAFT_MAP") is "1" or "true")
@@ -738,7 +789,8 @@ namespace DivisionEngine.Rendering
             composite.SetTexture2D("shaftBlur", sunShaftBlurTex);
             composite.SetTexture2D("debugMask", sunShaftMaskTex);
             composite.SetRWTexture2D("output", sunShaftTex);
-            composite.Dispatch2D(composite.FindKernel("Execute"), texWidth, texHeight);
+            TimedDispatch2D(gpuTiming, composite, composite.FindKernel("Execute"), texWidth, texHeight,
+                GpuTimingCapture.SlotSunShaftComposite);
             return true;
         }
         private static int ComputeCloudHistorySignature(SDFWorldDTO w, Components.Environment? env,
@@ -766,6 +818,10 @@ namespace DivisionEngine.Rendering
             // Doc 04: AO changes cloud in-scatter, so an in-session AO on/off toggle must
             // invalidate cloud history (one-shot A/B captures never flip it mid-run).
             h.Add(CloudAoDebug());
+            // Doc 31: cloudShapeV2 changes the cumulus density, so it is part of the history key.
+            h.Add(CloudShapeV2Debug());
+            // Doc 32B: the union-vs-mean-sort gate changes cloud C/T for multi-layer shots.
+            h.Add(CloudLayerUnionDebug());
             if (env != null)
             {
                 h.Add(env.atmosphereAerosol); h.Add(env.atmosphereOzone);
@@ -785,11 +841,13 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
-        /// Runs the full-resolution sky detail composite after the SDF pass: overwrites only
-        /// sky pixels with high-resolution clouds and applies the aerial-perspective volume to
-        /// opaque pixels. Returns true when the caller should use atmosphereCompositeTex.
+        /// Runs the full-resolution atmosphere detail composite after the SDF pass. Cloud
+        /// layers are clipped to the linear primary depth, depth-sorted, and composited over
+        /// both sky and opaque pixels; geometry also receives aerial perspective. Returns true
+        /// when the caller should use atmosphereCompositeTex.
         /// </summary>
-        private bool RunSkyDetailComposite(SDFWorldDTO worldData, int texWidth, int texHeight, float2 jitter, int frameIndex)
+        private bool RunSkyDetailComposite(SDFWorldDTO worldData, int texWidth, int texHeight, float2 jitter,
+            int frameIndex, GpuTimingCapture? gpuTiming = null)
         {
             if (Context == null || renderTex == null || objectIdBuffer == null || depthNormalsTex == null ||
                 atmosphereClearSkyViewLut == null || atmosphereTransmittanceLut == null ||
@@ -917,11 +975,15 @@ namespace DivisionEngine.Rendering
             shader.SetInt("cloudTemporalEnabled", temporalWanted ? 1 : 0);
             shader.SetInt("historyValid", historyValid ? 1 : 0);
             shader.SetFloat("historyWeight", historyWeight);
+            shader.SetInt("cloudReprojV2", CloudReprojDebug());
             shader.SetVector("prevCamForward", prevFrame.forward);
             shader.SetVector("prevCamRight", prevFrame.right);
             shader.SetVector("prevCamUp", prevFrame.up);
             shader.SetFloat("prevCamScreenDist", prevFrame.screenDist);
             shader.SetFloat("prevAspect", prevFrame.aspect);
+            // Doc 31 follow-up: depth-aware history reprojection needs both camera origins.
+            shader.SetVector("camOriginKm", new float3(worldData.cameraOrigin.x, worldData.cameraOrigin.y, worldData.cameraOrigin.z) * 0.001f);
+            shader.SetVector("prevCamOriginKm", new float3(prevFrame.position.x, prevFrame.position.y, prevFrame.position.z) * 0.001f);
             shader.SetTexture2D("historyRead", historyRead);
             shader.SetTexture2D("historyMetaRead", historyMetaRead);
             shader.SetRWTexture2D("historyWrite", historyWrite);
@@ -944,6 +1006,8 @@ namespace DivisionEngine.Rendering
             shader.SetInt("cloudQuality", (int)(clouds?.cloudQuality ?? Components.CloudSettings.CloudQuality.Medium));
             shader.SetInt("cloudLightLegacy", CloudLightLegacyDebug());
             shader.SetInt("cloudAo", CloudAoDebug());
+            shader.SetInt("cloudShapeV2", CloudShapeV2Debug());
+            shader.SetInt("cloudLayerUnion", CloudLayerUnionDebug());
             shader.SetInt("cloudAoDebug", CloudAoMapDebug());
             shader.SetInt("cloudAerial", CloudAerialDebug());
             shader.SetInt("cloudAerialDebug", CloudAerialMapDebug());
@@ -974,7 +1038,8 @@ namespace DivisionEngine.Rendering
             shader.SetTexture3D("aerialPerspective", atmosphereAerialPerspectiveLut);
             shader.SetRWTexture2D("outputTexture", atmosphereCompositeTex);
 
-            shader.Dispatch2D(shader.FindKernel("Execute"), texWidth, texHeight);
+            TimedDispatch2D(gpuTiming, shader, shader.FindKernel("Execute"), texWidth, texHeight,
+                GpuTimingCapture.SlotSkyDetailExecute);
             atmosphereCloudHistoryFlip ^= 1;
             if (temporalWanted)
             {
@@ -994,7 +1059,8 @@ namespace DivisionEngine.Rendering
         /// rebind them as SRVs for the orbital kernel (next frame's BuildAtmosphereLuts binds them
         /// as UAVs again). Cloud layers, noise volumes and camera basis are already set.
         /// </summary>
-        private bool RunOrbitalSky(SDFWorldDTO worldData, int texWidth, int texHeight, int frameIndex)
+        private bool RunOrbitalSky(SDFWorldDTO worldData, int texWidth, int texHeight, int frameIndex,
+            GpuTimingCapture? gpuTiming = null)
         {
             if (Context == null || atmosphereTransmittanceLut == null || atmosphereMultiScatterLut == null)
                 return false;
@@ -1015,7 +1081,8 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("cloudLodResolution", texHeight);
             int kernel = shader.FindKernel("OrbitalSky");
             if (kernel < 0) return false;
-            shader.Dispatch2D(kernel, texWidth, texHeight);
+            TimedDispatch2D(gpuTiming, shader, kernel, texWidth, texHeight,
+                GpuTimingCapture.SlotOrbitalSky);
             return true;
         }
 

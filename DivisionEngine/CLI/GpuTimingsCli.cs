@@ -10,6 +10,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text.Json;
 using DivisionEngine.Components;
 using DivisionEngine.Components.SDFs;
@@ -19,19 +20,21 @@ using DivisionEngine.Rendering;
 namespace DivisionEngine.Editor
 {
     /// <summary>
-    /// Debug-only per-kernel GPU timestamp probe for the SDF dispatch sequence (Next 0).
+    /// Debug-only per-pass GPU timestamp probe for the whole frame (doc 06).
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Records D3D12 timestamp queries around the SDF kernels (ExecuteEdge, Execute,
-    /// ExecuteSer, ExecuteReflection, ExecuteRefraction and ExecuteDebug, when dispatched)
-    /// and reports mean/median GPU milliseconds per kernel over the measured frames.
+    /// Records D3D12 timestamp queries around the SDF kernels and the passes that were
+    /// previously invisible in gputimings: every atmosphere LUT rebuild, the sky detail
+    /// pass, the sun-shaft chain, the reflection/refraction denoiser and the resolve.
+    /// Reports per-pass mean/median/p95 and the total bench wall time from the same frames.
     /// </para>
     /// <para>
-    /// This is not a benchmark replacement: it measures the SDF dispatch group only (the
-    /// same group <c>bench</c> runs plus post-processing and readback). The <c>gputimings</c>
-    /// command also reports the benchmark-style wall time of the same frames so the GPU
-    /// kernel sum can be checked against it.
+    /// This is not a benchmark replacement. Timestamps are debug-only: normal rendering
+    /// leaves <see cref="RenderPipeline.GpuTiming"/> null, which takes the untouched
+    /// untimed dispatch path. While enabled, measured passes record one query pair per
+    /// pass, and multi-dispatch blocks (the spatial denoise loop) use a section pair.
+    /// Pass times plus the reported "other" row close against the bench wall time.
     /// </para>
     /// </remarks>
     internal static class GpuTimingsCli
@@ -39,13 +42,7 @@ namespace DivisionEngine.Editor
         private const int DefaultWidth = 1280;
         private const int DefaultHeight = 720;
         private const int DefaultFrames = 30;
-        private const int DefaultWarmup = 10;
-
-        private static readonly string[] KernelNames =
-        [
-            "ExecuteEdge", "Execute", "ExecuteSer",
-            "ExecuteReflection", "ExecuteRefraction", "ExecuteDebug",
-        ];
+        private const int DefaultWarmup = 5;
 
         public static bool Run(string[] args)
         {
@@ -78,9 +75,13 @@ namespace DivisionEngine.Editor
             if (debugMode < 0 || debugMode > (int)RenderPipeline.DebugMode.BoundCandidates)
                 throw new ArgumentException("--debug-mode is outside the known RenderPipeline.DebugMode range.");
             pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)debugMode;
-            // Apply the same bench toggles as RunBench (--no-ctss, --spp, --no-ser ...).
-            // gputimings used to ignore them silently; CTSS attribution needs the A/B.
+            // Apply the same bench toggles as RunBench (--no-ctss, --spp, --no-ser, --sky-preset,
+            // --clouds, --cloud-quality ...). gputimings used to ignore them silently.
             DivisionCLI.ApplyTestRenderOptions(args);
+
+            string preset = GetString(args, "--sky-preset") ?? "default";
+            (string clouds, string cloudQuality, int cloudLayerCount, float sunShaftStrength) =
+                ReadEffectiveSkyState();
 
             using GpuTimingCapture capture = new(warmup + frames + 8);
             pipeline.GpuTiming = capture;
@@ -110,94 +111,100 @@ namespace DivisionEngine.Editor
             GpuTimingFrame[] usedFrames = capture.Frames.Skip(capture.Frames.Count - usedCount).ToArray();
             ulong frequency = capture.TimestampFrequency;
 
-            var kernelSamples = new List<double>[KernelNames.Length];
-            for (int i = 0; i < kernelSamples.Length; i++) kernelSamples[i] = [];
+            // Per-frame sum for each slot (a slot can fire more than once only for the
+            // section brackets, which record exactly one sample per frame). Summing first
+            // makes "avg_ms" mean the per-frame cost of that pass.
+            var slotSeries = new List<double>[GpuTimingCapture.SlotCount];
+            var slotSamples = new int[GpuTimingCapture.SlotCount];
+            for (int i = 0; i < slotSeries.Length; i++) slotSeries[i] = [];
 
-            var frameTotalMs = new List<double>();
-            var frameKernelSumMs = new List<double>();
+            var framePassSumMs = new List<double>();
+            var frameSpanMs = new List<double>();
             var frameSamples = new List<Dictionary<string, object?>>();
 
             foreach (GpuTimingFrame frame in usedFrames)
             {
-                var sampleMap = new Dictionary<string, object?>();
-                double sum = 0;
+                if (frame.Kernels.Count == 0) continue;
+
+                var perSlot = new Dictionary<int, double>();
+                var samplesByName = new Dictionary<string, object?>();
+                double passSum = 0;
                 ulong minBegin = ulong.MaxValue, maxEnd = 0;
                 foreach (GpuTimingKernelSample sample in frame.Kernels)
                 {
-                    kernelSamples[sample.Slot].Add(sample.Milliseconds);
-                    sampleMap[sample.Kernel] = Round(sample.Milliseconds);
-                    sum += sample.Milliseconds;
+                    perSlot[sample.Slot] = perSlot.GetValueOrDefault(sample.Slot) + sample.Milliseconds;
+                    slotSamples[sample.Slot]++;
+                    passSum += sample.Milliseconds;
                     if (sample.BeginTicks < minBegin) minBegin = sample.BeginTicks;
                     if (sample.EndTicks > maxEnd) maxEnd = sample.EndTicks;
                 }
 
-                if (frame.Kernels.Count == 0) continue;
+                foreach ((int slot, double ms) in perSlot)
+                {
+                    slotSeries[slot].Add(ms);
+                    samplesByName[GpuTimingCapture.SlotNameList[slot]] = Round(ms);
+                }
+
                 double span = (double)(maxEnd - minBegin) * 1000.0 / frequency;
-                frameTotalMs.Add(span);
-                frameKernelSumMs.Add(sum);
+                framePassSumMs.Add(passSum);
+                frameSpanMs.Add(span);
                 frameSamples.Add(new Dictionary<string, object?>
                 {
                     ["frame"] = frame.Frame,
-                    ["kernelsMs"] = sampleMap,
-                    ["kernelSumMs"] = Round(sum),
-                    ["sdfSpanMs"] = Round(span),
-                    ["gapMs"] = Round(span - sum),
+                    ["passSumMs"] = Round(passSum),
+                    ["spanMs"] = Round(span),
+                    ["passesMs"] = samplesByName,
                 });
             }
 
-            if (frameTotalMs.Count == 0)
+            if (framePassSumMs.Count == 0)
             {
                 Console.Error.WriteLine("gputimings: timestamp queries were recorded but no measured frame had samples.");
                 DivisionCLI.SetExitCode(3);
                 return true;
             }
 
-            var kernelRows = new List<Dictionary<string, object?>>();
-            double kernelMeanSum = 0;
-            for (int slot = 0; slot < KernelNames.Length; slot++)
-            {
-                List<double> values = kernelSamples[slot];
-                if (values.Count == 0)
-                {
-                    kernelRows.Add(new Dictionary<string, object?>
-                    {
-                        ["kernel"] = KernelNames[slot],
-                        ["runs"] = 0,
-                        ["meanMs"] = null,
-                        ["medianMs"] = null,
-                        ["minMs"] = null,
-                        ["maxMs"] = null,
-                        ["shareOfKernelSumPercent"] = null,
-                    });
-                    continue;
-                }
+            double passMeanSum = 0;
+            foreach (List<double> series in slotSeries) passMeanSum += Mean(series);
 
-                double mean = Mean(values);
-                kernelMeanSum += mean;
-                kernelRows.Add(new Dictionary<string, object?>
+            var numericRows = new List<(int Slot, string Name, int Runs, int Samples, double Mean, double Median,
+                double P95, double Min, double Max)>();
+            for (int slot = 0; slot < GpuTimingCapture.SlotCount; slot++)
+            {
+                List<double> series = slotSeries[slot];
+                if (series.Count == 0) continue;
+                double[] sorted = series.OrderBy(v => v).ToArray();
+                numericRows.Add((slot, GpuTimingCapture.SlotNameList[slot], series.Count, slotSamples[slot],
+                    Mean(series), Median(sorted), P95(sorted), sorted[0], sorted[^1]));
+            }
+            numericRows.Sort((a, b) => b.Mean.CompareTo(a.Mean));
+
+            var passRows = new List<Dictionary<string, object?>>();
+            foreach (var row in numericRows)
+            {
+                passRows.Add(new Dictionary<string, object?>
                 {
-                    ["kernel"] = KernelNames[slot],
-                    ["runs"] = values.Count,
-                    ["meanMs"] = Round(mean),
-                    ["medianMs"] = Round(Median(values)),
-                    ["minMs"] = Round(values.Min()),
-                    ["maxMs"] = Round(values.Max()),
+                    ["name"] = row.Name,
+                    ["slot"] = row.Slot,
+                    ["runs"] = row.Runs,
+                    ["samples"] = row.Samples,
+                    ["avgMs"] = Round(row.Mean),
+                    ["medianMs"] = Round(row.Median),
+                    ["p95Ms"] = Round(row.P95),
+                    ["minMs"] = Round(row.Min),
+                    ["maxMs"] = Round(row.Max),
+                    ["shareOfWallPercent"] = Round(bench.AverageMs > 0 ? row.Mean * 100.0 / bench.AverageMs : 0),
+                    ["shareOfPassSumPercent"] = Round(passMeanSum > 0 ? row.Mean * 100.0 / passMeanSum : 0),
                 });
             }
 
-            for (int slot = 0; slot < kernelRows.Count; slot++)
-            {
-                if (kernelSamples[slot].Count == 0) continue;
-                double mean = Mean(kernelSamples[slot]);
-                kernelRows[slot]["shareOfKernelSumPercent"] =
-                    Round(kernelMeanSum > 0 ? mean * 100.0 / kernelMeanSum : 0);
-            }
-
-            var gapMs = frameTotalMs.Zip(frameKernelSumMs, (span, sum) => span - sum).ToList();
+            double otherMs = bench.AverageMs - passMeanSum;
+            double spanMean = Mean(frameSpanMs);
+            double otherSpanMs = spanMean - passMeanSum;
 
             var summary = new Dictionary<string, object?>
             {
-                ["schema"] = "divisionengine.gputimings.v1",
+                ["schema"] = "divisionengine.gputimings.v2",
                 ["command"] = "gputimings",
                 ["generatedUtc"] = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
                 ["width"] = width,
@@ -207,11 +214,19 @@ namespace DivisionEngine.Editor
                 ["warmup"] = warmup,
                 ["extraObjects"] = extraObjects,
                 ["debugMode"] = debugMode,
+                ["preset"] = preset,
+                ["clouds"] = clouds,
+                ["cloudQuality"] = cloudQuality,
+                ["cloudLayerCount"] = cloudLayerCount,
+                ["sunShaftStrength"] = Round(sunShaftStrength),
                 ["gpu"] = pipeline.Context?.Features.AdapterName ?? string.Empty,
-                ["captureMethod"] = "D3D12 timestamp query heap (QueryType.Timestamp), one query before/after each SDF dispatch inside the timed dispatch batch",
+                ["build"] = BuildIdentity(),
+                ["captureMethod"] = "D3D12 timestamp query heap (QueryType.Timestamp): one begin/end query pair " +
+                    "around every SDF kernel, atmosphere LUT dispatch, sky detail, sun-shaft pass, denoise and " +
+                    "resolve; one span pair around the multi-dispatch spatial denoise block and optional post chain",
                 ["timestampFrequencyHz"] = frequency,
                 ["capturedFrames"] = capturedFrames,
-                ["measuredFrames"] = frameTotalMs.Count,
+                ["measuredFrames"] = framePassSumMs.Count,
                 ["wall"] = new Dictionary<string, object?>
                 {
                     ["avgMs"] = Round(bench.AverageMs),
@@ -219,40 +234,31 @@ namespace DivisionEngine.Editor
                     ["p95Ms"] = Round(bench.P95Ms),
                     ["fps"] = Round(bench.Fps),
                 },
-                ["kernels"] = kernelRows,
-                ["perFrameKernelSumMs"] = new Dictionary<string, object?>
+                ["passes"] = passRows,
+                ["passMeanSumMs"] = Round(passMeanSum),
+                ["passMeanSumOverWallAvg"] = Round(bench.AverageMs > 0 ? passMeanSum / bench.AverageMs : 0),
+                ["otherMs"] = Round(otherMs),
+                ["otherPercentOfWall"] = Round(bench.AverageMs > 0 ? otherMs * 100.0 / bench.AverageMs : 0),
+                ["gpuSpanMs"] = new Dictionary<string, object?>
                 {
-                    ["meanMs"] = Round(Mean(frameKernelSumMs)),
-                    ["medianMs"] = Round(Median(frameKernelSumMs)),
-                    ["minMs"] = Round(frameKernelSumMs.Min()),
-                    ["maxMs"] = Round(frameKernelSumMs.Max()),
+                    ["meanMs"] = Round(spanMean),
+                    ["medianMs"] = Round(Median(frameSpanMs.OrderBy(v => v).ToArray())),
+                    ["minMs"] = Round(frameSpanMs.Min()),
+                    ["maxMs"] = Round(frameSpanMs.Max()),
                 },
-                ["sdfBatchSpanMs"] = new Dictionary<string, object?>
-                {
-                    ["meanMs"] = Round(Mean(frameTotalMs)),
-                    ["medianMs"] = Round(Median(frameTotalMs)),
-                    ["minMs"] = Round(frameTotalMs.Min()),
-                    ["maxMs"] = Round(frameTotalMs.Max()),
-                },
-                ["unaccountedGapMs"] = new Dictionary<string, object?>
-                {
-                    ["meanMs"] = Round(Mean(gapMs)),
-                    ["medianMs"] = Round(Median(gapMs)),
-                    ["minMs"] = Round(gapMs.Min()),
-                    ["maxMs"] = Round(gapMs.Max()),
-                },
-                ["kernelMeanSumMs"] = Round(kernelMeanSum),
-                ["kernelMeanSumOverWallAvg"] = Round(bench.AverageMs > 0 ? kernelMeanSum / bench.AverageMs : 0),
+                ["untimedGpuSpanMs"] = Round(otherSpanMs),
+                ["frameSamples"] = frameSamples,
                 ["notes"] = new List<string>
                 {
-                    "The SDF spans include the resource barriers Dispatch2D records for each kernel.",
-                    "The wall figures come from the same frames (default: colour readback on, exactly like bench).",
-                    "The timed path batches the SDF kernel dispatches into one command list; the normal path submits each Dispatch2D separately.",
+                    "all values are GPU milliseconds from the same D3D12 timestamp heap, except wall (Stopwatch around RenderFrame).",
+                    "otherMs = wall.avgMs - sum(pass avgMs): CPU setup, submit gaps inside sections, and the colour readback.",
+                    "gpuSpanMs is first begin to last end timestamp of the frame; untimedGpuSpanMs is gaps between measured passes.",
+                    "the timed path records one command list per pass (as the normal dispatch path already does) plus the timestamp queries.",
+                    "wall is measured with timings on; a separate --cli bench run is the un-instrumented reference.",
                 },
-                ["frameSamples"] = frameSamples,
             };
 
-            PrintTable(kernelRows, summary);
+            PrintTable(passRows, summary);
 
             string json = JsonSerializer.Serialize(summary, new JsonSerializerOptions { WriteIndented = false });
             Console.WriteLine("GPU_TIMINGS_JSON " + json);
@@ -270,34 +276,105 @@ namespace DivisionEngine.Editor
             return true;
         }
 
-        private static void PrintTable(List<Dictionary<string, object?>> kernelRows, Dictionary<string, object?> summary)
+        private static (string Clouds, string Quality, int LayerCount, float SunShaftStrength) ReadEffectiveSkyState()
         {
-            Console.WriteLine("kernel                 mean ms  median ms    min ms    max ms   runs    share");
-            foreach (Dictionary<string, object?> row in kernelRows)
+            CloudSettings? clouds = null;
+            if (WorldManager.CurrentWorld is { } world)
             {
-                string name = (string)row["kernel"]!;
-                if ((int)row["runs"]! == 0)
+                foreach ((uint id, CloudSettings candidate) in world.QueryData<CloudSettings>())
                 {
-                    Console.WriteLine($"{name,-22} not dispatched in these frames");
-                    continue;
+                    if (!world.IsEntityEnabled(id)) continue;
+                    clouds = candidate;
+                    break;
                 }
+            }
 
+            float sunShaftStrength = 0f;
+            if (WorldManager.CurrentWorld is { } w2)
+            {
+                foreach ((uint id, Components.Environment env) in w2.QueryData<Components.Environment>())
+                {
+                    if (!w2.IsEntityEnabled(id)) continue;
+                    sunShaftStrength = env.sunShaftStrength;
+                    break;
+                }
+            }
+
+            if (clouds is null) return ("off", "unknown", 0, sunShaftStrength);
+            return (clouds.cloudsEnabled ? "on" : "off", clouds.cloudQuality.ToString(), clouds.cloudLayerCount,
+                sunShaftStrength);
+        }
+
+        /// <summary>
+        /// Build identity for the measured binaries: the Core and Editor assemblies' SHA-256
+        /// and mtimes. The apphost .exe hash never changes, so it is not used.
+        /// </summary>
+        private static Dictionary<string, object?> BuildIdentity()
+        {
+            var identity = new Dictionary<string, object?>
+            {
+                ["coreDllSha256"] = "",
+                ["coreDllMtimeUtc"] = "",
+                ["editorDllSha256"] = "",
+                ["editorDllMtimeUtc"] = "",
+                ["buildUtc"] = "",
+            };
+            try
+            {
+                string? corePath = typeof(RenderPipeline).Assembly.Location;
+                string? editorPath = typeof(DivisionCLI).Assembly.Location;
+                if (!string.IsNullOrEmpty(corePath) && File.Exists(corePath))
+                {
+                    identity["coreDllSha256"] = Sha256(corePath);
+                    identity["coreDllMtimeUtc"] = File.GetLastWriteTimeUtc(corePath).ToString("O", CultureInfo.InvariantCulture);
+                }
+                if (!string.IsNullOrEmpty(editorPath) && File.Exists(editorPath))
+                {
+                    identity["editorDllSha256"] = Sha256(editorPath);
+                    identity["editorDllMtimeUtc"] = File.GetLastWriteTimeUtc(editorPath).ToString("O", CultureInfo.InvariantCulture);
+                }
+                DateTime newest = DateTime.MinValue;
+                foreach (string path in new[] { corePath, editorPath, System.Environment.ProcessPath })
+                {
+                    if (string.IsNullOrEmpty(path) || !File.Exists(path)) continue;
+                    DateTime stamp = File.GetLastWriteTimeUtc(path);
+                    if (stamp > newest) newest = stamp;
+                }
+                if (newest != DateTime.MinValue)
+                    identity["buildUtc"] = newest.ToString("O", CultureInfo.InvariantCulture);
+            }
+            catch
+            {
+                // Diagnostics must never break a benchmark.
+            }
+            return identity;
+        }
+
+        private static string Sha256(string path)
+        {
+            using FileStream stream = File.OpenRead(path);
+            return Convert.ToHexString(SHA256.HashData(stream));
+        }
+
+        private static void PrintTable(List<Dictionary<string, object?>> passRows, Dictionary<string, object?> summary)
+        {
+            Console.WriteLine("pass                        avg ms  median ms    p95 ms    min ms    max ms   runs   % wall");
+            foreach (Dictionary<string, object?> row in passRows)
+            {
                 Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                    "{0,-22} {1,8:F3} {2,11:F3} {3,9:F3} {4,9:F3} {5,5} {6,7:F1}%",
-                    name, row["meanMs"], row["medianMs"], row["minMs"], row["maxMs"], row["runs"],
-                    row["shareOfKernelSumPercent"]));
+                    "{0,-24} {1,8:F3} {2,10:F3} {3,9:F3} {4,9:F3} {5,9:F3} {6,6} {7,7:F1}%",
+                    row["name"], row["avgMs"], row["medianMs"], row["p95Ms"], row["minMs"], row["maxMs"],
+                    row["runs"], row["shareOfWallPercent"]));
             }
 
             var wall = (Dictionary<string, object?>)summary["wall"]!;
-            var sum = (Dictionary<string, object?>)summary["perFrameKernelSumMs"]!;
-            var span = (Dictionary<string, object?>)summary["sdfBatchSpanMs"]!;
-            var gap = (Dictionary<string, object?>)summary["unaccountedGapMs"]!;
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "kernel mean sum: {0:F3} ms | per-frame kernel sum mean: {1:F3} ms (median {2:F3}) | SDF batch span mean: {3:F3} ms | gap mean: {4:F3} ms",
-                summary["kernelMeanSumMs"], sum["meanMs"], sum["medianMs"], span["meanMs"], gap["meanMs"]));
+                "pass mean sum: {0:F3} ms | other (wall - passes): {1:F3} ms ({2:F1}%) | GPU span mean: {3:F3} ms | untimed gap: {4:F3} ms",
+                summary["passMeanSumMs"], summary["otherMs"], summary["otherPercentOfWall"],
+                ((Dictionary<string, object?>)summary["gpuSpanMs"]!)["meanMs"], summary["untimedGpuSpanMs"]));
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "wall benchmark: avg {0:F3} ms, median {1:F3} ms, p95 {2:F3} ms, fps {3:F2} | kernel mean sum / wall avg = {4:P1}",
-                wall["avgMs"], wall["medianMs"], wall["p95Ms"], wall["fps"], summary["kernelMeanSumOverWallAvg"]));
+                "wall benchmark (timings on): avg {0:F3} ms, median {1:F3} ms, p95 {2:F3} ms, fps {3:F2} | pass mean sum / wall avg = {4:P1}",
+                wall["avgMs"], wall["medianMs"], wall["p95Ms"], wall["fps"], summary["passMeanSumOverWallAvg"]));
         }
 
         private static void AddBenchmarkObjects(int count)
@@ -335,13 +412,18 @@ namespace DivisionEngine.Editor
             return sum / values.Count;
         }
 
-        private static double Median(IReadOnlyList<double> values)
+        private static double Median(double[] sorted)
         {
-            if (values.Count == 0) return 0;
-            double[] sorted = values.ToArray();
-            Array.Sort(sorted);
+            if (sorted.Length == 0) return 0;
             int mid = sorted.Length / 2;
             return (sorted.Length & 1) == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) * 0.5;
+        }
+
+        private static double P95(double[] sorted)
+        {
+            if (sorted.Length == 0) return 0;
+            // Same nearest-rank convention as RenderPipeline.Benchmark's P95.
+            return sorted[Math.Min(sorted.Length - 1, (int)(sorted.Length * 0.95))];
         }
 
         private static string? GetString(string[] args, string name)

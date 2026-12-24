@@ -73,6 +73,11 @@ namespace DivisionEngine.Rendering.Denoising
             float3 baseColor = Sanitize(inputColor[pixel].rgb);
             float3 reflectionColor = Sanitize(reflection[pixel].rgb);
             float3 refractionColor = Sanitize(refraction[pixel].rgb);
+            // The sky-detail cloud composite has already attenuated the base shading by the
+            // cloud transmittance T (inputColor alpha, 1 = clear). Reflection and refraction
+            // are added here after that pass, so attenuate them by the same T: otherwise a
+            // dense cloud in front of a reflective object still shows the object through it.
+            float cloudTransmittance = math.saturate(inputColor[pixel].a);
 
             if (channel == 1)
             {
@@ -90,7 +95,7 @@ namespace DivisionEngine.Rendering.Denoising
                 return;
             }
 
-            float3 color = Sanitize(baseColor + reflectionColor + refractionColor);
+            float3 color = Sanitize(baseColor + (reflectionColor + refractionColor) * cloudTransmittance);
 
             if (enableAces == 1)
                 color = math.saturate(color * (2.51f * color + 0.03f) / (color * (2.43f * color + 0.59f) + 0.14f));

@@ -129,6 +129,7 @@ internal static class CliCommandCatalog
                 "         --cloud-detail-wisp 0..1  --no-cloud-detail-wisp  (altocumulus wisp-detail blend; default .35, 0 = old path)",
                 "         --cloud-ao on|off  (doc 04 ambient-occlusion A/B switch; default on, off = pre-04 ambient)",
                 "         --cloud-aerial on|off  (doc 05 cloud aerial-perspective A/B switch; default on)",
+                "         --cloud-shape-v2 on|off  (doc 31 cloud shape v2 A/B switch; default on, off = pre-31 shape)",
                 "         --sun-shafts 0..1  (doc 18 screen-space sun shafts; on by default: .5 all presets, golden-hour .60, pink-sunset .55; 0 = off)",
                 "         --cloud0..3-weather-influence 0..1",
                 "         --shader-opt od|o1|o2|o3  (override the engine Shader Optimization Level)",
@@ -165,11 +166,13 @@ internal static class CliCommandCatalog
             SdfCountersCli.Run),
         new(
             "gputimings",
-            "gputimings [--width N] [--height N] [--extra-objects N] [--frames N] [--out <file.json>]",
-            "Measure per-kernel GPU timestamps for the SDF pipeline (debug-only query-heap path).",
+            "gputimings [--width N] [--height N] [--frames N] [--warmup N] [--extra-objects N] [--out <file.json>]",
+            "Per-pass GPU timestamps for the SDF kernels, atmosphere LUTs, sky detail, sun shafts and post.",
             [
-                "Options: --width N --height N --extra-objects N --frames N --out <file.json>",
-                "Prints per-dispatch GPU durations and the frame total.",
+                "Options: --width N --height N --frames N --warmup N --extra-objects N --out <file.json>",
+                "         plus the normal shot/bench render flags (--sky-preset, --clouds, --cloud-quality, ...)",
+                "Prints per-pass avg/median/p95 GPU ms, share of the bench wall time, the measured pass sum",
+                "and the remaining 'other' time. Writes the full JSON summary with --out.",
             ],
             GpuTimingsCli.Run),
         new(
@@ -430,6 +433,7 @@ internal static class CliCommandCatalog
                 "         --cloud-detail-wisp 0..1  --no-cloud-detail-wisp  (altocumulus wisp-detail blend; default .35, 0 = old path)",
                 "         --cloud-ao on|off  (doc 04 ambient-occlusion A/B switch; default on, off = pre-04 ambient)",
                 "         --cloud-aerial on|off  (doc 05 cloud aerial-perspective A/B switch; default on)",
+                "         --cloud-shape-v2 on|off  (doc 31 cloud shape v2 A/B switch; default on, off = pre-31 shape)",
                 "         --sun-shafts 0..1  (doc 18 screen-space sun shafts; on by default: .5 all presets, golden-hour .60, pink-sunset .55; 0 = off)",
                 "         --cloud0..3-weather-influence 0..1  (per-layer weather map influence; default 1)",
                 "         --orbit auto|on|off          (orbital-space ray march; auto at 75% atmosphere height)",

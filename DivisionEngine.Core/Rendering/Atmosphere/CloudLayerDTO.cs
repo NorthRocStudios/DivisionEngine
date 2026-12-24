@@ -53,7 +53,7 @@ namespace DivisionEngine.Rendering.Atmosphere
 
     /// <summary>
     /// Default fair-weather layer stack used until the Environment layer editor is wired.
-    /// Low stratocumulus, mid altocumulus and a thin high cirrus deck.
+    /// Default active layer: Cumulus. Higher slots stay available but are disabled by default.
     /// </summary>
     public static class CloudLayerDefaults
     {
@@ -61,9 +61,9 @@ namespace DivisionEngine.Rendering.Atmosphere
         {
             return
             [
-                FromProfile(CloudLayerKind.Stratocumulus, enabled: true, seed: 1.7f),
-                FromProfile(CloudLayerKind.Altocumulus, enabled: true, seed: 4.3f),
-                FromProfile(CloudLayerKind.Cirrus, enabled: true, seed: 8.1f),
+                FromProfile(CloudLayerKind.Cumulus, enabled: true, seed: 1.7f),
+                FromProfile(CloudLayerKind.Altocumulus, enabled: false, seed: 4.3f),
+                FromProfile(CloudLayerKind.Cirrus, enabled: false, seed: 8.1f),
                 FromProfile(CloudLayerKind.Stratus, enabled: false, seed: 12.4f),
             ];
         }
