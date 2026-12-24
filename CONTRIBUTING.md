@@ -24,6 +24,10 @@ dotnet run --project DivisionEngine\DivisionEngine.Editor.csproj
 
 The project auto-detects a sibling `..\..\DivisionTranslate\DivisionCompute` checkout. To force
 it, pass an absolute path: `-p:DivisionComputeProject=<path to DivisionCompute.csproj>`.
+Without that sibling checkout (e.g. CI) the NuGet `NorthRoc.DivisionCompute` 0.9.0 fallback is
+used; it has no Texture3D.SampleLevel API, so those builds define `DIVISIONCOMPUTE_PACKAGED` and
+the cloud samplers compile their manual 8-load trilinear path. Force that path locally with
+`-p:UsePackagedDivisionCompute=true` (it also uses the NuGet shader generator).
 
 The first launch can look like a hang while the shader cache warms up. It isn't. DXC compile
 time depends on the **Shader Optimization Level** selected in Settings ▸ Engine Settings

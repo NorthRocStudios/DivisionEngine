@@ -1265,6 +1265,12 @@ namespace DivisionEngine.Editor
                         _ => throw new ArgumentException("--cloud-sky-legacy expects on or off."),
                     };
                 }
+
+                // Doc 09: cloud trace resolution scale. 1 = full-res (default, byte-identical
+                // to doc 08); 0.5 traces at ceil(W*.5) x ceil(H*.5). Resolve stays full-res.
+                float? cloudRes = GetOptionalFloat(args, "--cloud-res");
+                if (cloudRes is not null)
+                    RenderPipeline.CloudResolutionScaleOverride = cloudRes.Value;
             }
 
             // Doc 18: screen-space sun shafts. The Environment field is the source of truth;
@@ -1389,6 +1395,8 @@ namespace DivisionEngine.Editor
             RenderPipeline.CloudTemporalClipKOverride = null;
             RenderPipeline.CloudHistoryWeightCapOverride = null;
             RenderPipeline.CloudSkyLegacyOverride = null;
+            // Doc 09: cloud trace resolution scale is per-invocation too.
+            RenderPipeline.CloudResolutionScaleOverride = null;
             ApplySkyAndCloudOptions(args);
 
             ApplyCtssOptions(args);

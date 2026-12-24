@@ -69,7 +69,7 @@
   <!-- Same sibling-checkout wiring as DivisionEngine.Core: bake the editor's
        [Shader] structs (CLI probes) at build time when the generator is present. -->
   <PropertyGroup>
-    <DivisionShaderGeneratorProject Condition="'$(DivisionShaderGeneratorProject)' == '' and Exists('$(MSBuildThisFileDirectory)..\..\DivisionTranslate\DivisionCompute.SourceGenerators\DivisionCompute.SourceGenerators.csproj')">$(MSBuildThisFileDirectory)..\..\DivisionTranslate\DivisionCompute.SourceGenerators\DivisionCompute.SourceGenerators.csproj</DivisionShaderGeneratorProject>
+    <DivisionShaderGeneratorProject Condition="'$(DivisionShaderGeneratorProject)' == '' and '$(UsePackagedDivisionCompute)' != 'true' and Exists('$(MSBuildThisFileDirectory)..\..\DivisionTranslate\DivisionCompute.SourceGenerators\DivisionCompute.SourceGenerators.csproj')">$(MSBuildThisFileDirectory)..\..\DivisionTranslate\DivisionCompute.SourceGenerators\DivisionCompute.SourceGenerators.csproj</DivisionShaderGeneratorProject>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(DivisionShaderGeneratorProject)' != ''">

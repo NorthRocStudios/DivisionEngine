@@ -13,10 +13,18 @@
     sibling checkout when it exists so shader compiler/runtime changes can be
     tested immediately; otherwise fall back to the published NuGet package.
     Override explicitly with: -p:DivisionComputeProject=<path to csproj>
+    The published 0.9.0 package lacks the Texture3D.SampleLevel API added to the
+    sibling 0.9.1 checkout, so packaged builds define DIVISIONCOMPUTE_PACKAGED and
+    the shaders compile their manual 8-load trilinear path. Use
+    -p:UsePackagedDivisionCompute=true to force the packaged fallback (CI simulation).
   -->
   <PropertyGroup>
-    <DivisionComputeProject Condition="'$(DivisionComputeProject)' == '' and Exists('$(MSBuildThisFileDirectory)..\..\DivisionTranslate\DivisionCompute\DivisionCompute.csproj')">$(MSBuildThisFileDirectory)..\..\DivisionTranslate\DivisionCompute\DivisionCompute.csproj</DivisionComputeProject>
-    <DivisionShaderGeneratorProject Condition="'$(DivisionShaderGeneratorProject)' == '' and Exists('$(MSBuildThisFileDirectory)..\..\DivisionTranslate\DivisionCompute.SourceGenerators\DivisionCompute.SourceGenerators.csproj')">$(MSBuildThisFileDirectory)..\..\DivisionTranslate\DivisionCompute.SourceGenerators\DivisionCompute.SourceGenerators.csproj</DivisionShaderGeneratorProject>
+    <DivisionComputeProject Condition="'$(DivisionComputeProject)' == '' and '$(UsePackagedDivisionCompute)' != 'true' and Exists('$(MSBuildThisFileDirectory)..\..\DivisionTranslate\DivisionCompute\DivisionCompute.csproj')">$(MSBuildThisFileDirectory)..\..\DivisionTranslate\DivisionCompute\DivisionCompute.csproj</DivisionComputeProject>
+    <DivisionShaderGeneratorProject Condition="'$(DivisionShaderGeneratorProject)' == '' and '$(UsePackagedDivisionCompute)' != 'true' and Exists('$(MSBuildThisFileDirectory)..\..\DivisionTranslate\DivisionCompute.SourceGenerators\DivisionCompute.SourceGenerators.csproj')">$(MSBuildThisFileDirectory)..\..\DivisionTranslate\DivisionCompute.SourceGenerators\DivisionCompute.SourceGenerators.csproj</DivisionShaderGeneratorProject>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(DivisionComputeProject)' == ''">
+    <DefineConstants>$(DefineConstants);DIVISIONCOMPUTE_PACKAGED</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(DivisionComputeProject)' != ''">

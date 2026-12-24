@@ -97,6 +97,10 @@ namespace DivisionEngine.Rendering
         private int atmosphereCloudHistorySignature;
         private bool atmosphereCloudHistorySignatureSet;
         private int atmosphereLastCloudFrameIndex = int.MinValue;
+        // Doc 09: last cloud trace scale/size reported to the log (one line per change).
+        private float atmosphereCloudLoggedScale = -1f;
+        private int atmosphereCloudLoggedW;
+        private int atmosphereCloudLoggedH;
         private const int CloudHistoryMaxSamples = 16;
         private const float CloudHistoryWeightCap = 0.90f;
         private const float CloudTemporalClipKDefault = 1.5f;
@@ -109,7 +113,8 @@ namespace DivisionEngine.Rendering
         // 4 = doc 07 static hardware cloud-noise sampler (bumped on the shader change).
         // 5 = doc 08 mean-depth meta.y (km): historyMeta.y stores the previous frame's mean cloud depth.
         // 6 = doc 13: the anvil field is part of the layer DTO and history key.
-        private const int CloudHistorySchema = 6;
+        // 7 = doc 09: cloud trace resolution scale is part of the history key.
+        private const int CloudHistorySchema = 7;
 
         /// <summary>The enabled Environment whose values the active world rendered with.</summary>
         private Components.Environment? GetActiveAtmosphereEnvironment()
@@ -476,6 +481,22 @@ namespace DivisionEngine.Rendering
             return env is "1" or "on" or "true" or "yes" ? 1 : 0;
         }
 
+        // Doc 09: cloud trace resolution scale (--cloud-res 0.5|0.75|1; default 1 = full-res,
+        // the pre-09 kernel path). Env fallback DIVISION_DEBUG_CLOUD_RES. Only the trace is
+        // scaled: ResolveClouds stays full-res. Clamped .5-1. Affects cloud C/T, so the
+        // requested scale is part of ComputeCloudHistorySignature.
+        public static float? CloudResolutionScaleOverride { get; set; }
+
+        private static float CloudResolutionScaleValue()
+        {
+            float value = CloudResolutionScaleOverride
+                ?? CloudTemporalDepthEnvFloat("DIVISION_DEBUG_CLOUD_RES", 1f);
+            if (!float.IsFinite(value)) return 1f;
+            value = Math.Clamp(value, 0.5f, 1f);
+            // Snap the (0.999, 1) band to exact 1 so host and shader agree on the full-res branch.
+            return value > 0.999f ? 1f : value;
+        }
+
         // Doc 27: weather-field phase shift in texels (u,v), e.g. "40,136". The baked default
         // keeps the default camera in a mixed weather region after the detail octaves break up
         // the old single cloud hemisphere. Env var is a tuning override only, not hashed.
@@ -778,24 +799,35 @@ namespace DivisionEngine.Rendering
                 atmosphereCloudHistoryMetaB = Context.CreateRWTexture2D<float4>(texWidth, texHeight);
                 changed = true;
             }
-            if (atmosphereCloudRawTex == null || atmosphereCloudRawTex.Width != texWidth ||
-                atmosphereCloudRawTex.Height != texHeight || atmosphereCloudRawDepthTex == null ||
-                atmosphereCloudRawDepthTex.Width != texWidth || atmosphereCloudRawDepthTex.Height != texHeight ||
-                atmosphereCloudRawParkTex == null)
-            {
-                SafeDispose(atmosphereCloudRawTex, nameof(atmosphereCloudRawTex));
-                SafeDispose(atmosphereCloudRawDepthTex, nameof(atmosphereCloudRawDepthTex));
-                SafeDispose(atmosphereCloudRawParkTex, nameof(atmosphereCloudRawParkTex));
-                atmosphereCloudRawTex = Context.CreateRWTexture2D<float4>(texWidth, texHeight);
-                atmosphereCloudRawDepthTex = Context.CreateRWTexture2D<float4>(texWidth, texHeight);
-                atmosphereCloudRawParkTex = Context.CreateRWTexture2D<float4>(1, 1);
-                changed = true;
-            }
             if (changed)
             {
                 atmosphereCloudHistoryFlip = 0;
                 ResetCloudHistoryState();
             }
+            return true;
+        }
+
+        /// <summary>
+        /// Doc 09: ensures the per-frame raw cloud C/T + depth targets exist at the trace size.
+        /// At --cloud-res < 1 their size is (ceil(W*s), ceil(H*s)); ResolveClouds still runs
+        /// full-res. Reallocation resets cloud history like any other target resize.
+        /// </summary>
+        private bool EnsureCloudRawTargets(int rawWidth, int rawHeight)
+        {
+            if (Context == null) return false;
+            if (atmosphereCloudRawTex != null && atmosphereCloudRawTex.Width == rawWidth &&
+                atmosphereCloudRawTex.Height == rawHeight && atmosphereCloudRawDepthTex != null &&
+                atmosphereCloudRawDepthTex.Width == rawWidth && atmosphereCloudRawDepthTex.Height == rawHeight &&
+                atmosphereCloudRawParkTex != null)
+                return true;
+            SafeDispose(atmosphereCloudRawTex, nameof(atmosphereCloudRawTex));
+            SafeDispose(atmosphereCloudRawDepthTex, nameof(atmosphereCloudRawDepthTex));
+            SafeDispose(atmosphereCloudRawParkTex, nameof(atmosphereCloudRawParkTex));
+            atmosphereCloudRawTex = Context.CreateRWTexture2D<float4>(rawWidth, rawHeight);
+            atmosphereCloudRawDepthTex = Context.CreateRWTexture2D<float4>(rawWidth, rawHeight);
+            atmosphereCloudRawParkTex = Context.CreateRWTexture2D<float4>(1, 1);
+            atmosphereCloudHistoryFlip = 0;
+            ResetCloudHistoryState();
             return true;
         }
 
@@ -916,6 +948,8 @@ namespace DivisionEngine.Rendering
         {
             HashCode h = new();
             h.Add(CloudHistorySchema);
+            // Doc 09: trace resolution scale changes cloud C/T -> part of the history key.
+            h.Add((int)MathF.Round(CloudResolutionScaleValue() * 1000f));
             h.Add(w.mainLightDir.x); h.Add(w.mainLightDir.y); h.Add(w.mainLightDir.z);
             h.Add(w.sunColor.x); h.Add(w.sunColor.y); h.Add(w.sunColor.z);
             h.Add(w.sunIntensity); h.Add(w.atmosphereExposure); h.Add(w.sunDiscSize); h.Add(w.sunFalloff);
@@ -975,11 +1009,18 @@ namespace DivisionEngine.Rendering
                 cloudWeatherMap == null || cloudCurlNoiseTexture == null)
                 return false;
 
-            if (!EnsureAtmosphereCompositeTarget(texWidth, texHeight) || atmosphereCompositeTex == null ||
-                atmosphereCloudRawTex == null || atmosphereCloudRawDepthTex == null || atmosphereCloudRawParkTex == null)
+            if (!EnsureAtmosphereCompositeTarget(texWidth, texHeight) || atmosphereCompositeTex == null)
                 return false;
 
             DivisionShader shader = GetShader(typeof(SkyDetailShader));
+            // Doc 09 kernel discovery: the original full-res TraceClouds/ResolveClouds stay
+            // untouched (byte-identical scale 1); TraceCloudsHalf/ResolveCloudsHalf are new.
+            int traceKernel = shader.FindKernel("TraceClouds");
+            int resolveKernel = shader.FindKernel("ResolveClouds");
+            int traceHalfKernel = shader.FindKernel("TraceCloudsHalf");
+            int resolveHalfKernel = shader.FindKernel("ResolveCloudsHalf");
+            int legacyKernel = shader.FindKernel("Execute");
+            bool wantLegacy = CloudSkyLegacyDebug() != 0;
             Components.Environment? env = GetActiveAtmosphereEnvironment();
             Components.CloudSettings? clouds = GetActiveCloudSettings();
             CloudLayerDTO[] cloudLayerData = GetCloudLayerData(clouds);
@@ -1029,6 +1070,32 @@ namespace DivisionEngine.Rendering
             bool temporalWanted = clouds != null && clouds.cloudsEnabled && anyEnabledLayer &&
                 cloudTemporalStrength > 0f;
             if (!temporalWanted) ResetCloudHistoryState();
+
+            // Doc 09: half-res trace runs only while clouds are on with an enabled layer.
+            // Clear-sky / clouds-off / no-layer paths force the full-res scale so the clear
+            // Hillaire sky stays byte-identical to the pre-09 output. Debug maps and the
+            // legacy Execute kernel also stay full-res.
+            float requestedCloudRes = CloudResolutionScaleValue();
+            bool cloudHalfRes = requestedCloudRes < 0.999f && clouds != null && clouds.cloudsEnabled &&
+                anyEnabledLayer && CloudSkyLegacyDebug() == 0 && CloudAoMapDebug() == 0 &&
+                CloudAerialMapDebug() == 0 && traceHalfKernel >= 0 && resolveHalfKernel >= 0;
+            float cloudResScale = cloudHalfRes ? requestedCloudRes : 1f;
+            int cloudRawWidth = cloudHalfRes
+                ? Math.Max(1, (int)MathF.Ceiling(texWidth * cloudResScale)) : texWidth;
+            int cloudRawHeight = cloudHalfRes
+                ? Math.Max(1, (int)MathF.Ceiling(texHeight * cloudResScale)) : texHeight;
+            if (!EnsureCloudRawTargets(cloudRawWidth, cloudRawHeight) || atmosphereCloudRawTex == null ||
+                atmosphereCloudRawDepthTex == null || atmosphereCloudRawParkTex == null)
+                return false;
+            if (atmosphereCloudLoggedScale != cloudResScale || atmosphereCloudLoggedW != cloudRawWidth ||
+                atmosphereCloudLoggedH != cloudRawHeight)
+            {
+                atmosphereCloudLoggedScale = cloudResScale;
+                atmosphereCloudLoggedW = cloudRawWidth;
+                atmosphereCloudLoggedH = cloudRawHeight;
+                Debug.Info($"Renderer: cloud trace resolution scale {cloudResScale:0.###} " +
+                    $"({cloudRawWidth}x{cloudRawHeight} of {texWidth}x{texHeight})");
+            }
 
             bool consecutiveFrame = atmosphereLastCloudFrameIndex != int.MinValue &&
                 frameIndex == atmosphereLastCloudFrameIndex + 1;
@@ -1124,8 +1191,11 @@ namespace DivisionEngine.Rendering
 
             shader.SetFloat("width", texWidth);
             shader.SetFloat("height", texHeight);
+            shader.SetFloat("cloudResScale", cloudResScale);
+            shader.SetFloat("cloudTraceWidth", cloudRawWidth);
+            shader.SetFloat("cloudTraceHeight", cloudRawHeight);
             shader.SetFloat("camScreenDist", worldData.camScreenDist);
-            shader.SetFloat("cloudLodResolution", texHeight);
+            shader.SetFloat("cloudLodResolution", cloudHalfRes ? cloudRawHeight : texHeight);
             shader.SetVector("jitter", jitter);
             shader.SetFloat("bottomRadius", bottomKm);
             shader.SetFloat("topRadius", topKm);
@@ -1170,10 +1240,6 @@ namespace DivisionEngine.Rendering
             shader.SetTexture3D("aerialPerspective", atmosphereAerialPerspectiveLut);
             shader.SetRWTexture2D("outputTexture", atmosphereCompositeTex);
 
-            int traceKernel = shader.FindKernel("TraceClouds");
-            int resolveKernel = shader.FindKernel("ResolveClouds");
-            int legacyKernel = shader.FindKernel("Execute");
-            bool wantLegacy = CloudSkyLegacyDebug() != 0;
             if (wantLegacy && legacyKernel < 0)
                 Debug.Warning("Renderer: --cloud-sky-legacy was requested but SkyDetailShader has no Execute kernel; using the split kernels.");
             if (wantLegacy && legacyKernel >= 0)
@@ -1183,6 +1249,8 @@ namespace DivisionEngine.Rendering
             }
             else if (traceKernel >= 0 && resolveKernel >= 0)
             {
+                int useTraceKernel = cloudHalfRes ? traceHalfKernel : traceKernel;
+                int useResolveKernel = cloudHalfRes ? resolveHalfKernel : resolveKernel;
                 // TraceClouds: raw targets are the two UAV writes; the two SRV read fields
                 // must point elsewhere (DivisionShader treats every bound field as used and
                 // rejects the same resource bound as both SRV and UAV in one dispatch).
@@ -1190,7 +1258,7 @@ namespace DivisionEngine.Rendering
                 shader.SetTexture2D("cloudRawDepthRead", atmosphereCloudRawParkTex!);
                 shader.SetRWTexture2D("cloudRawWrite", atmosphereCloudRawTex!);
                 shader.SetRWTexture2D("cloudRawDepthWrite", atmosphereCloudRawDepthTex!);
-                TimedDispatch2D(gpuTiming, shader, traceKernel, texWidth, texHeight,
+                TimedDispatch2D(gpuTiming, shader, useTraceKernel, cloudRawWidth, cloudRawHeight,
                     GpuTimingCapture.SlotSkyDetailTrace);
 
                 // ResolveClouds: raw targets are SRV reads; park the two UAV write fields.
@@ -1200,7 +1268,7 @@ namespace DivisionEngine.Rendering
                 shader.SetRWTexture2D("cloudRawDepthWrite", atmosphereCloudRawParkTex!);
                 shader.SetTexture2D("cloudRawRead", atmosphereCloudRawTex!);
                 shader.SetTexture2D("cloudRawDepthRead", atmosphereCloudRawDepthTex!);
-                TimedDispatch2D(gpuTiming, shader, resolveKernel, texWidth, texHeight,
+                TimedDispatch2D(gpuTiming, shader, useResolveKernel, texWidth, texHeight,
                     GpuTimingCapture.SlotSkyDetailResolve);
             }
             else if (legacyKernel >= 0)

@@ -108,8 +108,11 @@ namespace DivisionEngine.Rendering.Atmosphere
         // warp .05, lighting .28, steps 14, anvil 0.
         private static readonly CloudLayerProfile AltocumulusProfile = new(
             0.60f, 0.65f, 3.61f, 0.55f, 6f, 1.0f, 0.55f, 1.6f, 0.30f, 0.05f, 0.28f, 14, 0f);
+        // Cirrus defaults: user editor tweak (2026-12-24 16:00): coverage .64, density .05,
+        // base 8 km, thickness .5, scale 90, detail 8, speed .30, aniso 6, erosion .30,
+        // warp .80, lighting 1.0, steps 6, anvil 0.
         private static readonly CloudLayerProfile CirrusProfile = new(
-            0.523f, 0.85f, 8.0f, 0.45f, 90f, 8.0f, 0.30f, 12.0f, 0.20f, 0.60f, 1.00f, 6, 0f);
+            0.64f, 0.05f, 8.0f, 0.5f, 90f, 8.0f, 0.30f, 6.0f, 0.30f, 0.80f, 1.00f, 6, 0f);
         // Doc 13: a thunderstorm tower. Profile values are the user's editor tweak (2026-12-24):
         // 6 km deep (base 1.0 km), 44.48 km base scale, detail 5, erosion .62, warp .10,
         // wind stretch 1 (round towers), lighting .05, 44 Medium steps, full-strength anvil (1.0),

@@ -557,8 +557,10 @@ namespace DivisionEngine.Rendering.Atmosphere
         // <cloud-parity:samplers>
         private float4 SampleCloudBase(float3 uvw)
         {
+#if !DIVISIONCOMPUTE_PACKAGED
             if (CLOUD_MIPS_STATIC != 0)
                 return cloudBaseNoise.SampleLevel(math.frac(uvw) + new float3(0.5f / CLOUD_BASE_SIZE, 0.5f / CLOUD_BASE_SIZE, 0.5f / CLOUD_BASE_SIZE), 0f);
+#endif
             float3 q = math.frac(uvw) * CLOUD_BASE_SIZE;
             float3 fl = math.floor(q);
             int x0 = (int)fl.x;
@@ -585,8 +587,10 @@ namespace DivisionEngine.Rendering.Atmosphere
 
         private float4 SampleCloudDetail(float3 uvw)
         {
+#if !DIVISIONCOMPUTE_PACKAGED
             if (CLOUD_MIPS_STATIC != 0)
                 return cloudDetailNoise.SampleLevel(math.frac(uvw) + new float3(0.5f / CLOUD_DETAIL_SIZE, 0.5f / CLOUD_DETAIL_SIZE, 0.5f / CLOUD_DETAIL_SIZE), 0f);
+#endif
             float3 q = math.frac(uvw) * CLOUD_DETAIL_SIZE;
             float3 fl = math.floor(q);
             int x0 = (int)fl.x;
@@ -613,8 +617,10 @@ namespace DivisionEngine.Rendering.Atmosphere
 
         private float4 SampleCloudWisp(float3 uvw)
         {
+#if !DIVISIONCOMPUTE_PACKAGED
             if (CLOUD_MIPS_STATIC != 0)
                 return cloudWispNoise.SampleLevel(math.frac(uvw) + new float3(0.5f / CLOUD_WISP_SIZE, 0.5f / CLOUD_WISP_SIZE, 0.5f / CLOUD_WISP_SIZE), 0f);
+#endif
             float3 q = math.frac(uvw) * CLOUD_WISP_SIZE;
             float3 fl = math.floor(q);
             int x0 = (int)fl.x;
