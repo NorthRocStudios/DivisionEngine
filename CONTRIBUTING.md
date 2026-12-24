@@ -129,8 +129,8 @@ Build Release, close any running editor window, then run from the repository roo
 
 ```powershell
 dotnet build DivisionEngine.sln --configuration Release
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\run-complexity-gate.ps1
-# pwsh (PowerShell 7) works too: pwsh tools\run-complexity-gate.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File ci\run-complexity-gate.ps1
+# pwsh (PowerShell 7) works too: pwsh ci\run-complexity-gate.ps1
 ```
 
 The script refuses to start while a `DivisionEngine.Editor` process is running (exit 2),
@@ -143,9 +143,9 @@ N=0, 30 and 100 with 3 repeats each, using the median-of-3 avgMs.
 It parses the one-line bench JSON and asserts `extraObjects == N` and
 `sdfObjectCount == 3 + N` (read from the prepared frame, not inferred), plus the GPU
 name, build/source timestamps, finite numbers and fps consistency. Median avgMs and
-T(100)/T(0) are compared with `tools/perf-baselines/rtx3060-next1.json` (calibrated
+T(100)/T(0) are compared with `ci/perf-baselines/rtx3060-next1.json` (calibrated
 thresholds after Next 1: N=0 <= 24 ms, N=30 <= 26 ms, N=100 <= 31 ms, T100/T0 <= 1.6; the
-earlier Next 0 v2 calibration is kept at `tools/perf-baselines/rtx3060.json`). It prints every raw value
+earlier Next 0 v2 calibration is kept at `ci/perf-baselines/rtx3060.json`). It prints every raw value
 and the exact commands, captures nvidia-smi GPU name/clocks/power before, after warm-up
 and after the sweep, and writes raw stdout/stderr, gate.log and summary.json under
 `artifacts/perf-gate/<label-timestamp>/` (override with `-OutDir`). It exits non-zero on

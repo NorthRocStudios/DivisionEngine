@@ -1,0 +1,164 @@
+{
+  "schema": "divisionengine-perf-baseline/1",
+  "name": "rtx3060-next0-v2-calibrated",
+  "description": "Next 0 complexity gate baseline: v2 low-risk SDF culling patch, default 1280x720 scene. Calibrated by 5 gate rounds (cal1-cal5, 2026-12-20) on the idle RTX 3060 machine; raw data in artifacts/sdf-performance-research/next0/gate/runs/. Thresholds are regression guards, not targets.",
+  "dateUtc": "2026-12-20T04:25:00Z",
+  "machine": {
+    "host": "REXSPC",
+    "cpu": "AMD Ryzen 5 5600X 6-Core Processor",
+    "ramGb": 15.9,
+    "gpu": "NVIDIA GeForce RTX 3060",
+    "gpuMatch": "RTX 3060",
+    "driver": "621.47",
+    "os": "Microsoft Windows 11 Home 10.0.26300"
+  },
+  "scene": {
+    "width": 1280,
+    "height": 720,
+    "frames": 60,
+    "warmup": 10,
+    "repeats": 3,
+    "extraObjects": [
+      0,
+      30,
+      100
+    ],
+    "baseObjects": 3,
+    "settings": "engine defaults: checkerboard + CTSS + denoise on, Shader Optimization Level O2, cs_6_0, readback on"
+  },
+  "thresholds": {
+    "avgMs": {
+      "0": 25,
+      "30": 50,
+      "100": 120
+    },
+    "ratio100to0": 5.5,
+    "minFps": 5
+  },
+  "tolerance": {
+    "statistic": "median of 3 repeat avgMs per N (median-of-3); ratio = medianAvgMs(100) / medianAvgMs(0)",
+    "retries": 1,
+    "retryWhen": "threshold failure plus host-load evidence: any repeat p95Ms > 1.5x medianMs, GPU utilization >= 60%, CPU load >= 60%, or post-warm-up SM clock < 1200 MHz",
+    "fpsConsistencyAbs": 0.05,
+    "fpsRange": "0 < fps <= 1000 and |fps - 1000/avgMs| <= 0.05 (checked on every repeat); median fps >= minFps",
+    "thresholdBasis": "Narrowed from the initial guardrails (26/60/150/6.5) after calibration: thresholds are the round-up of ~1.2x the worst quiet median-of-3 (cal1, cal3, cal4, cal5) for absolute ms and ~1.1x for the T100/T0 slope. cal2's N0 round (23.204 ms, one repeat with p95 37.699 = 1.75x its median) is retained in measured but labelled a host-noise outlier; it is 3.4% below the N0 threshold.",
+    "headroomOverWorstQuietPct": {
+      "0": 20.3,
+      "30": 22.4,
+      "100": 18,
+      "ratio100to0": 10.9
+    },
+    "notes": "Thresholds are regression guards, not performance targets. A future BVH should lower the N=100 and slope numbers."
+  },
+  "measured": {
+    "0": {
+      "avgMs": 20.784,
+      "medianMs": 20.492,
+      "p95Ms": 23.204,
+      "minAvgMs": 20.008,
+      "maxAvgMs": 23.204,
+      "roundMedianAvgMs": [
+        20.787,
+        23.204,
+        20.468,
+        20.492,
+        20.604
+      ],
+      "perRunAvgMs": [
+        20.787,
+        20.773,
+        20.699,
+        21.321,
+        21.919,
+        23.204,
+        20.413,
+        20.468,
+        20.255,
+        20.39,
+        20.247,
+        20.492,
+        20.604,
+        20.178,
+        20.008
+      ],
+      "fps": 48.11,
+      "quietRoundMedianRange": [
+        20.468,
+        20.787
+      ]
+    },
+    "30": {
+      "avgMs": 40.358,
+      "medianMs": 40.312,
+      "p95Ms": 40.856,
+      "minAvgMs": 40.008,
+      "maxAvgMs": 40.856,
+      "roundMedianAvgMs": [
+        40.856,
+        40.692,
+        40.499,
+        40.658,
+        40.123
+      ],
+      "perRunAvgMs": [
+        40.353,
+        40.856,
+        40.312,
+        40.454,
+        40.692,
+        40.302,
+        40.439,
+        40.097,
+        40.499,
+        40.26,
+        40.658,
+        40.241,
+        40.008,
+        40.069,
+        40.123
+      ],
+      "fps": 24.78,
+      "quietRoundMedianRange": [
+        40.123,
+        40.856
+      ]
+    },
+    "100": {
+      "avgMs": 97.768,
+      "medianMs": 98.213,
+      "p95Ms": 101.662,
+      "minAvgMs": 94.778,
+      "maxAvgMs": 101.662,
+      "roundMedianAvgMs": [
+        100.214,
+        96.685,
+        98.704,
+        101.662,
+        96.654
+      ],
+      "perRunAvgMs": [
+        100.214,
+        98.868,
+        98.41,
+        96.473,
+        95.687,
+        96.685,
+        97.608,
+        98.213,
+        98.704,
+        101.662,
+        98.383,
+        98.787,
+        95.401,
+        94.778,
+        96.654
+      ],
+      "fps": 10.23,
+      "quietRoundMedianRange": [
+        96.654,
+        101.662
+      ]
+    },
+    "source": "5 gate rounds cal1-cal5 (2026-12-20T04:12Z-04:17Z), 3 repeats per N per round, 60 frames + 10 warmup at 1280x720. avgMs/medianMs/p95Ms are computed over all 15 per-run avgMs samples; roundMedianAvgMs is the 5 per-round median-of-3 values."
+  }
+}

@@ -1,0 +1,164 @@
+{
+  "schema": "divisionengine-perf-baseline/1",
+  "name": "rtx3060-next1-candidate-mask",
+  "description": "Next 1 complexity gate baseline: Next 1 candidate-mask patch on top of Next 0 counters/timestamps (SDFShader3D 2026-12-20T04:34:06Z, RenderPipeline 04:34:17Z, exe/Editor.dll 04:34:29Z, Core.dll 04:34:24Z). Calibrated by 5 gate rounds (next1-cal1..5) on the idle RTX 3060; raw data in artifacts/sdf-performance-research/next0/gate/runs/. Supersedes tools/perf-baselines/rtx3060.json (Next 0 v2 calibration, kept for history). Thresholds are regression guards, not targets.",
+  "dateUtc": "2026-12-20T04:56:00Z",
+  "machine": {
+    "host": "REXSPC",
+    "cpu": "AMD Ryzen 5 5600X 6-Core Processor",
+    "ramGb": 15.9,
+    "gpu": "NVIDIA GeForce RTX 3060",
+    "gpuMatch": "RTX 3060",
+    "driver": "621.47",
+    "os": "Microsoft Windows 11 Home 10.0.26300"
+  },
+  "scene": {
+    "width": 1280,
+    "height": 720,
+    "frames": 60,
+    "warmup": 10,
+    "repeats": 3,
+    "extraObjects": [
+      0,
+      30,
+      100
+    ],
+    "baseObjects": 3,
+    "settings": "engine defaults: checkerboard + CTSS + denoise on, Shader Optimization Level O2, cs_6_0, readback on"
+  },
+  "thresholds": {
+    "avgMs": {
+      "0": 24,
+      "30": 26,
+      "100": 31
+    },
+    "ratio100to0": 1.6,
+    "minFps": 5
+  },
+  "tolerance": {
+    "statistic": "median of 3 repeat avgMs per N (median-of-3); ratio = medianAvgMs(100) / medianAvgMs(0)",
+    "retries": 1,
+    "retryWhen": "threshold failure plus host-load evidence: any repeat p95Ms > 1.5x medianMs, GPU utilization >= 60%, CPU load >= 60%, or post-warm-up SM clock < 1200 MHz",
+    "fpsConsistencyAbs": 0.05,
+    "fpsRange": "0 < fps <= 1000 and |fps - 1000/avgMs| <= 0.05 (checked on every repeat); median fps >= minFps",
+    "thresholdBasis": "Next 1 calibration (next1-cal1..5): thresholds = round-up of ~1.2x the worst calibrated median-of-3 for N=30/N=100 and T100/T0, and N=0 = 24.0 = 1.10x the worst N=0 med3 (21.814 in next1-cal3; a single-repeat host-noise spike; quiet N=0 med3 range 19.129-19.790). Headroom: N0 10.0% over worst / 21.3% over quiet worst; N30 18.8%; N100 20.1%; ratio 21.1%.",
+    "headroomOverWorstPct": {
+      "0": 10,
+      "30": 18.8,
+      "100": 20.1,
+      "ratio100to0": 21.1
+    },
+    "notes": "Thresholds are regression guards, not performance targets. The previous Next 0 v2 baseline (thresholds 25/50/120/5.5) is tools/perf-baselines/rtx3060.json. Re-calibrate after a material hardware/driver change."
+  },
+  "measured": {
+    "0": {
+      "avgMs": 19.509,
+      "medianMs": 19.339,
+      "p95Ms": 21.814,
+      "minAvgMs": 18.964,
+      "maxAvgMs": 21.814,
+      "roundMedianAvgMs": [
+        19.527,
+        19.79,
+        21.814,
+        19.382,
+        19.129
+      ],
+      "perRunAvgMs": [
+        19.194,
+        19.527,
+        19.363,
+        19.79,
+        19.214,
+        19.701,
+        19.339,
+        21.814,
+        19.989,
+        19.382,
+        19.005,
+        19.125,
+        19.129,
+        18.964,
+        19.101
+      ],
+      "fps": 51.26,
+      "quietRoundMedianRange": [
+        19.129,
+        19.79
+      ]
+    },
+    "30": {
+      "avgMs": 20.965,
+      "medianMs": 20.869,
+      "p95Ms": 21.89,
+      "minAvgMs": 20.497,
+      "maxAvgMs": 21.89,
+      "roundMedianAvgMs": [
+        21.475,
+        21.708,
+        21.89,
+        20.621,
+        20.869
+      ],
+      "perRunAvgMs": [
+        21.351,
+        20.964,
+        21.475,
+        20.939,
+        21.708,
+        20.713,
+        20.912,
+        21.89,
+        20.83,
+        20.621,
+        20.497,
+        20.559,
+        20.869,
+        20.614,
+        20.536
+      ],
+      "fps": 47.7,
+      "quietRoundMedianRange": [
+        20.621,
+        21.89
+      ]
+    },
+    "100": {
+      "avgMs": 24.56,
+      "medianMs": 24.326,
+      "p95Ms": 25.801,
+      "minAvgMs": 24.103,
+      "maxAvgMs": 25.801,
+      "roundMedianAvgMs": [
+        25.801,
+        25.082,
+        25.723,
+        24.326,
+        24.21
+      ],
+      "perRunAvgMs": [
+        25.801,
+        24.231,
+        24.331,
+        25.082,
+        24.385,
+        24.367,
+        24.319,
+        25.723,
+        24.901,
+        24.203,
+        24.31,
+        24.326,
+        24.21,
+        24.114,
+        24.103
+      ],
+      "fps": 40.72,
+      "quietRoundMedianRange": [
+        24.21,
+        25.801
+      ]
+    },
+    "source": "5 gate rounds next1-cal1..5 (2026-12-20T04:52Z-04:58Z), 3 repeats per N per round, 60 frames + 10 warmup at 1280x720. avgMs/medianMs/p95Ms are computed over all 15 per-run avgMs samples; roundMedianAvgMs is the 5 per-round median-of-3 values."
+  }
+}

@@ -25,6 +25,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             "clear-midday", "golden-hour", "pink-sunset", "superstorm",
             "blue-hour", "high-cirrus", "hazy-hills", "clear-sky",
             "fair-cumulus", "overcast-stratus", "alto-field", "cirrus-veil",
+            "thunderhead",
         ];
 
         /// <summary>Applies a named look to the active world. Throws for unknown names.</summary>
@@ -141,9 +142,22 @@ namespace DivisionEngine.Rendering.Atmosphere
                     elevationDeg = 24f; azimuthDeg = -70f; exposure = 13.5f;
                     sunColor = new float4(1.0f, 0.84f, 0.72f, 1f); sunIntensity = 8f; lightIntensity = 0.8f;
                     aerosol = 2.5f; ozone = 0.8f; multiScatter = 0.85f;
-                    clouds.cloud0Coverage = 0.583f; clouds.cloud1Coverage = 0.384f; clouds.cloud2Coverage = 0.30f;
-                    clouds.cloud0Thickness = 4.6f; clouds.cloud0Scale = 22f; clouds.cloud0DetailScale = 3.0f;
-                    clouds.cloud0Density = 1.45f; clouds.cloud1Density = 0.70f;
+                    // Doc 13: an anvil cumulonimbus tower on slot 0 with a low stratocumulus
+                    // shelf and a mid altocumulus veil; slot 3 adds a high cirrus canopy.
+                    clouds.cloud0Kind = CloudLayerKind.Cumulonimbus;
+                    clouds.cloud1Kind = CloudLayerKind.Stratocumulus;
+                    clouds.cloud2Kind = CloudLayerKind.Altocumulus;
+                    clouds.cloud3Kind = CloudLayerKind.Cirrus;
+                    CloudKindProfiles.Apply(clouds, 0);
+                    CloudKindProfiles.Apply(clouds, 1);
+                    CloudKindProfiles.Apply(clouds, 2);
+                    CloudKindProfiles.Apply(clouds, 3);
+                    clouds.cloudLayerCount = 4;
+                    clouds.cloud0Enabled = true; clouds.cloud1Enabled = true;
+                    clouds.cloud2Enabled = true; clouds.cloud3Enabled = true;
+                    clouds.cloud1Coverage = 0.50f;
+                    clouds.cloud2Coverage = 0.30f; clouds.cloud3Coverage = 0.28f;
+                    clouds.cloud1Density = 0.70f;
                     weatherStrength = 0.85f;
                     weatherTypeStrength = 0.55f;
                     break;
@@ -194,8 +208,8 @@ namespace DivisionEngine.Rendering.Atmosphere
                     break;
                 case "alto-field":
                     ApplySingleFamily(clouds, CloudLayerKind.Altocumulus);
-                    // Doc 31 Stage B retune: with the 3-D deck the profile coverage (0.90)
-                    // fills 78.6% of the sky here; 0.83 restores the 72.8% pre-Stage-B cover.
+                    // Doc 31 Stage B retune: with the 3-D deck this coverage fills 78.6% of the
+                    // sky here; 0.83 restores the 72.8% pre-Stage-B cover.
                     clouds.cloud0Coverage = 0.83f;
                     weatherStrength = 0.45f;
                     weatherScaleKm = 50f;
@@ -205,6 +219,11 @@ namespace DivisionEngine.Rendering.Atmosphere
                     ApplySingleFamily(clouds, CloudLayerKind.Cirrus);
                     weatherStrength = 0.45f;
                     weatherTypeStrength = 0.40f;
+                    break;
+                case "thunderhead":
+                    ApplySingleFamily(clouds, CloudLayerKind.Cumulonimbus);
+                    weatherStrength = 0.70f;
+                    weatherTypeStrength = 0.35f;
                     break;
                 default:
                     throw new ArgumentException(

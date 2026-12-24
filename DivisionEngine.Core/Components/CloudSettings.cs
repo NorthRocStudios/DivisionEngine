@@ -97,6 +97,8 @@ namespace DivisionEngine.Components
         [Range(0, 48)] public int cloud0Steps = 36;
         [Tooltip("How much the global weather map affects this layer (0 = ignore, 1 = full)")]
         [Range(0f, 1f)] public float cloud0WeatherInfluence = 1f;
+        [Tooltip("Cumulonimbus anvil strength: 0 = tower only, 1 = full wide anvil cap")]
+        [Range(0f, 1f)] public float cloud0Anvil = 0f;
 
         [Header("Cloud Layer 2 - Mid (Altocumulus)")]
         public bool cloud1Enabled = false;
@@ -121,6 +123,8 @@ namespace DivisionEngine.Components
         [Range(0, 48)] public int cloud1Steps = 14;
         [Tooltip("How much the global weather map affects this layer (0 = ignore, 1 = full)")]
         [Range(0f, 1f)] public float cloud1WeatherInfluence = 1f;
+        [Tooltip("Cumulonimbus anvil strength: 0 = tower only, 1 = full wide anvil cap")]
+        [Range(0f, 1f)] public float cloud1Anvil = 0f;
 
         [Header("Cloud Layer 3 - High (Cirrus)")]
         public bool cloud2Enabled = false;
@@ -145,6 +149,8 @@ namespace DivisionEngine.Components
         [Range(0, 48)] public int cloud2Steps = 6;
         [Tooltip("How much the global weather map affects this layer (0 = ignore, 1 = full)")]
         [Range(0f, 1f)] public float cloud2WeatherInfluence = 1f;
+        [Tooltip("Cumulonimbus anvil strength: 0 = tower only, 1 = full wide anvil cap")]
+        [Range(0f, 1f)] public float cloud2Anvil = 0f;
 
         [Header("Cloud Layer 4 - Optional")]
         public bool cloud3Enabled = false;
@@ -169,6 +175,8 @@ namespace DivisionEngine.Components
         [Range(0, 48)] public int cloud3Steps = 12;
         [Tooltip("How much the global weather map affects this layer (0 = ignore, 1 = full)")]
         [Range(0f, 1f)] public float cloud3WeatherInfluence = 1f;
+        [Tooltip("Cumulonimbus anvil strength: 0 = tower only, 1 = full wide anvil cap")]
+        [Range(0f, 1f)] public float cloud3Anvil = 0f;
 
         public IComponent Clone() => new CloudSettings
         {
@@ -198,6 +206,10 @@ namespace DivisionEngine.Components
             cloud1WeatherInfluence = cloud1WeatherInfluence,
             cloud2WeatherInfluence = cloud2WeatherInfluence,
             cloud3WeatherInfluence = cloud3WeatherInfluence,
+            cloud0Anvil = cloud0Anvil,
+            cloud1Anvil = cloud1Anvil,
+            cloud2Anvil = cloud2Anvil,
+            cloud3Anvil = cloud3Anvil,
             cloud0Enabled = cloud0Enabled, cloud0Kind = cloud0Kind, cloud0Coverage = cloud0Coverage,
             cloud0Density = cloud0Density, cloud0BaseAltitude = cloud0BaseAltitude,
             cloud0Thickness = cloud0Thickness, cloud0Scale = cloud0Scale,

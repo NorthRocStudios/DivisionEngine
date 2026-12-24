@@ -27,7 +27,9 @@ jobs:
 
       - name: Cloud genera source parity
         shell: pwsh
-        run: pwsh -NoProfile -File tools/check-cloud-parity.ps1
+        # CI scripts live in ci/ (tracked). tools/ is gitignored, so a script there
+        # is absent from the checkout and cannot be run by the workflow.
+        run: pwsh -NoProfile -File "$env:GITHUB_WORKSPACE/ci/check-cloud-parity.ps1"
 
       - name: Set up .NET 10
         uses: actions/setup-dotnet@v6
@@ -118,7 +120,7 @@ jobs:
 
       - name: Run SDF complexity gate
         shell: pwsh
-        run: pwsh -NoProfile -File tools/run-complexity-gate.ps1 -OutDir artifacts/perf-gate
+        run: pwsh -NoProfile -File "$env:GITHUB_WORKSPACE/ci/run-complexity-gate.ps1" -OutDir artifacts/perf-gate
 
       - name: Upload gate artifacts
         if: always()

@@ -10,8 +10,9 @@ using DivisionEngine.MathLib;
 namespace DivisionEngine.Rendering.Atmosphere
 {
     /// <summary>
-    /// Shared policy and math for the three round-3 cloud generator families: volumetric
-    /// cumulus (kind 0), the shared 2.5D deck (kinds 1-3) and anisotropic 2.5D cirrus (kind 4).
+    /// Shared policy and math for the cloud generator families: volumetric cumulus (kind 0),
+    /// the shared 2.5D deck (kinds 1-3), 2.5D cirrus (kind 4) and the volumetric cumulonimbus
+    /// tower + anvil (kind 5).
     /// Both cloud shaders call these functions, so a formula exists once and the compiler
     /// enforces that the two density paths agree.
     /// </summary>
@@ -420,10 +421,52 @@ namespace DivisionEngine.Rendering.Atmosphere
             return math.saturate(weight);
         }
 
-        /// <summary>Cumulus-only wisp blend weight (other families use wisp differently).</summary>
+        // ---- Doc 13: cumulonimbus tower + anvil cap -----------------------------------
+        // 6 km thick at 44.48 km scale -> thickness/S = .135; 3x stretch spans .405 noise units.
+        public const float CUMULONIMBUS_VERT_STRETCH = 3.0f;
+        public const float CUMULONIMBUS_BASE_SOFT = 0.03f;
+        public const float CUMULONIMBUS_TOP_LOW = 0.60f;
+        public const float CUMULONIMBUS_TOP_SOFT = 0.14f;
+        public const float CUMULONIMBUS_TOP_CORE_LOW = 0.25f;
+        public const float CUMULONIMBUS_TOP_CORE_HIGH = 0.85f;
+        // Anvil: half-frequency horizontal field (2x wider), top .70 + .30*cCap, .60 -> .72 lift,
+        // soft upper fade via that top, coverage widened 1.8x so it spreads past the tower.
+        public const float CUMULONIMBUS_CAP_SCALE = 0.5f;
+        public const float CUMULONIMBUS_CAP_TOP_LOW = 0.70f;
+        public const float CUMULONIMBUS_CAP_TOP_SOFT = 0.10f;
+        public const float CUMULONIMBUS_CAP_MASK_LOW = 0.60f;
+        public const float CUMULONIMBUS_CAP_MASK_HIGH = 0.72f;
+        public const float CUMULONIMBUS_CAP_COVERAGE_MUL = 1.8f;
+
+        /// <summary>Doc 13: cumulonimbus tower top-heightfield slab (0.60 -> 1, core-peaked).</summary>
+        public static float CumulonimbusTopSlab(float c, float f)
+        {
+            float peak = math.smoothstep(CUMULONIMBUS_TOP_CORE_LOW, CUMULONIMBUS_TOP_CORE_HIGH, c);
+            float top = math.lerp(CUMULONIMBUS_TOP_LOW, 1f, peak);
+            return math.saturate((top - f) / CUMULONIMBUS_TOP_SOFT);
+        }
+
+        /// <summary>Doc 13: anvil cap vertical mask: rises .60-.72, falls at top .70+.30*cCap.</summary>
+        public static float CumulonimbusCapMask(float cCap, float f)
+        {
+            float lift = math.smoothstep(CUMULONIMBUS_CAP_MASK_LOW, CUMULONIMBUS_CAP_MASK_HIGH, f);
+            float top = math.lerp(CUMULONIMBUS_CAP_TOP_LOW, 1f, math.saturate(cCap));
+            return lift * math.saturate((top - f) / CUMULONIMBUS_CAP_TOP_SOFT);
+        }
+
+        /// <summary>Doc 13: bounded union of tower and cap shape (0..1, no double count).</summary>
+        public static float CumulonimbusUnion(float tower, float cap)
+        {
+            float t = math.saturate(tower);
+            float a = math.saturate(cap);
+            return t + a - t * a;
+        }
+
+        /// <summary>Wisp blend weight for cumulus / cumulonimbus (other families use wisp differently).</summary>
         public static float WispMix(int kind)
         {
-            return kind == 0 ? 0.38f : 0f;
+            if (kind == 0 || kind == 5) return 0.38f;
+            return 0f;
         }
 
         /// <summary>Default altocumulus wisp-detail blend weight (doc 28); 0 = old detail path.</summary>
@@ -465,9 +508,10 @@ namespace DivisionEngine.Rendering.Atmosphere
             return 0.35f;
         }
 
-        /// <summary>Self-shadow cone taps per kind: 3 / 2 / 1 / 2 / 0 (cumulus / sc / stratus / ac / cirrus); the far tap is added on top when this is nonzero.</summary>
+        /// <summary>Self-shadow cone taps per kind: 3 / 2 / 1 / 2 / 0 / 3 (cumulus / sc / stratus / ac / cirrus / cumulonimbus); the far tap is added on top when this is nonzero.</summary>
         public static int LightConeTaps(int kind)
         {
+            if (kind == 5) return 3;
             if (kind == 1) return 2;
             if (kind == 2) return 1;
             if (kind == 3) return 2;
@@ -475,9 +519,10 @@ namespace DivisionEngine.Rendering.Atmosphere
             return 3;
         }
 
-        /// <summary>Medium-quality view step budget per kind: 30 / 20 / 12 / 14 / 6. Used when layer.steps is 0.</summary>
+        /// <summary>Medium-quality view step budget per kind: 30 / 20 / 12 / 14 / 6 / 44. Used when layer.steps is 0.</summary>
         public static int DefaultSteps(int kind)
         {
+            if (kind == 5) return 44;
             if (kind == 1) return 20;
             if (kind == 2) return 12;
             if (kind == 3) return 14;

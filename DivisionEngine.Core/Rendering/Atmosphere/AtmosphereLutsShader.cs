@@ -1294,6 +1294,92 @@ namespace DivisionEngine.Rendering.Atmosphere
             return CloudGenera.ErodeValueV2(shape, hi, layer.erosion, cov) * layer.density;
         }
 
+        // Doc 13: cumulonimbus = tall 3-D tower + wide anvil cap. Tower reuses the cumulus
+        // 3-D base/warp/detail at 8 km; the cap is ONE extra fixed-y base sample at half
+        // frequency, top-heightfielded (.70 + .30*cCap), with a 1.8x wider coverage.
+        private float CumulonimbusDensity(CloudLayerDTO layer, float2 h, float f, float altitude,
+            bool useDetail, float footKm, float noiseScale, float coverageMul,
+            float weatherType, float typeStrength)
+        {
+            float S = math.max(layer.scale, 0.1f) * noiseScale;
+            float aniso = math.max(layer.anisotropy, 1f);
+            // 3-D tower volume: 6 km layer * CUMULONIMBUS_VERT_STRETCH 3 = .405 noise units of altitude.
+            float slice = 0.31f + 0.37f * math.frac(layer.seed * 0.173f);
+            float3 q = new float3(h.x / (S * aniso),
+                f * (layer.thickness / S) * CloudGenera.CUMULONIMBUS_VERT_STRETCH + slice,
+                h.y / S) + layer.seed * new float3(13.17f, 5.21f, 7.63f);
+            // One 3-D domain warp sample, same pattern as cumulus.
+            float4 wn = SampleCloudBase(q * 0.45f + new float3(0.31f, 0.77f, 0.53f));
+            q += (new float3(wn.a, wn.g, wn.b) - 0.5f) * (2.0f * layer.warp);
+            float4 n = SampleCloudBase(q);
+            float low = 0.625f * n.g + 0.25f * n.b + 0.125f * n.a;
+            float raw = math.saturate((n.r + (1f - low)) / (1f + (1f - low)));
+            float cov = math.saturate(layer.coverage * coverageMul);
+            float c = CloudGenera.Cover(CloudGenera.Cdf(raw), cov);
+            if (c <= 0.001f) return 0f;
+            // Anvil field: ONE extra base sample, a fixed-y 2-D slice at half frequency
+            // (2x wider features), no second warp. Its coverage is wider than the tower's
+            // (CUMULONIMBUS_CAP_COVERAGE_MUL) so the cap spreads past the tower column.
+            float cCap = 0f;
+            if (f > CloudGenera.CUMULONIMBUS_CAP_MASK_LOW)
+            {
+                float capSlice = 0.43f + 0.19f * math.frac(layer.seed * 0.271f);
+                float4 cn = SampleCloudBase(new float3(
+                    h.x / (S * aniso * CloudGenera.CUMULONIMBUS_CAP_SCALE), capSlice,
+                    h.y / (S * CloudGenera.CUMULONIMBUS_CAP_SCALE)) + layer.seed * new float3(4.71f, 1.93f, 8.37f));
+                float lowCap = 0.625f * cn.g + 0.25f * cn.b + 0.125f * cn.a;
+                float rawCap = math.saturate((cn.r + (1f - lowCap)) / (1f + (1f - lowCap)));
+                float covCap = math.saturate(cov * CloudGenera.CUMULONIMBUS_CAP_COVERAGE_MUL);
+                cCap = CloudGenera.Cover(CloudGenera.Cdf(rawCap), covCap);
+            }
+            // Tower: flat base ramp + .60..1.0 tapered top heightfield (never the .62 cumulus dome).
+            float baseRamp = math.smoothstep(0f, CloudGenera.CUMULONIMBUS_BASE_SOFT, f);
+            float towerShape = CloudGenera.ShapeAmplitude(c, cov, cloudShapeV2) * baseRamp
+                * CloudGenera.CumulonimbusTopSlab(c, f);
+            // Cap: coverage-scaled shape * mask(.60..72 lift + top-heightfield upper fade) * anvil.
+            float anvil = math.saturate(layer.anvil);
+            float covCapShape = math.saturate(cov * CloudGenera.CUMULONIMBUS_CAP_COVERAGE_MUL);
+            float capShape = CloudGenera.ShapeAmplitude(cCap, covCapShape, cloudShapeV2)
+                * CloudGenera.CumulonimbusCapMask(cCap, f) * anvil;
+            // Bounded union before erosion: one shared shape, no tower+cap double count.
+            float shape = CloudGenera.CumulonimbusUnion(towerShape, capShape);
+            if (!useDetail || layer.erosion <= 0.001f) return shape * layer.density;
+            // 3-D detail in the same wind-stretched frame; footKm LOD guards as altocumulus.
+            float detailTile = math.max(layer.detailScale, 0.05f);
+            float3 qd = new float3(h.x / (detailTile * aniso), altitude / detailTile, h.y / detailTile)
+                + layer.seed * new float3(7.1f, 11.3f, 17.9f);
+            float hi = CloudGenera.WORLEY_MEAN;
+            if (CloudGenera.LodVisible(footKm, detailTile))
+                hi = CloudGenera.DetailHi(SampleCloudDetail(qd), footKm, detailTile);
+            float detailTile2 = detailTile * CloudGenera.DETAIL2_TILE_MUL;
+            if (CloudGenera.LodVisible(footKm, detailTile2))
+            {
+                float2 curl = SampleCloudCurl(new float2(qd.x, qd.z) * CloudGenera.CURL_FREQ);
+                float3 qd2 = qd * (detailTile / detailTile2);
+                float curlFade = cloudShapeV2 != 0 ? CloudGenera.DetailCurlFade(f) : 1f;
+                qd2.x += curl.x * CloudGenera.DETAIL_CURL_WARP * curlFade;
+                qd2.z += curl.y * CloudGenera.DETAIL_CURL_WARP * curlFade;
+                hi = math.saturate(hi + (CloudGenera.DetailHi(SampleCloudDetail(qd2), footKm, detailTile2) - CloudGenera.WORLEY_MEAN) * CloudGenera.DETAIL2_MIX);
+            }
+            hi = math.lerp(hi, 1f - hi, math.saturate(f * 10f));
+            // Cumulus-like wisp mix (.38): same 8-cell LOD guard + height fade as altocumulus.
+            float wispMix = CloudGenera.WispMix(layer.kind);
+            if (wispMix > 0.001f)
+            {
+                float ws = detailTile * CloudGenera.WISP_TILE;
+                if (CloudGenera.LodVisible(footKm, ws))
+                {
+                    float3 qw = new float3(h.x / (ws * aniso), altitude / ws, h.y / ws)
+                        + layer.seed * new float3(3.3f, 7.7f, 2.9f);
+                    float wi = CloudGenera.WispHi(SampleCloudWisp(qw), footKm, ws);
+                    wi = math.lerp(wi, 1f - wi, math.saturate(f * 10f));
+                    hi = math.lerp(hi, wi, wispMix);
+                }
+            }
+            if (cloudShapeV2 != 0)
+                return CloudGenera.ErodeValueV2(shape, hi, layer.erosion, cov) * layer.density;
+            return CloudGenera.ErodeValue(shape, hi, layer.erosion) * layer.density;
+        }
         // </cloud-parity:families>
 
         private float CloudDensityAt(CloudLayerDTO layer, float3 pos, bool useDetail,
@@ -1315,7 +1401,10 @@ namespace DivisionEngine.Rendering.Atmosphere
             float noiseScale = orbitalView != 0 ? 5.5f : 1f;
 
             float d;
-            if (layer.kind == 0)
+            if (layer.kind == 5)
+                d = CumulonimbusDensity(layer, h, f, altitude, useDetail, footKm, noiseScale, coverageMul,
+                    weatherType, typeStrength);
+            else if (layer.kind == 0)
                 d = CumulusDensity(layer, h, f, altitude, useDetail, footKm, noiseScale, coverageMul);
             else if (layer.kind == 4)
             {

@@ -108,7 +108,8 @@ namespace DivisionEngine.Rendering
         private const float CloudHistoryParallaxLimitDegrees = 1f;
         // 4 = doc 07 static hardware cloud-noise sampler (bumped on the shader change).
         // 5 = doc 08 mean-depth meta.y (km): historyMeta.y stores the previous frame's mean cloud depth.
-        private const int CloudHistorySchema = 5;
+        // 6 = doc 13: the anvil field is part of the layer DTO and history key.
+        private const int CloudHistorySchema = 6;
 
         /// <summary>The enabled Environment whose values the active world rendered with.</summary>
         private Components.Environment? GetActiveAtmosphereEnvironment()
@@ -146,7 +147,7 @@ namespace DivisionEngine.Rendering
         private static CloudLayerDTO ToCloudLayerDto(bool enabled, CloudLayerKind kind,
             float coverage, float density, float baseAltitude, float thickness, float scale,
             float detailScale, float speed, float seed, float anisotropy, float erosion, float warp,
-            float lighting, int steps, float weatherInfluence)
+            float lighting, int steps, float anvil, float weatherInfluence)
         {
             return new CloudLayerDTO
             {
@@ -165,6 +166,7 @@ namespace DivisionEngine.Rendering
                 warp = warp,
                 lighting = lighting,
                 steps = steps,
+                anvil = anvil,
                 weatherInfluence = weatherInfluence,
             };
         }
@@ -182,22 +184,22 @@ namespace DivisionEngine.Rendering
                 clouds.cloud0Coverage, clouds.cloud0Density, clouds.cloud0BaseAltitude, clouds.cloud0Thickness,
                 clouds.cloud0Scale, clouds.cloud0DetailScale, clouds.cloud0Speed, clouds.cloud0Seed,
                 clouds.cloud0Anisotropy, clouds.cloud0Erosion, clouds.cloud0Warp, clouds.cloud0Lighting,
-                clouds.cloud0Steps, clouds.cloud0WeatherInfluence));
+                clouds.cloud0Steps, clouds.cloud0Anvil, clouds.cloud0WeatherInfluence));
             if (count > 1) layers.Add(ToCloudLayerDto(clouds.cloud1Enabled, clouds.cloud1Kind,
                 clouds.cloud1Coverage, clouds.cloud1Density, clouds.cloud1BaseAltitude, clouds.cloud1Thickness,
                 clouds.cloud1Scale, clouds.cloud1DetailScale, clouds.cloud1Speed, clouds.cloud1Seed,
                 clouds.cloud1Anisotropy, clouds.cloud1Erosion, clouds.cloud1Warp, clouds.cloud1Lighting,
-                clouds.cloud1Steps, clouds.cloud1WeatherInfluence));
+                clouds.cloud1Steps, clouds.cloud1Anvil, clouds.cloud1WeatherInfluence));
             if (count > 2) layers.Add(ToCloudLayerDto(clouds.cloud2Enabled, clouds.cloud2Kind,
                 clouds.cloud2Coverage, clouds.cloud2Density, clouds.cloud2BaseAltitude, clouds.cloud2Thickness,
                 clouds.cloud2Scale, clouds.cloud2DetailScale, clouds.cloud2Speed, clouds.cloud2Seed,
                 clouds.cloud2Anisotropy, clouds.cloud2Erosion, clouds.cloud2Warp, clouds.cloud2Lighting,
-                clouds.cloud2Steps, clouds.cloud2WeatherInfluence));
+                clouds.cloud2Steps, clouds.cloud2Anvil, clouds.cloud2WeatherInfluence));
             if (count > 3) layers.Add(ToCloudLayerDto(clouds.cloud3Enabled, clouds.cloud3Kind,
                 clouds.cloud3Coverage, clouds.cloud3Density, clouds.cloud3BaseAltitude, clouds.cloud3Thickness,
                 clouds.cloud3Scale, clouds.cloud3DetailScale, clouds.cloud3Speed, clouds.cloud3Seed,
                 clouds.cloud3Anisotropy, clouds.cloud3Erosion, clouds.cloud3Warp, clouds.cloud3Lighting,
-                clouds.cloud3Steps, clouds.cloud3WeatherInfluence));
+                clouds.cloud3Steps, clouds.cloud3Anvil, clouds.cloud3WeatherInfluence));
             return layers.ToArray();
         }
 
@@ -951,6 +953,7 @@ namespace DivisionEngine.Rendering
                 h.Add(l.baseAltitude); h.Add(l.thickness); h.Add(l.scale); h.Add(l.detailScale);
                 h.Add(l.speed); h.Add(l.seed);
                 h.Add(l.anisotropy); h.Add(l.erosion); h.Add(l.warp); h.Add(l.lighting); h.Add(l.steps);
+                h.Add(l.anvil);
                 h.Add(l.weatherInfluence);
             }
             return h.ToHashCode();

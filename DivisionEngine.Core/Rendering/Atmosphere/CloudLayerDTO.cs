@@ -17,6 +17,7 @@ namespace DivisionEngine.Rendering.Atmosphere
         Stratus = 2,
         Altocumulus = 3,
         Cirrus = 4,
+        Cumulonimbus = 5,
     }
 
     /// <summary>
@@ -70,8 +71,9 @@ namespace DivisionEngine.Rendering.Atmosphere
 
         /// <summary>
         /// Builds one layer from the shared kind profile. <c>enabled</c> and <c>seed</c> are
-        /// deliberately caller-owned (they are not profile fields); anvil stays zero and
-        /// weatherInfluence defaults to full.
+        /// deliberately caller-owned (they are not profile fields); anvil comes from the
+        /// profile (0 for non-cumulonimbus, 1 for cumulonimbus) and weatherInfluence
+        /// defaults to full.
         /// </summary>
         private static CloudLayerDTO FromProfile(CloudLayerKind kind, bool enabled, float seed)
         {
@@ -93,6 +95,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 warp = p.warp,
                 lighting = p.lighting,
                 steps = p.steps,
+                anvil = p.anvil,
                 weatherInfluence = 1f,
             };
         }

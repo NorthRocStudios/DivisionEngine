@@ -12,9 +12,10 @@ namespace DivisionEngine.Rendering.Atmosphere
     /// <summary>
     /// Profile-owned field values for one cloud genus: the natural altitude, thickness, scale,
     /// coverage, density and the round-3 generator tuning (wind-aligned anisotropy, detail
-    /// erosion, domain-warp amplitude, lighting softness and Medium view-step budget).
-    /// <c>enabled</c>, <c>seed</c> and the reserved anvil slot are deliberately not part of
-    /// a profile: switching kind must not skin an existing layer's identity or visibility.
+    /// erosion, domain-warp amplitude, lighting softness and Medium view-step budget), plus
+    /// the cumulonimbus anvil strength.
+    /// <c>enabled</c> and <c>seed</c> are deliberately not part of a profile: switching kind
+    /// must not skin an existing layer's identity or visibility.
     /// </summary>
     public readonly struct CloudLayerProfile
     {
@@ -30,10 +31,11 @@ namespace DivisionEngine.Rendering.Atmosphere
         public readonly float warp;
         public readonly float lighting;
         public readonly int steps;
+        public readonly float anvil;
 
         public CloudLayerProfile(float coverage, float density, float baseAltitude, float thickness,
             float scale, float detailScale, float speed, float anisotropy, float erosion, float warp,
-            float lighting, int steps)
+            float lighting, int steps, float anvil)
         {
             this.coverage = coverage;
             this.density = density;
@@ -47,6 +49,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             this.warp = warp;
             this.lighting = lighting;
             this.steps = steps;
+            this.anvil = anvil;
         }
     }
 
@@ -90,17 +93,29 @@ namespace DivisionEngine.Rendering.Atmosphere
 
         // The kind profiles. Order matches the CloudLayerProfile constructor:
         // coverage, density, baseAltitude, thickness, scale, detailScale, speed,
-        // anisotropy, erosion, warp, lighting, steps.
+        // anisotropy, erosion, warp, lighting, steps, anvil.
         private static readonly CloudLayerProfile CumulusProfile = new(
-            0.50f, 0.60f, 1.5f, 2.0f, 12f, 2.0f, 1.00f, 1.0f, 0.65f, 0.17f, 0.00f, 36);
+            0.50f, 0.60f, 1.5f, 2.0f, 12f, 2.0f, 1.00f, 1.0f, 0.65f, 0.17f, 0.00f, 36, 0f);
+        // Stratocumulus defaults: user editor tweak (2026-12-24 14:56): coverage .92, density .95,
+        // base 3.7 km, thickness 1.0, scale 15, detail 1.26, speed 2.80, aniso 1.0, erosion .32,
+        // warp .18, lighting .40, steps 20, anvil 0.
         private static readonly CloudLayerProfile StratocumulusProfile = new(
-            0.82f, 0.95f, 1.0f, 1.38f, 10f, 1.8f, 2.80f, 2.84f, 0.22f, 0.38f, 0.40f, 20);
+            0.92f, 0.95f, 3.7f, 1.0f, 15f, 1.26f, 2.80f, 1.0f, 0.32f, 0.18f, 0.40f, 20, 0f);
         private static readonly CloudLayerProfile StratusProfile = new(
-            0.69f, 0.75f, 0.6f, 0.45f, 40f, 4.0f, 0.60f, 1.0f, 0.15f, 0.08f, 0.60f, 12);
+            0.69f, 0.75f, 0.6f, 0.45f, 40f, 4.0f, 0.60f, 1.0f, 0.15f, 0.08f, 0.60f, 12, 0f);
+        // Altocumulus defaults: user editor tweak (2026-12-24 14:39): coverage .60, density .65,
+        // base 3.61 km, thickness .55, scale 6, detail 1, speed .55, aniso 1.6, erosion .30,
+        // warp .05, lighting .28, steps 14, anvil 0.
         private static readonly CloudLayerProfile AltocumulusProfile = new(
-            0.90f, 0.55f, 1.9f, 0.55f, 6f, 1.0f, 0.55f, 1.6f, 0.30f, 0.25f, 0.28f, 14);
+            0.60f, 0.65f, 3.61f, 0.55f, 6f, 1.0f, 0.55f, 1.6f, 0.30f, 0.05f, 0.28f, 14, 0f);
         private static readonly CloudLayerProfile CirrusProfile = new(
-            0.523f, 0.85f, 8.0f, 0.45f, 90f, 8.0f, 0.30f, 12.0f, 0.20f, 0.60f, 1.00f, 6);
+            0.523f, 0.85f, 8.0f, 0.45f, 90f, 8.0f, 0.30f, 12.0f, 0.20f, 0.60f, 1.00f, 6, 0f);
+        // Doc 13: a thunderstorm tower. Profile values are the user's editor tweak (2026-12-24):
+        // 6 km deep (base 1.0 km), 44.48 km base scale, detail 5, erosion .62, warp .10,
+        // wind stretch 1 (round towers), lighting .05, 44 Medium steps, full-strength anvil (1.0),
+        // coverage .36, density .55.
+        private static readonly CloudLayerProfile CumulonimbusProfile = new(
+            0.36f, 0.55f, 1.0f, 6.0f, 44.48f, 5.0f, 0.75f, 1.0f, 0.62f, 0.10f, 0.05f, 44, 1.0f);
 
         /// <summary>Returns the profile for <paramref name="kind"/>; unknown values fall back to Cumulus.</summary>
         public static CloudLayerProfile Get(CloudLayerKind kind) => kind switch
@@ -110,6 +125,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             CloudLayerKind.Stratus => StratusProfile,
             CloudLayerKind.Altocumulus => AltocumulusProfile,
             CloudLayerKind.Cirrus => CirrusProfile,
+            CloudLayerKind.Cumulonimbus => CumulonimbusProfile,
             _ => CumulusProfile,
         };
 
@@ -128,8 +144,8 @@ namespace DivisionEngine.Rendering.Atmosphere
             => Apply(clouds, layer, GetKind(clouds, layer));
 
         /// <summary>
-        /// Sets slot <paramref name="layer"/> to <paramref name="kind"/> and writes all twelve
-        /// profile-owned fields. Never touches enabled, seed or anvil.
+        /// Sets slot <paramref name="layer"/> to <paramref name="kind"/> and writes all thirteen
+        /// profile-owned fields (including the anvil strength). Never touches enabled or seed.
         /// </summary>
         public static void Apply(CloudSettings clouds, int layer, CloudLayerKind kind)
         {
@@ -151,6 +167,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     clouds.cloud0Warp = p.warp;
                     clouds.cloud0Lighting = p.lighting;
                     clouds.cloud0Steps = p.steps;
+                    clouds.cloud0Anvil = p.anvil;
                     break;
                 case 1:
                     clouds.cloud1Kind = kind;
@@ -166,6 +183,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     clouds.cloud1Warp = p.warp;
                     clouds.cloud1Lighting = p.lighting;
                     clouds.cloud1Steps = p.steps;
+                    clouds.cloud1Anvil = p.anvil;
                     break;
                 case 2:
                     clouds.cloud2Kind = kind;
@@ -181,6 +199,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     clouds.cloud2Warp = p.warp;
                     clouds.cloud2Lighting = p.lighting;
                     clouds.cloud2Steps = p.steps;
+                    clouds.cloud2Anvil = p.anvil;
                     break;
                 case 3:
                     clouds.cloud3Kind = kind;
@@ -196,6 +215,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     clouds.cloud3Warp = p.warp;
                     clouds.cloud3Lighting = p.lighting;
                     clouds.cloud3Steps = p.steps;
+                    clouds.cloud3Anvil = p.anvil;
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(layer));
@@ -236,6 +256,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     AddEdit(result, "cloud0", "Warp", clouds.cloud0Warp, p.warp);
                     AddEdit(result, "cloud0", "Lighting", clouds.cloud0Lighting, p.lighting);
                     AddEdit(result, "cloud0", "Steps", clouds.cloud0Steps, p.steps);
+                    AddEdit(result, "cloud0", "Anvil", clouds.cloud0Anvil, p.anvil);
                     break;
                 case 1:
                     AddEdit(result, "cloud1", "Coverage", clouds.cloud1Coverage, p.coverage);
@@ -250,6 +271,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     AddEdit(result, "cloud1", "Warp", clouds.cloud1Warp, p.warp);
                     AddEdit(result, "cloud1", "Lighting", clouds.cloud1Lighting, p.lighting);
                     AddEdit(result, "cloud1", "Steps", clouds.cloud1Steps, p.steps);
+                    AddEdit(result, "cloud1", "Anvil", clouds.cloud1Anvil, p.anvil);
                     break;
                 case 2:
                     AddEdit(result, "cloud2", "Coverage", clouds.cloud2Coverage, p.coverage);
@@ -264,6 +286,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     AddEdit(result, "cloud2", "Warp", clouds.cloud2Warp, p.warp);
                     AddEdit(result, "cloud2", "Lighting", clouds.cloud2Lighting, p.lighting);
                     AddEdit(result, "cloud2", "Steps", clouds.cloud2Steps, p.steps);
+                    AddEdit(result, "cloud2", "Anvil", clouds.cloud2Anvil, p.anvil);
                     break;
                 case 3:
                     AddEdit(result, "cloud3", "Coverage", clouds.cloud3Coverage, p.coverage);
@@ -278,6 +301,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     AddEdit(result, "cloud3", "Warp", clouds.cloud3Warp, p.warp);
                     AddEdit(result, "cloud3", "Lighting", clouds.cloud3Lighting, p.lighting);
                     AddEdit(result, "cloud3", "Steps", clouds.cloud3Steps, p.steps);
+                    AddEdit(result, "cloud3", "Anvil", clouds.cloud3Anvil, p.anvil);
                     break;
             }
             edits = result;

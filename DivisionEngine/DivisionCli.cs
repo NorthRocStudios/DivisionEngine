@@ -1047,7 +1047,7 @@ namespace DivisionEngine.Editor
                 float? skyGain = GetOptionalFloat(args, "--sky-ambient-gain");
                 if (skyGain is not null) RenderPipeline.SkyAmbientGain = System.Math.Clamp(skyGain.Value, 0f, 8f);
 
-                // Kind pre-pass: an explicit kind flag replaces all twelve profile-owned fields
+                // Kind pre-pass: an explicit kind flag replaces all thirteen profile-owned fields
                 // for its layer first. Every other cloud flag is applied in the loop below, so
                 // argument order does not change the result (--cloud0-coverage x --cloud0-kind K
                 // and the reverse both end at K's profile with coverage x).
@@ -1057,7 +1057,7 @@ namespace DivisionEngine.Editor
                     if (kindText is null) continue;
                     if (!Enum.TryParse<CloudLayerKind>(kindText, true, out CloudLayerKind k) ||
                         !Enum.IsDefined(k))
-                        throw new ArgumentException($"--cloud{i}-kind expects cumulus, stratocumulus, stratus, altocumulus or cirrus.");
+                        throw new ArgumentException($"--cloud{i}-kind expects cumulus, stratocumulus, stratus, altocumulus, cirrus or cumulonimbus.");
                     SetCloudLayerKind(clouds, i, k);
                     CloudKindProfiles.Apply(clouds, i);
                 }
@@ -1315,6 +1315,7 @@ namespace DivisionEngine.Editor
             ("erosion", "Erosion", 0f, 1f),
             ("warp", "Warp", 0f, 1f),
             ("lighting", "Lighting", 0f, 1f),
+            ("anvil", "Anvil", 0f, 1f),
             ("seed", "Seed", -100f, 100f),
             ("weather-influence", "WeatherInfluence", 0f, 1f),
         ];
