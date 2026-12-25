@@ -1453,14 +1453,16 @@ namespace DivisionEngine.Rendering.Atmosphere
             int taps = CloudGenera.LightConeTaps(layer.kind);
             if (cloudLightTapCap > 0 && taps > cloudLightTapCap) taps = cloudLightTapCap;
             if (taps <= 0) return 0f;
-            float stepLen = layer.thickness / 3.5f;
+            // Cloud-lighting follow-up: subdivide the cone (same span, half stride).
+            taps *= CloudGenera.LIGHT_CONE_TAP_MULT;
+            float stepLen = layer.thickness / (3.5f * CloudGenera.LIGHT_CONE_TAP_MULT);
             float coneJitter = cloudLightLegacy != 0 ? math.frac(lightJitter + layer.seed * 0.173f) : 0.5f;
             float farJitter = math.frac(lightJitter * 1.618f + layer.seed * 0.291f + 0.37f);
             float tau = 0f;
             for (int i = 0; i < taps; i++)
             {
                 float t = stepLen * (i + 0.08f + 0.84f * coneJitter);
-                bool detailLight = cloudLightLegacy == 0 && cloudQuality == 2 && i < CloudGenera.DETAIL_LIGHT_TAPS
+                bool detailLight = cloudLightLegacy == 0 && cloudQuality == 2 && i < CloudGenera.DETAIL_LIGHT_TAPS * CloudGenera.LIGHT_CONE_TAP_MULT
                     && viewDistanceKm < CloudGenera.DETAIL_LIGHT_VIEW_KM;
                 float d = CloudDensityAt(layer, pos + sunDir * t, detailLight,
                     detailLight ? viewDistanceKm : 0f, stepLen, coverageMul, weatherType, typeStrength);

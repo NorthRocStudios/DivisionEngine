@@ -538,16 +538,22 @@ namespace DivisionEngine.Rendering.Atmosphere
             return (1f / (4f * 3.14159265358979f)) * (1f - g2) / (denom * math.sqrt(denom));
         }
 
-        // ---- Light transport (doc 03) ------------------------------------------------
-        // The direct sun term is a two-octave multiple-scattering sum. Each octave is a
-        // symmetric pair of Henyey-Greenstein lobes (+g / -g), attenuated by exp(-tau*ms^o)
-        // and weighted by ms^o. The first octave's eccentricity opens with lighting softness
+        // ---- Light transport (doc 03, extended by the cloud-lighting follow-up) ---------
+        // The direct sun term is a multiple-scattering octave sum. Each octave is a symmetric
+        // pair of Henyey-Greenstein lobes (+g / -g), attenuated by exp(-tau*ms^o) and weighted
+        // by ms^o. The first octave's eccentricity opens with lighting softness
         // (MS_ECCENTRICITY -> MS_ECCENTRICITY_SOFT) so ice (soft=1) keeps a forward glow.
         // MS_LIGHT_GAIN is the single energy calibration scalar (clear-midday luminance gate).
+        // Cloud-lighting follow-up: this used to stop at two octaves. At Cb density a cone tap
+        // is worth 15-35 optical depths and the 2-octave sum died by tau~3, so the lit ->
+        // shadow edge read as a hard cliff. Four octaves of the same a=b=c=.5 series carry
+        // the mid-tau tail further (measured midtone .5-.8 share .119 -> .163, mean Y .445 ->
+        // .444 on the Cb repro; see results/33-cloud-lighting-hard-edge-result.md).
         public const float MS_FACTOR = 0.5f;
         public const float MS_ECCENTRICITY = 0.70f;
         public const float MS_ECCENTRICITY_SOFT = 0.82f;
         public const float MS_LIGHT_GAIN = 1.0f;
+        public const int MS_OCTAVES = 4;
         public const float SOFT_MS_GAIN = 1.50f;
         public const float SOFT_SUN_GAIN = 0.70f;
         public const float SOFT_AMB_GAIN = 1.50f;
@@ -569,23 +575,40 @@ namespace DivisionEngine.Rendering.Atmosphere
         public const int DETAIL_LIGHT_TAPS = 2;
         public const float DETAIL_LIGHT_VIEW_KM = 25.0f;
 
+        // Cloud-lighting follow-up: HZD/Nubis use 5-6 cone light samples; our 3 samples at
+        // stepLen = thickness/3.5 made the tau estimate near-binary (one tap = 15-35 tau).
+        // Two sub-steps per cone tap (6 taps, same span, half the stride; detail-lit on the
+        // same share of taps) widened the measured bright->dark transition from 1-4 px to
+        // 6-8 px, and to 14-32 px combined with MS_OCTAVES = 4.
+        public const int LIGHT_CONE_TAP_MULT = 2;
+
         /// <summary>
-        /// Two-octave multiple-scattering sum (no sun transmittance, sunGain or calibration
+        /// MS_OCTAVES-octave multiple-scattering sum (no sun transmittance, sunGain or calibration
         /// gain). P_o is the shared +g_o / -g_o phase pair; the powder multiplier applies to
-        /// the single-scatter (first) octave only. Pure CPU-callable so it can be inspected
-        /// without a GPU.
+        /// the single-scatter (first) octave only. Octave i uses ms^i weight and extinction
+        /// (a = b = c = ms), matching HDRP/Hillaire's series; MS_OCTAVES=4 extends the tail.
+        /// Pure CPU-callable so it can be inspected without a GPU.
         /// </summary>
         public static float CloudTwoOctaveMs(float cosSunView, float tau, float soft, float powder)
         {
             float s = math.saturate(soft);
             float ms = MS_FACTOR;
             float g0 = math.lerp(MS_ECCENTRICITY, MS_ECCENTRICITY_SOFT, s);
-            float g1 = g0 * ms;
             float p0 = CloudPhase(cosSunView, g0) + CloudPhase(cosSunView, -g0);
-            float p1 = CloudPhase(cosSunView, g1) + CloudPhase(cosSunView, -g1);
             float msGain = math.lerp(1f, SOFT_MS_GAIN, s);
-            return powder * math.exp(-tau) * p0
-                + msGain * ms * math.exp(-tau * ms) * p1;
+            float sum = powder * math.exp(-tau) * p0;
+            float g = g0 * ms;
+            float ext = ms;
+            float weight = msGain * ms;
+            for (int i = 1; i < MS_OCTAVES; i++)
+            {
+                float p = CloudPhase(cosSunView, g) + CloudPhase(cosSunView, -g);
+                sum += weight * math.exp(-tau * ext) * p;
+                weight *= ms;
+                g *= ms;
+                ext *= ms;
+            }
+            return sum;
         }
 
         /// <summary>HDRP-style view/sun-gated powder multiplier for the single-scatter octave.</summary>
