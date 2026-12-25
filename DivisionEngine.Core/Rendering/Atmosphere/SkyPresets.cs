@@ -81,19 +81,6 @@ namespace DivisionEngine.Rendering.Atmosphere
             float sunIntensity = 8f, lightIntensity = 1f, exposure = 12f;
             float aerosol = 1f, ozone = 1f, multiScatter = 1f, groundAlbedo = 0.30f;
             bool cloudsOn = true;
-            // Round-4 weather coverage: per-preset starting strength (doc 01). Retune after
-            // the contact sheet; 0 = the round-3 uniform blanket.
-            float weatherStrength = 0.65f;
-            float weatherStreetStretch = 1f;
-            // Round-4 weather scale (doc 27): 80 km default; clear-midday retunes to 60 after the
-            // 4-octave field (tile std .146 @80 -> .173 @60) while the others stay best at 80.
-            float weatherScaleKm = 80f;
-            // Round-4 weather types (doc 02): per-preset species blend strength; .5 = round,
-            // 0 = round-3 deck only. Values start modest and are tuned from captures.
-            float weatherTypeStrength = 0.55f;
-            // Round-4 weather detail (doc 27): 4x/8x octave strength. 1 = the tuned four-octave
-            // field for every preset; 0 is the exact 01/02 two-octave field (A/B switch).
-            float weatherDetailStrength = 1f;
             // Doc 18 screen-space sun shafts: on for every preset (the effect self-gates when the
             // sun is out of view, so the default camera sees no change); golden-hour / pink-sunset
             // are tuned slightly higher after capture review.
@@ -107,14 +94,6 @@ namespace DivisionEngine.Rendering.Atmosphere
                     clouds.cloud0Coverage = 0.35f;
                     clouds.cloud1Coverage = 0.24f;
                     clouds.cloud2Coverage = 0.45f;
-                    // Retuned from the doc's .65 after the contrast curve: .65 gave 1.91x the
-                    // baseline tile std, .85 gives 2.32x (contact sheet: results/01-weather-coverage-result.md).
-                    weatherStrength = 0.85f;
-                    weatherTypeStrength = 0.35f;
-                    // Doc 27 retune: the finer field still reads best for clear-midday at 60 km
-                    // (tile std .173 vs .146 @80) with the street stretch now readable (2).
-                    weatherScaleKm = 60f;
-                    weatherStreetStretch = 2f;
                     break;
                 case "golden-hour":
                     elevationDeg = 9f; azimuthDeg = -70f; exposure = 15.5f;
@@ -123,8 +102,6 @@ namespace DivisionEngine.Rendering.Atmosphere
                     clouds.cloud0Coverage = 0.396f; clouds.cloud1Coverage = 0.288f; clouds.cloud2Coverage = 0.42f;
                     clouds.cloud0Thickness = 3.7f; clouds.cloud0Scale = 16f; clouds.cloud0DetailScale = 2.4f;
                     clouds.cloud0Density = 1.25f;
-                    weatherStrength = 0.65f;
-                    weatherTypeStrength = 0.45f;
                     sunShaftStrength = 0.60f;
                     break;
                 case "pink-sunset":
@@ -134,8 +111,6 @@ namespace DivisionEngine.Rendering.Atmosphere
                     clouds.cloud0Coverage = 0.385f; clouds.cloud1Coverage = 0.336f; clouds.cloud2Coverage = 0.42f;
                     clouds.cloud0Thickness = 3.8f; clouds.cloud0Scale = 16f; clouds.cloud0DetailScale = 2.4f;
                     clouds.cloud0Density = 1.25f;
-                    weatherStrength = 0.65f;
-                    weatherTypeStrength = 0.45f;
                     sunShaftStrength = 0.55f;
                     break;
                 case "superstorm":
@@ -158,8 +133,6 @@ namespace DivisionEngine.Rendering.Atmosphere
                     clouds.cloud1Coverage = 0.50f;
                     clouds.cloud2Coverage = 0.30f; clouds.cloud3Coverage = 0.28f;
                     clouds.cloud1Density = 0.70f;
-                    weatherStrength = 0.85f;
-                    weatherTypeStrength = 0.55f;
                     break;
                 case "blue-hour":
                     elevationDeg = -5f; azimuthDeg = -76f; exposure = 20f;
@@ -167,8 +140,6 @@ namespace DivisionEngine.Rendering.Atmosphere
                     aerosol = 1.4f; ozone = 1.7f; multiScatter = 1.0f;
                     clouds.cloud0Coverage = 0.315f; clouds.cloud1Coverage = 0.216f; clouds.cloud2Coverage = 0.28f;
                     clouds.cloud0Thickness = 3.2f; clouds.cloud0Density = 0.9f;
-                    weatherStrength = 0.5f;
-                    weatherTypeStrength = 0.40f;
                     break;
                 case "high-cirrus":
                     elevationDeg = 34f; azimuthDeg = -50f; exposure = 12.5f;
@@ -176,8 +147,6 @@ namespace DivisionEngine.Rendering.Atmosphere
                     clouds.cloud0Coverage = 0.094f;
                     clouds.cloud1Coverage = 0.24f;
                     clouds.cloud2Coverage = 0.55f;
-                    weatherStrength = 0.45f;
-                    weatherTypeStrength = 0.35f;
                     break;
                 case "hazy-hills":
                     elevationDeg = 21f; azimuthDeg = -68f; exposure = 14f;
@@ -186,44 +155,29 @@ namespace DivisionEngine.Rendering.Atmosphere
                     clouds.cloud0Coverage = 0.326f;
                     clouds.cloud1Coverage = 0.216f;
                     clouds.cloud2Coverage = 0.25f;
-                    weatherStrength = 0.45f;
-                    weatherTypeStrength = 0.40f;
                     break;
                 case "clear-sky":
                     elevationDeg = 50f; azimuthDeg = -62f; exposure = 12.5f;
                     aerosol = 0.8f; ozone = 1.0f; cloudsOn = false;
-                    weatherStrength = 0.65f;
-                    weatherTypeStrength = 0.35f;
                     break;
                 case "fair-cumulus":
                     ApplySingleFamily(clouds, CloudLayerKind.Cumulus);
-                    weatherStrength = 0.65f;
-                    weatherTypeStrength = 0.45f;
                     break;
                 case "overcast-stratus":
                     ApplySingleFamily(clouds, CloudLayerKind.Stratus);
                     clouds.cloud0Coverage = 1.0f;
-                    weatherStrength = 0.55f;
-                    weatherTypeStrength = 0.35f;
                     break;
                 case "alto-field":
                     ApplySingleFamily(clouds, CloudLayerKind.Altocumulus);
                     // Doc 31 Stage B retune: with the 3-D deck this coverage fills 78.6% of the
                     // sky here; 0.83 restores the 72.8% pre-Stage-B cover.
                     clouds.cloud0Coverage = 0.83f;
-                    weatherStrength = 0.45f;
-                    weatherScaleKm = 50f;
-                    weatherTypeStrength = 0.55f;
                     break;
                 case "cirrus-veil":
                     ApplySingleFamily(clouds, CloudLayerKind.Cirrus);
-                    weatherStrength = 0.45f;
-                    weatherTypeStrength = 0.40f;
                     break;
                 case "thunderhead":
                     ApplySingleFamily(clouds, CloudLayerKind.Cumulonimbus);
-                    weatherStrength = 0.70f;
-                    weatherTypeStrength = 0.35f;
                     break;
                 default:
                     throw new ArgumentException(
@@ -231,11 +185,6 @@ namespace DivisionEngine.Rendering.Atmosphere
             }
 
             clouds.cloudsEnabled = cloudsOn;
-            clouds.cloudWeatherStrength = weatherStrength;
-            clouds.cloudWeatherScaleKm = weatherScaleKm;
-            clouds.cloudWeatherStreetStretch = weatherStreetStretch;
-            clouds.cloudWeatherTypeStrength = weatherTypeStrength;
-            clouds.cloudWeatherDetailStrength = weatherDetailStrength;
             env.atmosphereAerosol = aerosol;
             env.atmosphereOzone = ozone;
             env.atmosphereMultiScatter = multiScatter;

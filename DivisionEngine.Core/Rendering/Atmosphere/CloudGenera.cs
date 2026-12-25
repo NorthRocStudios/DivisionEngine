@@ -104,98 +104,6 @@ namespace DivisionEngine.Rendering.Atmosphere
         }
 
         /// <summary>
-        /// World-anchored weather-map lookup: world XZ plus one wind-drift offset, divided
-        /// by the weather tile size in km. The generated map is tileable so the result may
-        /// be wrapped (frac) or filtered with integer wrapping. World-anchored, NOT
-        /// camera-relative: the same world point reads the same coverage as the camera pans.
-        /// </summary>
-        public static float2 WeatherUV(float2 xzKm, float scaleKm, float2 windOffsetKm)
-        {
-            return (xzKm + windOffsetKm) / math.max(scaleKm, 1e-3f);
-        }
-
-        /// <summary>
-        /// Weather lookup stretched along the wind axis into cumulus streets: the along-wind
-        /// coordinate is divided by streetStretch (2-4 reads as long parallel bands). The
-        /// stretch happens in the wind frame and rotates back to the world-oriented UV, so
-        /// streetStretch = 1 returns exactly WeatherUV.
-        /// </summary>
-        public static float2 WeatherStreetUV(float2 xzKm, float scaleKm, float2 windOffsetKm,
-            float2 wind, float streetStretch)
-        {
-            float2 uv = WeatherUV(xzKm, scaleKm, windOffsetKm);
-            float stretch = math.max(streetStretch, 1f);
-            if (stretch <= 1.0001f) return uv;
-            float len = math.length(wind);
-            float2 wd = len > 1e-5f ? wind / len : new float2(0.8f, 0.2f);
-            float2 perp = new float2(-wd.y, wd.x);
-            float along = math.dot(uv, wd) / stretch;
-            float across = math.dot(uv, perp);
-            return wd * along + perp * across;
-        }
-
-        /// <summary>
-        /// Local coverage multiplier from a 0..1 weather sample: lerp(1 - strength,
-        /// 1 + strength, w). Strength 0 returns exactly 1 (the round-3 blanket look);
-        /// strength 1 gives a 0..2 sweep. The caller saturates layer.coverage * multiplier
-        /// inside the family's Cover().
-        /// </summary>
-        public static float WeatherCoverageMul(float w, float strength)
-        {
-            float s = math.saturate(strength);
-            return math.lerp(1f - s, 1f + s, math.saturate(w));
-        }
-
-        // ---- Weather type species (doc 02) -----------------------------------------
-        // Type 0 is the streaky species, .5..1 is the round species (the round-3 deck).
-        // The streaky recipe re-samples the same 2D slice with the along-wind coordinate
-        // stretched 2.5x and the Worley cell field weakened to 35 %.
-        public const float DECK_STREAK_STRETCH = 2.5f;
-        public const float DECK_STREAK_CELL_SCALE = 0.35f;
-        // Small type-driven shape nudges: streaky regions (type < .5) flatten toward a
-        // stratus top and weaken cells; type 1 leans rounder/heaped; .5 is neutral.
-        public const float DECK_TYPE_CELL_AMOUNT = 0.30f;
-        public const float DECK_TYPE_TOP_SOFT_AMOUNT = 0.30f;
-
-        /// <summary>
-        /// Species weights from the 0..1 weather type scalar: type 0 = streaky, .5 = round,
-        /// 1 = round. wStreak = saturate((.5 - type) * 2) * strength; wRound = 1 - wStreak.
-        /// Strength 0 gives wStreak exactly 0, so the round-3 deck is unchanged.
-        /// </summary>
-        public static void SpeciesWeights(float type, float strength, out float wStreak, out float wRound)
-        {
-            wStreak = math.saturate((0.5f - math.saturate(type)) * 2f) * math.saturate(strength);
-            wRound = 1f - wStreak;
-        }
-
-        /// <summary>Linear blend of the two deck CDF shape fields before Cover().</summary>
-        public static float BlendShape(float roundShape, float streakShape, float wStreak)
-        {
-            return math.lerp(roundShape, streakShape, math.saturate(wStreak));
-        }
-
-        /// <summary>
-        /// Cheap type modulation of the deck cell mix: type 0 (streaky) lowers it toward a
-        /// smoother sheet, type 1 (round) raises it toward cellular heaps, .5 is neutral.
-        /// The amount scales with type strength; strength 0 returns DeckCellMix exactly.
-        /// </summary>
-        public static float DeckTypeCellMix(int kind, float type, float strength)
-        {
-            float d = (math.saturate(type) - 0.5f) * 2f;
-            return DeckCellMix(kind) * (1f + d * math.saturate(strength) * DECK_TYPE_CELL_AMOUNT);
-        }
-
-        /// <summary>
-        /// Cheap type modulation of the deck top edge: type 0 sharpens it into a flat
-        /// streaky top, type 1 softens it into a rounder heap top, .5 is neutral.
-        /// </summary>
-        public static float DeckTypeTopSoft(int kind, float type, float strength)
-        {
-            float d = (math.saturate(type) - 0.5f) * 2f;
-            return DeckTopSoft(kind) * (1f + d * math.saturate(strength) * DECK_TYPE_TOP_SOFT_AMOUNT);
-        }
-
-        /// <summary>
         /// World size of one cloud sample at distance tKm: the pixel footprint, floored by
         /// a fraction of the view step so the march does not alias between consecutive steps.
         /// screenDist is tan(fov / 2); resY is the consuming pass's effective vertical resolution.
@@ -352,13 +260,6 @@ namespace DivisionEngine.Rendering.Atmosphere
             return math.saturate((top - f) / STRATOCUMULUS_TOP_SOFT);
         }
 
-        /// <summary>Doc 32A: kind-1 cell mix with the shared weather-type nudges.</summary>
-        public static float StratocumulusCellMix(float type, float strength)
-        {
-            float d = (math.saturate(type) - 0.5f) * 2f;
-            return STRATOCUMULUS_CELL_MIX * (1f + d * math.saturate(strength) * DECK_TYPE_CELL_AMOUNT);
-        }
-
         /// <summary>Doc 32A: kind-1 wisp-detail blend weight (same scale as altocumulus).</summary>
         public static float StratocumulusWispMix(float weight)
         {
@@ -380,13 +281,6 @@ namespace DivisionEngine.Rendering.Atmosphere
         {
             float top = math.lerp(STRATUS_TOP_LOW, 1f, math.saturate(c));
             return math.saturate((top - f) / STRATUS_TOP_SOFT);
-        }
-
-        /// <summary>Doc 32A: kind-2 cell mix with the shared weather-type nudges.</summary>
-        public static float StratusCellMix(float type, float strength)
-        {
-            float d = (math.saturate(type) - 0.5f) * 2f;
-            return STRATUS_CELL_MIX * (1f + d * math.saturate(strength) * DECK_TYPE_CELL_AMOUNT);
         }
 
         /// <summary>Doc 32A: kind-2 wisp-detail blend weight (halved: soft, low contrast).</summary>
@@ -553,7 +447,6 @@ namespace DivisionEngine.Rendering.Atmosphere
         public const float MS_ECCENTRICITY = 0.70f;
         public const float MS_ECCENTRICITY_SOFT = 0.82f;
         public const float MS_LIGHT_GAIN = 1.0f;
-        public const int MS_OCTAVES = 4;
         public const float SOFT_MS_GAIN = 1.50f;
         public const float SOFT_SUN_GAIN = 0.70f;
         public const float SOFT_AMB_GAIN = 1.50f;
@@ -579,17 +472,18 @@ namespace DivisionEngine.Rendering.Atmosphere
         // stepLen = thickness/3.5 made the tau estimate near-binary (one tap = 15-35 tau).
         // Two sub-steps per cone tap (6 taps, same span, half the stride; detail-lit on the
         // same share of taps) widened the measured bright->dark transition from 1-4 px to
-        // 6-8 px, and to 14-32 px combined with MS_OCTAVES = 4.
-        public const int LIGHT_CONE_TAP_MULT = 2;
+        // 6-8 px, and to 14-32 px combined with 4 octaves. Both are user-tunable on
+        // CloudSettings now (cloudLightConeTapMult / cloudMsOctaves; defaults 2 / 4).
 
         /// <summary>
-        /// MS_OCTAVES-octave multiple-scattering sum (no sun transmittance, sunGain or calibration
+        /// octaves-octave multiple-scattering sum (no sun transmittance, sunGain or calibration
         /// gain). P_o is the shared +g_o / -g_o phase pair; the powder multiplier applies to
         /// the single-scatter (first) octave only. Octave i uses ms^i weight and extinction
-        /// (a = b = c = ms), matching HDRP/Hillaire's series; MS_OCTAVES=4 extends the tail.
+        /// (a = b = c = ms), matching HDRP/Hillaire's series; octaves is the user's
+        /// CloudSettings.cloudMsOctaves (default 4).
         /// Pure CPU-callable so it can be inspected without a GPU.
         /// </summary>
-        public static float CloudTwoOctaveMs(float cosSunView, float tau, float soft, float powder)
+        public static float CloudTwoOctaveMs(float cosSunView, float tau, float soft, float powder, int octaves)
         {
             float s = math.saturate(soft);
             float ms = MS_FACTOR;
@@ -600,7 +494,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             float g = g0 * ms;
             float ext = ms;
             float weight = msGain * ms;
-            for (int i = 1; i < MS_OCTAVES; i++)
+            for (int i = 1; i < octaves; i++)
             {
                 float p = CloudPhase(cosSunView, g) + CloudPhase(cosSunView, -g);
                 sum += weight * math.exp(-tau * ext) * p;
@@ -666,12 +560,12 @@ namespace DivisionEngine.Rendering.Atmosphere
 
         /// <summary>Per-sample direct + ambient light source for the two-octave multiple-scattering formula.</summary>
         public static float3 CloudLightSource(float cosSunView, float tau, float soft, float3 sunTrans,
-            float3 skyRadiance, float f, float ao)
+            float3 skyRadiance, float f, float ao, int msOctaves)
         {
             float s = math.saturate(soft);
             float sunGain = math.lerp(1f, SOFT_SUN_GAIN, s);
             float powder = CloudPowder(cosSunView, tau, s);
-            float direct = MS_LIGHT_GAIN * sunGain * CloudTwoOctaveMs(cosSunView, tau, s, powder);
+            float direct = MS_LIGHT_GAIN * sunGain * CloudTwoOctaveMs(cosSunView, tau, s, powder, msOctaves);
             float3 ambient = CloudAmbient(skyRadiance, s, f) * ao;
             float3 aoCool = math.lerp(new float3(1f, 1f, 1f),
                 new float3(AO_COOL_R, AO_COOL_G, AO_COOL_B), 1f - ao);

@@ -46,10 +46,6 @@ namespace DivisionEngine.Rendering.Atmosphere
         public float lighting;
         public int steps;
         public float anvil;
-        // Round-4 weather hook: how strongly the global weather coverage map affects this
-        // layer (0 = ignore weather, 1 = full). Reuses the reserved slot that used to be
-        // `padding`, so the 68-byte layout is unchanged.
-        public float weatherInfluence;
     }
 
     /// <summary>
@@ -72,8 +68,7 @@ namespace DivisionEngine.Rendering.Atmosphere
         /// <summary>
         /// Builds one layer from the shared kind profile. <c>enabled</c> and <c>seed</c> are
         /// deliberately caller-owned (they are not profile fields); anvil comes from the
-        /// profile (0 for non-cumulonimbus, 1 for cumulonimbus) and weatherInfluence
-        /// defaults to full.
+        /// profile (0 for non-cumulonimbus, 1 for cumulonimbus).
         /// </summary>
         private static CloudLayerDTO FromProfile(CloudLayerKind kind, bool enabled, float seed)
         {
@@ -96,7 +91,6 @@ namespace DivisionEngine.Rendering.Atmosphere
                 lighting = p.lighting,
                 steps = p.steps,
                 anvil = p.anvil,
-                weatherInfluence = 1f,
             };
         }
     }

@@ -52,23 +52,14 @@ namespace DivisionEngine.Components
         [Tooltip("Internal: cloud kind-profile migration version (0 = not yet migrated; old worlds)")]
         [HideInEditor] public int cloudProfileVersion = 0;
 
-        [Header("Weather Map")]
-        [Tooltip("Global weather coverage-map strength: 0 = uniform blanket (round-3 look), 1 = full clear/cloudy variation")]
-        [Range(0f, 1f)] public float cloudWeatherStrength = 0f;
-        [Tooltip("World-space size of one weather map tile, km (bigger = broader weather systems)")]
-        [Range(16f, 512f)] public float cloudWeatherScaleKm = 125.12f;
-        [Tooltip("Seed for the generated weather field; changing it re-bakes the map")]
-        [Range(-100f, 100f)] public float cloudWeatherSeed = 7.3f;
-        [Tooltip("Weather-map wind drift relative to the cloud wind (1 = same speed)")]
-        [Range(0f, 4f)] public float cloudWeatherWindScale = 1f;
-        [Tooltip("Stretch the weather lookup along the wind axis into cloud streets (1 = off)")]
-        [Range(1f, 8f)] public float cloudWeatherStreetStretch = 1f;
-        [Tooltip("How strongly the weather map's cloud-type channel blends the deck species (0 = round deck only, 1 = full type)")]
-        [Range(0f, 1f)] public float cloudWeatherTypeStrength = 0.55f;
-        [Tooltip("Weather-map detail: how strongly the generated field's 4x/8x octaves contribute (0 = the two-octave 01/02 field exactly, 1 = full four-octave detail)")]
-        [Range(0f, 1f)] public float cloudWeatherDetailStrength = 1f;
         [Tooltip("Altocumulus wisp-detail blend weight (doc 28): 0 = round-3 detail path, 1 = full fine wisp erosion")]
         [Range(0f, 1f)] public float cloudDetailWisp = 0.32f;
+
+        [Header("Cloud Lighting")]
+        [Tooltip("Multiple-scattering octaves for the direct sun term: 1 = single scattering only, 2 = pre-follow-up baseline, 4 = current default (soft shadow tail).")]
+        [Range(1, 8)] public int cloudMsOctaves = 4;
+        [Tooltip("Light-cone tap subdivision per sample: 1 = original 3-tap cone, 2 = 6 taps (default), 3 = 9 taps, 4 = 12 taps. Higher = smoother self-shadow, slower.")]
+        [Range(1, 4)] public int cloudLightConeTapMult = 2;
 
         [Header("Cloud Layer 1 - Low (Cumulus)")]
         public bool cloud0Enabled = true;
@@ -95,8 +86,6 @@ namespace DivisionEngine.Components
         [Range(0f, 1f)] public float cloud0Lighting = 0.0f;
         [Tooltip("Medium-quality view steps for this layer (0 = kind default)")]
         [Range(0, 48)] public int cloud0Steps = 36;
-        [Tooltip("How much the global weather map affects this layer (0 = ignore, 1 = full)")]
-        [Range(0f, 1f)] public float cloud0WeatherInfluence = 1f;
         [Tooltip("Cumulonimbus anvil strength: 0 = tower only, 1 = full wide anvil cap")]
         [Range(0f, 1f)] public float cloud0Anvil = 0f;
 
@@ -121,8 +110,6 @@ namespace DivisionEngine.Components
         [Range(0f, 1f)] public float cloud1Lighting = 0.28f;
         [Tooltip("Medium-quality view steps for this layer (0 = kind default)")]
         [Range(0, 48)] public int cloud1Steps = 14;
-        [Tooltip("How much the global weather map affects this layer (0 = ignore, 1 = full)")]
-        [Range(0f, 1f)] public float cloud1WeatherInfluence = 1f;
         [Tooltip("Cumulonimbus anvil strength: 0 = tower only, 1 = full wide anvil cap")]
         [Range(0f, 1f)] public float cloud1Anvil = 0f;
 
@@ -147,8 +134,6 @@ namespace DivisionEngine.Components
         [Range(0f, 1f)] public float cloud2Lighting = 1f;
         [Tooltip("Medium-quality view steps for this layer (0 = kind default)")]
         [Range(0, 48)] public int cloud2Steps = 6;
-        [Tooltip("How much the global weather map affects this layer (0 = ignore, 1 = full)")]
-        [Range(0f, 1f)] public float cloud2WeatherInfluence = 1f;
         [Tooltip("Cumulonimbus anvil strength: 0 = tower only, 1 = full wide anvil cap")]
         [Range(0f, 1f)] public float cloud2Anvil = 0f;
 
@@ -173,8 +158,6 @@ namespace DivisionEngine.Components
         [Range(0f, 1f)] public float cloud3Lighting = 0.60f;
         [Tooltip("Medium-quality view steps for this layer (0 = kind default)")]
         [Range(0, 48)] public int cloud3Steps = 12;
-        [Tooltip("How much the global weather map affects this layer (0 = ignore, 1 = full)")]
-        [Range(0f, 1f)] public float cloud3WeatherInfluence = 1f;
         [Tooltip("Cumulonimbus anvil strength: 0 = tower only, 1 = full wide anvil cap")]
         [Range(0f, 1f)] public float cloud3Anvil = 0f;
 
@@ -194,18 +177,9 @@ namespace DivisionEngine.Components
             cloudShadowStrength = cloudShadowStrength,
             cloudTemporalStrength = cloudTemporalStrength,
             cloudProfileVersion = cloudProfileVersion,
-            cloudWeatherStrength = cloudWeatherStrength,
-            cloudWeatherScaleKm = cloudWeatherScaleKm,
-            cloudWeatherSeed = cloudWeatherSeed,
-            cloudWeatherWindScale = cloudWeatherWindScale,
-            cloudWeatherStreetStretch = cloudWeatherStreetStretch,
-            cloudWeatherTypeStrength = cloudWeatherTypeStrength,
-            cloudWeatherDetailStrength = cloudWeatherDetailStrength,
             cloudDetailWisp = cloudDetailWisp,
-            cloud0WeatherInfluence = cloud0WeatherInfluence,
-            cloud1WeatherInfluence = cloud1WeatherInfluence,
-            cloud2WeatherInfluence = cloud2WeatherInfluence,
-            cloud3WeatherInfluence = cloud3WeatherInfluence,
+            cloudMsOctaves = cloudMsOctaves,
+            cloudLightConeTapMult = cloudLightConeTapMult,
             cloud0Anvil = cloud0Anvil,
             cloud1Anvil = cloud1Anvil,
             cloud2Anvil = cloud2Anvil,

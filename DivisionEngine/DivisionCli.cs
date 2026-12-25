@@ -1030,6 +1030,12 @@ namespace DivisionEngine.Editor
                     };
                 }
 
+                // Cloud-lighting tuning (CloudSettings fields; defaults 4 octaves / 2x cone taps).
+                int? msOctaves = GetOptionalInt(args, "--cloud-ms-octaves");
+                if (msOctaves is not null) clouds.cloudMsOctaves = System.Math.Clamp(msOctaves.Value, 1, 8);
+                int? lightConeTapMult = GetOptionalInt(args, "--cloud-light-cone-tap-mult");
+                if (lightConeTapMult is not null) clouds.cloudLightConeTapMult = System.Math.Clamp(lightConeTapMult.Value, 1, 4);
+
                 string? shadows = GetOptionalString(args, "--cloud-shadows");
                 if (shadows is not null)
                 {
@@ -1113,41 +1119,10 @@ namespace DivisionEngine.Editor
                 }
                 if (HasFlag(args, "--no-cloud-temporal")) clouds.cloudTemporalStrength = 0f;
 
-                float? weatherStrength = GetOptionalFloat(args, "--cloud-weather-strength");
-                if (weatherStrength is not null)
-                    clouds.cloudWeatherStrength = System.Math.Clamp(weatherStrength.Value, 0f, 1f);
-                if (HasFlag(args, "--no-cloud-weather")) clouds.cloudWeatherStrength = 0f;
-
-                float? weatherTypeStrength = GetOptionalFloat(args, "--cloud-weather-type-strength");
-                if (weatherTypeStrength is not null)
-                    clouds.cloudWeatherTypeStrength = System.Math.Clamp(weatherTypeStrength.Value, 0f, 1f);
-                if (HasFlag(args, "--no-cloud-weather-type")) clouds.cloudWeatherTypeStrength = 0f;
-
-                float? weatherDetailStrength = GetOptionalFloat(args, "--cloud-weather-detail-strength");
-                if (weatherDetailStrength is not null)
-                    clouds.cloudWeatherDetailStrength = System.Math.Clamp(weatherDetailStrength.Value, 0f, 1f);
-                if (HasFlag(args, "--no-cloud-weather-detail")) clouds.cloudWeatherDetailStrength = 0f;
-
                 float? detailWisp = GetOptionalFloat(args, "--cloud-detail-wisp");
                 if (detailWisp is not null)
                     clouds.cloudDetailWisp = System.Math.Clamp(detailWisp.Value, 0f, 1f);
                 if (HasFlag(args, "--no-cloud-detail-wisp")) clouds.cloudDetailWisp = 0f;
-
-                float? weatherScale = GetOptionalFloat(args, "--cloud-weather-scale");
-                if (weatherScale is not null)
-                    clouds.cloudWeatherScaleKm = System.Math.Clamp(weatherScale.Value, 16f, 512f);
-
-                float? weatherSeed = GetOptionalFloat(args, "--cloud-weather-seed");
-                if (weatherSeed is not null)
-                    clouds.cloudWeatherSeed = System.Math.Clamp(weatherSeed.Value, -100f, 100f);
-
-                float? weatherWindScale = GetOptionalFloat(args, "--cloud-weather-wind-scale");
-                if (weatherWindScale is not null)
-                    clouds.cloudWeatherWindScale = System.Math.Clamp(weatherWindScale.Value, 0f, 4f);
-
-                float? weatherStreet = GetOptionalFloat(args, "--cloud-weather-street-stretch");
-                if (weatherStreet is not null)
-                    clouds.cloudWeatherStreetStretch = System.Math.Clamp(weatherStreet.Value, 1f, 8f);
 
                 string? orbitMode = GetOptionalString(args, "--orbit");
                 if (orbitMode is not null)
@@ -1329,7 +1304,6 @@ namespace DivisionEngine.Editor
             ("lighting", "Lighting", 0f, 1f),
             ("anvil", "Anvil", 0f, 1f),
             ("seed", "Seed", -100f, 100f),
-            ("weather-influence", "WeatherInfluence", 0f, 1f),
         ];
 
         private static void SetCloudLayerKind(CloudSettings clouds, int layer, CloudLayerKind kind)

@@ -14,7 +14,7 @@
         cloud-noise volume may be indexed outside it;
       * the three family density bodies (CumulusDensity / DeckDensity / CirrusDensity)
         must be identical inside the <cloud-parity:families> markers (the orbital noise
-        scale / weather coverage multiplier are parameters, not a second copy);
+        scale is a parameter, not a second copy);
       * both shaders must call the shared CloudGenera policy (CDF, footprint LOD,
         detail/wisp combine, erosion, deck constants, light-cone taps, step budgets,
         phase, sphere range) rather than re-implementing it;
@@ -139,7 +139,6 @@ if ($skyMips -ne $lutsMips -or ($skyMips -ne '0' -and $skyMips -ne '1')) {
     $failures.Add("CLOUD_MIPS_STATIC differs or invalid between shaders (sky=$skyMips, luts=$lutsMips)")
 }
 
-Compare-ParityBlock 'weather'
 Compare-ParityBlock 'families'
 Compare-ParityBlock 'light-tau'
 Compare-ParityBlock 'light'
@@ -149,22 +148,19 @@ Compare-ParityBlock 'union'
 $requiredInBoth = @(
     'CloudGenera.Cdf(', 'CloudGenera.Cover(', 'CloudGenera.WindFrame(', 'CloudGenera.Footprint(',
     'CloudGenera.LodVisible(', 'CloudGenera.DetailHi(', 'CloudGenera.WispHi(',
-    'CloudGenera.WispMix(', 'CloudGenera.DeckTypeCellMix(', 'CloudGenera.DeckBaseSoft(',
-    'CloudGenera.DeckTypeTopSoft(', 'CloudGenera.LightConeTaps(', 'CloudGenera.DefaultSteps(',
+    'CloudGenera.WispMix(', 'CloudGenera.DeckCellMix(', 'CloudGenera.DeckBaseSoft(',
+    'CloudGenera.DeckTopSoft(', 'CloudGenera.LightConeTaps(', 'CloudGenera.DefaultSteps(',
     'CloudGenera.CloudSphereRange(', 'CloudGenera.WORLEY_MEAN',
     'CloudGenera.WISP_MEAN', 'CloudGenera.WISP_TILE', 'CloudGenera.CUMULUS_VERT_STRETCH',
     'CloudGenera.ErodeValue(', 'CloudGenera.DETAIL2_TILE_MUL', 'CloudGenera.CURL_FREQ', 'CloudGenera.DETAIL_CURL_WARP',
     'CloudGenera.DETAIL2_MIX', 'SampleCloudCurl(', 'cloudCurlNoise',
-    'CloudGenera.WeatherStreetUV(', 'CloudGenera.WeatherCoverageMul(',
-    'CloudGenera.SpeciesWeights(', 'CloudGenera.BlendShape(', 'CloudGenera.DeckTypeCellMix(',
-    'CloudGenera.DeckTypeTopSoft(', 'CloudGenera.DECK_STREAK_STRETCH', 'CloudGenera.DECK_STREAK_CELL_SCALE',
     'CloudGenera.DeckWispMix(', 'CloudGenera.InsideCloudMaxSpan(',
    'CloudGenera.ShapeAmplitude(', 'CloudGenera.CumulusTopSlab(', 'CloudGenera.ErodeValueV2(', 'CloudGenera.DetailCurlFade(',
    'CloudGenera.AltocumulusTopSlab(', 'CloudGenera.ALTOCUMULUS_VERT_STRETCH',
-   'CloudGenera.StratocumulusTopSlab(', 'CloudGenera.StratocumulusCellMix(',
+   'CloudGenera.StratocumulusTopSlab(',
    'CloudGenera.StratocumulusWispMix(', 'CloudGenera.STRATOCUMULUS_VERT_STRETCH',
    'CloudGenera.STRATOCUMULUS_BASE_SOFT', 'CloudGenera.STRATUS_BASE_SOFT',
-   'CloudGenera.StratusTopSlab(', 'CloudGenera.StratusCellMix(',
+   'CloudGenera.StratusTopSlab(',
    'CloudGenera.StratusWispMix(', 'CloudGenera.STRATUS_VERT_STRETCH',
    'CloudGenera.CirrusVolumeTopSlab(', 'CloudGenera.CirrusVolumeWispMix(',
    'CloudGenera.CIRRUS_VOLUME_VERT_STRETCH', 'CloudGenera.CIRRUS_VOLUME_BASE_SOFT',
@@ -227,19 +223,19 @@ if ($generaText -match '(?m)^\s*(private|public|internal)\s+(?:static\s+)?(?:Tex
 }
 $requiredApi = @('Cdf', 'Cover', 'WindFrame', 'Footprint', 'LodWeight', 'LodVisible', 'DetailHi', 'WispHi',
     'Erode', 'WispMix', 'DeckCellMix', 'DeckBaseSoft', 'DeckTopSoft', 'LightConeTaps', 'DefaultSteps',
-    'CloudPhase', 'CloudSphereRange', 'SpeciesWeights', 'BlendShape', 'DeckTypeCellMix', 'DeckTypeTopSoft',
+    'CloudPhase', 'CloudSphereRange',
     'CloudTwoOctaveMs', 'CloudPowder', 'CloudAmbient', 'CloudLightSource', 'CloudLightSourceLegacy',
     'LightErosionComp', 'DeckWispMix', 'ErodeValue', 'InsideCloudMaxSpan', 'AmbientOcclusion',
     'ShapeAmplitude', 'CumulusTopSlab', 'ErodeValueV2', 'DetailCurlFade', 'AltocumulusTopSlab',
-    'StratocumulusTopSlab', 'StratocumulusCellMix', 'StratocumulusWispMix', 'StratusTopSlab',
-    'StratusCellMix', 'StratusWispMix', 'CirrusVolumeTopSlab', 'CirrusVolumeWispMix',
+    'StratocumulusTopSlab', 'StratocumulusWispMix', 'StratusTopSlab',
+    'StratusWispMix', 'CirrusVolumeTopSlab', 'CirrusVolumeWispMix',
     'CumulonimbusTopSlab', 'CumulonimbusCapMask', 'CumulonimbusUnion')
 foreach ($api in $requiredApi) {
     if ($generaText -notmatch ('public static [^\r\n]*\b' + $api + '\s*\(')) {
         $failures.Add("CloudGenera.cs does not declare public static $api(...)")
     }
 }
-foreach ($constant in @('WORLEY_MEAN', 'PERLIN_MEAN', 'WISP_MEAN', 'LOD_SIGMA', 'STEP_FOOTPRINT', 'WISP_TILE', 'CUMULUS_VERT_STRETCH', 'DECK_STREAK_STRETCH', 'DECK_STREAK_CELL_SCALE', 'DECK_TYPE_CELL_AMOUNT', 'DECK_TYPE_TOP_SOFT_AMOUNT',
+foreach ($constant in @('WORLEY_MEAN', 'PERLIN_MEAN', 'WISP_MEAN', 'LOD_SIGMA', 'STEP_FOOTPRINT', 'WISP_TILE', 'CUMULUS_VERT_STRETCH',
     'MS_FACTOR', 'MS_ECCENTRICITY', 'MS_ECCENTRICITY_SOFT', 'MS_LIGHT_GAIN', 'SOFT_MS_GAIN', 'SOFT_SUN_GAIN', 'SOFT_AMB_GAIN',
     'POWDER_DENSITY_SCALE', 'POWDER_SATURATE', 'POWDER_INTENSITY', 'LIGHT_EROSION_COMP', 'DETAIL_LIGHT_VIEW_KM',
     'DECK_WISP_DEFAULT', 'DETAIL2_TILE_MUL', 'DETAIL2_MIX', 'CURL_FREQ', 'DETAIL_CURL_WARP', 'VALUE_EROSION_GAMMA', 'VALUE_EROSION_GAIN',

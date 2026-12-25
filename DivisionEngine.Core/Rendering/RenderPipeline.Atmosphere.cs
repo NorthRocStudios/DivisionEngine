@@ -28,7 +28,6 @@ namespace DivisionEngine.Rendering
         private const int CloudDetailNoiseSize = 32;
         private const int CloudWispNoiseSize = 32;
         private const int CloudCurlNoiseSize = 128;
-        private const int CloudWeatherSize = 256;
         private const int AtmosphereAerialSize = 32;
         private const int AtmosphereSkyIrradianceWidth = 32;
         private const int AtmosphereSkyIrradianceHeight = 16;
@@ -55,7 +54,6 @@ namespace DivisionEngine.Rendering
         private RWTexture2D<float4>? atmosphereClearSkyViewLut;
         private RWTexture2D<float4>? atmosphereSkyIrradianceLut;
         private RWTexture2D<float4>? cloudShadowMap;
-        private RWTexture2D<float4>? cloudWeatherMap;
         private RWTexture2D<float4>? atmosphereCompositeTex;
         private RWTexture3D<float4>? atmosphereAerialPerspectiveLut;
         // Doc 18 — screen-space sun shafts: half-res mask + radial blur, full-res additive
@@ -71,8 +69,6 @@ namespace DivisionEngine.Rendering
         private RWTexture2D<float4>? atmosphereDummyLut;
         private StructuredBuffer<CloudLayerDTO>? cloudLayersBuffer;
         private bool cloudNoiseBuilt;
-        private bool cloudWeatherSignatureSet;
-        private int cloudWeatherSignature;
 
         // Cloud temporal accumulation (screen-space sky pass). History stores ONLY the
         // cloud contribution: RGB = additive cloud delta (composite - clear sky), A = cloud
@@ -125,7 +121,8 @@ namespace DivisionEngine.Rendering
         // 6 = doc 13: the anvil field is part of the layer DTO and history key.
         // 7 = doc 09: cloud trace resolution scale is part of the history key.
         // 8 = doc 12: tier footprint LOD bias + light-tap cap are part of the history key.
-        private const int CloudHistorySchema = 8;
+        // 9 = cloud-lighting settings: cloudMsOctaves + cloudLightConeTapMult are history inputs.
+        private const int CloudHistorySchema = 9;
 
         /// <summary>The enabled Environment whose values the active world rendered with.</summary>
         private Components.Environment? GetActiveAtmosphereEnvironment()
@@ -163,7 +160,7 @@ namespace DivisionEngine.Rendering
         private static CloudLayerDTO ToCloudLayerDto(bool enabled, CloudLayerKind kind,
             float coverage, float density, float baseAltitude, float thickness, float scale,
             float detailScale, float speed, float seed, float anisotropy, float erosion, float warp,
-            float lighting, int steps, float anvil, float weatherInfluence)
+            float lighting, int steps, float anvil)
         {
             return new CloudLayerDTO
             {
@@ -183,7 +180,6 @@ namespace DivisionEngine.Rendering
                 lighting = lighting,
                 steps = steps,
                 anvil = anvil,
-                weatherInfluence = weatherInfluence,
             };
         }
 
@@ -200,22 +196,22 @@ namespace DivisionEngine.Rendering
                 clouds.cloud0Coverage, clouds.cloud0Density, clouds.cloud0BaseAltitude, clouds.cloud0Thickness,
                 clouds.cloud0Scale, clouds.cloud0DetailScale, clouds.cloud0Speed, clouds.cloud0Seed,
                 clouds.cloud0Anisotropy, clouds.cloud0Erosion, clouds.cloud0Warp, clouds.cloud0Lighting,
-                clouds.cloud0Steps, clouds.cloud0Anvil, clouds.cloud0WeatherInfluence));
+                clouds.cloud0Steps, clouds.cloud0Anvil));
             if (count > 1) layers.Add(ToCloudLayerDto(clouds.cloud1Enabled, clouds.cloud1Kind,
                 clouds.cloud1Coverage, clouds.cloud1Density, clouds.cloud1BaseAltitude, clouds.cloud1Thickness,
                 clouds.cloud1Scale, clouds.cloud1DetailScale, clouds.cloud1Speed, clouds.cloud1Seed,
                 clouds.cloud1Anisotropy, clouds.cloud1Erosion, clouds.cloud1Warp, clouds.cloud1Lighting,
-                clouds.cloud1Steps, clouds.cloud1Anvil, clouds.cloud1WeatherInfluence));
+                clouds.cloud1Steps, clouds.cloud1Anvil));
             if (count > 2) layers.Add(ToCloudLayerDto(clouds.cloud2Enabled, clouds.cloud2Kind,
                 clouds.cloud2Coverage, clouds.cloud2Density, clouds.cloud2BaseAltitude, clouds.cloud2Thickness,
                 clouds.cloud2Scale, clouds.cloud2DetailScale, clouds.cloud2Speed, clouds.cloud2Seed,
                 clouds.cloud2Anisotropy, clouds.cloud2Erosion, clouds.cloud2Warp, clouds.cloud2Lighting,
-                clouds.cloud2Steps, clouds.cloud2Anvil, clouds.cloud2WeatherInfluence));
+                clouds.cloud2Steps, clouds.cloud2Anvil));
             if (count > 3) layers.Add(ToCloudLayerDto(clouds.cloud3Enabled, clouds.cloud3Kind,
                 clouds.cloud3Coverage, clouds.cloud3Density, clouds.cloud3BaseAltitude, clouds.cloud3Thickness,
                 clouds.cloud3Scale, clouds.cloud3DetailScale, clouds.cloud3Speed, clouds.cloud3Seed,
                 clouds.cloud3Anisotropy, clouds.cloud3Erosion, clouds.cloud3Warp, clouds.cloud3Lighting,
-                clouds.cloud3Steps, clouds.cloud3Anvil, clouds.cloud3WeatherInfluence));
+                clouds.cloud3Steps, clouds.cloud3Anvil));
             return layers.ToArray();
         }
 
@@ -249,7 +245,6 @@ namespace DivisionEngine.Rendering
                 AtmosphereMultiScatterSize, AtmosphereMultiScatterSize);
             atmosphereSkyIrradianceLut ??= Context.CreateRWTexture2D<float4>(
                 AtmosphereSkyIrradianceWidth, AtmosphereSkyIrradianceHeight);
-            cloudWeatherMap ??= Context.CreateRWTexture2D<float4>(CloudWeatherSize, CloudWeatherSize);
             cloudCurlNoiseTexture ??= Context.CreateRWTexture2D<float4>(CloudCurlNoiseSize, CloudCurlNoiseSize);
             atmosphereAerialPerspectiveLut ??= Context.CreateRWTexture3D<float4>(
                 AtmosphereAerialSize, AtmosphereAerialSize, AtmosphereAerialSize);
@@ -274,7 +269,6 @@ namespace DivisionEngine.Rendering
             SafeDispose(atmosphereAerialPerspectiveLut, nameof(atmosphereAerialPerspectiveLut));
             SafeDispose(atmosphereSkyIrradianceLut, nameof(atmosphereSkyIrradianceLut));
             SafeDispose(cloudShadowMap, nameof(cloudShadowMap));
-            SafeDispose(cloudWeatherMap, nameof(cloudWeatherMap));
             atmosphereTransmittanceLut = null;
             atmosphereMultiScatterLut = null;
             atmosphereSkyViewLut = null;
@@ -283,11 +277,9 @@ namespace DivisionEngine.Rendering
             atmosphereAerialPerspectiveLut = null;
             atmosphereSkyIrradianceLut = null;
             cloudShadowMap = null;
-            cloudWeatherMap = null;
             SafeDispose(sunShaftMaskTex, nameof(sunShaftMaskTex));
             SafeDispose(sunShaftBlurTex, nameof(sunShaftBlurTex));
             SafeDispose(sunShaftTex, nameof(sunShaftTex));
-            cloudWeatherSignatureSet = false;
             atmosphereLutCadenceSignatureSet = false;
             atmosphereLutCadenceCallIndex = 0;
             atmosphereLutCadenceLastRebuildCall = 0;
@@ -553,25 +545,6 @@ namespace DivisionEngine.Rendering
             return Math.Clamp(budget.LutCadence, 1, 4);
         }
 
-        // Doc 27: weather-field phase shift in texels (u,v), e.g. "40,136". The baked default
-        // keeps the default camera in a mixed weather region after the detail octaves break up
-        // the old single cloud hemisphere. Env var is a tuning override only, not hashed.
-        private static float2 WeatherPhaseDebug()
-        {
-            string? s = System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_WEATHER_PHASE");
-            if (!string.IsNullOrEmpty(s))
-            {
-                string[] p = s.Split(',');
-                if (p.Length == 2 &&
-                    float.TryParse(p[0], System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out float x) &&
-                    float.TryParse(p[1], System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out float y))
-                    return new float2(x / CloudWeatherSize, y / CloudWeatherSize);
-            }
-            return new float2(40f / CloudWeatherSize, 136f / CloudWeatherSize);
-        }
-
         /// <summary>
         /// Builds the transmittance, multiple-scattering, sky-view and aerial-perspective
         /// LUTs for the active environment when it uses the Procedural sky type.
@@ -599,7 +572,7 @@ namespace DivisionEngine.Rendering
                 ? CloudQualityBudget.For(clouds!.cloudQuality) : CloudQualityBudget.Medium;
             EnsureAtmosphereLutResources(budget);
             if (Context == null || atmosphereTransmittanceLut == null || atmosphereMultiScatterLut == null ||
-                atmosphereSkyViewLut == null || atmosphereAerialPerspectiveLut == null || cloudWeatherMap == null)
+                atmosphereSkyViewLut == null || atmosphereAerialPerspectiveLut == null)
                 return false;
             if (worldData.skyType != (int)Components.Environment.SkyType.Procedural)
                 return false;
@@ -701,31 +674,6 @@ namespace DivisionEngine.Rendering
                 cloudNoiseBuilt = true;
             }
 
-            // ---- Weather coverage field (doc 01) ---------------------------------
-            // Built once from the shared base-noise volume and rebuilt only when its seed,
-            // tile scale or detail strength changes (all hashed). The map is static: wind
-            // drift, scale, strength and street stretch are applied at sampling time.
-            float weatherSeed = clouds?.cloudWeatherSeed ?? 7.3f;
-            float weatherScaleKm = clouds?.cloudWeatherScaleKm ?? 80f;
-            float weatherDetailStrength = clouds?.cloudWeatherDetailStrength ?? 1f;
-            int weatherSignature = HashCode.Combine(weatherSeed, weatherScaleKm, weatherDetailStrength);
-            if (!cloudWeatherSignatureSet || weatherSignature != cloudWeatherSignature)
-            {
-                DivisionShader weatherShader = GetShader(typeof(CloudWeatherShader));
-                weatherShader.SetTexture3D("cloudBaseNoise", cloudBaseNoiseVolume);
-                weatherShader.SetRWTexture2D("weatherMap", cloudWeatherMap);
-                weatherShader.SetFloat("weatherSeed", weatherSeed);
-                weatherShader.SetFloat("weatherDetailStrength", weatherDetailStrength);
-                float2 weatherPhase = WeatherPhaseDebug();
-                weatherShader.SetFloat("weatherPhaseX", weatherPhase.x);
-                weatherShader.SetFloat("weatherPhaseY", weatherPhase.y);
-                weatherShader.Dispatch2D(weatherShader.FindKernel("Build"), CloudWeatherSize, CloudWeatherSize);
-                cloudWeatherSignature = weatherSignature;
-                cloudWeatherSignatureSet = true;
-                string? weatherDump = System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_WEATHER_DUMP");
-                if (!string.IsNullOrEmpty(weatherDump)) DumpWeatherMap(weatherDump);
-            }
-
             float2 wind2 = worldData.windDirection;
             float windLen = math.length(wind2);
             wind2 = windLen > 1e-5f ? wind2 / windLen : new float2(0.8f, 0.2f);
@@ -736,19 +684,14 @@ namespace DivisionEngine.Rendering
             shader.SetVector("cloudWind", wind2 * windSpeedKm);
             shader.SetFloat("cloudExtinction", 45f);
             shader.SetInt("cloudQuality", (int)(clouds?.cloudQuality ?? Components.CloudSettings.CloudQuality.Medium));
+            // Cloud-lighting tuning fields (CloudSettings): octaves + cone tap multiplier.
+            shader.SetInt("cloudMsOctaves", System.Math.Clamp(clouds?.cloudMsOctaves ?? 4, 1, 8));
+            shader.SetInt("cloudLightConeTapMult", System.Math.Clamp(clouds?.cloudLightConeTapMult ?? 2, 1, 4));
             shader.SetInt("cloudLightLegacy", CloudLightLegacyDebug());
             shader.SetInt("cloudAo", CloudAoDebug());
             shader.SetInt("cloudShapeV2", CloudShapeV2Debug());
             shader.SetInt("cloudLayerUnion", CloudLayerUnionDebug());
-            shader.SetFloat("cloudWeatherStrength", clouds?.cloudWeatherStrength ?? 0.65f);
-            // Orbital path: same field/helper, tile scaled x3 (240 km) to keep the old
-            // continental ~260 km look; the ground path uses the authored tile size.
-            shader.SetFloat("cloudWeatherScaleKm", weatherScaleKm * (orbital ? 3f : 1f));
-            shader.SetFloat("cloudWeatherWindScale", clouds?.cloudWeatherWindScale ?? 1f);
-            shader.SetFloat("cloudWeatherStreetStretch", clouds?.cloudWeatherStreetStretch ?? 1f);
-            shader.SetFloat("cloudWeatherTypeStrength", clouds?.cloudWeatherTypeStrength ?? 0.55f);
             shader.SetFloat("cloudDetailWisp", clouds?.cloudDetailWisp ?? 0.35f);
-            shader.SetTexture2D("cloudWeatherMap", cloudWeatherMap);
             shader.SetTexture3D("cloudBaseNoise", cloudBaseNoiseVolume);
             shader.SetTexture3D("cloudDetailNoise", cloudDetailNoiseVolume);
             shader.SetTexture3D("cloudWispNoise", cloudWispNoiseVolume);
@@ -857,44 +800,6 @@ namespace DivisionEngine.Rendering
             return true;
         }
 
-
-        /// <summary>
-        /// Diagnostic: read the generated weather map back, print its R (coverage) and B
-        /// (type) stats, write each channel as a 256x256 BYTE image (row-major, no header;
-        /// B goes to path + ".b"). Enabled only by DIVISION_DEBUG_WEATHER_DUMP=<path>.
-        /// Used to verify the GPU field against the numpy design probe; costs nothing in
-        /// normal runs.
-        /// </summary>
-        private void DumpWeatherMap(string path)
-        {
-            if (cloudWeatherMap == null) return;
-            float4[] data = cloudWeatherMap.GetData();
-            double sumR = 0, sumSqR = 0, sumB = 0, sumSqB = 0;
-            float minR = float.MaxValue, maxR = float.MinValue;
-            float minB = float.MaxValue, maxB = float.MinValue;
-            byte[] bytesR = new byte[data.Length];
-            byte[] bytesB = new byte[data.Length];
-            for (int i = 0; i < data.Length; i++)
-            {
-                float r = data[i].x;
-                float b = data[i].z;
-                sumR += r; sumSqR += r * r;
-                sumB += b; sumSqB += b * b;
-                if (r < minR) minR = r;
-                if (r > maxR) maxR = r;
-                if (b < minB) minB = b;
-                if (b > maxB) maxB = b;
-                bytesR[i] = (byte)Math.Clamp((int)(r * 255f + 0.5f), 0, 255);
-                bytesB[i] = (byte)Math.Clamp((int)(b * 255f + 0.5f), 0, 255);
-            }
-            double meanR = sumR / data.Length;
-            double stdR = Math.Sqrt(Math.Max(0, sumSqR / data.Length - meanR * meanR));
-            double meanB = sumB / data.Length;
-            double stdB = Math.Sqrt(Math.Max(0, sumSqB / data.Length - meanB * meanB));
-            File.WriteAllBytes(path, bytesR);
-            File.WriteAllBytes(path + ".b", bytesB);
-            Console.WriteLine($"weathermap: {CloudWeatherSize}x{CloudWeatherSize} R mean={meanR:F4} std={stdR:F4} min={minR:F4} max={maxR:F4} | B mean={meanB:F4} std={stdB:F4} min={minB:F4} max={maxB:F4} -> {path} (+.b)");
-        }
 
         /// <summary>Ensures the full-resolution sky/cloud composite target exists at this size.</summary>
         private bool EnsureAtmosphereCompositeTarget(int texWidth, int texHeight)
@@ -1089,12 +994,9 @@ namespace DivisionEngine.Rendering
                 h.Add(clouds.cloudsEnabled); h.Add((int)clouds.cloudQuality); h.Add(clouds.cloudLayerCount);
                 h.Add(clouds.cloudShadows); h.Add(clouds.cloudShadowStrength);
                 h.Add(clouds.cloudTemporalStrength);
-                h.Add(clouds.cloudWeatherStrength); h.Add(clouds.cloudWeatherScaleKm);
-                h.Add(clouds.cloudWeatherSeed); h.Add(clouds.cloudWeatherWindScale);
-                h.Add(clouds.cloudWeatherStreetStretch);
-                h.Add(clouds.cloudWeatherTypeStrength);
-                h.Add(clouds.cloudWeatherDetailStrength);
                 h.Add(clouds.cloudDetailWisp);
+                // Cloud-lighting settings change C/T: octaves + light-cone tap multiplier.
+                h.Add(clouds.cloudMsOctaves); h.Add(clouds.cloudLightConeTapMult);
             }
             // Doc 04: AO changes cloud in-scatter, so an in-session AO on/off toggle must
             // invalidate cloud history (one-shot A/B captures never flip it mid-run).
@@ -1117,7 +1019,6 @@ namespace DivisionEngine.Rendering
                 h.Add(l.speed); h.Add(l.seed);
                 h.Add(l.anisotropy); h.Add(l.erosion); h.Add(l.warp); h.Add(l.lighting); h.Add(l.steps);
                 h.Add(l.anvil);
-                h.Add(l.weatherInfluence);
             }
             return h.ToHashCode();
         }
@@ -1135,7 +1036,7 @@ namespace DivisionEngine.Rendering
                 atmosphereClearSkyViewLut == null || atmosphereTransmittanceLut == null ||
                 atmosphereAerialPerspectiveLut == null || cloudBaseNoiseVolume == null ||
                 cloudDetailNoiseVolume == null || cloudWispNoiseVolume == null || cloudLayersBuffer == null ||
-                cloudWeatherMap == null || cloudCurlNoiseTexture == null)
+                cloudCurlNoiseTexture == null)
                 return false;
 
             if (!EnsureAtmosphereCompositeTarget(texWidth, texHeight) || atmosphereCompositeTex == null)
@@ -1338,6 +1239,8 @@ namespace DivisionEngine.Rendering
             shader.SetVector("cloudWind", wind2 * windSpeedKm);
             shader.SetFloat("cloudExtinction", 45f);
             shader.SetInt("cloudQuality", (int)(clouds?.cloudQuality ?? Components.CloudSettings.CloudQuality.Medium));
+            shader.SetInt("cloudMsOctaves", System.Math.Clamp(clouds?.cloudMsOctaves ?? 4, 1, 8));
+            shader.SetInt("cloudLightConeTapMult", System.Math.Clamp(clouds?.cloudLightConeTapMult ?? 2, 1, 4));
             // Doc 12 tier uniforms for the view trace.
             shader.SetFloat("cloudLodBias", cloudBudget.LodBias);
             shader.SetInt("cloudLightTapCap", cloudBudget.LightTapCap);
@@ -1348,11 +1251,6 @@ namespace DivisionEngine.Rendering
             shader.SetInt("cloudAoDebug", CloudAoMapDebug());
             shader.SetInt("cloudAerial", CloudAerialDebug());
             shader.SetInt("cloudAerialDebug", CloudAerialMapDebug());
-            shader.SetFloat("cloudWeatherStrength", clouds?.cloudWeatherStrength ?? 0.65f);
-            shader.SetFloat("cloudWeatherScaleKm", clouds?.cloudWeatherScaleKm ?? 80f);
-            shader.SetFloat("cloudWeatherWindScale", clouds?.cloudWeatherWindScale ?? 1f);
-            shader.SetFloat("cloudWeatherStreetStretch", clouds?.cloudWeatherStreetStretch ?? 1f);
-            shader.SetFloat("cloudWeatherTypeStrength", clouds?.cloudWeatherTypeStrength ?? 0.55f);
             shader.SetFloat("cloudDetailWisp", clouds?.cloudDetailWisp ?? 0.35f);
             shader.SetVector("cloudWorldOffset", new float2(worldData.cameraOrigin.x, worldData.cameraOrigin.z) * 0.001f);
             shader.SetInt("aerialEnabled", env == null || env.atmosphereAerialPerspective ? 1 : 0);
@@ -1370,7 +1268,6 @@ namespace DivisionEngine.Rendering
             shader.SetTexture3D("cloudBaseNoise", cloudBaseNoiseVolume);
             shader.SetTexture3D("cloudDetailNoise", cloudDetailNoiseVolume);
             shader.SetTexture3D("cloudWispNoise", cloudWispNoiseVolume);
-            shader.SetTexture2D("cloudWeatherMap", cloudWeatherMap);
             shader.SetStructuredBuffer("cloudLayers", cloudLayersBuffer);
             shader.SetTexture3D("aerialPerspective", atmosphereAerialPerspectiveLut);
             shader.SetRWTexture2D("outputTexture", atmosphereCompositeTex);
