@@ -46,6 +46,7 @@ namespace DivisionEngine
                 skyType = Environment.SkyType.Procedural,
             });
             world.AddComponent(environmentEntity, new CloudSettings { cloudsEnabled = false });
+            world.AddComponent(environmentEntity, new OceanSettings());
 
             // Sun
             uint sunEntity = world.CreateEntity("Sun");

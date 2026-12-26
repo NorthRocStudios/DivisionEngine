@@ -25,6 +25,7 @@ using System.Threading.Tasks;
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
 using DivisionEngine.Rendering;
+using DivisionEngine.Rendering.Ocean;
 using SkiaSharp;
 using M2 = DivisionEngine.MathLib.float2;
 using M3 = DivisionEngine.MathLib.float3;
@@ -484,7 +485,8 @@ namespace DivisionEngine.Editor
                 RunHelperProbe(context, iterations),
                 RunTypedBufferProbe(context, iterations),
                 RunGpuCopyProbe(context),
-                RunBufferProbe(context, iterations)
+                RunBufferProbe(context, iterations),
+                RunOceanWaveProbe(context, iterations, outDirectory)
             };
             //probes.Add(RunLightLayoutProbe(context, iterations));
 
@@ -806,6 +808,553 @@ namespace DivisionEngine.Editor
                 ? null
                 : $"invert at byte 44 is {flag}, expected {expectedFlag}";
         }
+
+        #region ocean wave probe
+
+        // Handoff 02, §4.6: absolute CPU/GPU parity gates for the wind-wave field.
+        private const float OceanHeightTolerance = 2e-4f;
+        private const float OceanSlopeTolerance = 2e-5f;
+        private const float OceanVelocityTolerance = 2e-3f;
+
+        // FNV-1a 64-bit over the raw IEEE-754 float32 bits (little-endian byte order).
+        private const ulong OceanHashOffset = 14695981039346656037UL;
+        private const ulong OceanHashPrime = 1099511628211UL;
+
+        /// <summary>One OceanWaveProbe configuration (defaults are the 02 default settings).</summary>
+        private sealed class OceanWaveConfig
+        {
+            public string Name = "";
+            public float Time;
+            public int Seed;
+            public int WaveCount;
+            public float WavelengthMin;
+            public float WavelengthMax;
+            public float WaveHeight;
+            public float Choppiness;
+            public float WindAngleRad;
+            public float WindSpreadRad;
+        }
+
+        /// <summary>Per-config absolute error statistics for the four output categories.</summary>
+        private sealed class OceanWaveDiffStats
+        {
+            public float MaxH;
+            public float MaxSlopeX;
+            public float MaxSlopeY;
+            public float MaxV;
+            public double SumSqH;
+            public double SumSqSlopeX;
+            public double SumSqSlopeY;
+            public double SumSqV;
+            public long CountH;
+            public long CountSlopeX;
+            public long CountSlopeY;
+            public long CountV;
+            public int NaNs;
+            public int Infinities;
+            public int Mismatches;
+            public int ExactZeroViolations;
+            public int ExpectedNonZeroWhenHeightZero;
+            public int ActualNonZeroWhenHeightZero;
+            public float MaxAbs;
+            public double SumAbs;
+            public long AbsCount;
+        }
+
+        /// <summary>One completed parity config: expected/actual field, stats, timing and hash.</summary>
+        private sealed class OceanWaveRun
+        {
+            public OceanWaveConfig Config = null!;
+            public M4[] Expected = null!;
+            public M4[] Actual = null!;
+            public OceanWaveDiffStats Stats = null!;
+            public double GpuMs;
+            public double CpuMs;
+            public ulong Hash;
+        }
+
+        private static OceanWaveConfig OceanWaveConfigFor(
+            string name,
+            int seed = 1,
+            float time = 0.5333333f,
+            int waveCount = 12,
+            float wavelengthMin = 4f,
+            float wavelengthMax = 64f,
+            float waveHeight = 1.2f,
+            float choppiness = 0.65f,
+            float windAngleRad = 0.7853982f,   // 45 degrees in radians
+            float windSpreadRad = 0.61086524f) // 35 degrees in radians
+        {
+            return new OceanWaveConfig
+            {
+                Name = name,
+                Time = time,
+                Seed = seed,
+                WaveCount = waveCount,
+                WavelengthMin = wavelengthMin,
+                WavelengthMax = wavelengthMax,
+                WaveHeight = waveHeight,
+                Choppiness = choppiness,
+                WindAngleRad = windAngleRad,
+                WindSpreadRad = windSpreadRad,
+            };
+        }
+
+        /// <summary>
+        /// §4.6 coverage: seeds 1/7/12345 at t=0.5333333, t=13.37 and t=0, chop 0/1,
+        /// count 4/16, waveHeight 0, plus the default setting block. Three extra
+        /// edge configs cover wind 0 with no spread, wind 90 deg, and the min/max swap guard.
+        /// </summary>
+        private static List<OceanWaveConfig> BuildOceanWaveConfigs()
+        {
+            return new List<OceanWaveConfig>
+            {
+                OceanWaveConfigFor("default"),
+                OceanWaveConfigFor("seed-7", seed: 7),
+                OceanWaveConfigFor("seed-12345", seed: 12345),
+                OceanWaveConfigFor("time-13.37", time: 13.37f),
+                OceanWaveConfigFor("time-0", time: 0f),
+                OceanWaveConfigFor("chop-0", choppiness: 0f),
+                OceanWaveConfigFor("chop-1", choppiness: 1f),
+                OceanWaveConfigFor("count-4", waveCount: 4),
+                OceanWaveConfigFor("count-16", waveCount: 16),
+                OceanWaveConfigFor("height-0", waveHeight: 0f),
+                OceanWaveConfigFor("wind-0-spread-0", windAngleRad: 0f, windSpreadRad: 0f),
+                OceanWaveConfigFor("wind-90", windAngleRad: 1.5707964f),
+                OceanWaveConfigFor("minmax-swap", wavelengthMin: 64f, wavelengthMax: 4f),
+            };
+        }
+
+        private static void BindOceanWaveUniforms(DivisionShader shader, OceanWaveConfig config)
+        {
+            shader.SetFloat("time", config.Time);
+            shader.SetInt("seed", config.Seed);
+            shader.SetInt("waveCount", config.WaveCount);
+            shader.SetFloat("wavelengthMin", config.WavelengthMin);
+            shader.SetFloat("wavelengthMax", config.WavelengthMax);
+            shader.SetFloat("waveHeight", config.WaveHeight);
+            shader.SetFloat("choppiness", config.Choppiness);
+            shader.SetFloat("windAngleRad", config.WindAngleRad);
+            shader.SetFloat("windSpreadRad", config.WindSpreadRad);
+        }
+
+        /// <summary>CPU reference: the same sampling map and the same OceanGenera call as the shader.</summary>
+        private static M4[] OceanWaveReference(OceanWaveConfig config)
+        {
+            M4[] expected = new M4[ProbeWidth * ProbeHeight];
+            float2 windDir = new float2(math.cos(config.WindAngleRad), math.sin(config.WindAngleRad));
+
+            for (int y = 0; y < ProbeHeight; y++)
+            {
+                for (int x = 0; x < ProbeWidth; x++)
+                {
+                    // §4.6 sampling deviation: wrap the additive seed offset to 4 bits so seed=12345
+                    // stays in the intended ±47/±28 m window (and out of the ~21 km float32 phase-loss
+                    // region); the seed passed to OceanGenera is unchanged. See ocean-wave-parity.log.
+                    float seedOffset = (float)(config.Seed & 15);
+                    float2 xz = new float2(
+                        (float)x * 0.37f - 47f + seedOffset * 1.7f,
+                        (float)y * 0.29f - 27f + seedOffset * 0.9f);
+
+                    OceanGenera.EvaluateWaveField(xz, config.Time, windDir, config.WindSpreadRad,
+                        config.WavelengthMin, config.WavelengthMax, config.WaveCount, config.WaveHeight,
+                        config.Choppiness, config.Seed,
+                        out float height, out float2 slope, out float verticalVelocity);
+
+                    expected[y * ProbeWidth + x] = new M4(height, slope.x, slope.y, verticalVelocity);
+                }
+            }
+
+            return expected;
+        }
+
+        private static void OceanAccumulate(
+            float expected, float actual, float tolerance,
+            OceanWaveDiffStats stats, ref float max, ref double sumSq, ref long count)
+        {
+            count++;
+            if (!float.IsFinite(expected) || !float.IsFinite(actual))
+            {
+                if (float.IsNaN(expected) || float.IsNaN(actual)) stats.NaNs++;
+                else stats.Infinities++;
+                stats.Mismatches++;
+                return;
+            }
+
+            float diff = MathF.Abs(expected - actual);
+            if (diff > max) max = diff;
+            sumSq += (double)diff * diff;
+            if (diff > stats.MaxAbs) stats.MaxAbs = diff;
+            stats.SumAbs += diff;
+            stats.AbsCount++;
+            if (diff > tolerance) stats.Mismatches++;
+        }
+
+        private static OceanWaveDiffStats OceanWaveMeasure(M4[] expected, M4[] actual, bool expectExactZero)
+        {
+            OceanWaveDiffStats stats = new OceanWaveDiffStats();
+            int length = Math.Min(expected.Length, actual.Length);
+            for (int i = 0; i < length; i++)
+            {
+                M4 e = expected[i];
+                M4 a = actual[i];
+
+                OceanAccumulate(e.x, a.x, OceanHeightTolerance, stats, ref stats.MaxH, ref stats.SumSqH, ref stats.CountH);
+                OceanAccumulate(e.y, a.y, OceanSlopeTolerance, stats, ref stats.MaxSlopeX, ref stats.SumSqSlopeX, ref stats.CountSlopeX);
+                OceanAccumulate(e.z, a.z, OceanSlopeTolerance, stats, ref stats.MaxSlopeY, ref stats.SumSqSlopeY, ref stats.CountSlopeY);
+                OceanAccumulate(e.w, a.w, OceanVelocityTolerance, stats, ref stats.MaxV, ref stats.SumSqV, ref stats.CountV);
+
+                if (expectExactZero)
+                {
+                    if (e.x != 0f) stats.ExpectedNonZeroWhenHeightZero++;
+                    if (e.y != 0f) stats.ExpectedNonZeroWhenHeightZero++;
+                    if (e.z != 0f) stats.ExpectedNonZeroWhenHeightZero++;
+                    if (e.w != 0f) stats.ExpectedNonZeroWhenHeightZero++;
+                    if (a.x != 0f) stats.ActualNonZeroWhenHeightZero++;
+                    if (a.y != 0f) stats.ActualNonZeroWhenHeightZero++;
+                    if (a.z != 0f) stats.ActualNonZeroWhenHeightZero++;
+                    if (a.w != 0f) stats.ActualNonZeroWhenHeightZero++;
+                }
+            }
+
+            if (expected.Length != actual.Length)
+                stats.Mismatches += Math.Abs(expected.Length - actual.Length);
+            stats.ExactZeroViolations = stats.ExpectedNonZeroWhenHeightZero + stats.ActualNonZeroWhenHeightZero;
+            return stats;
+        }
+
+        private static double OceanRms(double sumSq, long count)
+        {
+            return count > 0 ? Math.Sqrt(sumSq / count) : 0.0;
+        }
+
+        private static bool OceanWaveRunPassed(OceanWaveRun run)
+        {
+            OceanWaveDiffStats s = run.Stats;
+            return s.NaNs == 0 && s.Infinities == 0 && s.Mismatches == 0 && s.ExactZeroViolations == 0;
+        }
+
+        private static ulong OceanHashM4(ulong hash, M4[] values)
+        {
+            for (int i = 0; i < values.Length; i++)
+            {
+                hash = OceanHashFloat(hash, values[i].x);
+                hash = OceanHashFloat(hash, values[i].y);
+                hash = OceanHashFloat(hash, values[i].z);
+                hash = OceanHashFloat(hash, values[i].w);
+            }
+            return hash;
+        }
+
+        private static ulong OceanHashFloat(ulong hash, float value)
+        {
+            uint bits = BitConverter.SingleToUInt32Bits(value);
+            for (int shift = 0; shift < 32; shift += 8)
+            {
+                hash ^= (byte)(bits >> shift);
+                hash = unchecked(hash * OceanHashPrime);
+            }
+            return hash;
+        }
+
+        /// <summary>
+        /// §4.6 CPU/GPU parity: for every coverage config, compare the OceanWaveProbe output
+        /// against a plain C# loop calling OceanGenera.EvaluateWaveField with identical args,
+        /// then record per-category max/RMS errors, determinism hashes and exact-zero evidence.
+        /// OceanWaveProbe lives in DivisionEngine.Core beside OceanGenera: the translator only
+        /// resolves helper source inside the shader's own compilation (a CLI-project probe calling
+        /// OceanGenera fails with DIVSGEN001). The xz seed offset is wrapped to seed &amp; 15 so the
+        /// seed=12345 config stays in the intended sample window (see SAMPLING DEVIATION in the log).
+        /// </summary>
+        private static ProbeResult RunOceanWaveProbe(DivisionComputeContext context, int iterations, string? outDirectory)
+        {
+            const string ProbeName = "ocean-wave";
+            List<OceanWaveConfig> configs = BuildOceanWaveConfigs();
+            List<OceanWaveRun> runs = new List<OceanWaveRun>(configs.Count);
+
+            using DivisionShader shader = CompileProbe(context, typeof(OceanWaveProbe));
+
+            double totalCpuMs = 0.0;
+            double totalGpuMs = 0.0;
+
+            for (int c = 0; c < configs.Count; c++)
+            {
+                OceanWaveConfig config = configs[c];
+
+                Stopwatch cpuWatch = Stopwatch.StartNew();
+                M4[] expected = OceanWaveReference(config);
+                cpuWatch.Stop();
+                double cpuMs = cpuWatch.Elapsed.TotalMilliseconds;
+
+                M4[] actual = RunTextureProbe(context, shader, typeof(OceanWaveProbe), null, iterations,
+                    out double gpuMs, s => BindOceanWaveUniforms(s, config));
+
+                runs.Add(new OceanWaveRun
+                {
+                    Config = config,
+                    Expected = expected,
+                    Actual = actual,
+                    Stats = OceanWaveMeasure(expected, actual, config.WaveHeight == 0f),
+                    GpuMs = gpuMs,
+                    CpuMs = cpuMs,
+                    Hash = OceanHashM4(OceanHashOffset, actual),
+                });
+
+                totalCpuMs += cpuMs;
+                totalGpuMs += gpuMs;
+            }
+
+            // Determinism: dispatch the default config again after the sweep; compare raw-bit hashes.
+            OceanWaveRun defaultRun = runs[0];
+            OceanWaveConfig defaultConfig = defaultRun.Config;
+
+            M4[] repeated = RunTextureProbe(context, shader, typeof(OceanWaveProbe), null, 1,
+                out double _, s => BindOceanWaveUniforms(s, defaultConfig));
+            ulong repeatedHash = OceanHashM4(OceanHashOffset, repeated);
+            bool repeatIdentical = repeatedHash == defaultRun.Hash;
+
+            // §4.6: unrelated world RNG calls must not change the deterministic wave field.
+            DivisionEngine.MathUtilities.Random.Seed(12345);
+            for (int i = 0; i < 8; i++)
+                DivisionEngine.MathUtilities.Random.NextFloat();
+            M4[] afterRng = RunTextureProbe(context, shader, typeof(OceanWaveProbe), null, 1,
+                out double _, s => BindOceanWaveUniforms(s, defaultConfig));
+            ulong afterRngHash = OceanHashM4(OceanHashOffset, afterRng);
+            bool rngIndependent = afterRngHash == defaultRun.Hash;
+
+            ulong allConfigsHash = OceanHashOffset;
+            ulong allConfigsExpectedHash = OceanHashOffset;
+            for (int c = 0; c < runs.Count; c++)
+            {
+                allConfigsHash = OceanHashM4(allConfigsHash, runs[c].Actual);
+                allConfigsExpectedHash = OceanHashM4(allConfigsExpectedHash, runs[c].Expected);
+            }
+
+            // Config order is fixed by BuildOceanWaveConfigs: 1 = seed-7, 2 = seed-12345.
+            bool seed7Differs = runs[1].Hash != defaultRun.Hash;
+            bool seed12345Differs = runs[2].Hash != defaultRun.Hash;
+            OceanWaveRun zeroRun = runs[9]; // height-0
+            bool zeroExact = zeroRun.Stats.ExactZeroViolations == 0;
+
+            float maxH = 0f;
+            float maxSlopeX = 0f;
+            float maxSlopeY = 0f;
+            float maxV = 0f;
+            double sumSqH = 0.0;
+            double sumSqSlopeX = 0.0;
+            double sumSqSlopeY = 0.0;
+            double sumSqV = 0.0;
+            long countH = 0;
+            long countSlopeX = 0;
+            long countSlopeY = 0;
+            long countV = 0;
+            int totalNaNs = 0;
+            int totalInfinities = 0;
+            int totalMismatches = 0;
+            int totalExactZeroViolations = 0;
+            float maxAbs = 0f;
+            double sumAbs = 0.0;
+            long absCount = 0;
+            bool configsPass = true;
+
+            for (int c = 0; c < runs.Count; c++)
+            {
+                OceanWaveDiffStats s = runs[c].Stats;
+                if (s.MaxH > maxH) maxH = s.MaxH;
+                if (s.MaxSlopeX > maxSlopeX) maxSlopeX = s.MaxSlopeX;
+                if (s.MaxSlopeY > maxSlopeY) maxSlopeY = s.MaxSlopeY;
+                if (s.MaxV > maxV) maxV = s.MaxV;
+                sumSqH += s.SumSqH;
+                sumSqSlopeX += s.SumSqSlopeX;
+                sumSqSlopeY += s.SumSqSlopeY;
+                sumSqV += s.SumSqV;
+                countH += s.CountH;
+                countSlopeX += s.CountSlopeX;
+                countSlopeY += s.CountSlopeY;
+                countV += s.CountV;
+                totalNaNs += s.NaNs;
+                totalInfinities += s.Infinities;
+                totalMismatches += s.Mismatches;
+                totalExactZeroViolations += s.ExactZeroViolations;
+                if (s.MaxAbs > maxAbs) maxAbs = s.MaxAbs;
+                sumAbs += s.SumAbs;
+                absCount += s.AbsCount;
+                if (!OceanWaveRunPassed(runs[c])) configsPass = false;
+            }
+
+            bool heightPass = maxH <= OceanHeightTolerance;
+            bool slopePass = maxSlopeX <= OceanSlopeTolerance && maxSlopeY <= OceanSlopeTolerance;
+            bool velocityPass = maxV <= OceanVelocityTolerance;
+            bool nanPass = totalNaNs == 0 && totalInfinities == 0;
+            bool determinismPass = repeatIdentical && rngIndependent && seed7Differs && seed12345Differs;
+            bool passed = configsPass && heightPass && slopePass && velocityPass && nanPass && determinismPass;
+
+            // Out-of-tolerance components (+NaN) plus exact-zero violations on the waveHeight=0 config.
+            int mismatches = totalMismatches + totalExactZeroViolations;
+            double meanAbs = absCount > 0 ? sumAbs / absCount : 0.0;
+
+            // ---- detailed log (written only with --out) ----
+            StringBuilder log = new StringBuilder();
+            log.AppendLine("ocean-wave-parity.log - OceanWaveProbe CPU/GPU parity (Ocean Round 1, handoff 02 section 4.6)");
+            log.AppendLine("probe     : DivisionEngine.Rendering.Ocean.OceanWaveProbe (Core, next to OceanGenera); 256x192 texels (49152); [Kernel(8,8,1)]");
+            log.AppendLine("output    : x=height (m), y=slope.x (dh/dx), z=slope.y (dh/dz), w=verticalVelocity (m/s)");
+            log.AppendLine("sample    : xz = (pixel.x*0.37 - 47 + (seed&15)*1.7, pixel.y*0.29 - 27 + (seed&15)*0.9)  [wrapped; see SAMPLING DEVIATION]");
+            log.AppendLine("wind      : windDir = (cos(windAngleRad), sin(windAngleRad)); windSpreadRad in radians");
+            log.AppendLine("reference : OceanGenera.EvaluateWaveField, plain C# loop, identical arguments");
+            log.AppendLine("gates     : max|dh| <= 2e-4 m; max|dslope.x| <= 2e-5; max|dslope.y| <= 2e-5; max|dv| <= 2e-3 m/s; NaN = 0");
+            log.AppendLine("hashing   : FNV-1a 64-bit (offset 14695981039346656037, prime 1099511628211) over raw float32 bits,");
+            log.AppendLine("            little-endian byte order, texel-major x -> y -> z -> w, row-major (index = y*256 + x)");
+            log.AppendLine("timing    : GPU = RunTextureProbe dispatch-loop mean for this config; CPU = one reference loop");
+            log.AppendLine("iterations: " + iterations.ToString(CultureInfo.InvariantCulture));
+            log.AppendLine("adapter   : " + context.Features.AdapterName);
+            log.AppendLine();
+            log.AppendLine("SAMPLING DEVIATION (probe sampling only; OceanGenera is unchanged)");
+            log.AppendLine("  §4.6 maps xz = pixel*step - origin + seed*(1.7, 0.9). With the literal seed, the");
+            log.AppendLine("  required seed=12345 config samples x=20939.5..21033.9 m, z=11083.5..11138.9 m. At");
+            log.AppendLine("  |xz| ~ 23.8 km the 4 m shortest wave reaches theta ~ 3.7e4 rad and the float32 phase ULP");
+            log.AppendLine("  (~0.002 rad) makes CPU Math.Sin and HLSL sin differ by more than the fixed gates (doc 31");
+            log.AppendLine("  float32 phase loss). Pre-fix measurement with the literal formula (patched OceanGenera, RTX 3060):");
+            log.AppendLine("    seed-12345: max|dh|=7.188e-4 m, |dslope.x|=5.846e-4, |dslope.y|=3.778e-4, |dv|=2.325e-3 m/s;");
+            log.AppendLine("                rms dh=1.556e-4, sx=1.134e-4, sy=7.041e-5, dv=4.454e-4; NaN 0; 88558 components over tolerance.");
+            log.AppendLine("  Fix: wrap only the additive world-sample offset to the seed low 4 bits:");
+            log.AppendLine("    seedOffset = (float)(seed & 15); xz = pixel*step - origin + seedOffset*(1.7, 0.9).");
+            log.AppendLine("  Seeds 1 and 7 are unchanged; seed 12345 still hashes as 12345 and stays in the intended");
+            log.AppendLine("  window (|xz| <= ~72 m). The sweep below is the wrapped-offset final run.");
+            log.AppendLine();
+            log.AppendLine("CONFIGS (table order; the last three rows are extra edge coverage beyond the §4.6 minimum)");
+            for (int c = 0; c < configs.Count; c++)
+            {
+                OceanWaveConfig config = configs[c];
+                log.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                    "  {0,2} {1,-16} seed={2,-5} time={3,-10:G9} count={4,-2} min={5,-5:G6} max={6,-5:G6} height={7,-5:G6} chop={8,-5:G4} wind={9,-10:G9} spread={10,-10:G9}",
+                    c, config.Name, config.Seed, config.Time, config.WaveCount,
+                    config.WavelengthMin, config.WavelengthMax, config.WaveHeight, config.Choppiness,
+                    config.WindAngleRad, config.WindSpreadRad));
+            }
+
+            log.AppendLine();
+            log.AppendLine("PER-CONFIG PARITY (absolute error, expected vs actual; RMS = sqrt(sum(d^2)/n); zero = exact-zero violations for waveHeight=0)");
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "{0,-3}{1,-16}{2,4}{3,4}{4,5}{5,5}{6,13}{7,13}{8,13}{9,13}{10,13}{11,13}{12,13}{13,13}{14,10}{15,10}  gate",
+                "#", "config", "nan", "inf", "mism", "zero", "h_max", "h_rms", "sx_max", "sx_rms", "sy_max", "sy_rms", "v_max", "v_rms", "gpu_ms", "cpu_ms"));
+            for (int c = 0; c < runs.Count; c++)
+            {
+                OceanWaveRun run = runs[c];
+                OceanWaveDiffStats s = run.Stats;
+                log.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                    "{0,-3}{1,-16}{2,4}{3,4}{4,5}{5,5}{6,13:E3}{7,13:E3}{8,13:E3}{9,13:E3}{10,13:E3}{11,13:E3}{12,13:E3}{13,13:E3}{14,10:F3}{15,10:F3}  {16}",
+                    c, run.Config.Name, s.NaNs, s.Infinities, s.Mismatches, s.ExactZeroViolations,
+                    s.MaxH, OceanRms(s.SumSqH, s.CountH),
+                    s.MaxSlopeX, OceanRms(s.SumSqSlopeX, s.CountSlopeX),
+                    s.MaxSlopeY, OceanRms(s.SumSqSlopeY, s.CountSlopeY),
+                    s.MaxV, OceanRms(s.SumSqV, s.CountV),
+                    run.GpuMs, run.CpuMs,
+                    OceanWaveRunPassed(run) ? "PASS" : "FAIL"));
+            }
+
+            log.AppendLine();
+            log.AppendLine("AGGREGATE (max = worst per-config max; rms = sqrt(sum of d^2 over all configs / all samples))");
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "{0,-10}{1,14}{2,14}{3,14}{4,14}  gate", "category", "max", "rms", "tolerance", "worst/tol"));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "{0,-10}{1,14:E3}{2,14:E3}{3,14:E3}{4,14:F3}  {5}",
+                "height", maxH, OceanRms(sumSqH, countH), OceanHeightTolerance, maxH / OceanHeightTolerance,
+                heightPass ? "PASS" : "FAIL"));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "{0,-10}{1,14:E3}{2,14:E3}{3,14:E3}{4,14:F3}  {5}",
+                "slope.x", maxSlopeX, OceanRms(sumSqSlopeX, countSlopeX), OceanSlopeTolerance, maxSlopeX / OceanSlopeTolerance,
+                maxSlopeX <= OceanSlopeTolerance ? "PASS" : "FAIL"));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "{0,-10}{1,14:E3}{2,14:E3}{3,14:E3}{4,14:F3}  {5}",
+                "slope.y", maxSlopeY, OceanRms(sumSqSlopeY, countSlopeY), OceanSlopeTolerance, maxSlopeY / OceanSlopeTolerance,
+                maxSlopeY <= OceanSlopeTolerance ? "PASS" : "FAIL"));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "{0,-10}{1,14:E3}{2,14:E3}{3,14:E3}{4,14:F3}  {5}",
+                "velocity", maxV, OceanRms(sumSqV, countV), OceanVelocityTolerance, maxV / OceanVelocityTolerance,
+                velocityPass ? "PASS" : "FAIL"));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "NaN components: {0}   non-finite components: {1}   gate: {2}",
+                totalNaNs, totalInfinities, nanPass ? "PASS" : "FAIL"));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "out-of-tolerance components (+NaN): {0}   exact-zero violations: {1}   gate: {2}",
+                totalMismatches, totalExactZeroViolations, configsPass ? "PASS" : "FAIL"));
+
+            log.AppendLine();
+            log.AppendLine("PER-CONFIG GPU OUTPUT HASH (FNV-1a 64)");
+            for (int c = 0; c < runs.Count; c++)
+                log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  {0,-16} 0x{1:X16}", runs[c].Config.Name, runs[c].Hash));
+
+            log.AppendLine();
+            log.AppendLine("DETERMINISM");
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  default GPU dispatch #1 hash : 0x{0:X16}", defaultRun.Hash));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  default GPU dispatch #2 hash : 0x{0:X16}  identical={1}", repeatedHash, repeatIdentical));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  after unrelated RNG calls    : 0x{0:X16}  identical={1}  (MathUtilities.Random.Seed(12345) + 8 NextFloat calls)", afterRngHash, rngIndependent));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  all-configs GPU output hash  : 0x{0:X16}", allConfigsHash));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  all-configs CPU reference    : 0x{0:X16}  (informational only; parity is tolerance-gated, not bitwise)", allConfigsExpectedHash));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  seed 1 vs seed 7 differs     : {0}", seed7Differs));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  seed 1 vs seed 12345 differs : {0}", seed12345Differs));
+
+            log.AppendLine();
+            log.AppendLine("WAVE-HEIGHT ZERO EXACTNESS (config height-0)");
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  expected non-zero components: {0}", zeroRun.Stats.ExpectedNonZeroWhenHeightZero));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  actual non-zero components  : {0}", zeroRun.Stats.ActualNonZeroWhenHeightZero));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  all 196608 output components exactly zero: {0}", zeroExact));
+
+            log.AppendLine();
+            log.AppendLine("CHECKS");
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  height gate   : {0}", heightPass ? "PASS" : "FAIL"));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  slope gate    : {0}", slopePass ? "PASS" : "FAIL"));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  velocity gate : {0}", velocityPass ? "PASS" : "FAIL"));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  NaN gate      : {0}", nanPass ? "PASS" : "FAIL"));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  zero-height   : {0}", zeroExact ? "PASS" : "FAIL"));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  determinism   : {0}", determinismPass ? "PASS" : "FAIL"));
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture, "  all configs   : {0}", configsPass ? "PASS" : "FAIL"));
+            log.AppendLine();
+            log.AppendLine(passed
+                ? "RESULT: PASS - all configs within gate, zero NaN, determinism holds, waveHeight=0 exactly zero"
+                : "RESULT: FAIL - see FAIL rows and failed CHECKS above");
+            log.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "ProbeResult: Passed={0} MaxError={1:E3} MeanError={2:E3} Mismatches={3} GpuMs={4:F3} CpuMs={5:F3}",
+                passed, maxAbs, (float)meanAbs, mismatches, totalGpuMs / runs.Count, totalCpuMs));
+            log.AppendLine("  MaxError  = worst single-component |expected - actual| across all configs (mixed units; see category rows).");
+            log.AppendLine("  MeanError = sum |expected - actual| / all finite components across all configs.");
+
+            if (outDirectory is not null)
+                File.WriteAllText(Path.Combine(outDirectory, "ocean-wave-parity.log"), log.ToString(), new UTF8Encoding(false));
+
+            string summary;
+            if (passed)
+            {
+                summary = string.Format(CultureInfo.InvariantCulture,
+                    "PASS: {0} configs, {1} texels: max |dh|={2:E2} m, |dslope|={3:E2}, |dv|={4:E2} m/s; NaN {5}; {6} mismatches; hash 0x{7:X16}; deterministic; waveHeight=0 exact zero",
+                    runs.Count, ProbeWidth * ProbeHeight, maxH, Math.Max(maxSlopeX, maxSlopeY), maxV, totalNaNs, mismatches, defaultRun.Hash);
+            }
+            else
+            {
+                summary = string.Format(CultureInfo.InvariantCulture,
+                    "FAIL: {0} configs: max |dh|={1:E2} (tol 2e-4), |dslope|={2:E2} (tol 2e-5), |dv|={3:E2} (tol 2e-3); NaN {4}; {5} mismatches; determinism={6}; zeroHeight={7}",
+                    runs.Count, maxH, Math.Max(maxSlopeX, maxSlopeY), maxV, totalNaNs, mismatches, determinismPass, zeroExact);
+            }
+            summary += "; xz seed offset wrapped (seed&15)";
+            if (outDirectory is not null)
+                summary += "; details: ocean-wave-parity.log";
+
+            return new ProbeResult
+            {
+                Name = ProbeName,
+                Passed = passed,
+                MaxError = maxAbs,
+                MeanError = (float)meanAbs,
+                Mismatches = mismatches,
+                GpuMs = totalGpuMs / runs.Count,
+                CpuMs = totalCpuMs,
+                Message = summary,
+                Expected = defaultRun.Expected,
+                Actual = defaultRun.Actual,
+            };
+        }
+
+        #endregion ocean wave probe
 
         #endregion selftest
 

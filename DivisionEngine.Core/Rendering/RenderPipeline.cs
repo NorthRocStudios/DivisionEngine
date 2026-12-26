@@ -465,10 +465,21 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
+        /// Phase 1A checkerboard fix: true while the ocean surface pass is eligible for the
+        /// current frame. The ocean is dispatched full width and reads the same-frame
+        /// depth/material/colour snapshots for every pixel; a checkerboard SDF frame
+        /// refreshes only half the columns and leaves the other half with the previous
+        /// frame's camera data, so the water would read a stale depth and lag the terrain
+        /// by one frame whenever the camera moves. While this is true the checkerboard
+        /// path is disabled for the frame (see OceanSurfaceNeedsFullWidth).
+        /// </summary>
+        public static bool OceanRequiresFullWidth { get; private set; }
+
+        /// <summary>
         /// Is checkerboard rendering enabled (renders half the pixels each frame).
         /// </summary>
-        public static bool CheckerboardRenderingEnabled => CheckerboardOverride
-            ?? (!DeterministicCapture && (EngineSettings.Instance?.CheckerboardRendering ?? false));
+        public static bool CheckerboardRenderingEnabled => !OceanRequiresFullWidth && (CheckerboardOverride
+            ?? (!DeterministicCapture && (EngineSettings.Instance?.CheckerboardRendering ?? false)));
 
         /// <summary>
         /// Optional runtime override for checkerboard rendering. CLI tests use it to
@@ -2773,6 +2784,13 @@ namespace DivisionEngine.Rendering
                         UpdateTerrainBuffers();
                     }
 
+                    // Phase 1A checkerboard fix: a checkerboard SDF frame updates only half
+                    // the columns, so the full-width ocean would read the previous frame's
+                    // depth/material/colour for the other half (water one frame behind the
+                    // terrain when the camera moves). If the ocean surface pass is eligible,
+                    // the SDF frame is rendered full width instead.
+                    OceanRequiresFullWidth = OceanSurfaceNeedsFullWidth(worldDTO);
+
                     // Checkerboard rendering toggle
                     int checkerboardEnabled = CheckerboardRenderingEnabled ? 1 : 0;
                     int shaderFrameCount = frameIndex;
@@ -2975,6 +2993,9 @@ namespace DivisionEngine.Rendering
                                 sdfShader.Dispatch2D(debugKernel, dispatchWidth, dispatchHeight);
                         }
                     }
+                    // Ocean surface pass: the only hook, immediately after the SDF
+                    // dispatch block and before sky detail. The helper owns the gate.
+                    RunOceanSurface(worldDTO, texWidth, texHeight, cameraJitter, frameIndex, timedCapture);
                     bool ctssDebugViewForComposite = renderCamera is { enableCtss: true } &&
                         (renderCamera.debugCTSS == Camera.AntiAliasingDebugMode.CtssSamples ||
                          renderCamera.debugCTSS == Camera.AntiAliasingDebugMode.CtssCoverage);
@@ -2984,7 +3005,8 @@ namespace DivisionEngine.Rendering
                         atmosphereDetailApplied = RunOrbitalSky(worldDTO, texWidth, texHeight, frameIndex, timedCapture);
                     }
                     else if (worldDTO.skyType == (int)Components.Environment.SkyType.Procedural &&
-                        CurrentDebugMode == DebugMode.None && !ctssDebugViewForComposite)
+                        CurrentDebugMode == DebugMode.None && !ctssDebugViewForComposite &&
+                        OceanDebugView == 0)
                     {
                         atmosphereDetailApplied = RunSkyDetailComposite(worldDTO, texWidth, texHeight, cameraJitter, frameIndex, timedCapture);
                         if (atmosphereDetailApplied)
@@ -3924,6 +3946,7 @@ namespace DivisionEngine.Rendering
             SafeDispose(fxaaInputTex, nameof(fxaaInputTex));
             SafeDispose(ctssEdgeTex, nameof(ctssEdgeTex));
             DisposeAtmosphereLutResources();
+            DisposeOceanResources();
             // Post-process owns its own shaders and targets; drop it before the cached
             // shaders so nothing it shares is disposed after its owner.
             SafeDispose(divisionPostProcess, nameof(divisionPostProcess));

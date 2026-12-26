@@ -67,6 +67,7 @@ namespace DivisionEngine.Editor
             DivisionCLI.WarnIfShaderCacheCold();
 
             WorldManager.CreateDefaultWorld(makeCurrent: true);
+            OceanScenes.Apply(WorldManager.CurrentWorld!, args);
             if (extraObjects > 0) AddBenchmarkObjects(extraObjects);
 
             RenderPipeline pipeline = new();
@@ -78,6 +79,10 @@ namespace DivisionEngine.Editor
             // Apply the same bench toggles as RunBench (--no-ctss, --spp, --no-ser, --sky-preset,
             // --clouds, --cloud-quality ...). gputimings used to ignore them silently.
             DivisionCLI.ApplyTestRenderOptions(args);
+            bool checkerboard = RenderPipeline.CheckerboardRenderingEnabled;
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "gputimings: checkerboard={0} (effective; --no-checkerboard / --checkerboard override the editor setting)",
+                checkerboard));
 
             string preset = GetString(args, "--sky-preset") ?? "default";
             (string clouds, string cloudQuality, int cloudLayerCount, float sunShaftStrength) =
@@ -214,6 +219,7 @@ namespace DivisionEngine.Editor
                 ["warmup"] = warmup,
                 ["extraObjects"] = extraObjects,
                 ["debugMode"] = debugMode,
+                ["checkerboard"] = checkerboard,
                 ["preset"] = preset,
                 ["clouds"] = clouds,
                 ["cloudQuality"] = cloudQuality,
