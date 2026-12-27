@@ -405,6 +405,38 @@ namespace DivisionEngine.Rendering.Ocean
             }
         }
 
+        /// <summary>
+        /// Sets the exact linear-phase clock at <paramref name="seconds"/> and rebuilds
+        /// Field/slopes/foam/HeightBound without stepping. The linear Airy state is
+        /// closed-form (<c>phase - omega*t</c>), so this is the exact counterpart to a
+        /// pre-roll. Non-finite or negative values become 0. Safe before Reset (no-op).
+        /// No allocations.
+        /// </summary>
+        /// <param name="seconds">Ocean-clock seconds since t = 0; may exceed 4 s.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public void SetElapsedSeconds(double seconds)
+        {
+            if (!Initialized) return;
+            _elapsedSeconds = double.IsFinite(seconds) && seconds > 0.0 ? seconds : 0.0;
+            if (ModeCount == 0)
+            {
+                HeightBound = 0f;
+                return;
+            }
+
+            ReconstructField(_elapsedSeconds);
+
+            // Same extreme-amplitude safety net as Advance; at normal amplitudes this
+            // loop is not entered and the exact field is unchanged.
+            for (int guard = 0; guard < 3 && CurrentMaxAbsEtaM > _depthCeiling; guard++)
+            {
+                float scale = (DepthGuardTarget * _depthCeiling) / CurrentMaxAbsEtaM;
+                ScaleAmplitudes(scale);
+                RecomputeMomentRefs();
+                ReconstructField(_elapsedSeconds);
+            }
+        }
+
         // ------------------------------------------------------------------------------------
         // Public helpers: dispersion, sampling, window.
         // ------------------------------------------------------------------------------------

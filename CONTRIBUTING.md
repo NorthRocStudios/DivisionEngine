@@ -81,6 +81,7 @@ DivisionEngine.Editor.exe --cli environmentdroptest # environment texture drops:
 DivisionEngine.Editor.exe --cli dsdfscenetest # DSDF scene import, instancing and exact-path rendering
 DivisionEngine.Editor.exe --cli curvetest     # animation curve evaluation and serialization
 DivisionEngine.Editor.exe --cli minmaxtest [--ui] # [MinMaxRange] two-handle sliders for 2D vectors
+DivisionEngine.Editor.exe --cli propertiestest [--ui] # Properties field editors: slider/number sync, range clamping, label wrapping
 DivisionEngine.Editor.exe --cli animationtest # animation timeline model, keying, preview, playback and window UI
 DivisionEngine.Editor.exe --cli posttest      # lens distortion, chromatic aberration and colour curves
 DivisionEngine.Editor.exe --cli custompost    # custom post-process effects end to end

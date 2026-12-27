@@ -131,6 +131,51 @@ namespace DivisionEngine.Rendering
         private static readonly int simulateDeviceLossAfterFrames = ResolveSimulatedDeviceLossFrame();
         private float currentDpiScale = 1f;
 
+        // Doc 06 P0.2: per-invocation sync/async colour readback switch for the embedded
+        // editor live loop and Benchmark(). Null resolves from DIVISION_READBACK or the
+        // compiled default. shot, --fixed-frame/RenderFixedFrames, frameRendered,
+        // RenderSingleFrame, offscreen tests and PresentToGL always use the synchronous
+        // GetData readback regardless of this switch (see levers/readback/DESIGN.md).
+        private const bool DefaultAsyncColorReadback = true;
+        private static bool s_readbackEnvWarned;
+
+        /// <summary>
+        /// Per-invocation colour readback mode override for the live/bench path:
+        /// <c>true</c> = persistent-staging async readback (the embedded editor consumes
+        /// frame N-1 while frame N renders), <c>false</c> = the blocking synchronous
+        /// readback, <c>null</c> = resolve from <c>DIVISION_READBACK</c> or the compiled
+        /// default. Set by <c>--readback</c> in <c>ApplyTestRenderOptions</c>.
+        /// </summary>
+        public static bool? AsyncReadbackOverride { get; set; }
+
+        /// <summary>
+        /// Resolves whether the embedded editor live loop and <see cref="Benchmark"/> use
+        /// the non-blocking colour readback. Precedence: <see cref="AsyncReadbackOverride"/>
+        /// (CLI <c>--readback</c>), then <c>DIVISION_READBACK</c>, then the compiled default.
+        /// Deterministic/offscreen/PresentToGL paths ignore this and stay synchronous.
+        /// </summary>
+        public static bool ResolveAsyncReadbackMode()
+        {
+            if (AsyncReadbackOverride is bool overridden) return overridden;
+            string? env = System.Environment.GetEnvironmentVariable("DIVISION_READBACK")?.Trim();
+            if (!string.IsNullOrEmpty(env))
+            {
+                if (env.Equals("async", StringComparison.OrdinalIgnoreCase) ||
+                    env.Equals("on", StringComparison.OrdinalIgnoreCase) || env == "1") return true;
+                if (env.Equals("sync", StringComparison.OrdinalIgnoreCase) ||
+                    env.Equals("off", StringComparison.OrdinalIgnoreCase) || env == "0") return false;
+                if (!s_readbackEnvWarned)
+                {
+                    s_readbackEnvWarned = true;
+                    Debug.Warning($"Renderer: ignoring DIVISION_READBACK='{env}' (expected sync or async); using the default readback mode");
+                }
+            }
+            return DefaultAsyncColorReadback;
+        }
+
+        /// <summary>Effective default colour readback mode name: "async" or "sync".</summary>
+        public static string ReadbackModeName => ResolveAsyncReadbackMode() ? "async" : "sync";
+
         // Rendering variables
 
         /// <summary>
@@ -384,6 +429,18 @@ namespace DivisionEngine.Rendering
         private bool offscreenRendering;
         private bool skipColorReadbackForBenchmark;
 
+        // Doc 06 P0.2: non-blocking colour readback state. asyncColorReadback is only set
+        // by EmbeddedLoop and Benchmark; every offscreen/deterministic/PresentToGL caller
+        // leaves it false and therefore runs the synchronous path. colorReadback is the
+        // persistent staging object (one allocation per context+size, reused every frame).
+        private bool asyncColorReadback;
+        private TextureReadback<float4>? colorReadback;
+        private bool colorReadbackFresh;
+        private double readbackWaitMs = -1;
+        private double readbackCopyOutMs = -1;
+        private double readbackRecordMs = -1;
+        private double readbackConsumeMs = -1;
+
         /// <summary>
         /// Rendered pixels buffer.
         /// </summary>
@@ -475,6 +532,15 @@ namespace DivisionEngine.Rendering
         /// path is disabled for the frame (see OceanSurfaceNeedsFullWidth).
         /// </summary>
         public static bool OceanRequiresFullWidth { get; private set; }
+
+        /// <summary>
+        /// Effective checkerboard state of the most recently rendered frame: the value of
+        /// <see cref="CheckerboardRenderingEnabled"/> after the ocean full-width gate
+        /// (<see cref="OceanRequiresFullWidth"/>) was applied for that frame. gputimings
+        /// reports this after Benchmark() instead of sampling the pre-frame value, which
+        /// is wrong on the standard ocean-on scene (doc 06 harness fix).
+        /// </summary>
+        public bool LastFrameCheckerboard { get; private set; }
 
         /// <summary>
         /// Is checkerboard rendering enabled (renders half the pixels each frame).
@@ -960,6 +1026,11 @@ namespace DivisionEngine.Rendering
             // Create the device on the thread that will submit every frame. The queue and
             // fence are then created and waited on by the same thread that renders.
             EnsureContext();
+            bool useAsyncReadback = ResolveAsyncReadbackMode();
+            asyncColorReadback = useAsyncReadback;
+            Debug.Info(useAsyncReadback
+                ? "Renderer: colour readback mode=async (persistent staging; consumes frame N-1 while frame N renders - the editor displays one frame behind; shot/fixed-frame/offscreen/PresentToGL stay synchronous)"
+                : "Renderer: colour readback mode=sync (blocking colour readback each frame)");
             Stopwatch sw = Stopwatch.StartNew();
             double last = sw.Elapsed.TotalSeconds;
             int frameCount = 0;
@@ -1002,6 +1073,11 @@ namespace DivisionEngine.Rendering
 
                     // IMPORTANT: This will set DeltaTime and Time for the TimeSystem
                     RenderFrame(delta, frameWidth, frameHeight, presentToGL: false);
+                    // Doc 06 P0.2: only convert/raise when this call produced a frame at the
+                    // current size. Async mode has no N-1 yet on the first frame after start,
+                    // a resize or device recovery (Pixels may be zeroed/reallocated); sync mode
+                    // writes Pixels every completed frame. Avoids converting a stale/zero buffer.
+                    if (!colorReadbackFresh) continue;
                     ConvertPixelsToBgra(frameWidth, frameHeight);
                     FrameAvailable?.Invoke();
                 }
@@ -1835,9 +1911,12 @@ namespace DivisionEngine.Rendering
             if (moveFromFrame < 1) throw new ArgumentOutOfRangeException(nameof(moveFromFrame), "moveFromFrame is a 1-based frame number and must be at least 1.");
 
             // Offscreen callers need a complete frame: wait for the large shader instead
-            // of skipping frames the way the editor's embedded loop does.
+            // of skipping frames the way the editor's embedded loop does. Deterministic /
+            // offscreen captures always use the synchronous colour readback (doc 06 P0.2).
             bool wasOffscreen = offscreenRendering;
+            bool wasAsyncReadback = asyncColorReadback;
             offscreenRendering = true;
+            asyncColorReadback = false;
             try
             {
                 for (int i = 0; i < frameCount; i++)
@@ -1858,6 +1937,7 @@ namespace DivisionEngine.Rendering
             finally
             {
                 offscreenRendering = wasOffscreen;
+                asyncColorReadback = wasAsyncReadback;
             }
         }
 
@@ -1896,7 +1976,9 @@ namespace DivisionEngine.Rendering
 
             // Render a couple of frames so lazily created buffers are warm.
             bool wasOffscreen = offscreenRendering;
+            bool wasAsyncReadback = asyncColorReadback;
             offscreenRendering = true;
+            asyncColorReadback = false;
             try
             {
                 RenderFrame(1.0 / 60.0, width, height, presentToGL: false);
@@ -1906,15 +1988,48 @@ namespace DivisionEngine.Rendering
             finally
             {
                 offscreenRendering = wasOffscreen;
+                asyncColorReadback = wasAsyncReadback;
             }
         }
 
         #region benchmark
 
         /// <summary>
+        /// CPU readback timing split captured by <see cref="Benchmark"/> (doc 06 P0.2).
+        /// </summary>
+        public sealed class ReadbackTimingStats
+        {
+            /// <summary>Effective colour readback mode: "async" or "sync".</summary>
+            public string Mode { get; init; } = "sync";
+            /// <summary>True when DIVISION_BENCH_NO_READBACK skipped the colour readback.</summary>
+            public bool NoReadback { get; init; }
+            /// <summary>Number of measured frames that contributed a readback consumption sample.</summary>
+            public int Frames { get; init; }
+            /// <summary>True when the async wait / copy-out / record split is available.</summary>
+            public bool SplitAvailable { get; init; }
+            /// <summary>CPU ms blocked waiting for the frame N-1 copy fence (async only).</summary>
+            public double WaitAvgMs { get; init; }
+            /// <summary>P95 of <see cref="WaitAvgMs"/> samples.</summary>
+            public double WaitP95Ms { get; init; }
+            /// <summary>CPU ms spent mapping + row-copying the staging buffer (async only).</summary>
+            public double CopyOutAvgMs { get; init; }
+            /// <summary>P95 of <see cref="CopyOutAvgMs"/> samples.</summary>
+            public double CopyOutP95Ms { get; init; }
+            /// <summary>CPU ms spent recording + submitting the frame N copy (async only).</summary>
+            public double RecordAvgMs { get; init; }
+            /// <summary>P95 of <see cref="RecordAvgMs"/> samples.</summary>
+            public double RecordP95Ms { get; init; }
+            /// <summary>CPU ms consuming a readback: wait + map/copy-out (sync: whole GetData).</summary>
+            public double ConsumeTotalAvgMs { get; init; }
+            /// <summary>P95 of <see cref="ConsumeTotalAvgMs"/> samples.</summary>
+            public double ConsumeTotalP95Ms { get; init; }
+        }
+
+        /// <summary>
         /// Result of an offscreen render benchmark.
         /// </summary>
-        public sealed class BenchmarkResult(int width, int height, int frames, double averageMs, double medianMs, double p95Ms)
+        public sealed class BenchmarkResult(int width, int height, int frames, double averageMs, double medianMs, double p95Ms,
+            ReadbackTimingStats? readbackTiming = null)
         {
             /// <summary>Render width in pixels.</summary>
             public int Width { get; } = width;
@@ -1930,6 +2045,8 @@ namespace DivisionEngine.Rendering
             public double P95Ms { get; } = p95Ms;
             /// <summary>Frames per second derived from the mean frame time.</summary>
             public double Fps => AverageMs > 0 ? 1000.0 / AverageMs : 0;
+            /// <summary>Readback CPU timing split for the measured frames (doc 06 P0.2).</summary>
+            public ReadbackTimingStats? ReadbackTiming { get; } = readbackTiming;
         }
 
         /// <summary>
@@ -1953,10 +2070,17 @@ namespace DivisionEngine.Rendering
             bool wasOffscreen = offscreenRendering;
             bool wasReadIds = ReadIdsOnOffscreen;
             bool wasSkipReadback = skipColorReadbackForBenchmark;
+            bool wasAsyncReadback = asyncColorReadback;
+            bool useAsyncReadback = ResolveAsyncReadbackMode();
+            bool noReadback = System.Environment.GetEnvironmentVariable("DIVISION_BENCH_NO_READBACK") is "1" or "true";
+            List<double> waitSamples = [];
+            List<double> copyOutSamples = [];
+            List<double> recordSamples = [];
+            List<double> consumeSamples = [];
             offscreenRendering = true;
             ReadIdsOnOffscreen = false;
-            skipColorReadbackForBenchmark =
-                System.Environment.GetEnvironmentVariable("DIVISION_BENCH_NO_READBACK") is "1" or "true";
+            skipColorReadbackForBenchmark = noReadback;
+            asyncColorReadback = useAsyncReadback;
             try
             {
                 for (int i = 0; i < warmupFrames; i++)
@@ -1969,9 +2093,33 @@ namespace DivisionEngine.Rendering
                 {
                     if (cameraMovePerFrame != 0f) MoveActiveCamera(cameraMovePerFrame);
                     Stopwatch sw = Stopwatch.StartNew();
+                    // Doc 06 P0.2: this is the real live-loop readback lifecycle. Async mode
+                    // consumes frame N-1 inside RenderFrame (wait only for N-1's copy fence +
+                    // map/copy-out into Pixels) and enqueues frame N's copy; the wait is not
+                    // dropped and this is not a CPU-submit-only number. Sync mode blocks in
+                    // GetData as the baseline did. See levers/readback/DESIGN.md §3.4.
                     RenderFrame(1.0 / 60.0, width, height, presentToGL: false);
                     sw.Stop();
                     times[i] = sw.Elapsed.TotalMilliseconds;
+                    if (readbackConsumeMs >= 0) consumeSamples.Add(readbackConsumeMs);
+                    if (readbackWaitMs >= 0) waitSamples.Add(readbackWaitMs);
+                    if (readbackCopyOutMs >= 0) copyOutSamples.Add(readbackCopyOutMs);
+                    if (readbackRecordMs >= 0) recordSamples.Add(readbackRecordMs);
+                }
+
+                // Consume the final frame's pending copy outside the timed region, exactly as
+                // the live loop would on its next iteration. Leaves the pipeline quiescent for
+                // teardown and Pixels holding the last measured frame.
+                if (useAsyncReadback && !noReadback)
+                {
+                    try
+                    {
+                        _ = TryConsumePendingColorReadback(width, height, out _);
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.Warning("Renderer: failed to drain the final benchmark readback copy", ex);
+                    }
                 }
             }
             finally
@@ -1979,6 +2127,7 @@ namespace DivisionEngine.Rendering
                 offscreenRendering = wasOffscreen;
                 ReadIdsOnOffscreen = wasReadIds;
                 skipColorReadbackForBenchmark = wasSkipReadback;
+                asyncColorReadback = wasAsyncReadback;
             }
 
             Array.Sort(times);
@@ -1988,7 +2137,9 @@ namespace DivisionEngine.Rendering
 
             double median = times[frames / 2];
             double p95 = times[Math.Min(frames - 1, (int)(frames * 0.95))];
-            return new BenchmarkResult(width, height, frames, average, median, p95);
+            ReadbackTimingStats readbackTiming = BuildReadbackTimingStats(useAsyncReadback, noReadback,
+                waitSamples, copyOutSamples, recordSamples, consumeSamples);
+            return new BenchmarkResult(width, height, frames, average, median, p95, readbackTiming);
         }
 
         private void MoveActiveCamera(float deltaX)
@@ -2007,6 +2158,90 @@ namespace DivisionEngine.Rendering
                 transform.position += delta;
                 return;
             }
+        }
+
+        // ---- Doc 06 P0.2: persistent-staging colour readback helpers ---------------------
+
+        /// <summary>
+        /// Consumes the pending async colour readback token (frame N-1) into <see cref="Pixels"/>
+        /// when the staging size matches the current frame; otherwise drains/discards it.
+        /// Returns true when Pixels was filled. Blocks only on that token's copy fence.
+        /// </summary>
+        private bool TryConsumePendingColorReadback(int width, int height, out ReadbackTiming timing)
+        {
+            timing = default;
+            if (colorReadback is null || !colorReadback.IsPending) return false;
+            if (Pixels is not { } pixels || colorReadback.Width != width || colorReadback.Height != height ||
+                pixels.Length != width * height)
+            {
+                colorReadback.Drain();
+                return false;
+            }
+            colorReadback.Consume(colorReadback.PendingToken, pixels, out timing);
+            return true;
+        }
+
+        /// <summary>
+        /// Drops the persistent colour readback staging. Waits for a pending copy on a live
+        /// device (bounded); never throws on a dead device. Caller holds SyncLock (teardown)
+        /// or is the render thread.
+        /// </summary>
+        private void DisposeColorReadback()
+        {
+            TextureReadback<float4>? readback = colorReadback;
+            colorReadback = null;
+            colorReadbackFresh = false;
+            readbackWaitMs = readbackCopyOutMs = readbackRecordMs = readbackConsumeMs = -1;
+            if (readback is null) return;
+            try
+            {
+                readback.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Debug.Warning("Renderer: failed to dispose the colour readback staging", ex);
+            }
+        }
+
+        /// <summary>Builds the readback CPU split reported by <see cref="Benchmark"/> and gputimings.</summary>
+        private static ReadbackTimingStats BuildReadbackTimingStats(bool asyncMode, bool noReadback,
+            List<double> waitSamples, List<double> copyOutSamples, List<double> recordSamples, List<double> consumeSamples)
+        {
+            string mode = asyncMode ? "async" : "sync";
+            if (noReadback || consumeSamples.Count == 0)
+            {
+                return new ReadbackTimingStats
+                {
+                    Mode = mode,
+                    NoReadback = noReadback,
+                    Frames = 0,
+                    SplitAvailable = false,
+                };
+            }
+            bool split = asyncMode && waitSamples.Count > 0;
+            return new ReadbackTimingStats
+            {
+                Mode = mode,
+                NoReadback = false,
+                Frames = consumeSamples.Count,
+                SplitAvailable = split,
+                WaitAvgMs = split ? waitSamples.Average() : 0,
+                WaitP95Ms = split ? P95Of(waitSamples) : 0,
+                CopyOutAvgMs = split && copyOutSamples.Count > 0 ? copyOutSamples.Average() : 0,
+                CopyOutP95Ms = split && copyOutSamples.Count > 0 ? P95Of(copyOutSamples) : 0,
+                RecordAvgMs = split ? recordSamples.Average() : 0,
+                RecordP95Ms = split ? P95Of(recordSamples) : 0,
+                ConsumeTotalAvgMs = consumeSamples.Average(),
+                ConsumeTotalP95Ms = P95Of(consumeSamples),
+            };
+        }
+
+        /// <summary>Nearest-rank 95th percentile over CPU timings (same convention as the bench p95).</summary>
+        private static double P95Of(IReadOnlyList<double> values)
+        {
+            if (values.Count == 0) return 0;
+            double[] sorted = [.. values.OrderBy(v => v)];
+            return sorted[Math.Min(sorted.Length - 1, (int)(sorted.Length * 0.95))];
         }
 
         /// <summary>Moves the active camera <paramref name="metres"/> along its current Forward (-Z local).</summary>
@@ -2376,6 +2611,10 @@ namespace DivisionEngine.Rendering
             long profileSetupEnd = 0, profileSdfEnd = 0, profilePostEnd = 0;
             DeltaTime = delta; // Track frame time
             Time += delta;
+            // Doc 06 P0.2: per-frame readback state; a frame that returns early (shader not
+            // ready, no world, device lost) leaves the embedded loop nothing fresh to show.
+            colorReadbackFresh = false;
+            readbackWaitMs = readbackCopyOutMs = readbackRecordMs = readbackConsumeMs = -1;
 
             if (deviceLost || contextRebuildRequested) RecoverDevice();
 
@@ -2794,6 +3033,7 @@ namespace DivisionEngine.Rendering
 
                     // Checkerboard rendering toggle
                     int checkerboardEnabled = CheckerboardRenderingEnabled ? 1 : 0;
+                    LastFrameCheckerboard = checkerboardEnabled != 0;
                     int shaderFrameCount = frameIndex;
                     int dispatchWidth, dispatchHeight;
                     if (CheckerboardRenderingEnabled)
@@ -3415,8 +3655,53 @@ namespace DivisionEngine.Rendering
                     depthReadbackRequested = false;
                     depthNormalsTex?.GetData(DepthNormalPixels!);
                 }
-                if (!skipColorReadbackForBenchmark)
-                    currentTexture?.GetData(Pixels!);
+                if (asyncColorReadback)
+                {
+                    // Doc 06 P0.2: consume frame N-1's copy into Pixels, then enqueue frame N's
+                    // copy into the same persistent staging buffer. The consume wait is the only
+                    // blocking point: it waits for frame N-1's copy fence, which was submitted a
+                    // full frame earlier and overlaps frame N's GPU execution. Pixels therefore
+                    // holds frame N-1 (one frame of latency, documented in DESIGN.md §3.2).
+                    if (!skipColorReadbackForBenchmark && currentTexture is not null)
+                    {
+                        if (colorReadback is not null && (colorReadback.Width != texWidth || colorReadback.Height != texHeight))
+                        {
+                            // Resize drains the old-size pending copy and invalidates its token;
+                            // this frame has no N-1 at the new size, so it is not displayed.
+                            colorReadback.Resize(texWidth, texHeight);
+                        }
+                        colorReadback ??= new TextureReadback<float4>(Context!, texWidth, texHeight);
+                        if (TryConsumePendingColorReadback(texWidth, texHeight, out ReadbackTiming consumeTiming))
+                        {
+                            readbackWaitMs = consumeTiming.WaitMs;
+                            readbackCopyOutMs = consumeTiming.CopyOutMs;
+                            readbackConsumeMs = consumeTiming.WaitMs + consumeTiming.CopyOutMs;
+                            colorReadbackFresh = true;
+                        }
+                        _ = colorReadback.Enqueue(currentTexture);
+                        readbackRecordMs = colorReadback.LastTiming.CopyRecordMs;
+                    }
+                    else
+                    {
+                        colorReadback?.Drain();
+                    }
+                }
+                else
+                {
+                    // Synchronous path (shot / --fixed-frame / RenderFixedFrames /
+                    // frameRendered / RenderSingleFrame / offscreen tests / PresentToGL and
+                    // --readback sync): unchanged GetData. Drop any async token from an
+                    // earlier mode first.
+                    colorReadback?.Drain();
+                    if (!skipColorReadbackForBenchmark)
+                    {
+                        Stopwatch readbackStopwatch = Stopwatch.StartNew();
+                        currentTexture?.GetData(Pixels!);
+                        readbackStopwatch.Stop();
+                        readbackConsumeMs = readbackStopwatch.Elapsed.TotalMilliseconds;
+                    }
+                    colorReadbackFresh = true;
+                }
                 if (timedCapture is not null)
                 {
                     TimedSectionEnd(timedCapture, GpuTimingCapture.SlotReadback);
@@ -3906,6 +4191,11 @@ namespace DivisionEngine.Rendering
             // disposed, a build still in DXC will skip pipeline-state creation, and a build
             // inside CreateShader is allowed to finish before the context is released.
             List<Task> buildsUsingContext = DetachInFlightBuildsLocked();
+
+            // Doc 06 P0.2: drop the persistent colour readback staging before the render
+            // targets it copies from are disposed (drains a pending copy on a live device;
+            // no-op/never throws on a dead device).
+            DisposeColorReadback();
 
             SafeDispose(renderTex, nameof(renderTex));
             SafeDispose(postProcessTex, nameof(postProcessTex));

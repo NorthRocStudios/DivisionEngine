@@ -218,7 +218,7 @@ namespace DivisionEngine.Rendering
         // Doc 19 pre-AP water temporal history. Four ping-pong history/meta targets plus
         // one current-frame radiance/coverage target; allocated only while temporal is on.
         // -----------------------------------------------------------------------------
-        private const int OceanHistorySchema = 1;
+        private const int OceanHistorySchema = 2;
         private RWTexture2D<float4>? oceanCurrentTex;
         private RWTexture2D<float4>? oceanHistoryA;
         private RWTexture2D<float4>? oceanHistoryB;
@@ -872,6 +872,11 @@ namespace DivisionEngine.Rendering
             h.Add(o.oceanFoamInject);
             // 19 temporal strength (debug excluded).
             h.Add(o.oceanTemporalStrength);
+            // Restored rebuild inputs: the Airy residual changes radiance, and the doc-16
+            // wind-roughness gain widens the GGX highlight when Cox-Munk is off.
+            h.Add(o.oceanSimEnabled); h.Add(o.oceanSimDomainM);
+            h.Add(o.oceanSimDepthM); h.Add(o.oceanSimAmplitudeM);
+            h.Add(o.oceanWindRoughness);
             // World sky/sun/wind inputs used by the reflection and shading paths.
             h.Add(w.skyType);
             h.Add(w.mainLightDir.x); h.Add(w.mainLightDir.y); h.Add(w.mainLightDir.z);

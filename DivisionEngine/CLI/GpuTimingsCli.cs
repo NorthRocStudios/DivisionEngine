@@ -79,10 +79,6 @@ namespace DivisionEngine.Editor
             // Apply the same bench toggles as RunBench (--no-ctss, --spp, --no-ser, --sky-preset,
             // --clouds, --cloud-quality ...). gputimings used to ignore them silently.
             DivisionCLI.ApplyTestRenderOptions(args);
-            bool checkerboard = RenderPipeline.CheckerboardRenderingEnabled;
-            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "gputimings: checkerboard={0} (effective; --no-checkerboard / --checkerboard override the editor setting)",
-                checkerboard));
 
             string preset = GetString(args, "--sky-preset") ?? "default";
             (string clouds, string cloudQuality, int cloudLayerCount, float sunShaftStrength) =
@@ -99,6 +95,26 @@ namespace DivisionEngine.Editor
             {
                 pipeline.GpuTiming = null;
             }
+
+            // Doc 06 harness fix: report the checkerboard state the measured frames actually
+            // rendered with. Sampling CheckerboardRenderingEnabled before the first frame read
+            // OceanRequiresFullWidth=false and mislabelled the standard ocean-on scene as
+            // checkerboard=true even though every frame was full-width. LastFrameCheckerboard is
+            // captured in RenderFrame after the ocean full-width gate.
+            bool checkerboard = pipeline.LastFrameCheckerboard;
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "gputimings: checkerboard={0} (effective state of the measured frames; --no-checkerboard / --checkerboard override the editor setting)",
+                checkerboard));
+
+            RenderPipeline.ReadbackTimingStats? readbackTiming = bench.ReadbackTiming;
+            string readbackMode = readbackTiming?.Mode ?? "sync";
+            bool readbackNoCopy = readbackTiming?.NoReadback ?? false;
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "gputimings: readback={0} (noReadback={1}; Readback slot: {2})",
+                readbackMode, readbackNoCopy ? "true" : "false",
+                readbackMode == "async"
+                    ? "GPU copy only; CPU wait/copy-out split in readback.cpu"
+                    : "combined copy+wait+map block as baseline"));
 
             capture.CompleteReadback();
 
@@ -203,6 +219,49 @@ namespace DivisionEngine.Editor
                 });
             }
 
+            // Doc 06 P0.2: additive readback detail. Existing schema/keys and the Readback pass
+            // row are unchanged; this object only adds the copy-vs-wait split.
+            bool rbSplit = readbackTiming?.SplitAvailable ?? false;
+            int rbFrames = readbackTiming?.Frames ?? 0;
+            double? gpuCopySlotAvgMs = null, gpuCopySlotP95Ms = null;
+            foreach (Dictionary<string, object?> passRow in passRows)
+            {
+                if ((string?)passRow["name"] == "Readback")
+                {
+                    gpuCopySlotAvgMs = (double)passRow["avgMs"]!;
+                    gpuCopySlotP95Ms = (double)passRow["p95Ms"]!;
+                    break;
+                }
+            }
+            var readbackSummary = new Dictionary<string, object?>
+            {
+                ["mode"] = readbackMode,
+                ["noReadback"] = readbackNoCopy,
+                ["gpuCopySlotAvgMs"] = gpuCopySlotAvgMs,
+                ["gpuCopySlotP95Ms"] = gpuCopySlotP95Ms,
+                ["gpuSlotNote"] = "sync mode: passes[Readback] is the legacy combined copy+wait+map GPU span; " +
+                    "async mode: passes[Readback] is the GPU copy only (begin query -> async copy -> end query, no CPU wait inside); " +
+                    "noReadback: the slot covers no colour copy.",
+                ["cpu"] = new Dictionary<string, object?>
+                {
+                    ["frames"] = rbFrames,
+                    ["splitAvailable"] = rbSplit,
+                    ["waitAvgMs"] = rbSplit ? Round(readbackTiming!.WaitAvgMs) : null,
+                    ["waitP95Ms"] = rbSplit ? Round(readbackTiming!.WaitP95Ms) : null,
+                    ["copyOutAvgMs"] = rbSplit ? Round(readbackTiming!.CopyOutAvgMs) : null,
+                    ["copyOutP95Ms"] = rbSplit ? Round(readbackTiming!.CopyOutP95Ms) : null,
+                    ["recordAvgMs"] = rbSplit ? Round(readbackTiming!.RecordAvgMs) : null,
+                    ["recordP95Ms"] = rbSplit ? Round(readbackTiming!.RecordP95Ms) : null,
+                    ["consumeTotalAvgMs"] = rbFrames > 0 ? Round(readbackTiming!.ConsumeTotalAvgMs) : null,
+                    ["consumeTotalP95Ms"] = rbFrames > 0 ? Round(readbackTiming!.ConsumeTotalP95Ms) : null,
+                },
+                ["note"] = "CPU split from TextureReadback.ReadbackTiming over the measured frames: wait = CPU blocked on the frame N-1 " +
+                    "copy fence only; copyOut = Map+row-copy+Unmap; record = CPU record+submit of the frame N copy; " +
+                    "consumeTotal = wait+copyOut (sync mode: whole GetData Stopwatch). In sync mode GetData bundles producer wait + " +
+                    "copy + WaitIdle + map, so wait/copyOut are null and only consumeTotal plus the combined GPU slot are available; " +
+                    "the sync path is intentionally unchanged.",
+            };
+
             double otherMs = bench.AverageMs - passMeanSum;
             double spanMean = Mean(frameSpanMs);
             double otherSpanMs = spanMean - passMeanSum;
@@ -241,6 +300,7 @@ namespace DivisionEngine.Editor
                     ["fps"] = Round(bench.Fps),
                 },
                 ["passes"] = passRows,
+                ["readback"] = readbackSummary,
                 ["passMeanSumMs"] = Round(passMeanSum),
                 ["passMeanSumOverWallAvg"] = Round(bench.AverageMs > 0 ? passMeanSum / bench.AverageMs : 0),
                 ["otherMs"] = Round(otherMs),
@@ -261,6 +321,9 @@ namespace DivisionEngine.Editor
                     "gpuSpanMs is first begin to last end timestamp of the frame; untimedGpuSpanMs is gaps between measured passes.",
                     "the timed path records one command list per pass (as the normal dispatch path already does) plus the timestamp queries.",
                     "wall is measured with timings on; a separate --cli bench run is the un-instrumented reference.",
+                    "readback.mode: async consumes frame N-1's copy then enqueues frame N's copy (one-frame latency); sync is the legacy blocking GetData path (--readback sync / default sync).",
+                    "readback.mode=async: passes[Readback] is the GPU copy only; CPU wait/copy-out/record are in readback.cpu. readback.mode=sync: passes[Readback] is the combined copy+wait+map block and only CPU consumeTotal is reported.",
+                    "checkerboard is the effective state of the measured frames (last-frame value after the ocean full-width gate), not the pre-frame setting.",
                 },
             };
 

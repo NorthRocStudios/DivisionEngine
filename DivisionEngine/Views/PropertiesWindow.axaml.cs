@@ -67,6 +67,38 @@ public partial class PropertiesWindow : EditorWindow
     // selection (a 2048x2048 texture, or a 4096x3072 sky); this is ~1.6 MB at most.
     private const int PreviewDecodeWidth = 640;
 
+    // Inspector rows size labels to their content and let the editor take the rest. A
+    // wrapping label is capped so the editor keeps at least this much room; the gutter
+    // stays reserved whether or not a field has a tooltip, so every editor ends at the
+    // same right edge.
+    private const double MinFieldEditorWidth = 112;
+    private const double MinFieldLabelWidth = 48;
+    private const double FieldLabelGap = 4;
+    private const double FieldTooltipGutter = 16;
+
+    /// <summary>
+    /// A field row whose wrapping label is capped against the width actually offered to the
+    /// row. Grid measures Auto columns with infinite width, so without this the label would
+    /// wrap only on a second layout pass, or squeeze the editor below its usable minimum.
+    /// </summary>
+    private sealed class FieldRowGrid : Grid
+    {
+        public TextBlock? Label { get; set; }
+
+        protected override Size MeasureOverride(Size availableSize)
+        {
+            if (Label != null)
+            {
+                double maxWidth = double.IsFinite(availableSize.Width) && availableSize.Width > 0
+                    ? System.Math.Max(MinFieldLabelWidth,
+                        availableSize.Width - FieldTooltipGutter - FieldLabelGap - MinFieldEditorWidth)
+                    : 160;
+                if (Label.MaxWidth != maxWidth) Label.MaxWidth = maxWidth;
+            }
+            return base.MeasureOverride(availableSize);
+        }
+    }
+
     // Previews attached to the current panel. Tracked so they are disposed when the panel
     // is rebuilt or the window goes away instead of waiting for finalization.
     private readonly List<Bitmap> previewBitmaps = [];
@@ -2115,22 +2147,21 @@ public partial class PropertiesWindow : EditorWindow
             topMargin += space.Space;
         HeaderAttribute? headerAttr = field.GetCustomAttribute<HeaderAttribute>();
 
-        // Label on the left, editor in a star column so it takes whatever width is left.
-        // A horizontal StackPanel here measured its children with infinite width, which is
-        // why narrow Properties windows used to clip fields instead of shrinking them.
-        // Every field row uses the same columns: a fixed share for the label, one star
-        // for the editor, and a reserved gutter for the optional tooltip icon. Giving
-        // each row identical columns makes all editors start on the same x and share the
-        // same width, even when labels or tooltips differ.
-        Grid fieldPanel = new()
+        // Label on the left at its natural width, editor in a star column so it takes
+        // whatever width is left. A horizontal StackPanel here measured its children with
+        // infinite width, which is why narrow Properties windows used to clip fields instead
+        // of shrinking them. Each row owns its label width, so editors start immediately
+        // after their label and get wider when the label is short; the reserved gutter at
+        // the end keeps every editor at the same right edge whether or not it has a tooltip.
+        FieldRowGrid fieldPanel = new()
         {
             MinHeight = 20,
             Margin = new Thickness(0, topMargin, 2, 0),
             ColumnDefinitions =
             {
-                new ColumnDefinition(new GridLength(100, GridUnitType.Pixel)),
+                new ColumnDefinition(GridLength.Auto),
                 new ColumnDefinition(new GridLength(1, GridUnitType.Star)),
-                new ColumnDefinition(new GridLength(16, GridUnitType.Pixel)),
+                new ColumnDefinition(new GridLength(FieldTooltipGutter, GridUnitType.Pixel)),
             },
         };
         StackPanel superFieldPanel = new() { Orientation = Orientation.Vertical, MinHeight = 20, Margin = new Thickness(0, topMargin, 0, 0) };
@@ -2148,20 +2179,13 @@ public partial class PropertiesWindow : EditorWindow
         {
             Text = formattedFieldName,
             Classes = { "editor-label" },
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            Margin = new Thickness(0, 0, 4, 0),
-            MaxWidth = 150,
+            TextWrapping = TextWrapping.Wrap,
+            TextTrimming = TextTrimming.None,
+            Margin = new Thickness(0, 0, FieldLabelGap, 0),
+            MaxWidth = 160,
         };
+        fieldPanel.Label = nameLabel;
         fieldPanel.Children.Add(nameLabel);
-
-        // Never let the name take more than ~45% of the row: in a narrow pane the label
-        // ellipsizes so the editor keeps enough room to actually show its value.
-        fieldPanel.SizeChanged += (_, e) =>
-        {
-            nameLabel.MaxWidth = e.NewSize.Width > 0
-                ? System.Math.Clamp(e.NewSize.Width * 0.45, 60, 160)
-                : 150;
-        };
 
         // Reset to default.
         object? defaultValue = GetDefaultFieldValue(component.GetType(), field.Name);
@@ -2243,9 +2267,8 @@ public partial class PropertiesWindow : EditorWindow
             float lo = minAttr?.Min ?? -2000000000f, hi = maxAttr?.Max ?? 2000000000f;
             if (rangeAttr != null)
             {
-                NumericUpDown box = CreateFloatNumericBox(value, f => ApplyFieldEdit(world, entityId, component, field, f), false, lo, hi);
-                editorControl = BuildSliderRow(CreateFloatSlider(value, rangeAttr.Min, rangeAttr.Max, f =>
-                { ApplyFieldEdit(world, entityId, component, field, f); box.Value = (decimal)f; }), box);
+                editorControl = CreateFloatRangeEditor(value, rangeAttr.Min, rangeAttr.Max,
+                    f => ApplyFieldEdit(world, entityId, component, field, f));
             }
             else editorControl = CreateFloatNumericBox(value, f => ApplyFieldEdit(world, entityId, component, field, f), true, lo, hi);
         }
@@ -2255,9 +2278,8 @@ public partial class PropertiesWindow : EditorWindow
             int lo = minAttr != null ? (int)minAttr.Min : int.MinValue, hi = maxAttr != null ? (int)maxAttr.Max : int.MaxValue;
             if (rangeAttr != null)
             {
-                NumericUpDown box = CreateIntegerNumericBox(value, f => ApplyFieldEdit(world, entityId, component, field, f), false, lo, hi);
-                editorControl = BuildSliderRow(CreateIntegerSlider(value, (int)rangeAttr.Min, (int)rangeAttr.Max, i =>
-                { ApplyFieldEdit(world, entityId, component, field, i); box.Value = i; }), box);
+                editorControl = CreateIntegerRangeEditor(value, (int)rangeAttr.Min, (int)rangeAttr.Max,
+                    i => ApplyFieldEdit(world, entityId, component, field, i));
             }
             else editorControl = CreateIntegerNumericBox(value, f => ApplyFieldEdit(world, entityId, component, field, f), true, lo, hi);
         }
@@ -2366,7 +2388,7 @@ public partial class PropertiesWindow : EditorWindow
         {
             // Keep the editor column identical across rows that do and do not have a
             // tooltip, otherwise those rows' editors end at different widths.
-            fieldPanel.Children.Add(new Border { Width = 16, Height = 1 });
+            fieldPanel.Children.Add(new Border { Width = FieldTooltipGutter, Height = 1 });
             Grid.SetColumn(fieldPanel.Children[^1], 2);
         }
 
@@ -2945,20 +2967,24 @@ public partial class PropertiesWindow : EditorWindow
     #region numericBoxesSliders
 
     private static NumericUpDown CreateFloatNumericBox(float initialVal, Action<float> onValueChanged, 
-        bool hasSpinner = false, float min = -2000000000f, float max = 2000000000f)
+        bool hasSpinner = false, float min = -2000000000f, float max = 2000000000f,
+        bool clipValueToMinMax = false, bool resetInvalidTextToZero = true,
+        string formatString = "0.##")
     {
         NumericUpDown box = new()
         {
             Classes = { "field-editor" },
-            FormatString = "0.##",
+            FormatString = formatString,
             Value = (decimal)initialVal,
             Minimum = (decimal)min,
             Maximum = (decimal)max,
             Increment = (decimal)math.max(initialVal / 10f, 0.1f),
             ParsingNumberStyle = NumberStyles.Float,
             ShowButtonSpinner = hasSpinner,
+            ClipValueToMinMax = clipValueToMinMax,
         };
-        box.LostFocus += (_, _) => { if (string.IsNullOrWhiteSpace(box.Text) || !decimal.TryParse(box.Text, out _)) box.Value = 0; };
+        if (resetInvalidTextToZero)
+            box.LostFocus += (_, _) => { if (string.IsNullOrWhiteSpace(box.Text) || !decimal.TryParse(box.Text, out _)) box.Value = 0; };
         box.ValueChanged += (_, _) =>
         {
             try { if (box.Value.HasValue) onValueChanged((float)(double)box.Value); }
@@ -2968,7 +2994,8 @@ public partial class PropertiesWindow : EditorWindow
     }
 
     private static NumericUpDown CreateIntegerNumericBox(int initialVal, Action<int> onValueChanged, 
-        bool hasSpinner = false, int min = int.MinValue, int max = int.MaxValue)
+        bool hasSpinner = false, int min = int.MinValue, int max = int.MaxValue,
+        bool clipValueToMinMax = false, bool resetInvalidTextToZero = true)
     {
         NumericUpDown box = new()
         {
@@ -2979,8 +3006,10 @@ public partial class PropertiesWindow : EditorWindow
             Increment = 1,
             ParsingNumberStyle = NumberStyles.Integer,
             ShowButtonSpinner = hasSpinner,
+            ClipValueToMinMax = clipValueToMinMax,
         };
-        box.LostFocus += (_, _) => { if (string.IsNullOrWhiteSpace(box.Text) || !decimal.TryParse(box.Text, out _)) box.Value = 0; };
+        if (resetInvalidTextToZero)
+            box.LostFocus += (_, _) => { if (string.IsNullOrWhiteSpace(box.Text) || !decimal.TryParse(box.Text, out _)) box.Value = 0; };
         box.ValueChanged += (_, _) =>
         {
             try { if (box.Value.HasValue) onValueChanged((int)box.Value); }
@@ -3002,6 +3031,201 @@ public partial class PropertiesWindow : EditorWindow
             Value = initialVal, MinWidth = 40, TickFrequency = 1, IsSnapToTickEnabled = true };
         slider.ValueChanged += (_, _) => onValueChanged((int)slider.Value);
         return slider;
+    }
+
+    /// <summary>
+    /// Builds a ranged float field: one slider and one number box that always show the same
+    /// value. The box uses the slider's limits, so typed values are clamped to the range.
+    /// </summary>
+    private static Grid CreateFloatRangeEditor(float initialVal, float min, float max,
+        Action<float> onValueChanged)
+    {
+        if (min > max) (min, max) = (max, min);
+        float shown = System.Math.Clamp(initialVal, min, max);
+        Slider slider = CreateFloatSlider(shown, min, max, _ => { });
+        NumericUpDown box = CreateFloatNumericBox(shown, _ => { }, false, min, max,
+            clipValueToMinMax: true, resetInvalidTextToZero: false,
+            formatString: BuildFloatRangeFormat(min, max, shown));
+        WireRangeBoxCommit(box, slider);
+        LinkSliderAndBox(slider, box, value => onValueChanged((float)value));
+        return BuildSliderRow(slider, box);
+    }
+
+    /// <summary>
+    /// Picks a float box format with enough fractional digits for the range bounds and the
+    /// starting value. Clamping to a bound like 0.001 must display 0.001, not 0, otherwise the
+    /// formatted text reparses to a different (out-of-range) number.
+    /// </summary>
+    private static string BuildFloatRangeFormat(float min, float max, float initial)
+    {
+        // Four decimals covers the finest real range bounds (0.0005) and keeps small typed
+        // values such as 0.004 readable after commit instead of collapsing them to 0.
+        int decimals = System.Math.Max(4, System.Math.Max(
+            DecimalPlaces(min), System.Math.Max(DecimalPlaces(max), DecimalPlaces(initial))));
+        decimals = System.Math.Min(decimals, 6);
+        return "0." + new string('#', decimals);
+    }
+
+    private static int DecimalPlaces(float value)
+    {
+        if (!float.IsFinite(value)) return 2;
+        decimal scaled = (decimal)System.Math.Round((double)value, 6);
+        if (scaled < 0) scaled = -scaled;
+        int places = 0;
+        while (places < 6 && scaled != decimal.Truncate(scaled))
+        {
+            scaled *= 10;
+            places++;
+        }
+        return places;
+    }
+
+    /// <summary>
+    /// Builds a ranged integer field. The box shares the slider's limits and the slider snaps
+    /// to whole numbers, so both controls edit the same value.
+    /// </summary>
+    private static Grid CreateIntegerRangeEditor(int initialVal, int min, int max,
+        Action<int> onValueChanged)
+    {
+        if (min > max) (min, max) = (max, min);
+        int shown = System.Math.Clamp(initialVal, min, max);
+        Slider slider = CreateIntegerSlider(shown, min, max, _ => { });
+        NumericUpDown box = CreateIntegerNumericBox(shown, _ => { }, false, min, max,
+            clipValueToMinMax: true, resetInvalidTextToZero: false);
+        WireRangeBoxCommit(box, slider);
+        LinkSliderAndBox(slider, box, value => onValueChanged((int)System.Math.Round(value)));
+        return BuildSliderRow(slider, box);
+    }
+
+    /// <summary>
+    /// Keeps a range slider and its number box in step in both directions. A syncing guard stops
+    /// the mirroring event while the other control updates, so values cannot bounce. The text
+    /// subscription covers text that clamps to the value the box already shows (or a non-canonical
+    /// spelling): NumericUpDown may raise no ValueChanged, yet the edit still has to reach the
+    /// live component.
+    /// </summary>
+    private static void LinkSliderAndBox(Slider slider, NumericUpDown box, Action<double> onValueChanged)
+    {
+        bool syncing = false;
+
+        void ApplyFromSlider()
+        {
+            if (syncing) return;
+            syncing = true;
+            try
+            {
+                double value = slider.Value;
+                if (box.Value is not decimal current || (double)current != value)
+                    box.Value = (decimal)value;
+                onValueChanged(value);
+            }
+            finally { syncing = false; }
+        }
+
+        void ApplyFromBox(double value)
+        {
+            if (syncing) return;
+            syncing = true;
+            try
+            {
+                if (slider.Value != value) slider.Value = value;
+                onValueChanged(value);
+            }
+            finally { syncing = false; }
+        }
+
+        slider.ValueChanged += (_, _) =>
+        {
+            ApplyFromSlider();
+        };
+        box.ValueChanged += (_, _) =>
+        {
+            if (box.Value is not decimal typed) return;
+            ApplyFromBox((double)typed);
+        };
+        box.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != NumericUpDown.TextProperty || syncing) return;
+            // The initial Value -> Text sync (and any other canonical refresh) must not count
+            // as an edit: a loaded value that was already clamped for display (for example
+            // 1.02 in a [0,1] field) has to survive until the user actually changes the text.
+            if (box.Value is decimal shown &&
+                string.Equals(box.Text, FormatBoxValue(box, shown), StringComparison.Ordinal))
+                return;
+            if (!TryReadBoxValue(box, out double typed, out double value)) return;
+            _ = typed;
+            // ValueChanged has already run when the number actually changed (it applies
+            // through ApplyFromBox above). Re-applying the same value is a no-op in
+            // ApplyFieldEdit, while the case where the box was already at the clamp still
+            // needs this path to write the typed value through to the component.
+            if (slider.Value != value) slider.Value = value;
+            else onValueChanged(value);
+        };
+    }
+
+    /// <summary>
+    /// Reads a number box's typed text and clamps it to its Minimum/Maximum. Returns false for
+    /// blank or partial input so a half-typed number does not move the field.
+    /// </summary>
+    private static bool TryReadBoxValue(NumericUpDown box, out double typed, out double value)
+    {
+        typed = 0;
+        value = 0;
+        if (string.IsNullOrWhiteSpace(box.Text)) return false;
+        if (!decimal.TryParse(box.Text, box.ParsingNumberStyle,
+                box.NumberFormat ?? CultureInfo.CurrentCulture.NumberFormat, out decimal parsed))
+            return false;
+        double minimum = (double)box.Minimum;
+        double maximum = (double)box.Maximum;
+        if (minimum > maximum) (minimum, maximum) = (maximum, minimum);
+        typed = (double)parsed;
+        value = System.Math.Clamp(typed, minimum, maximum);
+        return true;
+    }
+
+    private static string FormatBoxValue(NumericUpDown box, decimal value) =>
+        value.ToString(box.FormatString, box.NumberFormat ?? CultureInfo.CurrentCulture.NumberFormat);
+
+    /// <summary>
+    /// Finishes a range-box edit on Enter or focus loss. A cleared box returns to the slider's
+    /// value instead of zero (which can be outside the range, for example a minimum of 0.02),
+    /// and Enter rewrites text clipped on the way in (for example 999 -> 10): Avalonia's
+    /// NumericUpDown only forces that text refresh on focus loss, not on Enter.
+    /// </summary>
+    private static void WireRangeBoxCommit(NumericUpDown box, Slider slider)
+    {
+        void Restore()
+        {
+            if (!string.IsNullOrWhiteSpace(box.Text)) return;
+            decimal previous = (decimal)slider.Value;
+            if (box.Value != previous) box.Value = previous;
+            string formatted = FormatBoxValue(box, previous);
+            if (!string.Equals(box.Text, formatted, StringComparison.Ordinal))
+                box.Text = formatted;
+        }
+
+        void RefreshClampedText()
+        {
+            if (box.Value is not decimal value) return;
+            if (!TryReadBoxValue(box, out double typed, out _)) return;
+            // In-range text needs no rewrite; formatting it here would feed a rounded value
+            // back through NumericUpDown and lose precision (for example 0.004 -> "0").
+            double minimum = (double)box.Minimum;
+            double maximum = (double)box.Maximum;
+            if (minimum > maximum) (minimum, maximum) = (maximum, minimum);
+            if (typed >= minimum && typed <= maximum) return;
+            string formatted = FormatBoxValue(box, value);
+            if (!string.Equals(box.Text, formatted, StringComparison.Ordinal))
+                box.Text = formatted;
+        }
+
+        box.LostFocus += (_, _) => Restore();
+        box.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            Restore();
+            RefreshClampedText();
+        };
     }
 
     /// <summary>

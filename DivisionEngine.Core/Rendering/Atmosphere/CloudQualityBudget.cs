@@ -54,8 +54,9 @@ namespace DivisionEngine.Rendering.Atmosphere
         public static CloudQualityBudget For(CloudSettings.CloudQuality quality) => quality switch
         {
             CloudSettings.CloudQuality.Low => new(2f / 3f, 1, 0.5f, 1.5f, 256, 128, 128, 2),
+            CloudSettings.CloudQuality.Medium => new(1f, 0, 0.75f, 1f, 512, 256, 256, 1),
             CloudSettings.CloudQuality.High => new(1.5f, 0, 1f, 0.75f, 512, 256, 256, 1),
-            _ => new(1f, 0, 1f, 1f, 512, 256, 256, 1),
+            _ => new(1f, 0, 0.75f, 1f, 512, 256, 256, 1),
         };
     }
 }

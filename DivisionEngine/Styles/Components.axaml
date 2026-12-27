@@ -180,7 +180,7 @@
 
   <!-- ================================ Labels ================================== -->
   <!-- One caption look for an inspector field row, a setting row and a systems row
-       name. A consumer that needs its own margin or text trimming sets it in code. -->
+       name. A consumer that needs its own margin, wrapping or trimming sets it in code. -->
   <Style Selector="TextBlock.editor-label">
     <Setter Property="FontSize" Value="{DynamicResource Div.FontSize.Body}"/>
     <Setter Property="Foreground" Value="#D3D3D3"/>

@@ -164,14 +164,18 @@ namespace DivisionEngine.Editor
             // adapter description.
             int sdfObjectCount = DivisionEngine.Systems.SDFRenderSystem.PreparedSDFObjectsDTO.Length;
             string gpuName = pipeline.Context?.Features.AdapterName ?? string.Empty;
-            bool checkerboard = RenderPipeline.CheckerboardRenderingEnabled;
+            // Effective state of the measured frames (post ocean full-width gate), not the pre-frame setting.
+            bool checkerboard = pipeline.LastFrameCheckerboard;
+            // Doc 06 P0.2: additive keys only; all existing keys/order stay intact.
+            string readbackMode = result.ReadbackTiming?.Mode ?? RenderPipeline.ReadbackModeName;
+            bool readbackNoCopy = result.ReadbackTiming?.NoReadback ?? false;
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "{{\"width\":{0},\"height\":{1},\"frames\":{2},\"move\":{3:F3},\"avgMs\":{4:F3},\"medianMs\":{5:F3},\"p95Ms\":{6:F3},\"fps\":{7:F2},\"extraObjects\":{8},\"sdfObjectCount\":{9},\"gpuName\":{10},\"buildUtc\":{11},\"sourceUtc\":{12},\"checkerboard\":{13}}}",
+                "{{\"width\":{0},\"height\":{1},\"frames\":{2},\"move\":{3:F3},\"avgMs\":{4:F3},\"medianMs\":{5:F3},\"p95Ms\":{6:F3},\"fps\":{7:F2},\"extraObjects\":{8},\"sdfObjectCount\":{9},\"gpuName\":{10},\"buildUtc\":{11},\"sourceUtc\":{12},\"checkerboard\":{13},\"readback\":{14},\"readbackNoCopy\":{15}}}",
                 result.Width, result.Height, result.Frames, move,
                 result.AverageMs, result.MedianMs, result.P95Ms, result.Fps,
                 extraObjects, sdfObjectCount,
                 JsonString(gpuName), JsonString(BuildTimestampUtc()), JsonString(SourceTimestampUtc()),
-                checkerboard ? "true" : "false"));
+                checkerboard ? "true" : "false", JsonString(readbackMode), readbackNoCopy ? "true" : "false"));
 
             ExitCode = 0;
             return true;
@@ -464,6 +468,12 @@ namespace DivisionEngine.Editor
             }
 
             ApplyTestRenderOptions(args);
+            // Doc 06 P0.2: shot/deterministic captures always use the synchronous colour
+            // readback; a --readback override is accepted but not used here (log it).
+            if (GetOptionalString(args, "--readback") is string shotReadback)
+                Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                    "readback: --readback {0} recorded; offscreen/deterministic captures always use the synchronous colour readback",
+                    shotReadback));
             foreach ((uint _, EngineEnvironment environment) in WorldManager.CurrentWorld!.QueryData<EngineEnvironment>())
             {
                 sky = environment.skyType.ToString().ToLowerInvariant();
@@ -1354,7 +1364,7 @@ namespace DivisionEngine.Editor
             "--ocean-foam-slope-full", "--ocean-foam-patch-scale", "--ocean-foam-detail-scale",
             "--ocean-foam-detail-strength",
             "--ocean-sun-glitter", "--ocean-glitter", "--no-ocean-sun-glitter", "--no-ocean-glitter",
-            "--ocean-sun-glitter-strength", "--ocean-sun-glitter-clamp",
+            "--ocean-sun-glitter-strength", "--ocean-sun-glitter-clamp", "--ocean-wind-roughness",
             "--ocean-sss", "--no-ocean-sss", "--ocean-sss-crest-start", "--ocean-sss-crest-span",
             "--ocean-sss-thickness", "--ocean-sss-view-power", "--ocean-sss-gain",
             "--ocean-fft", "--no-ocean-fft", "--ocean-fft-resolution", "--ocean-fft-wind-speed",
@@ -1716,6 +1726,9 @@ namespace DivisionEngine.Editor
             string? sunGlitterClampText = GetOceanOptionValue(args, "--ocean-sun-glitter-clamp");
             if (sunGlitterClampText is not null)
                 ocean.oceanSunGlitterClamp = ParseOceanFloat("--ocean-sun-glitter-clamp", sunGlitterClampText, 1f, 256f);
+            string? windRoughText = GetOceanOptionValue(args, "--ocean-wind-roughness");
+            if (windRoughText is not null)
+                ocean.oceanWindRoughness = ParseOceanFloat("--ocean-wind-roughness", windRoughText, 0f, 1f);
 
             // Doc 11 subsurface scattering block: master 0..1 (--no-ocean-sss alias),
             // crest band, thickness proxy, view power and gain.
@@ -1838,12 +1851,11 @@ namespace DivisionEngine.Editor
             string? simAmplitudeText = GetOceanOptionValue(args, "--ocean-sim-amplitude");
             if (simAmplitudeText is not null)
                 ocean.oceanSimAmplitudeM = ParseOceanFloat("--ocean-sim-amplitude", simAmplitudeText, 0f, 1.5f);
-
             string timeEcho = RenderPipeline.OceanTimeOverride.HasValue
                 ? RenderPipeline.OceanTimeOverride.Value.ToString("F3", CultureInfo.InvariantCulture)
                 : "auto";
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "ocean: enabled={0} quality={1} level={2:F2} seed={3} timeScale={4:F3} waveScale={5:F3} waveCount={6} minWavelength={7:F3} maxWavelength={8:F3} waveHeight={9:F3} windDirectionDeg={10:F1} windSpreadDeg={11:F1} chop={12:F3} reflection={13} reflectionGain={14:F3} deepColor={15:F3},{16:F3},{17:F3} sunHighlight={18:F3} detailStrength={19:F3} detailScale={20:F3} detailOctaves={21} scene={22} debug={23} time={24} shore={25} shallow={26:F2} shallowDepth={27:F1} shallowColor={28:F3},{29:F3},{30:F3} shoreFade={31:F2} waterOptics={32:F2} abs={33:F3},{34:F3},{35:F3} scat={36:F3},{37:F3},{38:F3} deep={39:F3},{40:F3},{41:F3} maxPath={42:F0} horizonBlend={43:F2} blendStart={44:F0} blendEnd={45:F0} foam={46:F2} thr={47:F2} soft={48:F2} crest={49:F2}..{50:F2} slope={51:F2}..{52:F2} patch={53:F0} detail={54:F1} detailStrength={55:F2} sunGlitter={56} strength={57:F2} clamp={58:F0} sss={59:F2} gain={60:F2} thick={61:F2} viewPower={62:F1} sssCrest={63:F2}..{64:F2}",
+                "ocean: enabled={0} quality={1} level={2:F2} seed={3} timeScale={4:F3} waveScale={5:F3} waveCount={6} minWavelength={7:F3} maxWavelength={8:F3} waveHeight={9:F3} windDirectionDeg={10:F1} windSpreadDeg={11:F1} chop={12:F3} reflection={13} reflectionGain={14:F3} deepColor={15:F3},{16:F3},{17:F3} sunHighlight={18:F3} detailStrength={19:F3} detailScale={20:F3} detailOctaves={21} scene={22} debug={23} time={24} shore={25} shallow={26:F2} shallowDepth={27:F1} shallowColor={28:F3},{29:F3},{30:F3} shoreFade={31:F2} waterOptics={32:F2} abs={33:F3},{34:F3},{35:F3} scat={36:F3},{37:F3},{38:F3} deep={39:F3},{40:F3},{41:F3} maxPath={42:F0} horizonBlend={43:F2} blendStart={44:F0} blendEnd={45:F0} foam={46:F2} thr={47:F2} soft={48:F2} crest={49:F2}..{50:F2} slope={51:F2}..{52:F2} patch={53:F0} detail={54:F1} detailStrength={55:F2} sunGlitter={56} strength={57:F2} clamp={58:F0} sss={59:F2} gain={60:F2} thick={61:F2} viewPower={62:F1} sssCrest={63:F2}..{64:F2} windRoughness={65:F2}",
                 ocean.oceanEnabled ? "true" : "false", ocean.oceanQuality, ocean.oceanLevel,
                 ocean.oceanSeed, ocean.oceanTimeScale, ocean.oceanWaveScale,
                 ocean.oceanWaveCount, ocean.oceanWaveMinWavelength, ocean.oceanWaveMaxWavelength,
@@ -1867,7 +1879,7 @@ namespace DivisionEngine.Editor
                 ocean.oceanFoamPatchScaleM, ocean.oceanFoamDetailScaleM, ocean.oceanFoamDetailStrength,
                 ocean.oceanSunGlitterEnabled ? "on" : "off", ocean.oceanSunGlitterStrength, ocean.oceanSunGlitterClamp,
                 ocean.oceanSss, ocean.oceanSssGain, ocean.oceanSssThicknessM, ocean.oceanSssViewPower,
-                ocean.oceanSssCrestStartM, ocean.oceanSssCrestSpanM));
+                ocean.oceanSssCrestStartM, ocean.oceanSssCrestSpanM, ocean.oceanWindRoughness));
 
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "ocean: fft={0} res={1} wind={2:F1} chop={3:F2} amp={4:F2} tile={5:F0} lod={6:F2} band={7:F2} fftFoam={8:F2} foamAdvect={9} decay={10:F1} diff={11:F2} drift={12:F3} orbital={13:F2} domain={14:F0} inject={15:F1} temporal={16} strength={17:F2} debug={18}",
@@ -1893,6 +1905,9 @@ namespace DivisionEngine.Editor
                 ocean.oceanSeaState == OceanSeaStateMode.Off ? "off" : "auto",
                 seaStateEcho.U10, seaStateEcho.WindDirDeg, seaStateEcho.Spread * 90f, seaStateEcho.Chop,
                 seaStateEcho.AmplitudeScale, seaStateEcho.FoamCoverage, seaStateEcho.Gust, seaStateEcho.Storm));
+            // Honest echo note for the remaining legacy fields (accepted so old scripts do not
+            // crash, but no longer read by the rebuilt Seascape + Airy path).
+            Console.WriteLine("ocean: legacyInert=waveCount,minWavelength,maxWavelength,windSpreadDeg,fft* (accepted but ignored by the rebuilt Seascape + Airy path)");
         }
 
         /// <summary>Parses an on/off token for an ocean switch flag.</summary>
@@ -2017,6 +2032,9 @@ namespace DivisionEngine.Editor
             // a previous --checkerboard or --no-checkerboard would leak into the next
             // command in the same process (bench/gputimings now share the override).
             RenderPipeline.CheckerboardOverride = null;
+            // Doc 06 P0.2: the colour readback mode override is per-invocation too; reset so a
+            // previous --readback cannot leak into the next command in the same process.
+            RenderPipeline.AsyncReadbackOverride = null;
 
             // Per-run shader compilation overrides for benchmarking: the editor settings
             // remain the persistent defaults, while these let one CLI run compare DXC
@@ -2075,6 +2093,23 @@ namespace DivisionEngine.Editor
                 RenderPipeline.CheckerboardOverride = false;
             else if (checkerboardText is not null)
                 RenderPipeline.CheckerboardOverride = ParseOceanToggle("--checkerboard", checkerboardText);
+
+            // Doc 06 P0.2: --readback sync|async selects the colour readback path for the
+            // embedded editor live loop and bench/gputimings (offline/deterministic captures
+            // always stay synchronous). It is a per-invocation override; the compiled default
+            // applies when the flag and DIVISION_READBACK are absent.
+            string? readbackText = GetOptionalString(args, "--readback");
+            if (readbackText is null && HasFlag(args, "--readback"))
+                throw new ArgumentException("--readback expects sync or async.");
+            if (readbackText is not null)
+            {
+                switch (readbackText.Trim().ToLowerInvariant())
+                {
+                    case "async": case "on": case "1": RenderPipeline.AsyncReadbackOverride = true; break;
+                    case "sync": case "off": case "0": RenderPipeline.AsyncReadbackOverride = false; break;
+                    default: throw new ArgumentException($"--readback expects sync or async (got '{readbackText}').");
+                }
+            }
 
             ApplyCtssOptions(args);
             ApplySmaaOptions(args);

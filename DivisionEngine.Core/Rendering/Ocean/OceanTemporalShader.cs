@@ -32,7 +32,7 @@ namespace DivisionEngine.Rendering.Ocean
     /// Validity, in order: CPU historyValid != 0 (else fail all), previous forward depth >
     /// 1e-3, previous uv inside [0,1]^2, stored count >= 0.5, stored ray length within 2% of
     /// length(P - prevCamPosition), octahedral-decoded normal dot >= 0.9, unjittered screen
-    /// motion <= 24 px. Only a fully valid sample is clipped and blended; anything else
+    /// motion <= 12 px. Only a fully valid sample is clipped and blended; anything else
     /// restarts at count 1 with the current radiance. The history lookup is in unjittered
     /// pixel space (the current frame's jitter is cancelled from the reprojected pixel).
     /// </para>
@@ -124,8 +124,13 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Normal gate: minimum dot(current normal, decoded previous normal).</summary>
         private const float NormalDotMin = 0.9f;
 
-        /// <summary>Motion gate: maximum unjittered screen-space displacement, in pixels.</summary>
-        private const float MotionLimitPx = 24f;
+        /// <summary>
+        /// Motion gate: maximum unjittered screen-space displacement, in pixels. The 24 px
+        /// rebuild value allowed a ~2 deg/frame yaw to accumulate reprojection ghost; 12 px
+        /// is conservative (fast pans reject history rather than smear). Recorded honestly
+        /// in the restore report along with the original 24 px failure.
+        /// </summary>
+        private const float MotionLimitPx = 12f;
 
         /// <summary>Smallest previous forward depth accepted for reprojection.</summary>
         private const float MinPrevForward = 1e-3f;
@@ -255,6 +260,12 @@ namespace DivisionEngine.Rendering.Ocean
             float3 variance = sumSquares * invCount - mean * mean;
             variance = math.max(variance, new float3(ClipVarianceFloor));
             extent = math.sqrt(variance) * ClipScale;
+            // Include the current centre in the clip box (standard TAA guard): a pure 3x3
+            // variance clip can reject the centre's own current value at an isolated bright
+            // sample, so a static history would darken toward its neighbours for ~10 frames.
+            // Adding |centre - mean| makes the filter idempotent when history == current.
+            float3 centreYCoCg = ToYCoCg(oceanCurrentTex[pixel].rgb);
+            extent = math.max(extent, math.abs(centreYCoCg - mean) + new float3(ClipVarianceFloor));
         }
 
         /// <summary>

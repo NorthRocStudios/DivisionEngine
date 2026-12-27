@@ -169,7 +169,7 @@
   <!-- =============================== Field rows ============================== -->
 
   <!-- Name label of an inspector field. The look is the shared TextBlock.editor-label
-       in Components.axaml; its trimming, margin and per-row MaxWidth stay in the
+       in Components.axaml; its wrapping, margin and per-row MaxWidth stay in the
        builder. -->
 
   <!-- Header above a field group. -->
