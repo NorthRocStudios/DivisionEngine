@@ -77,6 +77,23 @@ code. The HZD/Nubis cloud-shaping formula was reimplemented from the published
 papers; no source was copied from the CC BY-NC-SA 4.0 `MdGfzh` (Himalayas) or
 CC BY-NC-SA 3.0 `XslGRr` Shadertoys.
 
+### Ms2SD1 "Seascape" wave field
+
+- **Files:** `DivisionEngine.Core/Rendering/Ocean/OceanSeascapeShader.cs`
+- **Author:** Alexander Alekseev (TDM)
+- **Source:** <https://www.shadertoy.com/view/Ms2SD1> ("Seascape", 2014)
+- **License:** Creative Commons Attribution-NonCommercial-ShareAlike 3.0
+  Unported — <https://creativecommons.org/licenses/by-nc-sa/3.0/>
+
+The Seascape octave ladder, sea-octave shaping and look model are adapted from the
+original Shadertoy at the project owner's request. This portion remains under
+CC BY-NC-SA 3.0 (attribution, non-commercial, share-alike) and is not relicensed by
+this project; the MIT license of the rest of Division Engine does not override it.
+The dispersive residual layer references the method of Stefan Jeschke and Chris
+Wojtan, *Generalizing Shallow Water Simulations with Dispersive Surface Waves*,
+ACM TOG 42(4), Article 83 (2023), DOI 10.1145/3592098; no paper code was available
+or copied.
+
 ## Runtime dependencies
 
 | Component | Version | License |

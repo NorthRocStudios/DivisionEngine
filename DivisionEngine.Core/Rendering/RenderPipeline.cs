@@ -461,6 +461,7 @@ namespace DivisionEngine.Rendering
         {
             denoiseHistoryReady = false;
             hasPreviousCameraFrame = false;
+            ResetOceanHistoryState();
             divisionPostProcess?.ResetTaaHistory();
         }
 
@@ -2994,8 +2995,9 @@ namespace DivisionEngine.Rendering
                         }
                     }
                     // Ocean surface pass: the only hook, immediately after the SDF
-                    // dispatch block and before sky detail. The helper owns the gate.
-                    RunOceanSurface(worldDTO, texWidth, texHeight, cameraJitter, frameIndex, timedCapture);
+                    // dispatch block and before sky detail. The rebuilt world-space
+                    // Seascape pass owns the gate; the Phase-2 pipeline is no longer called.
+                    RunOceanSeascapeSurface(worldDTO, texWidth, texHeight, cameraJitter, frameIndex, timedCapture);
                     bool ctssDebugViewForComposite = renderCamera is { enableCtss: true } &&
                         (renderCamera.debugCTSS == Camera.AntiAliasingDebugMode.CtssSamples ||
                          renderCamera.debugCTSS == Camera.AntiAliasingDebugMode.CtssCoverage);

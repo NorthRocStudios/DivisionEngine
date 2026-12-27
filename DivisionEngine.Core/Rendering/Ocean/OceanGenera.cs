@@ -960,5 +960,477 @@ namespace DivisionEngine.Rendering.Ocean
         {
             return sunColour * math.saturate(sunDir.y) + skyUpRadiance / math.max(sunIntensity, 1e-3f);
         }
+
+        // =============================================================================
+        // Doc 07: crest foam and whitecaps (Phase 1B).
+        //
+        // Frozen helpers: the U10 coverage prior, the crest/slope breaking-potential proxy,
+        // world-anchored integer-hash value noise (no sin hash, no frame index) and the
+        // matte Lambert foam shade. The surface shader owns the patch gate, crest smoothstep,
+        // detail breakup and footprint fade.
+        // =============================================================================
+
+        /// <summary>
+        /// Whitecap coverage prior from 10 m wind speed (doc 07 section 4.1):
+        /// saturate(3.84e-6 * max(u10, 0)^3.41). A calibration prior only: the shader gate
+        /// uses the sea-state coverage uniform, never this as a second mask.
+        /// </summary>
+        public static float OceanWhitecapCoverage(float u10)
+        {
+            float u = math.max(u10, 0f);
+            return math.saturate(3.84e-6f * math.pow(u, 3.41f));
+        }
+
+        /// <summary>
+        /// 07 breaking-potential proxy from the already-sampled 02 crest and slope terms:
+        /// saturate(0.55 crestN + 0.30 slopeN + 0.15 convexN). convexN is 0 in the MVP (no
+        /// curvature taps), so the reachable maximum is 0.85.
+        /// </summary>
+        public static float OceanFoamBreakingPotential(float crestN, float slopeN, float convexN)
+        {
+            return math.saturate(0.55f * crestN + 0.30f * slopeN + 0.15f * convexN);
+        }
+
+        /// <summary>Salt for the base 2-D foam value noise (private; deterministic lattice hash).</summary>
+        private const uint SALT_FOAM_NOISE_2D = 0x68E31DA4u;
+
+        /// <summary>Salt for fbm octave 0 of the 07 foam detail field.</summary>
+        private const uint SALT_FOAM_NOISE_FBM_0 = 0xB5297A4Du;
+
+        /// <summary>Salt for fbm octave 1 of the 07 foam detail field.</summary>
+        private const uint SALT_FOAM_NOISE_FBM_1 = 0x1B56C4E9u;
+
+        /// <summary>Salt for fbm octave 2 of the 07 foam detail field.</summary>
+        private const uint SALT_FOAM_NOISE_FBM_2 = 0x6C8E9CF5u;
+
+        /// <summary>Coordinate magnitude cap (in cells) before the value-noise integer cast.</summary>
+        private const float FOAM_NOISE_COORD_LIMIT = 1048576f;
+
+        /// <summary>
+        /// One hashed value-noise lattice corner, deterministic from the integer cell:
+        /// Random01(HashUInt(x * 0x9e3779b1 ^ y * 0x85ebca77 ^ salt * 0x27d4eb2d)).
+        /// No sin hash and no frame/time input.
+        /// </summary>
+        private static float OceanValueNoiseCell(int x, int y, uint salt)
+        {
+            uint h = (uint)x * 0x9e3779b1u;
+            h ^= (uint)y * 0x85ebca77u;
+            h ^= salt * 0x27d4eb2du;
+            return Random01(HashUInt(h));
+        }
+
+        /// <summary>
+        /// Salted 2-D value noise: the four integer-lattice corners are hashed with
+        /// OceanValueNoiseCell and blended with bilinear smoothstep weights (3t^2 - 2t^3).
+        /// Coordinates are finite-sanitised and clamped to +/-1048576 cells before the
+        /// integer cast; NaN or absurd coordinates become 0. Result is in [0, 1), mean 0.5.
+        /// </summary>
+        private static float OceanValueNoise2Salt(float2 p, uint salt)
+        {
+            float px = math.clamp(SanitizeFinite(p.x), -FOAM_NOISE_COORD_LIMIT, FOAM_NOISE_COORD_LIMIT);
+            float py = math.clamp(SanitizeFinite(p.y), -FOAM_NOISE_COORD_LIMIT, FOAM_NOISE_COORD_LIMIT);
+            float fx = math.floor(px);
+            float fy = math.floor(py);
+            int ix = (int)fx;
+            int iy = (int)fy;
+            float tx = px - fx;
+            float ty = py - fy;
+            float ux = tx * tx * (3f - 2f * tx);
+            float uy = ty * ty * (3f - 2f * ty);
+            float n00 = OceanValueNoiseCell(ix, iy, salt);
+            float n10 = OceanValueNoiseCell(ix + 1, iy, salt);
+            float n01 = OceanValueNoiseCell(ix, iy + 1, salt);
+            float n11 = OceanValueNoiseCell(ix + 1, iy + 1, salt);
+            return math.lerp(math.lerp(n00, n10, ux), math.lerp(n01, n11, ux), uy);
+        }
+
+        /// <summary>
+        /// World-anchored 2-D integer-hash value noise in [0, 1], mean 0.5: four hashed
+        /// lattice corners (HashUInt / Random01, private salt) blended with bilinear
+        /// smoothstep weights. No sin hash, no frame index, no screen coordinates.
+        /// </summary>
+        public static float OceanValueNoise2(float2 p)
+        {
+            return OceanValueNoise2Salt(p, SALT_FOAM_NOISE_2D);
+        }
+
+        /// <summary>
+        /// Three-octave value-noise fbm for the 07 foam detail breakup, mean 0.5: octaves at
+        /// p, p * 2.03 and p * 4.0609 with decorrelated salts and weights 0.5, 0.25 and
+        /// 0.125, divided by their sum 0.875 so the mean stays 0.5. No sin hash, no frame index.
+        /// </summary>
+        public static float OceanValueNoise3(float2 p)
+        {
+            float n0 = OceanValueNoise2Salt(p, SALT_FOAM_NOISE_FBM_0);
+            float n1 = OceanValueNoise2Salt(p * 2.03f, SALT_FOAM_NOISE_FBM_1);
+            float n2 = OceanValueNoise2Salt(p * 4.0609f, SALT_FOAM_NOISE_FBM_2);
+            return (n0 * 0.5f + n1 * 0.25f + n2 * 0.125f) / 0.875f;
+        }
+
+        /// <summary>
+        /// 07 matte foam shading (doc 07 section 4.4): Lambert sun at 0.25 plus half the
+        /// sky-up radiance, times the foam albedo, mixed over the completed water colour
+        /// by foamAmount. normal is the 02 macro normal (not the 05 detail normal).
+        /// </summary>
+        public static float3 OceanFoamShade(float3 water, float foamAmount, float3 normal, float3 sunDir,
+            float3 sunRadiance, float3 skyUpRadiance, float3 foamAlbedo)
+        {
+            float ndl = math.saturate(math.dot(normal, sunDir));
+            float3 light = sunRadiance * (ndl * 0.25f) + skyUpRadiance * 0.5f;
+            float3 foamRadiance = foamAlbedo * light;
+            return math.lerp(water, foamRadiance, foamAmount);
+        }
+
+        // =============================================================================
+        // Doc 16: Cox-Munk wind-slope sun glitter and wind roughness (Phase 1B).
+        //
+        // The slope PDF is the NDF: D(m) = p(s) / (N.H)^4, so the microfacet BRDF is
+        // F * G1V * G1L * p / (4 (N.V) (N.H)^4). The wind-aligned frame splits the slope
+        // into upwind (0.375) and crosswind (0.625) variances. Sub-pixel detail slopes are
+        // averaged with Gaussian quadrature; sample 0 is the pixel-centre slope.
+        // =============================================================================
+
+        /// <summary>
+        /// Doc 16 glitter quadrature sample count from the local quality tier
+        /// (OceanQuality 0 = Low, 1 = Medium, 2 = High): Low 1, Medium 2, High 4.
+        /// Tiers at or below 0 map to Low; anything above Medium maps to High.
+        /// </summary>
+        public static int OceanGlitterSamples(int quality)
+        {
+            if (quality <= 0) return 1;
+            if (quality == 1) return 2;
+            return 4;
+        }
+
+        /// <summary>
+        /// Doc 16 sun-glitter slope PDF at one facet slope (su, sc) with the Cox-Munk
+        /// upwind/crosswind slope variances su2 and sc2: exp(-0.5 q) / (2 pi sqrt(su2 sc2)),
+        /// q = su^2/su2 + sc^2/sc2. q above 40 is outside the lobe and returns 0 early;
+        /// a NaN q returns 0 too (the negated ordered comparison).
+        /// </summary>
+        private static float OceanGlitterLobe(float su, float sc, float su2, float sc2)
+        {
+            float q = su * su / su2 + sc * sc / sc2;
+            if (!(q <= 40f)) return 0f;
+            return math.exp(-0.5f * q) / (2f * 3.14159265f * math.sqrt(su2 * sc2));
+        }
+
+        /// <summary>Ordered-comparison finiteness test; false for NaN and +/-infinity.</summary>
+        private static bool OceanGlitterFinite(float value)
+        {
+            return math.abs(value) < 1e30f;
+        }
+
+        /// <summary>Componentwise finiteness test for a glitter radiance.</summary>
+        private static bool OceanGlitterFinite3(float3 value)
+        {
+            return OceanGlitterFinite(value.x) && OceanGlitterFinite(value.y)
+                && OceanGlitterFinite(value.z);
+        }
+
+        /// <summary>
+        /// Doc 16 sun glitter (sections 4.2-4.5), the replacement for the one SunHighlight
+        /// call when oceanSunGlitterEnabled is on. sunDir points toward the sun; viewDir is
+        /// the view vector (camera -> surface negated); windDir2 is the unit wind heading in
+        /// XZ. su2/sc2 combine the 09 wind slope variance (0.375 upwind / 0.625 crosswind),
+        /// the 05 detail slope variance and 04's alpha .05 base (0.5 * .05^2), each floored
+        /// at 1e-4. Tw is the wind-aligned tangent and Bw = cross(normal, Tw). Sample 0
+        /// uses the pixel-centre slope; samples i &gt; 0 add a deterministic 2-D Gaussian
+        /// detail-slope draw hashed from the pixel, width, sample index and frameIndex.
+        /// The averaged PDF feeds F * G1V * G1L * p / (4 cosV Hn^4) * E. The result is
+        /// componentwise min(spec, E * clampRel); non-finite radiance returns 0.
+        /// </summary>
+        public static float3 SunGlitter(float3 normal, float3 viewDir, float3 sunDir,
+            float3 sunColor, float sunIntensity, float2 windDir2,
+            float seaStateSlopeVariance, float slopeVariance, int samples,
+            int2 pixel, float width, int frameIndex, float clampRel)
+        {
+            if (samples < 1) return new float3(0f);
+
+            float3 L = math.normalize(sunDir);
+            float3 V = math.normalize(viewDir);
+            if (!(L.y > 0.01f)) return new float3(0f);
+            if (!(math.dot(normal, L) > 0f)) return new float3(0f);
+
+            float3 H = math.normalize(L + V);
+            float Hn = math.dot(normal, H);
+            if (!(Hn > 1e-3f)) return new float3(0f);
+
+            float seaVar = seaStateSlopeVariance;
+            if (!(seaVar >= 0f) || !(seaVar < 1e30f)) seaVar = 0f;
+            float detailVar = slopeVariance;
+            if (!(detailVar >= 0f) || !(detailVar < 1e30f)) detailVar = 0f;
+
+            float windVar = math.max(seaVar - 0.003f, 0f);
+            float su2 = 0.003f + 0.375f * windVar + detailVar + 0.5f * 0.05f * 0.05f;
+            float sc2 = 0.625f * windVar + detailVar + 0.5f * 0.05f * 0.05f;
+            su2 = math.max(su2, 1e-4f);
+            sc2 = math.max(sc2, 1e-4f);
+
+            float3 windDir = new float3(windDir2.x, 0f, windDir2.y);
+            float3 Tw = windDir - normal * math.dot(windDir, normal) + new float3(1e-5f, 0f, 0f);
+            Tw = math.normalize(Tw);
+            float3 Bw = math.cross(normal, Tw);
+            float su = math.dot(H, Tw) / Hn;
+            float sc = math.dot(H, Bw) / Hn;
+
+            float cosV = math.max(math.dot(normal, V), 0.02f);
+            float aG = math.sqrt(su2 + sc2);
+            float aG2 = aG * aG;
+            float G1V = 2f * cosV / (cosV + math.sqrt(aG2 + (1f - aG2) * cosV * cosV));
+            float cosL = math.max(math.dot(normal, L), 0f);
+            float G1L = 2f * cosL / (cosL + math.sqrt(aG2 + (1f - aG2) * cosL * cosL));
+            float3 F = FresnelWater(math.saturate(math.dot(V, H)));
+            float3 E = sunColor * sunIntensity;
+
+            float p = OceanGlitterLobe(su, sc, su2, sc2);
+            for (int i = 1; i < samples; i++)
+            {
+                float seed = pixel.x + pixel.y * width + i * 17.0f + frameIndex * 37.0f;
+                float2 u = math.frac(new float2(0.7548776662f, 0.5698402910f) * seed);
+                float r = math.sqrt(-2f * math.log(math.max(u.x, 1e-5f)));
+                float ang = 6.2831853f * u.y;
+                float2 d = new float2(r * math.cos(ang), r * math.sin(ang))
+                    * math.sqrt(math.max(detailVar, 0f));
+                p += OceanGlitterLobe(su - d.x, sc - d.y, su2, sc2);
+            }
+            p = p / (float)samples;
+
+            float3 spec = E * F * (G1V * G1L) * p / (4f * cosV * Hn * Hn * Hn * Hn);
+            if (!OceanGlitterFinite3(spec)) return new float3(0f);
+            float3 capped = math.min(spec, E * clampRel);
+            if (!OceanGlitterFinite3(capped)) return new float3(0f);
+            return capped;
+        }
+
+        // =============================================================================
+        // Doc 11: subsurface scattering and crest translucency (Phase 1B).
+        //
+        // Sign conventions: rayDir is camera -> surface, so towardSun = saturate(dot(rayDir,
+        // sunDir)) and sunFacing = dot(normal, sunDir) (negative for a back-lit face).
+        // The term is added to the body before the Fresnel lerp (inside the (1 - F) share).
+        // =============================================================================
+
+        /// <summary>
+        /// Doc 11 crest transmittance: Beer-Lambert transmittance through a thickness proxy
+        /// that thins with crest height (hN^2) and lengthens at grazing view (1 / cosV),
+        /// clamped to min(depthRayM, 16 m), times a view-toward-sun lobe and the back-lit
+        /// mask. heightM is metres above the sea datum; cosV is dot(N, -rayDir); towardSun
+        /// is dot(rayDir, sunDir); sunFacing is dot(N, sunDir) (negative when back-lit).
+        /// </summary>
+        public static float3 OceanCrestTransmittance(float3 extinction, float heightM,
+            float cosV, float towardSun, float sunFacing, float depthRayM,
+            float crestStartM, float crestSpanM, float thicknessM, float viewPower)
+        {
+            float hN = math.saturate((heightM - crestStartM) / math.max(crestSpanM, 0.01f));
+            float thin = hN * hN;
+            float thickM = thicknessM * (1f - 0.75f * thin) / math.max(cosV, 0.35f);
+            thickM = math.min(thickM, math.min(depthRayM, 16f));
+            float3 Ts = OceanWaterTransmittance(extinction, thickM);
+            float back = math.pow(math.saturate(towardSun), math.max(viewPower, 0.01f))
+                * math.saturate(-sunFacing);
+            return Ts * back;
+        }
+
+        // =============================================================================
+        // Doc 20/21: spectral sea — shared FFT configuration, weights, fold and norm.
+        // The pure helpers below are called from both the CPU path (normalisation and
+        // pixel diagnostics) and the shaders through the DivisionCompute dialect.
+        // =============================================================================
+
+        /// <summary>Gravity for the FFT dispersion relation (doc 20 section 4.2).</summary>
+        public const float OCEAN_FFT_GRAVITY = 9.81f;
+
+        /// <summary>Small-wave spectral cutoff length (metres) for the Phillips spectrum.</summary>
+        public const float OCEAN_FFT_SMALL_WAVE_CUTOFF = 0.25f;
+
+        /// <summary>Fold threshold J0 and softness (doc 20 section 4.6).</summary>
+        public const float OCEAN_FFT_FOLD_J0 = 0.4f;
+        public const float OCEAN_FFT_FOLD_SOFT = 0.25f;
+
+        /// <summary>
+        /// Doc 21 FFT cascade descriptor. One entry per band; all values are passed as
+        /// scalars to the shaders (the dialect has no struct arrays).
+        /// </summary>
+        public struct OceanFftCascade
+        {
+            public int enabled;
+            public float tile;
+            public float lambdaMin;
+            public float lambdaMax;
+            public float amplitudeRms;
+            public float choppiness;
+            public float fadeStart;
+            public float fadeEnd;
+            public float windDirOffsetRad;
+            public float phase;
+        }
+
+        /// <summary>
+        /// Frozen three-band table (doc 21 section 4.1): 0 long swell, 1 wind sea, 2 ripple.
+        /// The caller applies oceanFftBandScale / oceanFftLodBias / oceanFftAmplitude /
+        /// oceanFftChoppiness on top. Index is clamped to 0..2.
+        /// </summary>
+        public static OceanFftCascade OceanFftCascadeDefaults(int index)
+        {
+            OceanFftCascade c = new OceanFftCascade();
+            c.enabled = 1;
+            c.windDirOffsetRad = 0f;
+            c.phase = 0f;
+            if (index <= 0)
+            {
+                c.tile = 512f; c.lambdaMin = 40f; c.lambdaMax = 400f;
+                c.amplitudeRms = 0.35f; c.choppiness = 0.9f;
+                c.fadeStart = 250f; c.fadeEnd = 4000f;
+            }
+            else if (index == 1)
+            {
+                c.tile = 64f; c.lambdaMin = 5f; c.lambdaMax = 40f;
+                c.amplitudeRms = 0.15f; c.choppiness = 0.8f;
+                c.fadeStart = 120f; c.fadeEnd = 1200f;
+            }
+            else
+            {
+                c.tile = 8f; c.lambdaMin = 0.5f; c.lambdaMax = 5f;
+                c.amplitudeRms = 0.05f; c.choppiness = 0.7f;
+                c.fadeStart = 30f; c.fadeEnd = 300f;
+            }
+            return c;
+        }
+
+        /// <summary>Periodic FFT texture UV: frac(xz / tile), t - floor(t) (not fmod).</summary>
+        public static float2 OceanFftUv(float2 xz, float tile)
+        {
+            if (!(tile > 1e-6f) || tile >= WAVE_SANITY_LIMIT) return new float2(0f);
+            float u = xz.x / tile;
+            float v = xz.y / tile;
+            u = u - math.floor(u);
+            v = v - math.floor(v);
+            return new float2(u, v);
+        }
+
+        /// <summary>Doc 20 band mask (soft edge e = 0.15) for wavelength range lambdaMin..lambdaMax.</summary>
+        public static float OceanFftBandMask(float k, float lambdaMin, float lambdaMax)
+        {
+            if (!(k > 0f) || !(lambdaMin > 0f) || !(lambdaMax > lambdaMin)) return 0f;
+            float twoPi = WAVE_TWO_PI;
+            float e = 0.15f;
+            float kLo = twoPi / lambdaMax;
+            float kHi = twoPi / lambdaMin;
+            float low = math.smoothstep(kLo * (1f - e), kLo * (1f + e), k);
+            float high = 1f - math.smoothstep(kHi * (1f - e), kHi * (1f + e), k);
+            return low * high;
+        }
+
+        /// <summary>
+        /// Phillips spectrum P(k) from doc 20 section 4.2 (A = 1; the CPU normalisation
+        /// supplies the amplitude). k is the signed wave vector; windDir need not be unit.
+        /// </summary>
+        public static float OceanFftPhillips(float2 kvec, float windSpeed, float2 windDir, float ell)
+        {
+            float k = math.length(kvec);
+            if (!(k > 1e-7f) || !(windSpeed > 0f)) return 0f;
+            float Lw = windSpeed * windSpeed / OCEAN_FFT_GRAVITY;
+            float kLw = k * Lw;
+            float k2 = k * k;
+            float k4 = k2 * k2;
+            float windLen = math.length(windDir);
+            float2 what = windLen > 1e-5f ? windDir / windLen : new float2(1f, 0f);
+            float directional = math.dot(kvec / k, what);
+            directional = directional * directional;
+            float e = math.exp(-1f / (kLw * kLw));
+            float small = math.exp(-k2 * ell * ell);
+            return e * directional * small / k4;
+        }
+
+        /// <summary>Doc 21 distance fade: 1 - smoothstep(fadeStart, fadeEnd, distXZ).</summary>
+        public static float OceanFftBandWeight(float distXZ, float fadeStart, float fadeEnd)
+        {
+            if (!(fadeEnd > fadeStart)) return 0f;
+            float d = math.max(distXZ, 0f);
+            return 1f - math.smoothstep(fadeStart, fadeEnd, d);
+        }
+
+        /// <summary>Doc 21 footprint band-limit: 1 - smoothstep(.25 lambdaMin, .50 lambdaMin, footprintM).</summary>
+        public static float OceanFftFootprintWeight(float lambdaMin, float footprintM)
+        {
+            if (!(lambdaMin > 0f)) return 0f;
+            float f = math.max(footprintM, 0f);
+            return 1f - math.smoothstep(0.25f * lambdaMin, 0.50f * lambdaMin, f);
+        }
+
+        /// <summary>Doc 20 fold signal: saturate((J0 - J) / soft), starting J0=.4 soft=.25.</summary>
+        public static float OceanFftFold(float jacobian, float j0, float soft)
+        {
+            return math.saturate((j0 - jacobian) / math.max(soft, 1e-4f));
+        }
+
+        /// <summary>Doc 20 slope -> normal: normalize(-sx, 1, -sz), same convention as 02.</summary>
+        public static float3 OceanFftNormalFromSlope(float2 slope)
+        {
+            return math.normalize(new float3(-slope.x, 1f, -slope.y));
+        }
+
+        /// <summary>Double smoothstep helper used only by the CPU normalisation sum.</summary>
+        private static double OceanFftSmoothstep(double a, double b, double x)
+        {
+            if (!(b > a)) return x >= b ? 1.0 : 0.0;
+            double t = (x - a) / (b - a);
+            if (t < 0.0) t = 0.0;
+            if (t > 1.0) t = 1.0;
+            return t * t * (3.0 - 2.0 * t);
+        }
+
+        /// <summary>
+        /// CPU normalisation scale for doc 20/21: sigma_target / sqrt(2 * sum_{all k} P(k)M(k)),
+        /// summed in double over exactly the masked spectrum the shader builds (k=0 and the two
+        /// Nyquist lines excluded). Multiply every h0(k) by this scale. The caller folds
+        /// oceanFftAmplitude and oceanWaveScale into targetRms so the whole field (height,
+        /// slopes, displacement and J) scales together. Returns 0 when the sum is empty.
+        /// </summary>
+        public static float OceanFftNormalizationScale(int resolution, float tile,
+            float lambdaMin, float lambdaMax, float windSpeed, float2 windDir, float targetRms)
+        {
+            int n = resolution;
+            if (n < 4 || !(tile > 0f) || !(targetRms > 0f) || !(windSpeed > 0f) ||
+                !(lambdaMin > 0f) || !(lambdaMax > lambdaMin)) return 0f;
+            double twoPi = 2.0 * System.Math.PI;
+            double g = 9.81;
+            double Lw = (double)windSpeed * (double)windSpeed / g;
+            double ell = OCEAN_FFT_SMALL_WAVE_CUTOFF;
+            double wl = System.Math.Sqrt((double)windDir.x * windDir.x + (double)windDir.y * windDir.y);
+            double wx = wl > 1e-5 ? windDir.x / wl : 1.0;
+            double wz = wl > 1e-5 ? windDir.y / wl : 0.0;
+            double kLo = twoPi / (double)lambdaMax;
+            double kHi = twoPi / (double)lambdaMin;
+            double e = 0.15;
+            double sum = 0.0;
+            for (int iz = 0; iz < n; iz++)
+            {
+                int nz = iz < n / 2 ? iz : iz - n;
+                double kz = twoPi * nz / (double)tile;
+                for (int ix = 0; ix < n; ix++)
+                {
+                    if (ix == 0 && iz == 0) continue;
+                    if (ix == n / 2 || iz == n / 2) continue;
+                    int nx = ix < n / 2 ? ix : ix - n;
+                    double kx = twoPi * nx / (double)tile;
+                    double k2 = kx * kx + kz * kz;
+                    if (!(k2 > 1e-12)) continue;
+                    double k = System.Math.Sqrt(k2);
+                    double mask = OceanFftSmoothstep(kLo * (1.0 - e), kLo * (1.0 + e), k)
+                        * (1.0 - OceanFftSmoothstep(kHi * (1.0 - e), kHi * (1.0 + e), k));
+                    if (mask <= 0.0) continue;
+                    double dir = (kx * wx + kz * wz) / k;
+                    dir *= dir;
+                    double kLw = k * Lw;
+                    double p = System.Math.Exp(-1.0 / (kLw * kLw)) * dir
+                        * System.Math.Exp(-k2 * ell * ell) / (k2 * k2);
+                    sum += p * mask;
+                }
+            }
+            if (!(sum > 0.0) || double.IsNaN(sum) || double.IsInfinity(sum)) return 0f;
+            return (float)((double)targetRms / System.Math.Sqrt(2.0 * sum));
+        }
     }
 }

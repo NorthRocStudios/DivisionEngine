@@ -19,7 +19,7 @@ using Environment = DivisionEngine.Components.Environment;
 namespace DivisionEngine.Editor
 {
     /// <summary>
-    /// CLI-only ocean look scenes for <c>--ocean-scene open|horizon|shoreline|island</c>.
+    /// CLI-only ocean look scenes for <c>--ocean-scene open|horizon|shoreline|island|seascape</c>.
     /// A scene strips the project-less default world down to the entities its look needs,
     /// sets the scene's sea datum on the environment's <see cref="OceanSettings"/> and
     /// frames the default camera. It works whether <c>--ocean</c> is on or off, so the
@@ -28,7 +28,7 @@ namespace DivisionEngine.Editor
     public static class OceanScenes
     {
         /// <summary>Scene names accepted by <c>--ocean-scene</c>, in table order.</summary>
-        public static readonly string[] Names = ["open", "horizon", "shoreline", "island"];
+        public static readonly string[] Names = ["open", "horizon", "shoreline", "island", "seascape"];
 
         private const string Flag = "--ocean-scene";
 
@@ -59,7 +59,12 @@ namespace DivisionEngine.Editor
             new("open", 0f, new float3(0f, 30f, 0f), new float3(0f, -0.25f, -1f), keepsTerrain: false),
             new("horizon", 0f, new float3(0f, 2f, 7f), new float3(0f, 0f, -1f), keepsTerrain: false),
             new("shoreline", -88f, new float3(-110f, -85.5f, -70f), new float3(-0.4994f, -0.04998f, 0.8649f), keepsTerrain: true),
-            new("island", -46f, new float3(0f, 20f, 7f), new float3(0f, -0.18f, -1f), keepsTerrain: true),
+            // Recalibrated for the rebuilt 8 km heightfield trace: -46 (the old short-trace
+            // preset) put the sea above every island summit, so the whole preset flooded.
+            new("island", -65f, new float3(0f, 20f, 7f), new float3(0f, -0.18f, -1f), keepsTerrain: true),
+            // Hero framing of the Ms2SD1 reference: eye ~3 m above mean sea level, pitch -14
+            // deg (the original's 17-28 deg downward gaze), 3/4 across the wind.
+            new("seascape", 0f, new float3(0f, 3.0f, 6.5f), new float3(0f, -0.25f, -1f), keepsTerrain: false),
         ];
 
         /// <summary>
