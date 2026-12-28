@@ -118,8 +118,17 @@ namespace DivisionEngine.Components.SDFs
         [Tooltip("Low frequency albedo variation that breaks up texture repetition")]
         [Range(0f, 1f)] public float macroVariation = 0.3f;
         [Tooltip("World units covered by one macro variation blob")]
-        [Range(4f, 4000f)]
-        [EndFoldout] public float macroScale = 140f;
+        [Range(4f, 4000f)] public float macroScale = 140f;
+        [Tooltip("Terrain shading detail filter: Off = legacy depth-only mips and crisp masks; " +
+            "Footprint = footprint-correct per-map mips plus normal-map fade; Full = Footprint plus " +
+            "noise-warped and footprint-widened cliff/snow masks")]
+        [Range(0, 2)] public int terrainDetail = 0;
+        [Tooltip("Full mode: strength of the low-frequency noise warp of the cliff and snow transitions")]
+        [Range(0f, 1f)] public float maskWarp = 0.6f;
+        [Tooltip("Full mode: mask transition widening per world unit of pixel footprint " +
+            "(0 = authored thresholds unchanged)")]
+        [Range(0f, 0.1f)]
+        [EndFoldout] public float maskFootprint = 0.02f;
 
         [Foldout("Grass")]
         [Tooltip("Grow procedural grass blades on the ground layer (the most expensive terrain feature)")]
@@ -249,6 +258,13 @@ namespace DivisionEngine.Components.SDFs
             meta.snowMask = new float4(snowStart, snowEnd, snowSlopeStart, snowOnCliff);
             meta.detailParams = new float4(macroVariation, 1f / math.max(macroScale, 0.01f),
                 math.max(cliffStrataScale, 0.01f), 0f);
+            // Appended detail block: mode 0 keeps the legacy shader path; the warp and
+            // footprint fields only take effect in mode 2.
+            meta.detailParams2 = new float4(
+                math.clamp((float)terrainDetail, 0f, 2f),
+                math.clamp(maskWarp, 0f, 1f),
+                math.clamp(maskFootprint, 0f, 0.1f),
+                0f);
 
             // A blade cannot be thicker than it is wide, and a cell has to be at least as wide
             // as a blade: values saved by an older material (where the width field meant the
@@ -350,6 +366,9 @@ namespace DivisionEngine.Components.SDFs
 
             macroVariation = macroVariation,
             macroScale = macroScale,
+            terrainDetail = terrainDetail,
+            maskWarp = maskWarp,
+            maskFootprint = maskFootprint,
 
             grassEnabled = grassEnabled,
             grassSpacing = grassSpacing,

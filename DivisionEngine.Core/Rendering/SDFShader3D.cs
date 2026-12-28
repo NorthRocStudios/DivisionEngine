@@ -499,6 +499,74 @@ namespace DivisionEngine
             return math.max(0f, math.log2(math.max(pixelWorldSize / math.max(texelWorldSize, EPSILON), 1f)));
         }
 
+        /// <summary>
+        /// World-space footprint of one rendered pixel on a terrain surface: the full
+        /// depth-scaled screen size (2 * depth * camScreenDist is the view height in world
+        /// units), doubled horizontally while the checkerboard path renders two screen
+        /// columns per dispatch column, and stretched by the grazing angle. Only evaluated
+        /// when the terrain detail mode is on; mode 0 leaves the old depth-only path.
+        /// </summary>
+        private float TerrainFootprint(float depth, float3 geoNormal, float3 viewDir)
+        {
+            // One screen pixel is square in world units at this depth: the full view height
+            // is 2 * depth * camScreenDist, so the footprint is that divided by height (the
+            // width and aspect terms cancel). Checkerboard dispatches half the columns, so
+            // one dispatch column spans two screen pixels: width * 0.5 in the horizontal
+            // term, which is 2x the vertical footprint.
+            float footprint = 2f * depth * worldData[0].camScreenDist / math.max(height, 1f);
+            if (enableCheckerboard == 1)
+                footprint *= 2f;
+            float grazing = math.max(math.abs(math.dot(geoNormal, viewDir)), 0.25f);
+            return footprint / grazing;
+        }
+
+        /// <summary>
+        /// Mip level for one terrain map, from the pixel footprint and that map's own
+        /// resolution. When the detail mode is off (footprint &lt;= 0) it returns the legacy
+        /// layer mip unchanged, so mode 0 is arithmetically identical to the old path.
+        /// </summary>
+        private float TerrainMapMip(int tex, float legacyMip, float footprint, float scale, out float texelSpan)
+        {
+            if (footprint <= 0f || tex < 0 || tex >= textureMetadata.Length)
+            {
+                texelSpan = 1f;
+                return legacyMip;
+            }
+            texelSpan = footprint * scale * math.max(textureMetadata[tex].resolution.x, 1f);
+            return math.max(0f, math.log2(math.max(texelSpan, 1f)));
+        }
+
+        /// <summary>
+        /// Normal-map strength fade: full strength up to one texel per pixel, zero from two
+        /// texels per pixel, so distant and grazing normal maps stop aliasing.
+        /// </summary>
+        private static float TerrainNormalFade(float texelSpan)
+        {
+            return math.saturate(2f - texelSpan);
+        }
+
+        /// <summary>
+        /// X2 mask warp: one low-frequency noise value bends the cliff and snow transitions,
+        /// and the authored smoothstep spans widen symmetrically with the pixel footprint
+        /// (keeping each span's midpoint). Zero strengths leave the caller's inputs untouched,
+        /// so the old weights are reproduced exactly.
+        /// </summary>
+        private static void TerrainWarpMasks(float warpStrength, float widenPerPixel,
+            float noise, float footprint, ref float normalY, ref float altitude,
+            ref float4 cliffMask, ref float4 snowMask)
+        {
+            float warp = noise * warpStrength;
+            normalY = math.saturate(normalY + warp * 0.08f);
+            altitude = math.saturate(altitude + warp * 0.10f);
+            float widen = widenPerPixel * footprint;
+            float cliffWiden = math.min(widen, math.max(0f, 0.5f * (cliffMask.y - cliffMask.x)));
+            float snowWiden = math.min(widen, math.max(0f, 0.5f * (snowMask.y - snowMask.x)));
+            cliffMask.x -= cliffWiden;
+            cliffMask.y += cliffWiden;
+            snowMask.x -= snowWiden;
+            snowMask.y += snowWiden;
+        }
+
         #endregion textures
         #region triplanar
 
@@ -693,7 +761,10 @@ namespace DivisionEngine
             float cameraDistance = math.length(localXZ - meta.lodCenter)
                 + math.max(meta.worldMin.x, 0f) * 0.7f;
 
-            int startLevel = meta.worldSpace == 1
+            // Both the infinite clipmap and a bounded quadtree terrain use several LOD
+            // levels; only the legacy single-heightmap fixed terrain (levels == 1) starts
+            // directly at level 0.
+            int startLevel = meta.levels > 1
                 ? TerrainRendering.LodLevel(cameraDistance, meta.lodBaseRadius, meta.levels)
                 : 0;
 
@@ -811,7 +882,17 @@ namespace DivisionEngine
                 // grassCastShadows lets the terrain's shadow ray march the blades too, which
                 // is what makes the ground under the field darker than the ground beside it.
                 if ((grass == 1 || meta.grassCastShadows == 1) && meta.grassEnabled == 1 && overSurface)
-                    distance = math.min(distance, TerrainGrassDistance(meta, pt, curPoint, terrainSample));
+                {
+                    // World height of the height-field surface below this sample and the
+                    // largest world scale of the terrain, so the grass band can be culled
+                    // when the ocean pass will overwrite the blades anyway.
+                    float3 terrainSurfaceWorld = obj.position + ShaderMath.RotateVector(
+                        new float3(0f, terrainSample.x, 0f) / obj.scaling, obj.rotation);
+                    float bladeWorldScale = math.max(obj.scaling.x,
+                        math.max(obj.scaling.y, obj.scaling.z));
+                    distance = math.min(distance, TerrainGrassDistance(meta, pt, curPoint,
+                        terrainSample, terrainSurfaceWorld.y, bladeWorldScale));
+                }
 
                 if (meta.worldSpace == 0)
                 {
@@ -895,7 +976,7 @@ namespace DivisionEngine
         /// <param name="localPos">Sample position in terrain-local space</param>
         /// <param name="terrainSample">The terrain height-field sample at that position</param>
         private float TerrainGrassDistance(TerrainDTO meta, float3 worldPos, float3 localPos,
-            float4 terrainSample)
+            float4 terrainSample, float surfaceWorldY, float bladeWorldScale)
         {
             // No blades here at all (bare layer, outside the distance fade): return "nothing"
             // before touching the band, so terrain that has no grass marches exactly as it did
@@ -910,6 +991,14 @@ namespace DivisionEngine
             float heightFactor = GrassHeightFactor(meta, localXZ);
             float materialHeight = meta.grassParams.y * heightFactor;
             float bladeTop = materialHeight * TerrainGrass.BandTopScale;
+
+            // When the ocean pass will overwrite these pixels, skip blades that cannot break
+            // the water surface: they cannot contribute to the final image, and the ocean
+            // snapshots only need the water depth, not the submerged grass colour.
+            if (worldData[0].waterEnabled != 0 &&
+                surfaceWorldY + bladeTop * bladeWorldScale <= worldData[0].waterLevel)
+                return 1e6f;
+
             float heightAbove = localPos.y - terrainSample.x;
 
             // Above the band: the nearest blade is at least this far away, so stepping by it
@@ -2091,8 +2180,13 @@ namespace DivisionEngine
                     // The cut face is solid rock, so it uses the cliff layer with the
                     // same strata-aligned projection the cliffs themselves use.
                     float wallMip = TerrainLayerMip(meta.cliffAlbedoTex, depth, meta.cliffParams.x);
+                    float wallFootprint = 0f;
+                    if (meta.detailParams2.x > 0.5f)
+                        wallFootprint = TerrainFootprint(depth, normal, viewDir);
                     float2 wallUV = TerrainRendering.TerrainCliffUv(localPos, wallNormal, meta.cliffParams.x, meta.detailParams.z);
-                    float3 wallBase = SampleTextureTrilinear(meta.cliffAlbedoTex, wallUV, wallMip,
+                    float3 wallBase = SampleTextureTrilinear(meta.cliffAlbedoTex, wallUV,
+                        TerrainMapMip(meta.cliffAlbedoTex, wallMip, wallFootprint,
+                            meta.cliffParams.x, out _),
                         meta.cliffColor).rgb;
                     albedo = wallBase * math.lerp(0.62f, 1.32f, band);
                     float wallDepth = math.saturate((localPos.y + meta.heightScale * 3f) / (meta.heightScale * 6f));
@@ -2103,14 +2197,22 @@ namespace DivisionEngine
                     // natural cliffs and leave the walls flat).
                     roughness = meta.cliffParams.z;
                     if (meta.cliffRoughTex >= 0)
-                        roughness = SampleTextureTrilinear(meta.cliffRoughTex, wallUV, wallMip,
+                    {
+                        roughness = SampleTextureTrilinear(meta.cliffRoughTex, wallUV,
+                            TerrainMapMip(meta.cliffRoughTex, wallMip, wallFootprint,
+                                meta.cliffParams.x, out _),
                             new float4(meta.cliffParams.z, meta.cliffParams.z, meta.cliffParams.z, 1f)).r;
+                    }
 
                     if (meta.cliffNormalTex >= 0)
                     {
-                        float4 wallNormalMap = SampleTextureTrilinear(meta.cliffNormalTex, wallUV, wallMip,
+                        float wallNormalSpan;
+                        float wallNormalMip = TerrainMapMip(meta.cliffNormalTex, wallMip, wallFootprint,
+                            meta.cliffParams.x, out wallNormalSpan);
+                        float4 wallNormalMap = SampleTextureTrilinear(meta.cliffNormalTex, wallUV, wallNormalMip,
                             new float4(0.5f, 0.5f, 1f, 1f));
-                        float3 mappedWall = TerrainRendering.TerrainCliffNormal(wallNormal, wallNormalMap, meta.cliffParams.y);
+                        float3 mappedWall = TerrainRendering.TerrainCliffNormal(wallNormal, wallNormalMap,
+                            meta.cliffParams.y * TerrainNormalFade(wallNormalSpan));
                         shadeNormal = LocalNormalToWorld(mappedWall, sdf);
                     }
 
@@ -2138,16 +2240,18 @@ namespace DivisionEngine
             float normalY = 1.0f / math.sqrt(1.0f + math.dot(slope, slope));
             float altitude = TerrainRendering.TerrainAltitude(terrainSample.x, meta.heightScale);
 
+            // X1: world-space footprint of this pixel on the surface, only when the
+            // terrain detail toggle is on (mode 0 keeps footprint 0 = legacy mips).
+            float footprint = 0f;
+            if (meta.detailParams2.x > 0.5f)
+                footprint = TerrainFootprint(depth, normal, viewDir);
+
             // The ridge map doubles as an occlusion/provenance term: ridges are
             // exposed, creases collect detritus. Using it instead of re-evaluating
             // the un-eroded base keeps the shader small.
             float ridge = terrainSample.w;
             float erosion = (ridge - 0.5f) * 2.0f;
             float occlusion = math.saturate(ridge * 1.2f);
-
-            // Ground / cliff / snow placement, shared with the CPU tools and tests.
-            float3 weights = TerrainRendering.TerrainLayerWeights(
-                normalY, altitude, meta.cliffMask, meta.snowMask);
 
             // --- grass blades ---------------------------------------------------
             // Blades are real geometry in the terrain's SDF, so a hit can land on a blade
@@ -2289,19 +2393,25 @@ namespace DivisionEngine
                         if (groundBlend > 0.01f)
                         {
                             float lodMip = TerrainLayerMip(meta.groundAlbedoTex, depth, meta.groundParams.x);
+                            float lodAlbedoMip = TerrainMapMip(meta.groundAlbedoTex, lodMip,
+                                footprint, meta.groundParams.x, out _);
                             float lodRoughness = meta.groundParams.z;
                             if (meta.groundRoughTex >= 0)
+                            {
                                 lodRoughness = SampleTextureTrilinear(meta.groundRoughTex,
-                                    localPos.xz * meta.groundParams.x, lodMip,
+                                    localPos.xz * meta.groundParams.x,
+                                    TerrainMapMip(meta.groundRoughTex, lodMip, footprint,
+                                        meta.groundParams.x, out _),
                                     new float4(meta.groundParams.z, meta.groundParams.z,
                                         meta.groundParams.z, 1f)).r;
+                            }
                             float lodOcclusion = math.saturate(0.40f + 0.78f * ridge)
                                 * (0.78f + 0.22f * altitude);
 
                             if (colorBlend > 0.01f)
                             {
                                 float3 lodAlbedo = SampleTextureTrilinear(meta.groundAlbedoTex,
-                                    localPos.xz * meta.groundParams.x, lodMip, meta.groundColor).rgb;
+                                    localPos.xz * meta.groundParams.x, lodAlbedoMip, meta.groundColor).rgb;
                                 albedo = math.lerp(lodAlbedo, albedo, 1f - colorBlend);
                             }
                             ambientOcclusion = math.lerp(lodOcclusion, ambientOcclusion, 1f - groundBlend);
@@ -2315,6 +2425,32 @@ namespace DivisionEngine
             float groundScale = meta.groundParams.x;
             float cliffScale = meta.cliffParams.x;
             float snowScale = meta.snowParams.x;
+
+            // X2: mode 2 reuses the macro noise, so evaluate that single Noised call
+            // here. Mode 0/1 keep the old condition. Zero X2 strengths skip the warp.
+            float macroNoise = 0f;
+            bool warpMasks = meta.detailParams2.x > 1.5f &&
+                (meta.detailParams2.y > 0f || meta.detailParams2.z > 0f);
+            if (meta.detailParams.x > 0.001f || warpMasks)
+                macroNoise = TerrainRendering.Noised(localPos.xz * meta.detailParams.y).x;
+
+            // Ground / cliff / snow placement, shared with the CPU tools and tests.
+            float3 weights;
+            if (warpMasks)
+            {
+                float wNormalY = normalY;
+                float wAltitude = altitude;
+                float4 wCliffMask = meta.cliffMask;
+                float4 wSnowMask = meta.snowMask;
+                TerrainWarpMasks(meta.detailParams2.y, meta.detailParams2.z, macroNoise, footprint,
+                    ref wNormalY, ref wAltitude, ref wCliffMask, ref wSnowMask);
+                weights = TerrainRendering.TerrainLayerWeights(wNormalY, wAltitude, wCliffMask, wSnowMask);
+            }
+            else
+            {
+                weights = TerrainRendering.TerrainLayerWeights(normalY, altitude, meta.cliffMask, meta.snowMask);
+            }
+
             float groundMip = TerrainLayerMip(meta.groundAlbedoTex, depth, groundScale);
             float cliffMip = TerrainLayerMip(meta.cliffAlbedoTex, depth, cliffScale);
             float snowMip = TerrainLayerMip(meta.snowAlbedoTex, depth, snowScale);
@@ -2327,10 +2463,17 @@ namespace DivisionEngine
             float3 ground = meta.groundColor.rgb;
             float groundRoughness = meta.groundParams.z;
             if (meta.groundAlbedoTex >= 0)
-                ground = SampleTextureTrilinear(meta.groundAlbedoTex, groundUV, groundMip, meta.groundColor).rgb;
+            {
+                ground = SampleTextureTrilinear(meta.groundAlbedoTex, groundUV,
+                    TerrainMapMip(meta.groundAlbedoTex, groundMip, footprint, groundScale, out _),
+                    meta.groundColor).rgb;
+            }
             if (meta.groundRoughTex >= 0)
-                groundRoughness = SampleTextureTrilinear(meta.groundRoughTex, groundUV, groundMip,
+            {
+                groundRoughness = SampleTextureTrilinear(meta.groundRoughTex, groundUV,
+                    TerrainMapMip(meta.groundRoughTex, groundMip, footprint, groundScale, out _),
                     new float4(meta.groundParams.z, meta.groundParams.z, meta.groundParams.z, 1f)).r;
+            }
 
             // Grass/dirt mix from the erosion output: creases are darker and damper,
             // ridges drier and lighter.
@@ -2343,10 +2486,17 @@ namespace DivisionEngine
             if (weights.y > 0.002f)
             {
                 if (meta.cliffAlbedoTex >= 0)
-                    cliff = SampleTextureTrilinear(meta.cliffAlbedoTex, cliffUV, cliffMip, meta.cliffColor).rgb;
+                {
+                    cliff = SampleTextureTrilinear(meta.cliffAlbedoTex, cliffUV,
+                        TerrainMapMip(meta.cliffAlbedoTex, cliffMip, footprint, cliffScale, out _),
+                        meta.cliffColor).rgb;
+                }
                 if (meta.cliffRoughTex >= 0)
-                    cliffRoughness = SampleTextureTrilinear(meta.cliffRoughTex, cliffUV, cliffMip,
+                {
+                    cliffRoughness = SampleTextureTrilinear(meta.cliffRoughTex, cliffUV,
+                        TerrainMapMip(meta.cliffRoughTex, cliffMip, footprint, cliffScale, out _),
                         new float4(meta.cliffParams.z, meta.cliffParams.z, meta.cliffParams.z, 1f)).r;
+                }
                 // Exposed rock on ridges, darker in the creases.
                 cliff *= math.lerp(0.50f, 1.18f, math.saturate(ridge * 1.3f - 0.15f));
             }
@@ -2357,10 +2507,17 @@ namespace DivisionEngine
             if (weights.z > 0.002f)
             {
                 if (meta.snowAlbedoTex >= 0)
-                    snow = SampleTextureTrilinear(meta.snowAlbedoTex, snowUV, snowMip, meta.snowColor).rgb;
+                {
+                    snow = SampleTextureTrilinear(meta.snowAlbedoTex, snowUV,
+                        TerrainMapMip(meta.snowAlbedoTex, snowMip, footprint, snowScale, out _),
+                        meta.snowColor).rgb;
+                }
                 if (meta.snowRoughTex >= 0)
-                    snowRoughness = SampleTextureTrilinear(meta.snowRoughTex, snowUV, snowMip,
+                {
+                    snowRoughness = SampleTextureTrilinear(meta.snowRoughTex, snowUV,
+                        TerrainMapMip(meta.snowRoughTex, snowMip, footprint, snowScale, out _),
                         new float4(meta.snowParams.z, meta.snowParams.z, meta.snowParams.z, 1f)).r;
+                }
                 // Snow is brightest on exposed ridges, slightly grey in hollows.
                 snow *= math.lerp(0.88f, 1.06f, math.saturate(ridge * 1.1f - 0.05f));
             }
@@ -2370,10 +2527,7 @@ namespace DivisionEngine
             // washing out the layer detail.
             float macro = 1.0f;
             if (meta.detailParams.x > 0.001f)
-            {
-                float macroNoise = TerrainRendering.Noised(localPos.xz * meta.detailParams.y).x;
                 macro = 1.0f + meta.detailParams.x * macroNoise;
-            }
 
             float3 color = ground * (weights.x * macro) + cliff * (weights.y * macro) + snow * weights.z;
 
@@ -2392,25 +2546,38 @@ namespace DivisionEngine
             float3 mappedNormal = localGeoNormal;
             if (weights.x > 0.002f && meta.groundNormalTex >= 0)
             {
-                float4 map = SampleTextureTrilinear(meta.groundNormalTex, groundUV, groundMip,
+                float groundNormalSpan;
+                float groundNormalMip = TerrainMapMip(meta.groundNormalTex, groundMip,
+                    footprint, groundScale, out groundNormalSpan);
+                float4 map = SampleTextureTrilinear(meta.groundNormalTex, groundUV, groundNormalMip,
                     new float4(0.5f, 0.5f, 1f, 1f));
                 mappedNormal = math.lerp(mappedNormal,
-                    TerrainRendering.TerrainPlanarNormal(localGeoNormal, map, meta.groundParams.y), weights.x);
+                    TerrainRendering.TerrainPlanarNormal(localGeoNormal, map,
+                        meta.groundParams.y * TerrainNormalFade(groundNormalSpan)), weights.x);
             }
             if (weights.y > 0.002f && meta.cliffNormalTex >= 0)
             {
-                float4 map = SampleTextureTrilinear(meta.cliffNormalTex, cliffUV, cliffMip,
+                float cliffNormalSpan;
+                float cliffNormalMip = TerrainMapMip(meta.cliffNormalTex, cliffMip,
+                    footprint, cliffScale, out cliffNormalSpan);
+                float4 map = SampleTextureTrilinear(meta.cliffNormalTex, cliffUV, cliffNormalMip,
                     new float4(0.5f, 0.5f, 1f, 1f));
                 mappedNormal = math.lerp(mappedNormal,
-                    TerrainRendering.TerrainCliffNormal(localGeoNormal, map, meta.cliffParams.y), weights.y);
+                    TerrainRendering.TerrainCliffNormal(localGeoNormal, map,
+                        meta.cliffParams.y * TerrainNormalFade(cliffNormalSpan)), weights.y);
             }
             if (weights.z > 0.002f && meta.snowNormalTex >= 0)
             {
-                float4 map = SampleTextureTrilinear(meta.snowNormalTex, snowUV, snowMip,
+                float snowNormalSpan;
+                float snowNormalMip = TerrainMapMip(meta.snowNormalTex, snowMip,
+                    footprint, snowScale, out snowNormalSpan);
+                float4 map = SampleTextureTrilinear(meta.snowNormalTex, snowUV, snowNormalMip,
                     new float4(0.5f, 0.5f, 1f, 1f));
                 mappedNormal = math.lerp(mappedNormal,
-                    TerrainRendering.TerrainPlanarNormal(localGeoNormal, map, meta.snowParams.y), weights.z);
+                    TerrainRendering.TerrainPlanarNormal(localGeoNormal, map,
+                        meta.snowParams.y * TerrainNormalFade(snowNormalSpan)), weights.z);
             }
+
             shadeNormal = LocalNormalToWorld(math.normalize(mappedNormal), sdf);
 
             // Terrain self-occlusion. The engine's screen-space AO estimates the
@@ -2429,7 +2596,8 @@ namespace DivisionEngine
         /// <remarks>
         /// The values come from the stored hit normal and hit height, not from a second
         /// height-field sample: that keeps the debug views cheap and makes them show the
-        /// exact inputs the shading used.
+        /// exact inputs the shading used. With terrain detail mode 2 they report the
+        /// warped/widened masks the shading used; modes 0 and 1 are the raw values.
         /// </remarks>
         /// <param name="pixel">Pixel coordinate</param>
         /// <param name="rayOrigin">Primary ray origin</param>
@@ -2458,8 +2626,26 @@ namespace DivisionEngine
                 hitPoint, sdf.position, sdf.rotation, sdf.scaling);
             float altitude = TerrainRendering.TerrainAltitude(localPos.y, meta.heightScale);
 
-            masks = new float3(1.0f - normalY, altitude, normalY);
-            weights = TerrainRendering.TerrainLayerWeights(normalY, altitude, meta.cliffMask, meta.snowMask);
+            // Report the masks the shading actually used: mode 2 warps/widens them, and
+            // the warp only depends on the hit position and the noise scale, so it can be
+            // reproduced exactly here. Modes 0 and 1 are byte-for-byte the old values.
+            float maskNormalY = normalY;
+            float maskAltitude = altitude;
+            float4 cliffMask = meta.cliffMask;
+            float4 snowMask = meta.snowMask;
+            if (meta.detailParams2.x > 1.5f &&
+                (meta.detailParams2.y > 0f || meta.detailParams2.z > 0f))
+            {
+                float noise = 0f;
+                if (meta.detailParams2.y > 0f)
+                    noise = TerrainRendering.Noised(localPos.xz * meta.detailParams.y).x;
+                float debugFootprint = TerrainFootprint(depth, depthNormals[pixel].gba, -rayDir);
+                TerrainWarpMasks(meta.detailParams2.y, meta.detailParams2.z, noise, debugFootprint,
+                    ref maskNormalY, ref maskAltitude, ref cliffMask, ref snowMask);
+            }
+
+            masks = new float3(1.0f - maskNormalY, maskAltitude, maskNormalY);
+            weights = TerrainRendering.TerrainLayerWeights(maskNormalY, maskAltitude, cliffMask, snowMask);
         }
 
         /// <summary>
@@ -5048,7 +5234,10 @@ namespace DivisionEngine
                 : new float2(-meta.size, -meta.size);
             float cameraDistance = math.length(localXZ - meta.lodCenter)
                 + math.max(meta.worldMin.x, 0f) * 0.7f;
-            int startLevel = meta.worldSpace == 1
+            // Both the infinite clipmap and a bounded quadtree terrain use several LOD
+            // levels; only the legacy single-heightmap fixed terrain (levels == 1) starts
+            // directly at level 0.
+            int startLevel = meta.levels > 1
                 ? TerrainRendering.LodLevel(cameraDistance, meta.lodBaseRadius, meta.levels)
                 : 0;
 

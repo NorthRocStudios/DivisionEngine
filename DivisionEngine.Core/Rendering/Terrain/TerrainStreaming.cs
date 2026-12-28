@@ -138,7 +138,7 @@ namespace DivisionEngine.Rendering.Terrain
             float cameraDistance = math.length(localXZ - meta.lodCenter)
                 + math.max(meta.worldMin.x, 0f) * 0.7f;
 
-            int startLevel = meta.worldSpace == 1
+            int startLevel = meta.levels > 1
                 ? TerrainRendering.LodLevel(cameraDistance, meta.lodBaseRadius, meta.levels)
                 : 0;
 

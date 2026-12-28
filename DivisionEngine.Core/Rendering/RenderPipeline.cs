@@ -1702,9 +1702,12 @@ namespace DivisionEngine.Rendering
                 long psoMs = (long)((Stopwatch.GetTimestamp() - psoStart) * 1000.0 / Stopwatch.Frequency);
                 int kernels = compilation.KernelNames.Count;
                 int cold = shader.ColdPipelineStateCount;
+                string mode = shader.PipelineStatesCreatedInParallel
+                    ? $"parallel, budget {shader.PipelineStateMemoryBudgetMb:N0} MB, {shader.PipelineStateWorkers} worker(s)"
+                    : "serial";
                 Debug.Info($"Renderer: '{build.ShaderType.Name}' pipeline states created in {psoMs:N0} ms " +
                            $"({kernels} kernel(s); {cold} cold/JIT, {kernels - cold} warm/cache hit, " +
-                           $"{(shader.PipelineStatesCreatedInParallel ? "parallel" : "serial")})");
+                           $"{mode})");
                 return shader;
             }
         }

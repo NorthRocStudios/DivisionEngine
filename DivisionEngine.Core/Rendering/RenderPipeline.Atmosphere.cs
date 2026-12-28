@@ -595,8 +595,9 @@ namespace DivisionEngine.Rendering
                 worldData.cameraOrigin.y + worldData.planetRadius,
                 worldData.cameraOrigin.z) * 0.001f;
             // Clouds use the true camera radius so their shells stay at world altitude even
-            // when the camera is below the sea-level datum. The clear-sky atmosphere keeps
-            // the clamped radius so the Hillaire march always starts at or above the surface.
+            // when the camera is below the sea-level datum. The clear-sky atmosphere (sky-view
+            // and the aerial-perspective volume) keeps the clamped radius so the Hillaire
+            // march always starts at or above the surface.
             float cloudViewHeightKm = math.length(planetPosKm);
             float viewHeightKm = cloudViewHeightKm;
             if (viewHeightKm <= bottomKm) viewHeightKm = bottomKm + 0.002f;

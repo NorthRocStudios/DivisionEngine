@@ -1215,6 +1215,7 @@ namespace DivisionEngine.Editor
             world.AddComponent(TerrainEntityId, new SDFTerrain
             {
                 infinite = false,
+                fixedQuadtree = false,
                 size = 64f,
                 height = 12f,
                 heightmapSize = 64,

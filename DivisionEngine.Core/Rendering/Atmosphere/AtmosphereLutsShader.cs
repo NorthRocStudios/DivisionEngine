@@ -83,7 +83,8 @@ namespace DivisionEngine.Rendering.Atmosphere
         /// <summary>Art multiplier for the multiple-scattering LUT output.</summary>
         public float multipleScatteringScale;
 
-        /// <summary>Camera radius from the planet centre, in kilometres (sky-view LUT).</summary>
+        /// <summary>Camera radius from the planet centre, in kilometres (sky-view LUT and
+        /// the surface-clamped atmosphere origin for the aerial-perspective volume).</summary>
         public float viewHeight;
 
         /// <summary>
@@ -2113,13 +2114,20 @@ namespace DivisionEngine.Rendering.Atmosphere
                 + camRight * (ndc.x * aspect * camScreenDist)
                 + camUp * (ndc.y * camScreenDist));
 
+            // Match the clear-sky sky-view's surface-clamped origin. Below y=0 the true
+            // camera is inside the planet sphere: every sample there is earth-shadowed and
+            // the march stops at the nearby surface, so the volume carried no in-scatter
+            // and Tf ~ 1, switching aerial haze (clouds and geometry) off at the y=0
+            // crossing. Above the surface this is the exact previous origin.
+            float3 origin = planetPosKm * (viewHeight / math.max(math.length(planetPosKm), 1e-5f));
+
             float slice01 = (id.z + 0.5f) / AERIAL_SIZE;
             float tMaxKm = aerialMaxKm * slice01 * slice01;
             int steps = math.clamp((int)((id.z + 1) * 2), 1, 64);
 
             float3 throughput;
             float3 multiAs1;
-            float3 L = IntegrateScattered(planetPosKm, dir, sunDir, steps, tMaxKm,
+            float3 L = IntegrateScattered(origin, dir, sunDir, steps, tMaxKm,
                 true, true, false, out throughput, out multiAs1);
             float meanTransmittance = (throughput.x + throughput.y + throughput.z) / 3f;
             float opacity = 1f - math.saturate(meanTransmittance);

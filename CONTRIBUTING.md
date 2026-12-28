@@ -34,9 +34,10 @@ time depends on the **Shader Optimization Level** selected in Settings ▸ Engin
 (default **O2**): on the development machine the six SDF kernels now take about 5.5 minutes
 at O2 (a few minutes at Od; before the DSDF outline/scalar-stack fix O2 took about five
 minutes). D3D12 pipeline-state (PSO) creation is a separate driver cost on first use: a
-cold O2 build of the six SDF kernels now takes about 5.8 minutes serial, or ~3.6 minutes
-with the default memory-budgeted parallel PSO scheduler (workers auto, measured 4,800 MB
-budget, measured launch order). It was ~12 minutes and peaked around 15 GB private before
+cold O2 build of the six SDF kernels now takes about 5.8 minutes serial, or ~3.5 minutes
+with the default memory-budgeted parallel PSO scheduler (workers auto, measured 6,000 MB
+budget, measured launch order; the log prints the effective budget and worker count after
+the free-RAM clamp). It was ~12 minutes and peaked around 15 GB private before
 the shader shrank from 10.5 MB to 2.9 MB of DXIL). Later runs hit the driver's DXCache (per
 executable) and create all six in ~60 ms. The editor task list shows each DXC kernel and
 the driver pipeline-state phase, so the wait is visible.
@@ -191,7 +192,8 @@ second, crease-placed sample into fully covered pixels. CTSS is resolved by thes
 dispatches rather than inside `Execute` for a measured reason: under the old FXC backend
 adding a second primary trace call site to `Execute` raised its compile time from ~111 s to
 over 12 minutes. The separate kernels keep each graph smaller and compile in parallel; with
-DXC the whole six-kernel struct compiles in roughly 60 s wall on the development machine.
+DXC the whole six-kernel struct compiles in roughly 6 minutes wall at O2 on the development
+machine (360.8 s measured for the terrain-rewrite shader on 2026-12-28).
 `RenderPipeline.CtssSerEnabled`
 (`--cli ... --no-ser`) toggles the SER stage for A/B comparisons.
 
@@ -264,7 +266,7 @@ The switches below matter when measuring or isolating compile behavior:
 | `DIVISION_SHADER_HLSL_OVERRIDE=SDFShader3D=<file.hlsl>` | Render a dumped HLSL instead of the translated shader (A/B a refactor) |
 | `DIVISION_DISABLE_SHADER_CACHE=1` | Ignore and do not write the `.dxil` bytecode cache |
 | `DIVISION_COMPUTE_PSO_WORKERS=<n\|auto>` | Concurrent PSO workers (default `auto` = half the cores, capped at six; `1` restores serial creation) |
-| `DIVISION_COMPUTE_PSO_MEMORY_BUDGET_MB=<n>` | Cap for the concurrent PSO scheduler (default: measured 4,800 MB, clamped so at least 512 MB stays free; `0` disables concurrency) |
+| `DIVISION_COMPUTE_PSO_MEMORY_BUDGET_MB=<n>` | Cap for the concurrent PSO scheduler (default: measured 6,000 MB, used directly on machines with ≥15 GB RAM unless available memory is under 1 GB; smaller machines clamp it to available minus 512 MB; `0` disables concurrency) |
 | `DIVISION_COMPUTE_PSO_DIAGNOSTICS=1` | Log bytecode SHA-256 for warm PSO hits too (cold JITs always log it) |
 | `DIVISION_SIMULATE_DEVICE_LOSS=<frames>` | Exercise device removal and recovery after N frames |
 | `DIVISION_PROFILE_FRAME=1` | Log per-frame setup/SDF/post/readback timings |

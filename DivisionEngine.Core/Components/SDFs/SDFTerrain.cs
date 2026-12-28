@@ -91,11 +91,17 @@ namespace DivisionEngine.Components.SDFs
         [Tooltip("Filtering used between heightmap texels")]
         public Interpolation interpolation = Interpolation.Bilinear;
 
-        [Tooltip("Texels per side of a fixed terrain heightmap")]
+        [Tooltip("Use a bounded quadtree of streamed heightmap chunks for fixed terrain so " +
+            "sub-metre detail follows the camera across the whole square. Disable for the legacy " +
+            "single heightmap (texels per side = Heightmap Size)")]
+        public bool fixedQuadtree = true;
+
+        [Tooltip("Texels per side of the legacy single fixed-terrain heightmap (only used when " +
+            "Fixed Quadtree is off; the quadtree uses Chunk Resolution instead)")]
         [Range(32, 4096)]
         [EndFoldout] public int heightmapSize = 1024;
 
-        [Foldout("Infinite Terrain Quadtree")]
+        [Foldout("Terrain Quadtree")]
         [Tooltip("Number of LOD levels in the quadtree")]
         [Range(2, 10)] public int levels = 9;
 
@@ -177,6 +183,7 @@ namespace DivisionEngine.Components.SDFs
             heightGain = heightGain,
             heightCurve = new Curve(heightCurve),
             interpolation = interpolation,
+            fixedQuadtree = fixedQuadtree,
             heightmapSize = heightmapSize,
             levels = levels,
             chunksPerLevel = chunksPerLevel,

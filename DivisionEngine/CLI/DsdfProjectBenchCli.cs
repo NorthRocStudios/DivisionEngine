@@ -77,6 +77,45 @@ namespace DivisionEngine.Editor
             bool noRefractions = HasFlag(args, "--no-refractions");
             bool showBounds = HasFlag(args, "--show-bounds");
             string selfAoArg = GetString(args, "--self-ao", "").ToLowerInvariant();
+            // Terrain/grass/ocean/cloud/checkerboard in-memory toggles for clean headless
+            // attribution. The saved TestTexturesProject world currently has its terrain
+            // entity disabled, so the default "as-is" reproduces the saved state; pass
+            // "--terrain on" to reproduce the shoreline screenshot workload.
+            string terrainArg = GetString(args, "--terrain", "as-is").ToLowerInvariant();
+            string grassArg = GetString(args, "--grass", "as-is").ToLowerInvariant();
+            string oceanArg = GetString(args, "--ocean", "as-is").ToLowerInvariant();
+            string cloudsArg = GetString(args, "--clouds", "as-is").ToLowerInvariant();
+            string checkerArg = GetString(args, "--checkerboard", "as-is").ToLowerInvariant();
+            string grassRadiusArg = GetString(args, "--grass-radius", "");
+            string grassSpacingArg = GetString(args, "--grass-spacing", "");
+            string grassHeightArg = GetString(args, "--grass-height", "");
+            string terrainInterpArg = GetString(args, "--terrain-interpolation", "").ToLowerInvariant();
+            string fixedQuadtreeArg = GetString(args, "--fixed-quadtree", "as-is").ToLowerInvariant();
+            int heightmapSizeOverride = GetInt(args, "--heightmap-size", 0);
+            string underwaterGrassArg = GetString(args, "--underwater-grass", "on").ToLowerInvariant();
+            // Terrain detail filtering (X1 footprint mips + normal fade, X2 mask warp),
+            // applied in memory to the terrain material; never saved to the project.
+            string terrainDetailArg = GetString(args, "--terrain-detail", "").ToLowerInvariant();
+            string maskWarpArg = GetString(args, "--mask-warp", "");
+            string maskFootprintArg = GetString(args, "--mask-footprint", "");
+            int terrainDetailMode = -1;
+            if (terrainDetailArg.Length > 0)
+            {
+                terrainDetailMode = terrainDetailArg switch
+                {
+                    "off" or "0" => 0,
+                    "footprint" or "1" => 1,
+                    "full" or "2" => 2,
+                    _ => -2,
+                };
+            }
+            float maskWarpOverride = 0f, maskFootprintOverride = 0f;
+            if (maskWarpArg.Length > 0) float.TryParse(maskWarpArg, NumberStyles.Float, CultureInfo.InvariantCulture, out maskWarpOverride);
+            if (maskFootprintArg.Length > 0) float.TryParse(maskFootprintArg, NumberStyles.Float, CultureInfo.InvariantCulture, out maskFootprintOverride);
+            float grassRadiusOverride = 0f, grassSpacingOverride = 0f, grassHeightOverride = 0f;
+            if (grassRadiusArg.Length > 0) float.TryParse(grassRadiusArg, NumberStyles.Float, CultureInfo.InvariantCulture, out grassRadiusOverride);
+            if (grassSpacingArg.Length > 0) float.TryParse(grassSpacingArg, NumberStyles.Float, CultureInfo.InvariantCulture, out grassSpacingOverride);
+            if (grassHeightArg.Length > 0) float.TryParse(grassHeightArg, NumberStyles.Float, CultureInfo.InvariantCulture, out grassHeightOverride);
             string dsdfIdsArg = GetString(args, "--dsdf-ids", "");
             HashSet<uint>? allowedDsdfIds = null;
             if (!string.IsNullOrWhiteSpace(dsdfIdsArg))
@@ -90,6 +129,24 @@ namespace DivisionEngine.Editor
                 throw new ArgumentException("--width, --height, --frames must be positive; --warmup >= 0.");
             if (dsdfMode is not ("enable" or "disable" or "as-is"))
                 throw new ArgumentException("--dsdf must be enable, disable or as-is.");
+            if (terrainArg is not ("on" or "off" or "infinite" or "fixed" or "as-is"))
+                throw new ArgumentException("--terrain must be on, off, infinite, fixed or as-is.");
+            if (grassArg is not ("on" or "off" or "as-is"))
+                throw new ArgumentException("--grass must be on, off or as-is.");
+            if (oceanArg is not ("on" or "off" or "as-is"))
+                throw new ArgumentException("--ocean must be on, off or as-is.");
+            if (cloudsArg is not ("on" or "off" or "as-is"))
+                throw new ArgumentException("--clouds must be on, off or as-is.");
+            if (checkerArg is not ("on" or "off" or "as-is"))
+                throw new ArgumentException("--checkerboard must be on, off or as-is.");
+            if (terrainInterpArg.Length > 0 && terrainInterpArg is not ("bilinear" or "hermite"))
+                throw new ArgumentException("--terrain-interpolation must be bilinear or hermite.");
+            if (underwaterGrassArg is not ("on" or "off"))
+                throw new ArgumentException("--underwater-grass must be on or off.");
+            if (fixedQuadtreeArg is not ("on" or "off" or "as-is"))
+                throw new ArgumentException("--fixed-quadtree must be on, off or as-is.");
+            if (terrainDetailMode == -2)
+                throw new ArgumentException("--terrain-detail must be off, footprint, full, 0, 1 or 2.");
 
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "divisioncli dsdfbench: {0}x{1}, {2} frames (+{3} warmup), project={4}, dsdf={5}, mode={6}",
@@ -203,10 +260,102 @@ namespace DivisionEngine.Editor
             else if (selfAoArg == "sdf") RenderPipeline.SelfAoModeOverride = SelfAoMode.SdfSamples;
             else if (selfAoArg == "raymarch") RenderPipeline.SelfAoModeOverride = SelfAoMode.Raymarch;
 
+            // --- terrain / grass / ocean / clouds / checkerboard in-memory switches ---
+            bool terrainWasEnabled = false;
+            bool terrainInfinite = false;
+            int terrainCount = 0;
+            int terrainDetailEffective = -1;
+            float maskWarpEffective = -1f, maskFootprintEffective = -1f;
+            foreach ((uint terrainId, SDFTerrain terrain) in world.QueryData<SDFTerrain>())
+            {
+                terrainCount++;
+                Enabled? enabled = world.GetComponent<Enabled>(terrainId);
+                if (terrainArg != "as-is")
+                {
+                    bool on = terrainArg != "off";
+                    if (enabled != null) enabled.isEnabled = on;
+                    else if (on) world.AddComponent(terrainId, new Enabled(true));
+                    if (terrainArg is "infinite" or "fixed") terrain.infinite = terrainArg == "infinite";
+                }
+                terrainWasEnabled = enabled?.isEnabled ?? true;
+                terrainInfinite = terrain.infinite;
+
+                if (grassArg != "as-is")
+                {
+                    SDFTerrainMaterial? mat = world.GetComponent<SDFTerrainMaterial>(terrainId);
+                    if (mat != null) mat.grassEnabled = grassArg == "on";
+                }
+                SDFTerrainMaterial? material = world.GetComponent<SDFTerrainMaterial>(terrainId);
+                if (material != null && grassRadiusArg.Length > 0) material.grassRadius = grassRadiusOverride;
+                if (material != null && grassSpacingArg.Length > 0) material.grassSpacing = grassSpacingOverride;
+                if (material != null && grassHeightArg.Length > 0) material.grassHeight = grassHeightOverride;
+                if (terrainInterpArg.Length > 0)
+                    terrain.interpolation = terrainInterpArg == "hermite"
+                        ? SDFTerrain.Interpolation.Hermite : SDFTerrain.Interpolation.Bilinear;
+                if (heightmapSizeOverride > 0) terrain.heightmapSize = heightmapSizeOverride;
+                if (fixedQuadtreeArg is "on" or "off") terrain.fixedQuadtree = fixedQuadtreeArg == "on";
+                if (material != null)
+                {
+                    if (terrainDetailMode >= 0) material.terrainDetail = terrainDetailMode;
+                    if (maskWarpArg.Length > 0) material.maskWarp = maskWarpOverride;
+                    if (maskFootprintArg.Length > 0) material.maskFootprint = maskFootprintOverride;
+                    terrainDetailEffective = material.terrainDetail;
+                    maskWarpEffective = material.maskWarp;
+                    maskFootprintEffective = material.maskFootprint;
+                }
+            }
+            if (oceanArg != "as-is")
+            {
+                foreach ((uint _, OceanSettings ocean) in world.QueryData<OceanSettings>())
+                    ocean.oceanEnabled = oceanArg == "on";
+            }
+            if (cloudsArg != "as-is")
+            {
+                foreach ((uint _, CloudSettings clouds) in world.QueryData<CloudSettings>())
+                    clouds.cloudsEnabled = cloudsArg == "on";
+            }
+            if (checkerArg != "as-is") RenderPipeline.CheckerboardOverride = checkerArg == "on";
+            SDFRenderSystem.CullUnderwaterGrass = underwaterGrassArg == "on";
+
             RenderPipeline pipeline = new();
             if (!pipeline.BindCurrentWorld())
                 throw new InvalidOperationException("dsdfbench: BindCurrentWorld failed.");
             pipeline.ReadIdsOnOffscreen = false;
+
+            // Prewarm the streamed terrain quadtree off-screen so measured frames and
+            // captures see the steady-state LOD instead of the first 108 frames of a
+            // 648-chunk clipmap still baking at 6 chunks/frame. The terrain Render pass
+            // only launches the GPU bake; this is much cheaper than rendering full frames.
+            int prewarmLoaded = -1, prewarmPending = -1;
+            double prewarmSec = 0;
+            if (terrainWasEnabled && !HasFlag(args, "--no-prewarm"))
+            {
+                pipeline.EnsureDevice();
+                TerrainSystem? terrainSystem = world.GetSystem<TerrainSystem>();
+                if (terrainSystem != null)
+                {
+                    System.Diagnostics.Stopwatch swPrewarm = System.Diagnostics.Stopwatch.StartNew();
+                    int lastLoaded = -1;
+                    int stable = 0;
+                    while (swPrewarm.Elapsed.TotalSeconds < 60.0)
+                    {
+                        terrainSystem.Render();
+                        int loaded = TerrainSystem.LoadedChunkCount;
+                        if (TerrainSystem.PendingChunkCount == 0 && loaded == lastLoaded) stable++;
+                        else stable = 0;
+                        lastLoaded = loaded;
+                        if (stable >= 3 && loaded > 0) break;
+                        System.Threading.Thread.Sleep(2);
+                    }
+                    prewarmLoaded = TerrainSystem.LoadedChunkCount;
+                    prewarmPending = TerrainSystem.PendingChunkCount;
+                    prewarmSec = swPrewarm.Elapsed.TotalSeconds;
+                    Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                        "dsdfbench: terrain prewarm loaded={0} pending={1} gpuBaked={2} cpuBaked={3} in {4:F2}s",
+                        prewarmLoaded, prewarmPending, TerrainSystem.GpuStreamedChunkCount,
+                        TerrainSystem.CpuStreamedChunkCount, prewarmSec));
+                }
+            }
 
             var root = new Dictionary<string, object?>
             {
@@ -224,6 +373,27 @@ namespace DivisionEngine.Editor
                 ["dsdfInstancesEnabled"] = dsdfIds.Select(id =>
                     world.GetComponent<Enabled>(id)?.isEnabled ?? true).ToList(),
                 ["gpu"] = pipeline.Context?.Features.AdapterName ?? "",
+                ["flags"] = new Dictionary<string, object?>
+                {
+                    ["terrain"] = terrainArg,
+                    ["grass"] = grassArg,
+                    ["ocean"] = oceanArg,
+                    ["clouds"] = cloudsArg,
+                    ["checkerboard"] = checkerArg,
+                    ["terrainCount"] = terrainCount,
+                    ["terrainEnabled"] = terrainWasEnabled,
+                    ["terrainInfinite"] = terrainInfinite,
+                    ["chunksLoaded"] = prewarmLoaded,
+                    ["chunksPending"] = prewarmPending,
+                    ["prewarmSec"] = Math.Round(prewarmSec, 2),
+                    ["checkerboardEffective"] = RenderPipeline.CheckerboardRenderingEnabled,
+                    ["terrainDetailArg"] = terrainDetailArg.Length > 0 ? terrainDetailArg : "as-is",
+                    ["maskWarpArg"] = maskWarpArg.Length > 0 ? maskWarpArg : "as-is",
+                    ["maskFootprintArg"] = maskFootprintArg.Length > 0 ? maskFootprintArg : "as-is",
+                    ["terrainDetailEffective"] = terrainDetailEffective,
+                    ["maskWarpEffective"] = maskWarpEffective,
+                    ["maskFootprintEffective"] = maskFootprintEffective,
+                },
             };
 
             try
@@ -389,6 +559,7 @@ namespace DivisionEngine.Editor
                 Console.WriteLine("dsdfbench: wrote " + full);
             }
 
+            if (checkerArg != "as-is") RenderPipeline.CheckerboardOverride = null;
             DivisionCLI.SetExitCode(0);
             return true;
         }

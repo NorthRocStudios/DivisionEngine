@@ -283,84 +283,138 @@ namespace DivisionEngine.Rendering.Terrain
             float2 id = math.floor((q + cellSize * 0.5f) / cellSize);
             float2 cellLocal = q - id * cellSize;
 
+            // The crescent and ribbon blades share the cell grid but not the per-cell work:
+            // the crescent has no lean, no ribbon width and a simpler SDF, while the ribbon
+            // has all three. Keeping the two loops separate lets the compiler drop the
+            // unused path entirely instead of evaluating both ternary arms for every one of
+            // the nine candidate cells. The arithmetic and the returned field are unchanged.
             float best = 1e6f;
             float2 bestFacing = new float2(0f, 1f);
-            float maxShear = 0f;
 
-            for (int dy = -1; dy <= 1; ++dy)
+            if (bladeKind == 0)
             {
-                for (int dx = -1; dx <= 1; ++dx)
+                // The reference crescent: full cell jitter, no lean, a fixed wind shear.
+                float heightFraction = math.saturate(height * BladeShapeInvHeight);
+                float bendProfile = heightFraction * heightFraction;
+                float maxShear = 2.0f * math.length(windShape);
+
+                for (int dy = -1; dy <= 1; ++dy)
                 {
-                    float2 cellOffset = new float2(dx, dy);
-                    float2 neighbourId = id + cellOffset;
-                    float2 neighbourLocal = cellLocal - cellOffset * cellSize;
-
-                    float4 random = Hash42(neighbourId);
-
-                    // Per-blade lean (a curve towards the blade's own +x) and the wind shear.
-                    // The wind is a world-space displacement, so it is applied before the
-                    // sample is rotated into the blade's frame; the lean is applied after,
-                    // because it belongs to the blade. The reference crescent keeps its own
-                    // grid exactly (full jitter, no lean) so the field can be verified
-                    // against the reference formula.
-                    float bend = bladeKind == 0 ? 0f
-                        : (BladeBendMin + (BladeBendMax - BladeBendMin) * random.y)
-                            * bladeHeight * invShape;
-                    float heightFraction = bladeKind == 0
-                        ? math.saturate(height * BladeShapeInvHeight)
-                        : math.saturate(height);
-                    float bendProfile = heightFraction * heightFraction;
-
-                    // A per-blade phase offset (from the cell hash) makes the blades flutter
-                    // independently instead of every blade reaching its extremes together.
-                    float flutter = 0.72f
-                        + 0.28f * math.sin(random.x * Tau + wind.z + random.w * 3.1f);
-                    float2 windOffset = windShape * (bendProfile * flutter);
-
-                    float2 local = neighbourLocal - windOffset;
-
-                    // Rotate into the blade's frame. The per-cell angle leans towards the
-                    // clump direction so neighbouring blades share an orientation.
-                    float angle = math.lerp(random.z * Tau, clumpAngle, clumpTurnAmount);
-                    float cosAngle = math.cos(angle);
-                    float sinAngle = math.sin(angle);
-                    float2 rotated = new float2(
-                        cosAngle * local.x - sinAngle * local.y,
-                        sinAngle * local.x + cosAngle * local.y);
-                    rotated = rotated + (new float2(random.x, random.y) - new float2(0.5f, 0.5f))
-                        * (period * (bladeKind == 0 ? 1.0f : BladeJitter));
-                    rotated.x = rotated.x + bend * bendProfile;
-
-                    maxShear = math.max(maxShear, 2.0f * (bend + math.length(windShape)));
-
-                    // The face normal of a ribbon is the axis across its flat side, i.e. the
-                    // blade frame's Z axis mapped back into world space.
-                    float2 facing = new float2(sinAngle, cosAngle);
-
-                    float bladeScale = math.lerp(BladeScaleMin, BladeScaleMax, random.w);
-                    float invBladeScale = math.rcp(bladeScale);
-                    float3 bladePoint = new float3(rotated.x * invBladeScale,
-                        height * invBladeScale, rotated.y * invBladeScale);
-
-                    // A little per-blade width variation keeps the field from looking stamped.
-                    float widthHash = math.frac(random.z * 5.7f + random.w * 3.1f);
-                    float widthHere = halfWidth * (BladeWidthMin + (BladeWidthMax - BladeWidthMin) * widthHash);
-                    float distance = (bladeKind == 0
-                        ? BladeShape3D(bladePoint, halfThickness)
-                        : BladeRibbon3D(bladePoint, widthHere, halfThickness)) * bladeScale;
-
-                    if (distance < best)
+                    for (int dx = -1; dx <= 1; ++dx)
                     {
-                        best = distance;
-                        bestFacing = facing;
+                        float2 cellOffset = new float2(dx, dy);
+                        float2 neighbourId = id + cellOffset;
+                        float2 neighbourLocal = cellLocal - cellOffset * cellSize;
+
+                        float4 random = Hash42(neighbourId);
+
+                        // A per-blade phase offset (from the cell hash) makes the blades flutter
+                        // independently instead of every blade reaching its extremes together.
+                        float flutter = 0.72f
+                            + 0.28f * math.sin(random.x * Tau + wind.z + random.w * 3.1f);
+                        float2 windOffset = windShape * (bendProfile * flutter);
+
+                        float2 local = neighbourLocal - windOffset;
+
+                        // Rotate into the blade's frame. The per-cell angle leans towards the
+                        // clump direction so neighbouring blades share an orientation.
+                        float angle = math.lerp(random.z * Tau, clumpAngle, clumpTurnAmount);
+                        float cosAngle = math.cos(angle);
+                        float sinAngle = math.sin(angle);
+                        float2 rotated = new float2(
+                            cosAngle * local.x - sinAngle * local.y,
+                            sinAngle * local.x + cosAngle * local.y);
+                        rotated = rotated + (new float2(random.x, random.y) - new float2(0.5f, 0.5f))
+                            * period;
+
+                        float2 facing = new float2(sinAngle, cosAngle);
+                        float bladeScale = math.lerp(BladeScaleMin, BladeScaleMax, random.w);
+                        float invBladeScale = math.rcp(bladeScale);
+                        float3 bladePoint = new float3(rotated.x * invBladeScale,
+                            height * invBladeScale, rotated.y * invBladeScale);
+
+                        float distance = BladeShape3D(bladePoint, halfThickness) * bladeScale;
+
+                        if (distance < best)
+                        {
+                            best = distance;
+                            bestFacing = facing;
+                        }
                     }
                 }
+
+                // A shear maps distances by at most 1/sqrt(1 + slope^2) on the compressed side.
+                best = best * math.rsqrt(1.0f + maxShear * maxShear);
+                return new float4(best * shapeScale, bestFacing.x, bestFacing.y, 0f);
             }
+            else
+            {
+                // Ribbon: tapered strip blades with per-blade lean and width variation.
+                float heightFraction = math.saturate(height);
+                float bendProfile = heightFraction * heightFraction;
+                float maxShear = 0f;
 
-            // A shear maps distances by at most 1/sqrt(1 + slope^2) on the compressed side.
-            best = best * math.rsqrt(1.0f + maxShear * maxShear);
+                for (int dy = -1; dy <= 1; ++dy)
+                {
+                    for (int dx = -1; dx <= 1; ++dx)
+                    {
+                        float2 cellOffset = new float2(dx, dy);
+                        float2 neighbourId = id + cellOffset;
+                        float2 neighbourLocal = cellLocal - cellOffset * cellSize;
 
-            return new float4(best * shapeScale, bestFacing.x, bestFacing.y, 0f);
+                        float4 random = Hash42(neighbourId);
+
+                        // Per-blade lean (a curve towards the blade's own +x) and the wind shear.
+                        // The wind is a world-space displacement, so it is applied before the
+                        // sample is rotated into the blade's frame; the lean is applied after,
+                        // because it belongs to the blade.
+                        float bend = (BladeBendMin + (BladeBendMax - BladeBendMin) * random.y)
+                            * bladeHeight * invShape;
+
+                        // A per-blade phase offset (from the cell hash) makes the blades flutter
+                        // independently instead of every blade reaching its extremes together.
+                        float flutter = 0.72f
+                            + 0.28f * math.sin(random.x * Tau + wind.z + random.w * 3.1f);
+                        float2 windOffset = windShape * (bendProfile * flutter);
+
+                        float2 local = neighbourLocal - windOffset;
+
+                        // Rotate into the blade's frame. The per-cell angle leans towards the
+                        // clump direction so neighbouring blades share an orientation.
+                        float angle = math.lerp(random.z * Tau, clumpAngle, clumpTurnAmount);
+                        float cosAngle = math.cos(angle);
+                        float sinAngle = math.sin(angle);
+                        float2 rotated = new float2(
+                            cosAngle * local.x - sinAngle * local.y,
+                            sinAngle * local.x + cosAngle * local.y);
+                        rotated = rotated + (new float2(random.x, random.y) - new float2(0.5f, 0.5f))
+                            * (period * BladeJitter);
+                        rotated.x = rotated.x + bend * bendProfile;
+
+                        maxShear = math.max(maxShear, 2.0f * (bend + math.length(windShape)));
+
+                        float2 facing = new float2(sinAngle, cosAngle);
+                        float bladeScale = math.lerp(BladeScaleMin, BladeScaleMax, random.w);
+                        float invBladeScale = math.rcp(bladeScale);
+                        float3 bladePoint = new float3(rotated.x * invBladeScale,
+                            height * invBladeScale, rotated.y * invBladeScale);
+
+                        // A little per-blade width variation keeps the field from looking stamped.
+                        float widthHash = math.frac(random.z * 5.7f + random.w * 3.1f);
+                        float widthHere = halfWidth * (BladeWidthMin + (BladeWidthMax - BladeWidthMin) * widthHash);
+                        float distance = BladeRibbon3D(bladePoint, widthHere, halfThickness) * bladeScale;
+
+                        if (distance < best)
+                        {
+                            best = distance;
+                            bestFacing = facing;
+                        }
+                    }
+                }
+
+                best = best * math.rsqrt(1.0f + maxShear * maxShear);
+                return new float4(best * shapeScale, bestFacing.x, bestFacing.y, 0f);
+            }
         }
 
         /// <summary>

@@ -60,6 +60,12 @@ namespace DivisionEngine.Rendering
         public float fogAbsorption; // 4b
         public float fogScattering; // 4b
         public float fogAnisotropy; // 4b
+
+        // Water Properties
+        /// <summary>Water surface height (world Y) used to skip entirely submerged grass when the
+        /// ocean pass will overwrite its pixels; 0 when ocean is absent or culling is disabled.</summary>
+        public float waterLevel; // 4b
+        public int waterEnabled; // 4b
     }
 
     /// <summary>
@@ -426,5 +432,16 @@ namespace DivisionEngine.Rendering
         /// bottom of its solid block, so a height curve that pushes the surface down still
         /// leaves a closed shape to march inside.</summary>
         public float heightFloor;
+
+        // --- Terrain detail filtering (X1 footprint mips / X2 mask warp) ------
+        // Appended after every existing field so all previous offsets stay put.
+        // A zeroed/default struct (and every pre-existing world or test) keeps the
+        // legacy path: mode 0 below means the old depth-only mip selection and the
+        // unwarped, unwidened layer masks.
+
+        /// <summary>(mode: 0 = legacy, 1 = footprint-correct per-map mips + normal fade,
+        /// 2 = mode 1 + warped/widened masks; mask warp strength 0..1; mask edge widening
+        /// per world unit of pixel footprint; reserved 0). Mode 0 is the default.</summary>
+        public float4 detailParams2;
     }
 }

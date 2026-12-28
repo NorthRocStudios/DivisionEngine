@@ -406,8 +406,10 @@ namespace DivisionEngine.Systems
             {
                 if (!ReferenceEquals(state.World, owner)) continue;
 
-                if (state.Settings.infinite)
+                if (state.Levels > 1)
                 {
+                    // Both the infinite clipmap and the bounded fixed-terrain quadtree are
+                    // streamed around the camera; Level == 1 is the legacy single fixed bake.
                     float2 localCamera = new float2(
                         cameraXZ.x - state.Meta.position.x,
                         cameraXZ.y - state.Meta.position.z);
@@ -477,6 +479,7 @@ namespace DivisionEngine.Systems
             hash.Add(t.heightLacunarity);
             hash.Add(t.heightGain);
             hash.Add(t.interpolation);
+            hash.Add(t.fixedQuadtree);
             hash.Add(t.heightmapSize);
             hash.Add(t.levels);
             hash.Add(t.chunksPerLevel);
@@ -511,15 +514,20 @@ namespace DivisionEngine.Systems
 
             TerrainDTO meta = CreateMetadata(terrain, position, state.Material, state.LegacyMaterial);
 
-            if (terrain.infinite)
+            if (meta.levels > 1)
             {
+                // Quadtree terrain: infinite uses a world-anchored clipmap, fixed uses the
+                // same grid structure anchored at the square's (-size,-size) corner so the
+                // height field and boundary stay in one frame of reference.
                 state.Levels = meta.levels;
                 state.GridSize = meta.gridSize;
                 state.Resolution = meta.resolution.x;
                 state.ChunkSize = meta.chunkSize;
                 state.Stride = meta.chunkStride;
                 state.SlotCount = state.Levels * state.GridSize * state.GridSize;
-                state.Anchor = new float2(0f, 0f);
+                state.Anchor = terrain.infinite
+                    ? new float2(0f, 0f)
+                    : new float2(-math.max(terrain.size, 1f), -math.max(terrain.size, 1f));
             }
             else
             {
@@ -621,13 +629,36 @@ namespace DivisionEngine.Systems
                 terrainHeightOffset = new float2(-0.65f, 0.0f),
             };
 
-            if (terrain.infinite)
+            if (terrain.infinite || terrain.fixedQuadtree)
             {
                 int levels = System.Math.Clamp(terrain.levels, 2, 10);
                 int gridSize = System.Math.Max(3, terrain.chunksPerLevel | 1);
-                int resolution = System.Math.Clamp(terrain.chunkResolution, 16, 256);
+                // Fixed terrains have no infinite-distance fallback quality budget, so give
+                // their bounded quadtree at least 128 texels per chunk: at the saved 40 m
+                // chunk that is 0.32 m/texel at L0, 0.63 m at L1 and 1.26 m at L2, keeping the
+                // near/mid slopes sharper than the legacy single heightmap's 1.36 m/texel while
+                // holding the streamed buffer to ~175 MB (vs 272 MB at 160 texels). Infinite
+                // terrain keeps its authored chunk resolution.
+                int resolution = terrain.infinite
+                    ? System.Math.Clamp(terrain.chunkResolution, 16, 256)
+                    : System.Math.Clamp(System.Math.Max(terrain.chunkResolution, 128), 16, 256);
                 float chunkSize = math.max(terrain.chunkSize, 1f);
                 int stride = resolution + 2;
+
+                // A bounded quadtree centred on an arbitrary camera position must still reach
+                // the far corner of its square. Add levels if the authored quadtree would stop
+                // short of the extent; this only affects fixed terrain and never shrinks a
+                // user's LOD range.
+                if (!terrain.infinite)
+                {
+                    float requiredRadius = math.max(terrain.size, 1f) * 4f;
+                    float coveredRadius = chunkSize * gridSize * 0.5f * (1 << (levels - 1));
+                    while (levels < 10 && coveredRadius < requiredRadius)
+                    {
+                        coveredRadius *= 2f;
+                        levels++;
+                    }
+                }
 
                 meta.resolution = new int2(resolution, resolution);
                 meta.levels = levels;
@@ -636,10 +667,13 @@ namespace DivisionEngine.Systems
                 meta.chunkStride = stride;
                 meta.lodBaseRadius = chunkSize * gridSize * 0.5f;
                 meta.lodCenter = new float2(0f, 0f);
-                meta.smoothStartDistance = math.max(terrain.smoothStartDistance, 0f);
+                meta.smoothStartDistance = terrain.infinite
+                    ? math.max(terrain.smoothStartDistance, 0f)
+                    : 0f;
             }
             else
             {
+                // Legacy single fixed heightmap: one resident chunk covering [-size, size].
                 int resolution = System.Math.Clamp(terrain.heightmapSize, 32, 4096);
                 float chunkSize = math.max(terrain.size, 1f) * 2f;
                 int stride = resolution + 2;
@@ -760,6 +794,23 @@ namespace DivisionEngine.Systems
         {
             TerrainClipmap.CollectDesiredChunks(cameraXZ, state.Anchor, state.ChunkSize,
                 state.Levels, state.GridSize, state.Desired);
+
+            // A bounded fixed terrain only needs the quadtree nodes that intersect its square.
+            // The shader clamps XZ to ±size and never samples outside, so baking the outer
+            // camera-centred ring nodes would only waste time and memory.
+            if (state.Meta.worldSpace == 0)
+            {
+                float half = math.max(state.Meta.size, 1f);
+                for (int i = state.Desired.Count - 1; i >= 0; i--)
+                {
+                    TerrainChunkKey key = state.Desired[i];
+                    float levelSize = TerrainClipmap.LevelSize(state.ChunkSize, key.Level);
+                    float x0 = state.Anchor.x + key.ChunkX * levelSize;
+                    float z0 = state.Anchor.y + key.ChunkZ * levelSize;
+                    if (x0 + levelSize <= -half || x0 >= half || z0 + levelSize <= -half || z0 >= half)
+                        state.Desired.RemoveAt(i);
+                }
+            }
 
             // Stream on the GPU when the render context is available: one batch dispatch
             // and one readback per frame instead of a bake job per chunk. The CPU worker

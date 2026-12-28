@@ -29,6 +29,15 @@ namespace DivisionEngine.Systems
         public const float EPSILON = 0.0001f;
 
         /// <summary>
+        /// When true (default), terrain grass whose blades cannot reach above the ocean surface is
+        /// skipped while the ocean pass is enabled: the ocean pass overwrites those pixels anyway,
+        /// so evaluating and shading the submerged blades is wasted work. Set false for diagnostics
+        /// or worlds whose ocean pass is disabled. Exposed through the headless benchmark as
+        /// <c>--underwater-grass on|off</c>.
+        /// </summary>
+        public static bool CullUnderwaterGrass = true;
+
+        /// <summary>
         /// One prepared render packet. Each world owns its own packet; the renderer
         /// combines all enabled packets into a single frame.
         /// </summary>
@@ -355,6 +364,21 @@ namespace DivisionEngine.Systems
                 break; // Use first environment
             }
 
+
+            // Gather water data. Only the ocean pass that runs after the SDF pass can overwrite
+            // submerged grass, so the flag is set only when that pass is enabled on this world.
+            worldData.waterLevel = 0f;
+            worldData.waterEnabled = 0;
+            foreach (var (id, ocean) in W.QueryData<OceanSettings>())
+            {
+                if (!W.IsEntityEnabled(id)) continue;
+                if (ocean.oceanEnabled && CullUnderwaterGrass)
+                {
+                    worldData.waterLevel = ocean.oceanLevel;
+                    worldData.waterEnabled = 1;
+                }
+                break; // Use first ocean component
+            }
 
             // Gather and transform all lights
             foreach (var (id, transform) in W.QueryData<Transform>())

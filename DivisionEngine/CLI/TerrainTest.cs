@@ -83,7 +83,7 @@ namespace DivisionEngine.Editor
                   stream   Stream an infinite terrain on the GPU and verify it
                   shot     Render one terrain frame to PNG
                            --out file --width N --height N --fixed-frame N --seed N
-                           --textures none|flat|procedural  --infinite
+                           --textures none|flat|procedural  --infinite  --fixed-quadtree
                            --no-shadows  --debug-mode N
                            --pos x,y,z --look x,y,z --fov F
                            --terrain-size/height/seed/scale/octaves/curve-power ...
@@ -135,6 +135,7 @@ namespace DivisionEngine.Editor
                 heightGain = GetFloat(args, "--terrain-persistence", 0.1f),
                 frequency = GetFloat(args, "--terrain-frequency", 0.0015f),
                 heightmapSize = GetInt(args, "--heightmap-size", 1024),
+                fixedQuadtree = HasFlag(args, "--fixed-quadtree"),
                 infinite = HasFlag(args, "--infinite"),
                 erosion = !HasFlag(args, "--no-erosion"),
                 levels = GetInt(args, "--levels", 9),
@@ -294,6 +295,7 @@ namespace DivisionEngine.Editor
                 SDFTerrain editable = new()
                 {
                     size = 300f, height = 90f, frequency = 0.002f, heightmapSize = 128, erosion = false,
+                    fixedQuadtree = false,
                 };
                 world.AddComponent(entity, editable);
                 world.AddComponent(entity, new SDFTerrainMaterial());
@@ -448,7 +450,7 @@ namespace DivisionEngine.Editor
             run.Check("Fixed terrain GPU sampling matches the analytic height field", () =>
             {
                 SDFTerrain t = MakeTerrain(args);
-                t.infinite = false; t.erosion = false; t.size = 200f; t.heightmapSize = 256; t.frequency = 0.004f;
+                t.infinite = false; t.fixedQuadtree = false; t.erosion = false; t.size = 200f; t.heightmapSize = 256; t.frequency = 0.004f;
                 TerrainDTO m = TerrainSystem.CreateMetadata(t, default);
                 m.bufferOffset = 0; m.chunkInfoOffset = 0;
                 int stride = m.chunkStride;
@@ -471,6 +473,63 @@ namespace DivisionEngine.Editor
                 int count = 600 - missing;
                 return missing == 0 && sumHeight / count < t.height * 0.002 && maxHeight < t.height * 0.02
                     && sumSlope / count < 0.1;
+            });
+
+            run.Check("Fixed quadtree uses bounded LOD chunks and matches the height field", () =>
+            {
+                SDFTerrain t = MakeTerrain(args);
+                t.infinite = false; t.fixedQuadtree = true; t.levels = 4; t.chunksPerLevel = 3;
+                t.chunkResolution = 32; t.chunkSize = 8f; t.size = 20f;
+                t.height = 30f; t.frequency = 0.01f; t.erosion = false;
+                TerrainDTO m = TerrainSystem.CreateMetadata(t, default);
+                if (m.worldSpace != 0 || m.levels != 4 || m.gridSize != 3
+                    || System.Math.Abs(m.lodBaseRadius - 12f) > 1e-4f) return false;
+                m.bufferOffset = 0; m.chunkInfoOffset = 0; m.lodCenter = new float2(0f, 0f);
+                int slots = m.levels * m.gridSize * m.gridSize;
+                int stride = m.chunkStride;
+                float4[] data = new float4[slots * stride * stride];
+                int4[] info = new int4[slots];
+                for (int i = 0; i < slots; i++) info[i] = new int4(int.MinValue, int.MinValue, 0, 0);
+                float2 anchor = new float2(-t.size, -t.size);
+                List<TerrainChunkKey> desired = [];
+                TerrainClipmap.CollectDesiredChunks(m.lodCenter, anchor, m.chunkSize, m.levels, m.gridSize, desired);
+                int baked = 0;
+                foreach (TerrainChunkKey key in desired)
+                {
+                    float levelSize = TerrainClipmap.LevelSize(m.chunkSize, key.Level);
+                    float x0 = anchor.x + key.ChunkX * levelSize;
+                    float z0 = anchor.y + key.ChunkZ * levelSize;
+                    if (x0 + levelSize <= -t.size || x0 >= t.size || z0 + levelSize <= -t.size || z0 >= t.size)
+                        continue;
+                    float4[] chunk = TerrainChunkBaker.BakeChunk(m, new float2(x0, z0), levelSize,
+                        m.resolution.x, stride);
+                    int slot = TerrainClipmap.SlotIndex(key.Level, key.ChunkX, key.ChunkZ, m.gridSize);
+                    Array.Copy(chunk, 0, data, slot * stride * stride, chunk.Length);
+                    info[slot] = new int4(key.ChunkX, key.ChunkZ, 1, 0);
+                    baked++;
+                }
+                if (baked == 0 || baked >= slots) return false;
+
+                double sumHeight = 0; int missing = 0; int usedLevels = 0;
+                HashSet<int> levelsSeen = [];
+                for (int i = 0; i < 600; i++)
+                {
+                    float x = (i * 37 % 200 - 100) / 100f * t.size * 0.98f;
+                    float z = (i * 53 % 200 - 100) / 100f * t.size * 0.98f;
+                    float4 s = TerrainSampling.Sample(m, data, info, new float2(x, z), out int found, out int level);
+                    if (found == 0) { missing++; continue; }
+                    float4 truth = TerrainRendering.Heightmap(new float2(x, z), m, out _, out _);
+                    sumHeight += math.abs(s.x - truth.x);
+                    levelsSeen.Add(level); usedLevels = math.max(usedLevels, level);
+                }
+                // The edge of the square clamps to the nearest chunk; the height field stays
+                // continuous there and the sampler never reports a hole inside the bounds.
+                float4 edge = TerrainSampling.Sample(m, data, info, new float2(t.size * 0.999f, 3f), out int edgeFound, out _);
+                float4 outside = TerrainSampling.Sample(m, data, info, new float2(t.size + 5f, 3f), out int outsideFound, out _);
+                return missing == 0 && edgeFound == 1 && outsideFound == 1
+                    && sumHeight / 600.0 < t.height * 0.02
+                    && levelsSeen.Count >= 2 && usedLevels > 0
+                    && math.abs(edge.x - outside.x) < 1e-3f;
             });
 
             run.Check("Infinite quadtree sampling finds the right LOD and falls back", () =>
@@ -885,7 +944,7 @@ namespace DivisionEngine.Editor
                 scene.Pipeline.EnsureDevice();
                 // The streamer bakes in the background; finish before capturing so an
                 // infinite terrain is not photographed half-built.
-                if (scene.Terrain.infinite && !HasFlag(args, "--no-prewarm"))
+                if ((scene.Terrain.infinite || scene.Terrain.fixedQuadtree) && !HasFlag(args, "--no-prewarm"))
                 {
                     TerrainSystem? terrainSystem = scene.World.GetSystem<TerrainSystem>();
                     if (terrainSystem != null)
