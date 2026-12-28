@@ -135,6 +135,8 @@ namespace DivisionEngine.Editor
                     "arealight" => DefaultEntities.AreaLight(),
                     "audiosource" => DefaultEntities.AudioSource(),
                     "audiolistener" => DefaultEntities.AudioListener(),
+                    "fluidemitter" => DefaultEntities.FluidEmitter(),
+                    "fluidcollider" => DefaultEntities.FluidCollider(),
                     "sphere" => DefaultEntities.SDFSphere(),
                     "box" => DefaultEntities.SDFBox(),
                     "roundedbox" => DefaultEntities.SDFRoundedBox(),

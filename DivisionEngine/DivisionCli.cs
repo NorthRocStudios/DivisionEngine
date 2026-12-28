@@ -139,6 +139,7 @@ namespace DivisionEngine.Editor
 
             WorldManager.CreateDefaultWorld(makeCurrent: true);
             OceanScenes.Apply(WorldManager.CurrentWorld!, args);
+            FluidScenes.Apply(WorldManager.CurrentWorld!, args);
             if (extraObjects > 0) AddBenchmarkObjects(extraObjects);
 
             if (GetString(args, "--sky", "default").Equals("procedural", StringComparison.OrdinalIgnoreCase))
@@ -377,8 +378,9 @@ namespace DivisionEngine.Editor
 
             WorldManager.CreateDefaultWorld(makeCurrent: true);
             World world = WorldManager.CurrentWorld!;
-            // apply the optional scene preset before anything binds the world.
+            // apply the optional scene presets before anything binds the world.
             OceanScenes.Apply(world, args);
+            FluidScenes.Apply(world, args);
 
             // Same deterministic sphere cloud as `bench`, so a capture can be compared at
             // N>0 (e.g. before/after a culling or BVH change). Deterministic for --fixed-frame.
@@ -1996,6 +1998,7 @@ namespace DivisionEngine.Editor
             // validation-only aerial A/B, applied AFTER the sky preset so it wins.
             ApplyAtmosphereAerialOptions(args);
             ApplyOceanOptions(args);
+            FluidCli.Apply(WorldManager.CurrentWorld, args);
             // A positive --checkerboard on|off override for an
             // editor-like capture. CheckerboardOverride also wins over --fixed-frame's
             // DeterministicCapture = true (see CheckerboardRenderingEnabled), so a look

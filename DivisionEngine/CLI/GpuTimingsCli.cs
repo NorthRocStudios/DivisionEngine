@@ -68,6 +68,7 @@ namespace DivisionEngine.Editor
 
             WorldManager.CreateDefaultWorld(makeCurrent: true);
             OceanScenes.Apply(WorldManager.CurrentWorld!, args);
+            FluidScenes.Apply(WorldManager.CurrentWorld!, args);
             if (extraObjects > 0) AddBenchmarkObjects(extraObjects);
 
             RenderPipeline pipeline = new();

@@ -47,6 +47,9 @@ namespace DivisionEngine
             });
             world.AddComponent(environmentEntity, new CloudSettings { cloudsEnabled = false });
             world.AddComponent(environmentEntity, new OceanSettings());
+            // Fire/smoke is its own opt-in subsystem, off by default; the component lives
+            // on the Environment so the auto-inspector exposes its presets and settings.
+            world.AddComponent(environmentEntity, new FluidSettings());
 
             // Sun
             uint sunEntity = world.CreateEntity("Sun");
@@ -59,6 +62,27 @@ namespace DivisionEngine
                     0f).EulerToQuaternion(),
             });
             world.AddComponent(sunEntity, new DirectionalLight());
+        }
+
+        /// <summary>
+        /// Gives a world loaded from an older file the opt-in fire/smoke settings card on its
+        /// active Environment. New worlds already carry one; older saved worlds predate the
+        /// component and would otherwise hide the feature behind the Add Component menu.
+        /// The added component is default-off, so the off state and existing worlds keep
+        /// rendering exactly as before until someone enables it.
+        /// </summary>
+        /// <param name="world">World whose Environment should offer the fire/smoke settings</param>
+        /// <returns>True when a FluidSettings component was added</returns>
+        public static bool EnsureFluidSettings(World world)
+        {
+            foreach ((uint _, FluidSettings _) in world.QueryData<FluidSettings>()) return false;
+            foreach ((uint id, Environment _) in world.QueryData<Environment>())
+            {
+                if (!world.IsEntityEnabled(id)) continue;
+                world.AddComponent(id, new FluidSettings());
+                return true;
+            }
+            return false;
         }
 
         /// <summary>

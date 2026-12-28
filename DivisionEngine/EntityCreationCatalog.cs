@@ -62,6 +62,11 @@ namespace DivisionEngine.Editor
                 new("Link", MaterialIconKind.Link, "link"),
                 new("Terrain", MaterialIconKind.Terrain, "terrain"),
             ], StartsSection: true),
+            new("Fluid", MaterialIconKind.Fire,
+            [
+                new("Fluid Emitter", MaterialIconKind.Fire, "fluidEmitter"),
+                new("Fluid Collider", MaterialIconKind.Shape, "fluidCollider"),
+            ]),
             new("SDF Fractals", MaterialIconKind.Star,
             [
                 new("Mandelbulb", MaterialIconKind.Star, "mandelbulb"),

@@ -79,12 +79,19 @@ namespace DivisionEngine.Editor
             }
             uint environment = W.CreateEntity(name);
             W.AddComponent(environment, new Environment());
+            W.AddComponent(environment, new FluidSettings());
             var components = WorldManager.CurrentWorld!.GetClonedComponents(environment);
             AddEntityCommand command = new AddEntityCommand(environment, components, name);
             UndoManager.Execute(command);
             Selection.SelectEntity(environment);
             return environment;
         }
+
+        /// <summary>Creates an entity-based gas source with a Transform, for custom fire/smoke effects.</summary>
+        public static uint FluidEmitter(string name = "New Fluid Emitter") => CreateEntity(name, new FluidEmitter());
+
+        /// <summary>Creates a simple analytic fluid collider (sphere by default) with a Transform.</summary>
+        public static uint FluidCollider(string name = "New Fluid Collider") => CreateEntity(name, new FluidCollider());
 
         public static uint DirectionalLight(string name = "New Directional Light")
         {

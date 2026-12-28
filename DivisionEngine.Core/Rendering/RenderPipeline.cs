@@ -28,7 +28,7 @@ namespace DivisionEngine.Rendering
     /// <summary>
     /// SDF Render pipeline for Division Engine.
     /// </summary>
-    public partial class RenderPipeline
+    public partial class RenderPipeline : IDisposable
     {
         /// <summary>
         /// Represents the debug mode of the render pipeline, if any.
@@ -672,6 +672,26 @@ namespace DivisionEngine.Rendering
                 editorGridPlane = null;
                 ResetDenoiseHistory();
             }
+        }
+
+        /// <summary>
+        /// Releases the compute device and every GPU resource owned by this pipeline:
+        /// render targets, buffers, shaders, fluid/ocean/atmosphere targets and the D3D12
+        /// context itself. Headless callers that create several pipelines in one process
+        /// (CLI regression tests and tools) call this when they are done with a pipeline
+        /// instead of waiting for process exit. After disposal the pipeline can still
+        /// render again; the next frame simply recreates the device from scratch.
+        /// </summary>
+        public void Dispose()
+        {
+            lock (SyncLock)
+            {
+                TearDownDevice(disposeInputContext: true);
+                boundWorld = null;
+                editorGridPlane = null;
+            }
+            if (ReferenceEquals(Instance, this))
+                Instance = null;
         }
 
         /// <summary>
@@ -2802,6 +2822,7 @@ namespace DivisionEngine.Rendering
 
                 bool atmosphereDetailApplied = false;
                 bool sunShaftsApplied = false;
+                bool fluidCompositeApplied = false;
                 // Open the GPU timing frame before the atmosphere LUTs so the
                 // timestamp slots cover the whole frame, not just the SDF kernels. Declared
                 // outside the lock block so the post-processing stage can use it too.
@@ -3113,6 +3134,9 @@ namespace DivisionEngine.Rendering
                     profileSetupEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
                     if (GpuTiming is { } gpuTimingCapture && gpuTimingCapture.BeginFrame(Context!))
                         timedCapture = gpuTimingCapture;
+                    // Fire/smoke simulation runs once per frame on the fixed 60 Hz step before
+                    // any rendering pass. It owns its GPU fields and is a no-op while disabled.
+                    RunFluidSimulation(worldDTO, timedCapture);
                     // Build the atmosphere look-up tables before binding the exact-SDF shader.
                     BuildAtmosphereLuts(worldDTO, texWidth, texHeight, frameIndex, timedCapture);
                     profileSetupEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
@@ -3281,11 +3305,23 @@ namespace DivisionEngine.Rendering
                         if (atmosphereDetailApplied)
                             sunShaftsApplied = RunSunShafts(worldDTO, texWidth, texHeight, timedCapture);
                     }
+                    // Fire/smoke composites over the finished linear scene after sky/clouds and
+                    // sun shafts, before denoise/ACES resolve. The trace and depth-aware resolve
+                    // write a separate full-width target; DenoiseResolve reads it as inputColor.
+                    if (!orbitalView && CurrentDebugMode == DebugMode.None && !ctssDebugViewForComposite &&
+                        OceanDebugView == 0)
+                    {
+                        RWTexture2D<float4>? fluidInput = sunShaftsApplied ? sunShaftTex
+                            : atmosphereDetailApplied ? atmosphereCompositeTex : renderTex;
+                        fluidCompositeApplied = RunFluidComposite(worldDTO, texWidth, texHeight, cameraJitter,
+                            frameIndex, fluidInput, timedCapture);
+                    }
                     profileSdfEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
                 }
 
                 RWTexture2D<float4>? currentTexture = atmosphereDetailApplied ? atmosphereCompositeTex : renderTex;
                 if (sunShaftsApplied) currentTexture = sunShaftTex;
+                if (fluidCompositeApplied && fluidCompositeTex != null) currentTexture = fluidCompositeTex;
                 #region postProcessing
 
                 // The camera was resolved before the frame targets were created (it also
@@ -3511,7 +3547,9 @@ namespace DivisionEngine.Rendering
                         resolve.SetFloat("height", texHeight);
                         resolve.SetInt("enableAces",
                             (renderPostProcess?.enableAcesTonemapper ?? (worldDTO.enableAces == 1)) ? 1 : 0);
-                        resolve.SetInt("channel", DenoiseChannelDebug);
+                        // Fluid diagnostic AOVs are already display-referred and bypass ACES
+                        // through the resolve's base-only channel, like the ocean debug maps.
+                        resolve.SetInt("channel", fluidCompositeApplied && fluidDebugCompositeActive ? 3 : DenoiseChannelDebug);
                         resolve.SetTexture2D("inputColor", currentTexture!);
                         resolve.SetTexture2D("reflection", filteredReflection);
                         resolve.SetTexture2D("refraction", filteredRefraction);
@@ -4262,6 +4300,7 @@ namespace DivisionEngine.Rendering
             SafeDispose(ctssEdgeTex, nameof(ctssEdgeTex));
             DisposeAtmosphereLutResources();
             DisposeOceanResources();
+            DisposeFluidResources();
             // Post-process owns its own shaders and targets; drop it before the cached
             // shaders so nothing it shares is disposed after its owner.
             SafeDispose(divisionPostProcess, nameof(divisionPostProcess));
@@ -4853,8 +4892,15 @@ namespace DivisionEngine.Rendering
         public const int SlotOceanSnapshots = 33;
         /// <summary>Query slot for the dispersive residual field buffer upload.</summary>
         public const int SlotOceanSimUpload = 34;
+        // Fire/smoke block (append only; slots 0-34 above are fixed ids).
+        /// <summary>Query slot for the whole fixed-dt gas simulation step block.</summary>
+        public const int SlotFluidSim = 35;
+        /// <summary>Query slot for the half/full-res fluid raymarch trace.</summary>
+        public const int SlotFluidRender = 36;
+        /// <summary>Query slot for the depth-aware full-res fluid composite.</summary>
+        public const int SlotFluidResolve = 37;
         /// <summary>Number of kernel slots reserved per frame.</summary>
-        public const int SlotCount = 35;
+        public const int SlotCount = 38;
         /// <summary>Number of timestamp queries reserved per frame (two per slot).</summary>
         public const int QueriesPerFrame = SlotCount * 2;
 
@@ -4875,6 +4921,8 @@ namespace DivisionEngine.Rendering
             "Ocean.ReflectionTrace", "Ocean.RefractionTrace", "Ocean.Foam",
             "Ocean.Spectrum", "Ocean.Simulation", "Ocean.Caustics", "Ocean.Underwater",
             "Ocean.Snapshots", "Ocean.SimUpload",
+            // Appended fire/smoke block (one slot per phase; sim covers all solver kernels).
+            "Fluid.Sim", "Fluid.Render", "Fluid.Resolve",
         ];
 
         /// <summary>Display names for the fixed GPU timing slots, in slot order.</summary>

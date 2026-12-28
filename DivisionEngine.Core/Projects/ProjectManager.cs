@@ -533,6 +533,12 @@ namespace DivisionEngine.Projects
 					world.AddComponentFromData(entityData.Id, componentData);
 			}
 
+			// Worlds saved before fire/smoke existed have no FluidSettings, so the feature
+			// would be invisible when one of them is opened. Add a default-off card to the
+			// Environment; Bind() below takes its snapshot afterwards, so old worlds still
+			// open clean and only become dirty when the user actually edits or saves them.
+			WorldTemplates.EnsureFluidSettings(world);
+
 			// The editor camera is viewport state that WorldData deliberately leaves out.
 			if (editorCamera != null)
 			{
