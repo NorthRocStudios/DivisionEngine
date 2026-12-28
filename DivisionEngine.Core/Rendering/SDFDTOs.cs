@@ -188,6 +188,14 @@ namespace DivisionEngine.Rendering
         /// field evaluation. 0 = unset (hand-built DTO); the shader derives it from scaling.
         /// </summary>
         public float distanceScale;
+
+        // Conservative object-level sub-bounds for uncertified DSDF programs (see
+        // DsdfSubBoundsBuilder). These are separate from the certified leaf-mask fields
+        // above: off = program-local cell offset, count = cell count (0 = none). The
+        // renderer replaces offset with the per-frame world-space record offset when it
+        // expands the cells, mirroring dsdfLeafBoundOffset; the shader reads sdfSubMeta.
+        public int dsdfSubBoundOffset;
+        public int dsdfSubBoundCount;
     }
 
     /// <summary>

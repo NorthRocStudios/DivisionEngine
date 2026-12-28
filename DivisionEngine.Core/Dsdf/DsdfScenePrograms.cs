@@ -8,6 +8,7 @@
 using DivisionEngine.Projects;
 using DivisionEngine.Projects.Assets;
 using DivisionEngine.Rendering;
+using DivisionEngine.Settings;
 
 namespace DivisionEngine.Dsdf
 {
@@ -21,6 +22,7 @@ namespace DivisionEngine.Dsdf
         internal DsdfSceneProgram(DSDFAsset asset, DsdfPreviewProgram program,
             DsdfBounds? bounds, int instructionOffset, int chainOffset, int materialOffset,
             int flags, int leafCount, int leafBoundOffset, int leafBoundCount,
+            int subBoundOffset, int subBoundCount,
             int unionLeafOffset, int unionLeafCount,
             int distanceInstructionOffset, int distanceInstructionCount,
             int spineOffset, int spineStageCount)
@@ -35,6 +37,8 @@ namespace DivisionEngine.Dsdf
             LeafCount = leafCount;
             LeafBoundOffset = leafBoundOffset;
             LeafBoundCount = leafBoundCount;
+            SubBoundOffset = subBoundOffset;
+            SubBoundCount = subBoundCount;
             UnionLeafOffset = unionLeafOffset;
             UnionLeafCount = unionLeafCount;
             DistanceInstructionOffset = distanceInstructionOffset;
@@ -83,6 +87,15 @@ namespace DivisionEngine.Dsdf
         public int LeafBoundCount { get; }
 
         /// <summary>
+        /// First conservative object-level sub-bound cell record in the shared table
+        /// (0 when the program has no sub-bounds; this is not a leaf-mask offset).
+        /// </summary>
+        public int SubBoundOffset { get; }
+
+        /// <summary>Number of object-level sub-bound cells; 0 when absent.</summary>
+        public int SubBoundCount { get; }
+
+        /// <summary>
         /// First leaf-only instruction of the compact certified-union evaluator in the
         /// shared union-leaf table (0 = not a certified union program).
         /// </summary>
@@ -118,7 +131,8 @@ namespace DivisionEngine.Dsdf
         DsdfPreviewChainOp[] Chains,
         DSDFMaterialDTO[] Materials,
         DsdfLeafBound[] LeafBounds,
-        DsdfPreviewNode[] UnionLeafNodes);
+        DsdfPreviewNode[] UnionLeafNodes,
+        DsdfLeafBound[] SubBounds);
 
     /// <summary>
     /// Builds and caches flattened DSDF programs for scene instances. Programs are built
@@ -137,6 +151,7 @@ namespace DivisionEngine.Dsdf
         private static readonly List<DsdfPreviewChainOp> chains = [];
         private static readonly List<DSDFMaterialDTO> materials = [];
         private static readonly List<DsdfLeafBound> leafBounds = [];
+        private static readonly List<DsdfLeafBound> subBounds = [];
         private static readonly List<DsdfPreviewNode> unionLeafNodes = [];
         private static readonly HashSet<string> pendingLoads = [];
         private static readonly HashSet<string> failedLoads = [];
@@ -159,6 +174,7 @@ namespace DivisionEngine.Dsdf
                 chains.Clear();
                 materials.Clear();
                 leafBounds.Clear();
+                subBounds.Clear();
                 unionLeafNodes.Clear();
                 failedLoads.Clear();
                 warnedPrograms.Clear();
@@ -170,6 +186,50 @@ namespace DivisionEngine.Dsdf
         public static int Version
         {
             get { lock (Gate) return version; }
+        }
+
+        /// <summary>
+        /// Conservative object-level sub-bounds for uncertified DSDF programs. On by
+        /// default via <see cref="EngineSettings.DsdfSubBounds"/> (exposed as the
+        /// "DSDF Sub-Bounds Culling" checkbox in Settings). The environment variables
+        /// <c>DIVISION_ENABLE_DSDF_SUBBOUNDS=1</c> / <c>DIVISION_DISABLE_DSDF_SUBBOUNDS=1</c>
+        /// and dsdfbench's <c>--dsdf-subbounds on|off</c> override the setting for a run.
+        /// Certified leaf bounds and leaf-mask capacity are unaffected.
+        /// </summary>
+        public static bool SubBoundsEnabled { get; private set; } = ReadSubBoundsDefault();
+
+        private static bool ReadSubBoundsDefault()
+        {
+            string? enable = Environment.GetEnvironmentVariable("DIVISION_ENABLE_DSDF_SUBBOUNDS");
+            if (enable is "1" or "true" or "TRUE") return true;
+            string? disable = Environment.GetEnvironmentVariable("DIVISION_DISABLE_DSDF_SUBBOUNDS");
+            if (disable is "1" or "true" or "TRUE") return false;
+            return EngineSettings.Instance.DsdfSubBounds;
+        }
+
+        /// <summary>
+        /// Enables or disables the sub-bounds path. When the value changes, cached programs
+        /// and shared tables are dropped so the next frame rebuilds with or without the
+        /// graph-derived sub-bounds (the Settings checkbox takes effect immediately; the
+        /// bounds overlay follows the rebuilt DTOs).
+        /// </summary>
+        public static void SetSubBoundsEnabled(bool enabled)
+        {
+            lock (Gate)
+            {
+                if (SubBoundsEnabled == enabled) return;
+                SubBoundsEnabled = enabled;
+                Programs.Clear();
+                instructions.Clear();
+                chains.Clear();
+                materials.Clear();
+                leafBounds.Clear();
+                subBounds.Clear();
+                unionLeafNodes.Clear();
+                failedLoads.Clear();
+                warnedPrograms.Clear();
+                version++;
+            }
         }
 
         /// <summary>
@@ -219,7 +279,7 @@ namespace DivisionEngine.Dsdf
             lock (Gate)
             {
                 return new DsdfSceneSnapshot(version, [.. instructions], [.. chains], [.. materials],
-                    [.. leafBounds], [.. unionLeafNodes]);
+                    [.. leafBounds], [.. unionLeafNodes], [.. subBounds]);
             }
         }
 
@@ -258,6 +318,19 @@ namespace DivisionEngine.Dsdf
             // estimator get the separate (weaker) probe-safe bit; see IsSelfAoProbeSafe.
             if (flags == 0 && DsdfCertification.IsSelfAoProbeSafe(preview))
                 flags |= DsdfCertification.SelfAoProbeFlag;
+
+            // Uncertified programs can still get a conservative object-level sub-bounds
+            // grid (never leaf bounds and never the exactness/verified-bounds bits). The
+            // grid is consumed by the per-ray object candidate mask and the bounds overlay.
+            // Enabled by the EngineSettings checkbox by default; unsupported ops keep the
+            // old object path.
+            DsdfLeafBound[] subBoundRecords = [];
+            int subBoundCount = 0;
+            if ((flags & DsdfCertification.ExactUnionFlag) == 0 && SubBoundsEnabled &&
+                DsdfSubBoundsBuilder.TryBuild(preview, out subBoundRecords, out subBoundCount))
+            {
+                flags |= DsdfCertification.SubBoundsFlag;
+            }
             DsdfLeafBound[] leafBoundRecords = [];
             int leafCount = 0;
             if ((flags & DsdfCertification.ExactUnionFlag) != 0)
@@ -329,6 +402,7 @@ namespace DivisionEngine.Dsdf
                 int chainOffset = chains.Count;
                 int materialOffset = materials.Count;
                 int leafBoundOffset = leafBounds.Count;
+                int subBoundOffset = subBounds.Count;
                 int unionLeafOffset = unionLeafNodes.Count;
                 instructions.AddRange(preview.Nodes);
                 int distanceInstructionOffset = instructions.Count;
@@ -336,6 +410,7 @@ namespace DivisionEngine.Dsdf
                 chains.AddRange(preview.ChainOps);
                 materials.AddRange(converted);
                 leafBounds.AddRange(leafBoundRecords);
+                subBounds.AddRange(subBoundRecords);
                 unionLeafNodes.AddRange(unionLeaves);
                 if (spineNodes.Length > 0)
                 {
@@ -355,6 +430,7 @@ namespace DivisionEngine.Dsdf
                 return new DsdfSceneProgram(asset, preview, document.Bounds,
                     instructionOffset, chainOffset, materialOffset, flags,
                     leafCount, leafBoundOffset, leafBoundRecords.Length,
+                    subBoundOffset, subBoundRecords.Length,
                     unionLeafOffset, unionLeaves.Length,
                     distanceInstructionOffset, preview.DistanceNodes.Length,
                     spineOffset, spineStageCount);

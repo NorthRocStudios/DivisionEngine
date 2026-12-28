@@ -47,7 +47,7 @@ internal static class DemoLibraryTest
         Check("hex prism is a bounded solid", HexPrismIsBounded(), "distance field is unbounded or hollow",
             ref failures);
         IReadOnlyList<DemoLibraryEntry> entries = DemoLibraryCatalog.Load();
-        Check("the library contains ten models", entries.Count == 10, $"{entries.Count} found", ref failures);
+        Check("the library contains eleven models", entries.Count == 11, $"{entries.Count} found", ref failures);
         if (entries.Count == 0) return Finish(failures);
 
         HashSet<string> names = new(StringComparer.OrdinalIgnoreCase);

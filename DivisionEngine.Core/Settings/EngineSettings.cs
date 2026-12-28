@@ -85,6 +85,7 @@ namespace DivisionEngine.Settings
 
             ShaderOptimizationLevel = DxcOptimizationLevel.O2;
             ShaderModel = DivisionShaderModel.Model6_0;
+            DsdfSubBounds = true;
         }
 
         [JsonIgnore]
@@ -120,6 +121,19 @@ namespace DivisionEngine.Settings
         {
             get => Get(nameof(CheckerboardRendering), true);
             set => Set(nameof(CheckerboardRendering), value);
+        }
+
+        /// <summary>
+        /// Uses graph-derived conservative sub-bounds to cull uncertified DSDF instances
+        /// from visibility rays. On by default; the candidate-mask consumer and the
+        /// bounds overlay both follow this setting. Certified exact-union leaf masks are
+        /// independent and unaffected.
+        /// </summary>
+        [JsonIgnore]
+        public bool DsdfSubBounds
+        {
+            get => Get(nameof(DsdfSubBounds), true);
+            set => Set(nameof(DsdfSubBounds), value);
         }
 
         /// <summary>

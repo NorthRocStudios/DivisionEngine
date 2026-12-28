@@ -665,6 +665,8 @@ namespace DivisionEngine.Systems
                         curSDF.dsdfDistanceCount = program.DistanceInstructionCount;
                         curSDF.dsdfSpineOffset = program.SpineOffset;
                         curSDF.dsdfSpineStageCount = program.SpineStageCount;
+                        curSDF.dsdfSubBoundOffset = program.SubBoundOffset;
+                        curSDF.dsdfSubBoundCount = program.SubBoundCount;
                         curSDF.bounds = DsdfBounds(position: curSDF.position, program.Bounds,
                             transform.rotation, transform.scaling);
 

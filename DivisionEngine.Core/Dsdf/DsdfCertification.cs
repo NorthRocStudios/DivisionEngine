@@ -64,6 +64,17 @@ namespace DivisionEngine.Dsdf
         public const int SelfAoProbeFlag = 4;
 
         /// <summary>
+        /// Bit value stored in <c>SDFObjectDTO.parameters.x</c> when the CPU built a
+        /// conservative object-level sub-bounds grid derived from a graph support set for
+        /// an uncertified program. This is
+        /// purely a visibility-culling aid: it does not assert exact distances, does not
+        /// enable the verified-bounds auxiliary culls, and does not create leaf masks.
+        /// The sub-bounds data lives separately and is consumed only by the per-ray
+        /// candidate mask (see <see cref="DsdfSubBoundsBuilder"/>).
+        /// </summary>
+        public const int SubBoundsFlag = 8;
+
+        /// <summary>
         /// Largest smoothing radius (k) a smooth CSG node may have for the self-AO probe
         /// whitelist. The polynomial smin/smax error is at most k/4, so 0.05 keeps the
         /// field's magnitude close to a distance without letting arbitrary blobs through.

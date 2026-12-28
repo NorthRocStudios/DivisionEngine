@@ -56,6 +56,13 @@ namespace DivisionEngine.Editor
             int frames = GetInt(args, "--frames", 30);
             int warmup = GetInt(args, "--warmup", 10);
             string dsdfMode = GetString(args, "--dsdf", "enable").ToLowerInvariant();
+            string subBoundsArg = GetOptionalString(args, "--dsdf-subbounds")?.ToLowerInvariant() ?? "";
+            if (subBoundsArg.Length > 0)
+            {
+                if (subBoundsArg is not ("on" or "off"))
+                    throw new ArgumentException("--dsdf-subbounds must be on or off.");
+                DsdfScenePrograms.SetSubBoundsEnabled(subBoundsArg == "on");
+            }
             HashSet<string> wantModes = new(
                 GetString(args, "--mode", "bench").ToLowerInvariant()
                     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
@@ -212,6 +219,7 @@ namespace DivisionEngine.Editor
                 ["frames"] = frames,
                 ["warmup"] = warmup,
                 ["dsdfMode"] = dsdfMode,
+                ["dsdfSubBoundsEnabled"] = DsdfScenePrograms.SubBoundsEnabled,
                 ["dsdfInstanceEntities"] = dsdfIds,
                 ["dsdfInstancesEnabled"] = dsdfIds.Select(id =>
                     world.GetComponent<Enabled>(id)?.isEnabled ?? true).ToList(),
@@ -273,9 +281,21 @@ namespace DivisionEngine.Editor
                             ["distanceInstructionOffset"] = o.dsdfDistanceOffset,
                             ["spineStageCount"] = o.dsdfSpineStageCount,
                             ["spineOffset"] = o.dsdfSpineOffset,
+                            ["subBoundCount"] = o.dsdfSubBoundCount,
+                            ["subBoundOffset"] = o.dsdfSubBoundOffset,
                         });
                     }
                     root["dsdfObjects"] = dsdfStats;
+
+                    // Local-space sub-bound cells (uncertified programs only; empty when the
+                    // A/B gate is off). Handy for accepting the graph-derived envelope.
+                    root["dsdfSubBounds"] = DsdfScenePrograms.Snapshot().SubBounds.Select(b =>
+                        new Dictionary<string, object?>
+                        {
+                            ["cell"] = b.LeafIndex,
+                            ["min"] = new[] { b.Min.x, b.Min.y, b.Min.z },
+                            ["max"] = new[] { b.Max.x, b.Max.y, b.Max.z },
+                        }).ToList();
 
                     // Flattened program stats from the first DSDF instance's asset.
                     if (dsdfIds.Count > 0)

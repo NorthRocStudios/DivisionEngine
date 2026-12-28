@@ -10,6 +10,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Threading;
+using DivisionEngine.Dsdf;
 using DivisionEngine.Editor.Settings;
 using DivisionEngine.Rendering;
 using DivisionEngine.Settings;
@@ -145,6 +146,11 @@ public partial class SettingsWindow : EditorWindow
         AddBoolSetting("Fullscreen", settings.Fullscreen, val => settings.Fullscreen = val);
         AddBoolSetting("VSync", settings.VSync, val => settings.VSync = val);
         AddBoolSetting("Checkerboard Rendering", settings.CheckerboardRendering, val => settings.CheckerboardRendering = val);
+        AddBoolSetting("DSDF Sub-Bounds Culling", settings.DsdfSubBounds, val =>
+        {
+            settings.DsdfSubBounds = val;
+            DsdfScenePrograms.SetSubBoundsEnabled(val);
+        });
         string[] optimizationNames = ["Od", "O1", "O2", "O3"];
         AddEnumSetting("Shader Optimization Level", FormatOptimization(settings.ShaderOptimizationLevel),
             optimizationNames, selected =>

@@ -50,6 +50,7 @@ namespace DivisionEngine.Rendering
             DsdfCertification = 33,
             DsdfLeafMask = 34,
             BoundCandidates = 35,
+            DsdfSubBounds = 36,
         }
 
         /// <summary>One named entry in a debug-view selector.</summary>
@@ -89,6 +90,7 @@ namespace DivisionEngine.Rendering
             new(DebugMode.DsdfCertification, "DSDF Bounds", "DSDF Certification"),
             new(DebugMode.DsdfLeafMask, "DSDF Bounds", "DSDF Leaf Mask"),
             new(DebugMode.BoundCandidates, "DSDF Bounds", "Bound Candidate Mask"),
+            new(DebugMode.DsdfSubBounds, "DSDF Bounds", "DSDF Sub-bounds"),
         ];
 
         // Special variables
@@ -338,6 +340,7 @@ namespace DivisionEngine.Rendering
         private StructuredBuffer<float4>? sdfBoundsBuffer;
         private StructuredBuffer<DsdfLeafBound>? sdfLeafBoundsBuffer;
         private StructuredBuffer<int4>? sdfLeafMetaBuffer;
+        private StructuredBuffer<int4>? sdfSubMetaBuffer;
         private StructuredBuffer<SDFGroupBound>? sdfGroupsBuffer;
         private StructuredBuffer<SDFLightDTO>? lightsBuffer;
         private Buffer<uint>? textureBuffer;
@@ -374,6 +377,7 @@ namespace DivisionEngine.Rendering
         private StructuredBuffer<DsdfPreviewNode>? dsdfUnionNodeBuffer;
         private int dsdfProgramVersion = -1;
         private DsdfLeafBound[] dsdfLeafBoundTemplate = [];
+        private DsdfLeafBound[] dsdfSubBoundTemplate = [];
 
         // Post-processing storage
         private RWTexture2D<float4>? fxaaInputTex;
@@ -2532,6 +2536,7 @@ namespace DivisionEngine.Rendering
 
             DsdfSceneSnapshot snapshot = DsdfScenePrograms.Snapshot();
             dsdfLeafBoundTemplate = snapshot.LeafBounds;
+            dsdfSubBoundTemplate = snapshot.SubBounds;
             dsdfNodeBuffer?.Dispose();
             dsdfChainBuffer?.Dispose();
             dsdfMaterialBuffer?.Dispose();
@@ -2697,6 +2702,8 @@ namespace DivisionEngine.Rendering
             sdfObjDTO = (SDFObjectDTO[])sdfObjDTO.Clone();
             List<DsdfLeafBound> leafBoundDTO = [];
             int4[] sdfLeafMetaDTO = new int4[sdfObjDTO.Length];
+            int4[] sdfSubMetaDTO = new int4[sdfObjDTO.Length];
+            int sdfSubBoundsActiveCount = 0;
             int nextLeafWord = 0;
             for (int i = 0; i < sdfObjDTO.Length; i++)
             {
@@ -2725,6 +2732,30 @@ namespace DivisionEngine.Rendering
                 leafObj.dsdfLeafBoundOffset = worldOffset;
                 sdfObjDTO[i] = leafObj;
                 sdfLeafMetaDTO[i] = new int4(worldOffset, leafObj.dsdfLeafBoundCount, word, leafCount);
+            }
+
+            // Conservative object-level sub-bounds for uncertified DSDF programs. These are
+            // deliberately separate from the certified leaf words above: they consume no
+            // 32-bit leaf-mask slot, never set dsdfLeafWord, and never contribute leaf bits.
+            // The cells are appended to the same world-space AABB table after the leaf lobes.
+            for (int i = 0; i < sdfObjDTO.Length; i++)
+            {
+                SDFObjectDTO subObj = sdfObjDTO[i];
+                if (subObj.type != 16 || subObj.dsdfSubBoundCount <= 0 ||
+                    dsdfSubBoundTemplate.Length == 0 ||
+                    subObj.dsdfSubBoundOffset < 0 ||
+                    subObj.dsdfSubBoundOffset + subObj.dsdfSubBoundCount > dsdfSubBoundTemplate.Length)
+                    continue;
+
+                int worldOffset = leafBoundDTO.Count;
+                for (int k = 0; k < subObj.dsdfSubBoundCount; k++)
+                    leafBoundDTO.Add(ToWorldLeafBound(subObj,
+                        dsdfSubBoundTemplate[subObj.dsdfSubBoundOffset + k]));
+                subObj.dsdfSubBoundOffset = worldOffset;
+                sdfObjDTO[i] = subObj;
+                sdfSubMetaDTO[i] = new int4(worldOffset, subObj.dsdfSubBoundCount,
+                    (int)subObj.parameters.x, 0);
+                sdfSubBoundsActiveCount++;
             }
             DsdfLeafBound[] leafBoundArray = leafBoundDTO.Count > 0 ? [.. leafBoundDTO] : new DsdfLeafBound[1];
 
@@ -2937,6 +2968,13 @@ namespace DivisionEngine.Rendering
                     }
                     else sdfLeafMetaBuffer.SetData(sdfLeafMetaDTO);
                     if (sdfLeafMetaBuffer == null) return;
+                    if (sdfSubMetaBuffer?.Length != sdfSubMetaDTO.Length)
+                    {
+                        sdfSubMetaBuffer?.Dispose();
+                        sdfSubMetaBuffer = Context?.CreateStructuredBuffer(sdfSubMetaDTO);
+                    }
+                    else sdfSubMetaBuffer.SetData(sdfSubMetaDTO);
+                    if (sdfSubMetaBuffer == null) return;
 
                     // B1 groups: a sentinel record keeps the buffer bindable when the flat
                     // path is active (sdfGroupCount == 0 means the shader ignores it).
@@ -3100,6 +3138,7 @@ namespace DivisionEngine.Rendering
                     sdfShader.SetInt("anyReflection", anyReflection ? 1 : 0);
                     sdfShader.SetInt("anyRefraction", anyRefraction ? 1 : 0);
                     sdfShader.SetInt("sdfGroupCount", sdfGroupCount);
+                    sdfShader.SetInt("sdfSubBoundsCount", sdfSubBoundsActiveCount);
                     SelfAoMode selfAoMode = SelfAoModeOverride ?? EngineSettings.Instance.SelfAmbientOcclusionMode;
                     sdfShader.SetInt("selfAoMode", (int)selfAoMode);
                     sdfShader.SetStructuredBuffer("worldData", SDFRenderSystem.WorldDataBuffer!);
@@ -3116,6 +3155,7 @@ namespace DivisionEngine.Rendering
                     sdfShader.SetStructuredBuffer("sdfBounds", sdfBoundsBuffer);
                     sdfShader.SetStructuredBuffer("sdfLeafBounds", sdfLeafBoundsBuffer);
                     sdfShader.SetStructuredBuffer("sdfLeafMeta", sdfLeafMetaBuffer);
+                    sdfShader.SetStructuredBuffer("sdfSubMeta", sdfSubMetaBuffer);
                     sdfShader.SetStructuredBuffer("sdfGroups", sdfGroupsBuffer);
                     sdfShader.SetStructuredBuffer("lights", lightsBuffer);
                     sdfShader.SetBuffer("textureData", textureBuffer!);
@@ -4202,6 +4242,7 @@ namespace DivisionEngine.Rendering
             SafeDispose(sdfBoundsBuffer, nameof(sdfBoundsBuffer));
             SafeDispose(sdfLeafBoundsBuffer, nameof(sdfLeafBoundsBuffer));
             SafeDispose(sdfLeafMetaBuffer, nameof(sdfLeafMetaBuffer));
+            SafeDispose(sdfSubMetaBuffer, nameof(sdfSubMetaBuffer));
             SafeDispose(sdfGroupsBuffer, nameof(sdfGroupsBuffer));
             SafeDispose(lightsBuffer, nameof(lightsBuffer));
             SafeDispose(kernelBuffer, nameof(kernelBuffer));
@@ -4300,6 +4341,7 @@ namespace DivisionEngine.Rendering
             sdfBoundsBuffer = null;
             sdfLeafBoundsBuffer = null;
             sdfLeafMetaBuffer = null;
+            sdfSubMetaBuffer = null;
             sdfGroupsBuffer = null;
             lightsBuffer = null;
             kernelBuffer = null;

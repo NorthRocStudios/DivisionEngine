@@ -104,6 +104,37 @@ namespace DivisionEngine.Nodes.Math
             return Combine(width, av);
         }
 
+        /// <summary>Computes the dot product of two numeric values.</summary>
+        /// <remarks>
+        /// Scalars broadcast to the width of the wider input, and shorter vectors are
+        /// padded with zeroes, so a float2 dotted with a float3 is a 3D dot product
+        /// with z = 0.
+        /// </remarks>
+        public static float Dot(object? a, object? b)
+        {
+            int width = System.Math.Max(1, System.Math.Max(WidthOf(a), WidthOf(b)));
+            float[] av = Expand(a, width);
+            float[] bv = Expand(b, width);
+            float sum = 0f;
+            for (int i = 0; i < width; i++) sum += av[i] * bv[i];
+            return sum;
+        }
+
+        /// <summary>Computes the 3D cross product A × B.</summary>
+        /// <remarks>
+        /// Scalars broadcast to (x, x, x), float2 inputs use z = 0, and the w
+        /// component of a float4 is ignored.
+        /// </remarks>
+        public static float3 Cross(object? a, object? b)
+        {
+            float[] av = Expand(a, 3);
+            float[] bv = Expand(b, 3);
+            return new float3(
+                av[1] * bv[2] - av[2] * bv[1],
+                av[2] * bv[0] - av[0] * bv[2],
+                av[0] * bv[1] - av[1] * bv[0]);
+        }
+
         private static int WidthOfKind(NodeValueKind kind) => kind switch
         {
             NodeValueKind.Vector2 => 2,

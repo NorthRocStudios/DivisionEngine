@@ -90,6 +90,9 @@ namespace DivisionEngine
         /// <summary>Number of two-level candidate groups; 0 = flat per-object mask scan.</summary>
         public int sdfGroupCount;
 
+        /// <summary>Number of objects with conservative uncertified sub-bounds; 0 = skip the filter.</summary>
+        public int sdfSubBoundsCount;
+
        /// <summary>World/scene uniforms.</summary>
        [ShaderResource] public StructuredBuffer<SDFWorldDTO> worldData;
 
@@ -185,6 +188,14 @@ namespace DivisionEngine
         /// </summary>
         [ShaderResource] public StructuredBuffer<int4> sdfLeafMeta;
 
+        /// <summary>
+        /// Per-object conservative sub-bounds metadata for uncertified DSDFs, parallel to
+        /// <see cref="sdfObjects"/>: x = world-space offset into sdfLeafBounds, y = cell
+        /// count (0 = none), z = program flags at upload, w = unused. Sub-bounds consume no
+        /// leaf-mask word and never contribute leaf bits.
+        /// </summary>
+        [ShaderResource] public StructuredBuffer<int4> sdfSubMeta;
+
         /// <summary>All lights in the scene.</summary>
         [ShaderResource] public StructuredBuffer<SDFLightDTO> lights;
 
@@ -261,6 +272,9 @@ namespace DivisionEngine
         // conservative field whose magnitude may drive the calibrated 5-probe SDF self-AO.
         // It never licenses cone reconstruction, bounds culls or fixed-epsilon normals.
         const int DSDF_FLAG_SELF_AO_PROBE = 4;
+        // Conservative object-level sub-bounds for uncertified programs. This is only a
+        // visibility-cull aid; it never licenses exactness, auxiliary culls or leaf masks.
+        const int DSDF_FLAG_SUB_BOUNDS = 8;
 
         /// <summary>True when the object is a certified exact-union DSDF program and its
         /// instance-level preconditions (unit step bias, uniform scale) hold too.</summary>
@@ -1686,6 +1700,16 @@ namespace DivisionEngine
             // Per-ray leaf mask for certified DSDF instances: a ray that misses every leaf
             // bound of the hard union cannot see the object at all. Only object-test
             // survivors are leaf-filtered; same metadata, same AABB test as the old loop.
+            // Uncertified programs with conservative object-level sub-bounds are filtered
+            // first: a ray that misses every cell of the whole-object grid cannot reach any
+            // final surface. The grid uses no leaf-mask word and never sets leaf bits.
+            if (sdfSubBoundsCount > 0)
+            {
+                m0 = FilterSubBoundsWord(m0, 0, rayOrigin, rayDir, limitT);
+                m1 = FilterSubBoundsWord(m1, 32, rayOrigin, rayDir, limitT);
+                m2 = FilterSubBoundsWord(m2, 64, rayOrigin, rayDir, limitT);
+                m3 = FilterSubBoundsWord(m3, 96, rayOrigin, rayDir, limitT);
+            }
             uint4 lm = new uint4(0u, 0u, 0u, 0u);
             m0 = FilterLeafWord(m0, 0, rayOrigin, rayDir, limitT, ref lm);
             m1 = FilterLeafWord(m1, 32, rayOrigin, rayDir, limitT, ref lm);
@@ -1714,6 +1738,41 @@ namespace DivisionEngine
             float tEnter = math.max(math.max(tmin.x, tmin.y), tmin.z);
             float tExit = math.min(math.min(tmax.x, tmax.y), tmax.z);
             return tEnter <= tExit && tExit >= minT && tEnter <= maxT;
+        }
+
+        /// <summary>Conservative ray-versus-sub-bounds test for one uncertified DSDF object.
+        /// Returns true when the object has no sub-bounds (fallback to the old path) or the
+        /// ray segment touches at least one whole-object cell. The 0.02 world-unit pad and
+        /// near-plane extension make this no tighter than the existing object-sphere test;
+        /// the old sphere is still tested first in RayCandidateMask.</summary>
+        private bool RayTouchesSubBounds(int objectIndex, float3 rayOrigin, float3 rayDir, float limitT)
+        {
+            int4 meta = sdfSubMeta[objectIndex];
+            if (meta.y <= 0) return true;
+            const float pad = 0.02f;
+            for (int j = 0; j < meta.y; j++)
+            {
+                DsdfLeafBound cell = sdfLeafBounds[meta.x + j];
+                if (RayTouchesAabb(rayOrigin, rayDir, cell.Min.xyz, cell.Max.xyz, pad, -pad, limitT))
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>Applies the object-level sub-bounds filter to one 32-bit candidate word.</summary>
+        private uint FilterSubBoundsWord(uint bits, int baseIndex, float3 rayOrigin, float3 rayDir,
+            float limitT)
+        {
+            uint kept = 0u;
+            while (bits != 0u)
+            {
+                int bit = (int)math.firstbitlow(bits);
+                bits &= bits - 1u;
+                int i = baseIndex + bit;
+                if (RayTouchesSubBounds(i, rayOrigin, rayDir, limitT))
+                    kept |= 1u << bit;
+            }
+            return kept;
         }
 
         /// <summary>
@@ -5675,6 +5734,24 @@ namespace DivisionEngine
                     math.saturate((float)leafCandidates / 8f),
                     hit,
                     1f);
+            }
+            else if (debugMode == 36) // DSDF sub-bounds: R=has grid, G=ray touches cells, B=DSDF hit
+            {
+                uint2 idData = entityIdBuffer[pixel.x + pixel.y * (int)width];
+                float4 color = new float4(0f, 0f, 0f, 1f);
+                if (idData.x != uint.MaxValue && (int)idData.x < sdfObjects.Length)
+                {
+                    int objectIndex = (int)idData.x;
+                    SDFObjectDTO sdf = sdfObjects[objectIndex];
+                    if (sdf.type == 16)
+                    {
+                        bool has = ((int)sdf.parameters.x & DSDF_FLAG_SUB_BOUNDS) != 0;
+                        bool touches = has && RayTouchesSubBounds(objectIndex, rayOrigin, rayDir,
+                            worldData[0].farPlane + 0.01f);
+                        color = new float4(has ? 1f : 0f, touches ? 1f : 0f, 1f, 1f);
+                    }
+                }
+                outputTexture[pixel] = color;
             }
         }
 

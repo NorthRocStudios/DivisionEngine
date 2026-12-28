@@ -36,6 +36,7 @@ namespace DivisionEngine.Editor
             Check("registry discovers built-in nodes", RegistryDiscoversNodes);
             Check("float + add evaluates", AddEvaluates);
             Check("numeric math nodes evaluate floats and vectors", NumericMathNodesEvaluate);
+            Check("dot and cross product nodes evaluate vectors", VectorProductNodesEvaluate);
             Check("trig nodes evaluate floats and vectors", TrigNodesEvaluate);
             Check("unconnected inputs use defaults", InputDefaultsEvaluate);
             Check("type incompatible connections are rejected", TypeCompatibilityIsEnforced);
@@ -86,6 +87,7 @@ namespace DivisionEngine.Editor
             [
                 "FloatNode", "AddNode", "SubtractNode", "MultiplyNode", "DivideNode",
                 "ModuloNode", "RoundNode", "LerpNode", "InverseLerpNode",
+                "DotProductNode", "CrossProductNode",
                 "SinNode", "CosNode", "TangentNode", "AsinNode", "AcosNode", "AtanNode",
                 "Vector3Node", "Vector4Node", "ColorNode",
                 "QuaternionToEulerNode", "EulerToQuaternionNode",
@@ -118,6 +120,66 @@ namespace DivisionEngine.Editor
             if (!NodeTypeRegistry.TryCreate(add.TypeId, out Node? node, out string? error))
                 return (false, error);
             return (node is AddNode, null);
+        }
+
+        private static (bool, string?) VectorProductNodesEvaluate()
+        {
+            static Vector3Node MakeVector(float x, float y, float z)
+            {
+                Vector3Node node = new();
+                node.Inputs[0].DefaultValue = x;
+                node.Inputs[1].DefaultValue = y;
+                node.Inputs[2].DefaultValue = z;
+                return node;
+            }
+
+            NodeGraph graph = new("vector-products");
+            Vector3Node left = MakeVector(1f, 2f, 3f);
+            Vector3Node right = MakeVector(4f, 5f, 6f);
+            DotProductNode dot = new();
+            CrossProductNode cross = new();
+            graph.AddNode(left);
+            graph.AddNode(right);
+            graph.AddNode(dot);
+            graph.AddNode(cross);
+            if (!graph.TryConnect(left.Outputs[0], dot.FindPort("A", NodePortDirection.Input),
+                    out _, out string? error) ||
+                !graph.TryConnect(right.Outputs[0], dot.FindPort("B", NodePortDirection.Input),
+                    out _, out error) ||
+                !graph.TryConnect(left.Outputs[0], cross.FindPort("A", NodePortDirection.Input),
+                    out _, out error) ||
+                !graph.TryConnect(right.Outputs[0], cross.FindPort("B", NodePortDirection.Input),
+                    out _, out error))
+                return (false, error);
+            if (!graph.TryEvaluateOutput(dot.Outputs[0], out object? dotValue, out error))
+                return (false, error);
+            if (dotValue is not float dotResult || MathF.Abs(dotResult - 32f) > 1e-5f)
+                return (false, $"Dot product returned {dotValue}, expected 32");
+            if (dot.ResolveOutputDataType(dot.Outputs[0]).Kind != NodeValueKind.Float)
+                return (false, "dot product output did not resolve to Float");
+            if (!graph.TryEvaluateOutput(cross.Outputs[0], out object? crossValue, out error))
+                return (false, error);
+            if (cross.ResolveOutputDataType(cross.Outputs[0]).Kind != NodeValueKind.Vector3)
+                return (false, "cross product output did not resolve to Vector3");
+            if (crossValue is not float3 crossResult ||
+                MathF.Abs(crossResult.x + 3f) > 1e-5f ||
+                MathF.Abs(crossResult.y - 6f) > 1e-5f ||
+                MathF.Abs(crossResult.z + 3f) > 1e-5f)
+                return (false, $"Cross product returned {crossValue}, expected (-3, 6, -3)");
+
+            // Products also work when inputs are defaulted on the node itself.
+            DotProductNode defaults = new();
+            CrossProductNode defaultCross = new();
+            graph.AddNode(defaults);
+            graph.AddNode(defaultCross);
+            if (!graph.TryEvaluateOutput(defaults.Outputs[0], out object? defaultDot, out error) ||
+                defaultDot is not float defaultDotResult || MathF.Abs(defaultDotResult) > 1e-5f)
+                return (false, $"default dot product returned {defaultDot}");
+            if (!graph.TryEvaluateOutput(defaultCross.Outputs[0], out object? defaultCrossValue, out error) ||
+                defaultCrossValue is not float3 defaultCrossResult ||
+                MathF.Abs(defaultCrossResult.z - 1f) > 1e-5f)
+                return (false, $"default cross product returned {defaultCrossValue}");
+            return (true, null);
         }
 
         private static (bool, string?) TrigNodesEvaluate()

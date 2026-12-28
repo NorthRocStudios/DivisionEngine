@@ -64,9 +64,10 @@ namespace DivisionEngine.Rendering
         [ShaderResource] public StructuredBuffer<SDFObjectDTO> sdfObjects;
 
         /// <summary>
-        /// World-space leaf-bound AABB lobes for certified DSDF instances (the per-leaf
-        /// mask bounds built by DsdfLeafBoundsBuilder). Addressed by the object's
-        /// <c>dsdfLeafBoundOffset</c>/<c>dsdfLeafBoundCount</c>.
+        /// World-space DSDF AABB records. Certified instances use leaf-bound lobes
+        /// (addressed by <c>dsdfLeafBoundOffset</c>/<c>dsdfLeafBoundCount</c>); uncertified
+        /// instances with conservative sub-bounds use whole-object cells appended to the
+        /// same table (addressed by <c>dsdfSubBoundOffset</c>/<c>dsdfSubBoundCount</c>).
         /// </summary>
         [ShaderResource] public StructuredBuffer<DsdfLeafBound> dsdfLeafBounds;
 
@@ -237,19 +238,33 @@ namespace DivisionEngine.Rendering
 
                 if (obj.type == 16)
                 {
-                    // DSDF: the runtime culling envelope is the union of the per-leaf AABB
-                    // lobes (RayCandidateMask tests each leaf bound separately). Draw every
-                    // lobe cyan and the union envelope amber. An uncertified DSDF has no
-                    // leaf bounds, so draw its world culling sphere's box instead (the old
-                    // local-radius fallback was 10x too big on a scaled instance).
+                    // DSDF: certified programs expose per-leaf AABB lobes; uncertified
+                    // programs with sub-bounds expose conservative whole-object cells. Both
+                    // live in dsdfLeafBounds, so draw every cell/lobe cyan and the union
+                    // envelope amber. With neither (sub-bounds disabled or unsupported),
+                    // fall back to the gray culling-sphere box.
+                    int boundOffset = -1;
+                    int boundCount = 0;
                     if (obj.dsdfLeafBoundCount > 0 && obj.dsdfLeafBoundOffset >= 0 &&
                         obj.dsdfLeafBoundOffset + obj.dsdfLeafBoundCount <= (int)dsdfLeafBounds.Length)
                     {
+                        boundOffset = obj.dsdfLeafBoundOffset;
+                        boundCount = obj.dsdfLeafBoundCount;
+                    }
+                    else if (obj.dsdfSubBoundCount > 0 && obj.dsdfSubBoundOffset >= 0 &&
+                        obj.dsdfSubBoundOffset + obj.dsdfSubBoundCount <= (int)dsdfLeafBounds.Length)
+                    {
+                        boundOffset = obj.dsdfSubBoundOffset;
+                        boundCount = obj.dsdfSubBoundCount;
+                    }
+
+                    if (boundCount > 0)
+                    {
                         float3 unionMin = new float3(1e30f);
                         float3 unionMax = new float3(-1e30f);
-                        for (int k = 0; k < obj.dsdfLeafBoundCount; k++)
+                        for (int k = 0; k < boundCount; k++)
                         {
-                            DsdfLeafBound leaf = dsdfLeafBounds[obj.dsdfLeafBoundOffset + k];
+                            DsdfLeafBound leaf = dsdfLeafBounds[boundOffset + k];
                             if (!IsFinite(leaf.Min.xyz) || !IsFinite(leaf.Max.xyz)) continue;
                             float ld = BoxEdgeDistance(pixel, leaf.Min.xyz, leaf.Max.xyz);
                             if (ld <= THICKNESS)
