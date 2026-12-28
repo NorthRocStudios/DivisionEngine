@@ -1,3 +1,4 @@
+
 //
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
@@ -16,7 +17,6 @@
 //
 // FeatureTest.cs builds the CPU references and compares every output word.
 //
-#pragma warning disable CA1416 // Validate platform compatibility
 
 using DivisionEngine.Graphics;
 

@@ -4,10 +4,10 @@
     Cloud-genera source parity check (no git, no build, no GPU).
 
 .DESCRIPTION
-    Guards the two copied cloud-density implementations against drift after the round-3
+    Guards the two copied cloud-density implementations against drift after the
     cloud-genera redesign. It reads the sources directly:
 
-      * the samplers block (the three manual 8-load trilinear samplers plus the doc 07
+      * the samplers block (the three manual 8-load trilinear samplers plus the
         hardware SampleLevel branch guarded by CLOUD_MIPS_STATIC) must be textually identical
         between SkyDetailShader.cs and AtmosphereLutsShader.cs inside the
         <cloud-parity:samplers> markers; the block must contain both paths and no
@@ -98,7 +98,7 @@ function Compare-ParityBlock {
 
 Compare-ParityBlock 'samplers'
 
-# Doc 07: the samplers block carries the pre-07 8-load path (CLOUD_MIPS_STATIC == 0)
+# The samplers block carries the manual 8-load path (CLOUD_MIPS_STATIC == 0)
 # and the hardware SampleLevel path (CLOUD_MIPS_STATIC != 0), a compile-time switch.
 # The block hash above proves the two
 # shaders match; these checks prove both branches exist and the old path stays guarded.
@@ -106,7 +106,7 @@ $samplerBlock = Get-NormalizedBlock -Text $skyText -Name 'samplers'
 if ($null -ne $samplerBlock) {
     $sampleLevelCount = ([regex]::Matches($samplerBlock, '\.SampleLevel\(')).Count
     if ($sampleLevelCount -ne 3) {
-        $failures.Add("doc 07 samplers block: expected 3 .SampleLevel( calls (base/detail/wisp), found $sampleLevelCount")
+        $failures.Add("samplers block: expected 3 .SampleLevel( calls (base/detail/wisp), found $sampleLevelCount")
     }
     foreach ($needle in @(
         'if (CLOUD_MIPS_STATIC != 0)',
@@ -119,7 +119,7 @@ if ($null -ne $samplerBlock) {
         'x1 = (x0 + 1) & (CLOUD_BASE_SIZE - 1)'
     )) {
         if (-not $samplerBlock.Contains($needle)) {
-            $failures.Add("doc 07 samplers block is missing '$needle' (CLOUD_MIPS_STATIC branch or old 8-load path missing)")
+            $failures.Add("samplers block is missing '$needle' (CLOUD_MIPS_STATIC branch or old 8-load path missing)")
         }
     }
 }
@@ -181,7 +181,7 @@ foreach ($symbol in $requiredInBoth) {
     if (-not $lutsText.Contains($symbol)) { $failures.Add("AtmosphereLutsShader is missing shared call/constant: $symbol") }
 }
 
-# Doc 03 light transport: both shaders must call the shared two-octave light helper and
+# Light transport: both shaders must call the shared two-octave light helper and
 # carry the debug legacy switch; no old inline phase lobes may survive.
 $lightSymbols = @(
     'CloudGenera.CloudLightSource(', 'CloudGenera.CloudLightSourceLegacy(',
@@ -191,8 +191,8 @@ $lightSymbols = @(
     'cloudShapeV2', 'cloudLayerUnion'
 )
 foreach ($symbol in $lightSymbols) {
-    if (-not $skyText.Contains($symbol)) { $failures.Add("SkyDetailShader is missing doc-03 light symbol: $symbol") }
-    if (-not $lutsText.Contains($symbol)) { $failures.Add("AtmosphereLutsShader is missing doc-03 light symbol: $symbol") }
+    if (-not $skyText.Contains($symbol)) { $failures.Add("SkyDetailShader is missing light transport symbol: $symbol") }
+    if (-not $lutsText.Contains($symbol)) { $failures.Add("AtmosphereLutsShader is missing light transport symbol: $symbol") }
 }
 
 # Old hard km fades and the old per-kind height gradient must be gone from both shaders.

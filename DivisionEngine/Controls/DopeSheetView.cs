@@ -34,7 +34,6 @@ namespace DivisionEngine.Editor
         private const double GroupRowHeight = 22;
         private const double ChannelRowHeight = 18;
         private const double KeyRadius = 4;
-        private const double SnapDistancePixels = 7;
 
         private static readonly Typeface LabelTypeface = new(FontFamily.Default);
         private static readonly Cursor DefaultCursor = new(StandardCursorType.Arrow);
@@ -497,7 +496,7 @@ namespace DivisionEngine.Editor
             string text;
             if (row.Channel.Curve.Length == 0)
             {
-                text = "—";
+                text = "-";
             }
             else
             {

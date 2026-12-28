@@ -26,13 +26,19 @@ namespace DivisionEngine.Rendering.Atmosphere
         private const int CLOUD_BASE_SIZE = 64;
         private const int CLOUD_DETAIL_SIZE = 32;
         private const int CLOUD_WISP_SIZE = 32;
-        // Doc 07 static hardware-sampling A/B switch (both cloud shaders must match):
+        // Static hardware-sampling A/B switch (both cloud shaders must match):
         // 1 = hardware SampleLevel at LOD0, 0 = legacy manual 8-load trilinear.
         // Change both constants and rebuild for the old-path comparison capture.
         private const int CLOUD_MIPS_STATIC = 1;
         private const int CLOUD_CURL_SIZE = 128;
         private const int AERIAL_SIZE = 32;
         private const float AtmosphereSkyCalibration = 0.12f;
+        // materialBuffer.z flags written by the ocean pass: underwater pixels and CTSS
+        // partial pixels that were already colour-blended by the ocean. Both keep the ocean
+        // colour unchanged and receive no cloud composite, aerial perspective or history.
+        private const int MATERIAL_FLAG_UNDERWATER = 0x10;
+        private const int MATERIAL_FLAG_PARTIAL_BLENDED = 0x20;
+        private const int MATERIAL_FLAG_KEEP_SOURCE = MATERIAL_FLAG_UNDERWATER | MATERIAL_FLAG_PARTIAL_BLENDED;
 
         public float width;
         public float height;
@@ -41,7 +47,9 @@ namespace DivisionEngine.Rendering.Atmosphere
         // Mirror of the AtmosphereLutsShader fields needed by the shared cloud helpers.
         public float bottomRadius;
         public float topRadius;
-        public float viewHeight;
+        // True camera radius from the planet centre in km, without the surface clamp.
+        // Cloud shells use this as their ray origin so they stay at world altitude below y=0.
+        public float cloudViewHeight;
         public int cloudsEnabled;
         public int cloudLayerCount;
         public float cloudTime;
@@ -52,33 +60,31 @@ namespace DivisionEngine.Rendering.Atmosphere
         // direct sun term and the light-cone tap subdivision; host sets these every frame.
         public int cloudMsOctaves;
         public int cloudLightConeTapMult;
-        // Debug-only doc 03 old-formula A/B switch (DIVISION_DEBUG_LIGHT_LEGACY=1).
+        // Debug-only old-formula A/B switch (DIVISION_DEBUG_LIGHT_LEGACY=1).
         public int cloudLightLegacy;
-        // Debug-only doc 04 ambient-occlusion A/B switch (--cloud-ao 0|1; default on) and
+        // Debug-only ambient-occlusion A/B switch (--cloud-ao 0|1; default on) and
         // its diagnostic f/AO/density map (DIVISION_DEBUG_CLOUD_AO_MAP=1; 0 = normal).
         public int cloudAo;
         public int cloudAoDebug;
-        // Debug-only doc 31 cloud-shape-v2 A/B switch (--cloud-shape-v2 on|off; default on).
+        // Debug-only cloud-shape-v2 A/B switch (--cloud-shape-v2 on|off; default on).
         public int cloudShapeV2;
-        // Debug-only doc 32B shared-layer union A/B switch (--cloud-layer-union on|off;
+        // Debug-only shared-layer union A/B switch (--cloud-layer-union on|off;
         // default on; only active for cloudShapeV2 != 0 with >= 2 active layers).
         public int cloudLayerUnion;
-        // Doc 05 cloud aerial-perspective A/B switch and diagnostic depth/Tf map
+        // Cloud aerial-perspective A/B switch and diagnostic depth/Tf map
         // (--cloud-aerial 0|1; DIVISION_DEBUG_CLOUD_AERIAL_MAP=1).
         public int cloudAerial;
         public int cloudAerialDebug;
         public int aerialEnabled;
         public float aerialStrength;
-        public int cloudShadows;
-        public float cloudShadowStrength;
-        // Deck wisp detail (doc 28): altocumulus wisp-detail blend weight; 0 = old path.
+        // Deck wisp detail: altocumulus wisp-detail blend weight; 0 = old path.
         public float cloudDetailWisp;
-        // Camera world XZ in km (doc 30): cloud noise is world-anchored, not camera-anchored.
+        // Camera world XZ in km: cloud noise is world-anchored, not camera-anchored.
         public float2 cloudWorldOffset;
         // Footprint-LOD inputs: tan(field-of-view / 2) and the consuming pass's height in pixels.
         public float camScreenDist;
         public float cloudLodResolution;
-        // Doc 12 tier budget: footprint LOD bias multiplier (1 = Medium; >1 coarser detail) and
+        // Tier budget: footprint LOD bias multiplier (1 = Medium; >1 coarser detail) and
         // a cap on self-shadow cone taps per sample (0 = per-kind uncapped).
         public float cloudLodBias;
         public int cloudLightTapCap;
@@ -95,22 +101,22 @@ namespace DivisionEngine.Rendering.Atmosphere
         public float3 prevCamUp;
         public float prevCamScreenDist;
         public float prevAspect;
-        // Doc 31 follow-up: world-space camera positions (km) for depth-aware history
+        // World-space camera positions (km) for depth-aware history
         // reprojection under lateral translation (see the temporal block in Execute).
         public float3 camOriginKm;
         public float3 prevCamOriginKm;
-        // Doc 08: 3x3 variance clip, depth-consistency gate and weight-cap uniforms
+        // 3x3 variance clip, depth-consistency gate and weight-cap uniforms
         // (host-set every frame; clip/depth default 1; weight cap .90 unless overridden).
         public int cloudTemporalClip;
         public float cloudTemporalClipK;
         public int cloudTemporalDepth;
         public float cloudHistoryWeightCap;
-        // Doc 08 depth-gate fallback knobs: tolerance multiplier (default 1.0) and weight
+        // Depth-gate fallback knobs: tolerance multiplier (default 1.0) and weight
         // scale (>0 scales the weight instead of rejecting; 0 = reject; default 0).
         public float cloudTemporalDepthTolerance;
         public float cloudTemporalDepthWeightScale;
 
-        // Doc 09: half-resolution cloud trace. cloudResScale < 1 means the TraceClouds
+        // Half-resolution cloud trace. cloudResScale < 1 means the TraceClouds
         // dispatch runs at cloudTraceWidth x cloudTraceHeight (the raw targets); the
         // ResolveClouds upsample still runs full res and derives its 3x3 clip from the half
         // raw. The host forces cloudResScale == 1 for clear-sky/no-layer paths so the
@@ -123,6 +129,8 @@ namespace DivisionEngine.Rendering.Atmosphere
         [ShaderResource] public Texture2D<float4> inputColor;
         [ShaderResource] public Buffer<uint2> entityIdBuffer;
         [ShaderResource] public Texture2D<float4> depthNormals;
+        // materialBuffer.z carries the ocean underwater flag (bit 4) and low SDF flags.
+        [ShaderResource] public Texture2D<float4> materialBuffer;
         [ShaderResource] public Texture2D<float4> primaryPosition;
         [ShaderResource] public Texture2D<float4> clearSkyView;
         [ShaderResource] public Texture2D<float4> transmittanceLut;
@@ -137,7 +145,7 @@ namespace DivisionEngine.Rendering.Atmosphere
         [ShaderResource] public RWTexture2D<float4> historyWrite;
         [ShaderResource] public RWTexture2D<float4> historyMetaWrite;
         [ShaderResource] public RWTexture2D<float4> outputTexture;
-        // Doc 08 Trace->Resolve split: TraceClouds writes raw cloud C/T (rgb = C, a = T) and
+        // Trace->Resolve split: TraceClouds writes raw cloud C/T (rgb = C, a = T) and
         // the packed mean depths; ResolveClouds reads them and never re-marches. The host
         // parks the unused SRV/UAV field of each pair on a 1x1 dummy target because
         // DivisionShader rejects the same resource bound as both SRV and UAV in one dispatch.
@@ -242,7 +250,7 @@ namespace DivisionEngine.Rendering.Atmosphere
         }
 
         /// <summary>
-        /// Doc 05 cloud-only aerial-perspective transmittance factor from the opacity-weighted
+        /// Cloud-only aerial-perspective transmittance factor from the opacity-weighted
         /// mean cloud depth (km). 1 = no haze, 0 = the cloud melts fully into the sky. Uses
         /// the same aerialMaxKm mapping and strength as the geometry path above.
         /// </summary>
@@ -420,7 +428,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             float dome = 1f - math.smoothstep(0.62f, 1f, f);
             float shape = CloudGenera.ShapeAmplitude(c, cov, cloudShapeV2) * baseRamp * dome;
 
-            // Doc 31: under v2 the top follows the column coverage field (CumulusTopSlab)
+            // Under v2 the top follows the column coverage field (CumulusTopSlab)
             // instead of the single fixed dome (the 0.45..1.0 top heightfield).
             if (cloudShapeV2 != 0)
                 shape = CloudGenera.ShapeAmplitude(c, cov, cloudShapeV2) * baseRamp
@@ -434,13 +442,13 @@ namespace DivisionEngine.Rendering.Atmosphere
             float hi = CloudGenera.WORLEY_MEAN;
             if (CloudGenera.LodVisible(footKm, detailTile))
                 hi = CloudGenera.DetailHi(SampleCloudDetail(qd), footKm, detailTile);
-            // Doc 29: second detail scale, distorted by the 2D curl field on the xz plane.
+            // Second detail scale, distorted by the 2D curl field on the xz plane.
             float detailTile2 = detailTile * CloudGenera.DETAIL2_TILE_MUL;
             if (CloudGenera.LodVisible(footKm, detailTile2))
             {
                 float2 curl = SampleCloudCurl(new float2(qd.x, qd.z) * CloudGenera.CURL_FREQ);
                 float3 qd2 = qd * (detailTile / detailTile2);
-                // Doc 31: HZD fades the curl displacement out toward the layer top, *(1-f).
+                // HZD fades the curl displacement out toward the layer top, *(1-f).
                 float curlFade = cloudShapeV2 != 0 ? CloudGenera.DetailCurlFade(f) : 1f;
                 qd2.x += curl.x * CloudGenera.DETAIL_CURL_WARP * curlFade;
                 qd2.z += curl.y * CloudGenera.DETAIL_CURL_WARP * curlFade;
@@ -459,7 +467,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             wi = math.lerp(wi, 1f - wi, math.saturate(f * 10f));
             hi = math.lerp(hi, wi, CloudGenera.WispMix(layer.kind));
 
-            // Doc 31 v2: coverage-weighted value erosion with the source-faithful
+            // V2: coverage-weighted value erosion with the source-faithful
             // gamma/gain (ErodeValueV2); the old constants stay on the OF/OFF path.
             if (cloudShapeV2 != 0)
                 return CloudGenera.ErodeValueV2(shape, hi, layer.erosion, cov) * layer.density;
@@ -510,7 +518,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 float4 d = SampleCloudDetail(new float3(pD, 0.43f + 0.21f * math.frac(layer.seed)));
                 hi = CloudGenera.DetailHi(d, footKm, detailTile);
             }
-            // Doc 29: a second, higher-frequency detail octave (tile x 0.37), curl-warped.
+            // A second, higher-frequency detail octave (tile x 0.37), curl-warped.
             float detailTile2 = detailTile * CloudGenera.DETAIL2_TILE_MUL;
             if (CloudGenera.LodVisible(footKm, detailTile2))
             {
@@ -519,7 +527,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 float4 d2 = SampleCloudDetail(new float3(pD2, 0.61f + 0.17f * math.frac(layer.seed)));
                 hi = math.saturate(hi + (CloudGenera.DetailHi(d2, footKm, detailTile2) - CloudGenera.WORLEY_MEAN) * CloudGenera.DETAIL2_MIX);
             }
-            // Doc 28: altocumulus takes the finer wisp volume as an extra detail layer.
+            // Altocumulus takes the finer wisp volume as an extra detail layer.
             // One wisp read per detail step, footprint-guarded exactly like cumulus; no
             // other deck kind reads it (DeckWispMix is 0 there).
             float wispMix = CloudGenera.DeckWispMix(layer.kind, cloudDetailWisp);
@@ -538,7 +546,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             return CloudGenera.ErodeValue(shape, hi, layer.erosion) * layer.density;
         }
 
-        // Doc 31 Stage B: altocumulus is a real 3-D deck - base volume, detail and wisp
+        // Altocumulus is a real 3-D deck - base volume, detail and wisp
         // all use the altitude axis (plus the 3x vertical stretch) instead of DeckDensity's
         // fixed-y 2-D slice. Same lookup count as the old deck path; kind 3 only (v2 on).
         private float AltocumulusDensity(CloudLayerDTO layer, float2 h, float f, float altitude,
@@ -573,7 +581,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             float c = CloudGenera.Cover(sh, cov);
             if (c <= 0.001f) return 0f;
 
-            // Flat base + noise-driven per-column top (Stage A slab); the 3-D base
+            // Flat base + noise-driven per-column top (top-heightfield slab); the 3-D base
             // volume supplies the billows and overhangs inside the envelope.
             float baseRamp = math.smoothstep(0f, CloudGenera.DeckBaseSoft(layer.kind), f);
             float shape = CloudGenera.ShapeAmplitude(c, cov, cloudShapeV2) * baseRamp
@@ -600,7 +608,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             }
             hi = math.lerp(hi, 1f - hi, math.saturate(f * 10f));
 
-            // Altocumulus wisp detail (doc 28), now a 3-D lookup as well.
+            // Altocumulus wisp detail, now a 3-D lookup as well.
             float wispMix = CloudGenera.DeckWispMix(layer.kind, cloudDetailWisp);
             if (wispMix > 0.001f)
             {
@@ -676,7 +684,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             }
             return shape * layer.density;
         }
-        // Doc 32A: stratocumulus is its own 3-D cell/roll deck - the 3-D base, warp,
+        // Stratocumulus is its own 3-D cell/roll deck - the 3-D base, warp,
         // detail, detail2 and wisp all sample the altitude axis. Kind 1 only (v2 on).
         private float StratocumulusDensity(CloudLayerDTO layer, float2 h, float f, float altitude,
             bool useDetail, float footKm, float noiseScale)
@@ -753,7 +761,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             return CloudGenera.ErodeValueV2(shape, hi, layer.erosion, cov) * layer.density;
         }
 
-        // Doc 32A: stratus is a soft, wide 3-D layer: same 3-D coordinate recipe as
+        // Stratus is a soft, wide 3-D layer: same 3-D coordinate recipe as
         // altocumulus but a low cell mix (.30), wide base ramp, soft top, halved wisp.
         // Kind 2 only (v2 on).
         private float StratusDensity(CloudLayerDTO layer, float2 h, float f, float altitude,
@@ -831,7 +839,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             return CloudGenera.ErodeValueV2(shape, hi, layer.erosion, cov) * layer.density;
         }
 
-        // Doc 32A: cirrus is a true 3-D two-sheet volume - a wind-stretched veil sheet
+        // Cirrus is a true 3-D two-sheet volume - a wind-stretched veil sheet
         // (A) and the 0.42x strand sheet (B), both sampled on the altitude axis, plus a
         // 3-D wisp fibre field and 3-D detail/detail2. Kind 4 only (v2 on); no light cone.
         private float CirrusVolumeDensity(CloudLayerDTO layer, float2 h, float f, float altitude,
@@ -920,7 +928,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             return CloudGenera.ErodeValueV2(shape, hi, layer.erosion, cov) * layer.density;
         }
 
-        // Doc 13: cumulonimbus = tall 3-D tower + wide anvil cap. Tower reuses the cumulus
+        // Cumulonimbus = tall 3-D tower + wide anvil cap. Tower reuses the cumulus
         // 3-D base/warp/detail at 8 km; the cap is ONE extra fixed-y base sample at half
         // frequency, top-heightfielded (.70 + .30*cCap), with a 1.8x wider coverage.
         private float CumulonimbusDensity(CloudLayerDTO layer, float2 h, float f, float altitude,
@@ -1055,7 +1063,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             int taps = CloudGenera.LightConeTaps(layer.kind);
             if (cloudLightTapCap > 0 && taps > cloudLightTapCap) taps = cloudLightTapCap;
             if (taps <= 0) return 0f;
-            // Cloud-lighting follow-up: subdivide the cone (same span, half stride);
+            // Subdivide the cone (same span, half stride);
             // the multiplier is the CloudSettings.cloudLightConeTapMult uniform.
             int tapMult = cloudLightConeTapMult < 1 ? 1 : cloudLightConeTapMult;
             taps *= tapMult;
@@ -1087,7 +1095,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             return SampleTransmittanceToSun(p, sunDir);
         }
         // <cloud-parity:union>
-        // Doc 32B shared-layer union march: pre-march interval factoring + one scalar-cursor
+        // Shared-layer union march: pre-march interval factoring + one scalar-cursor
         // union over all active layers. This block is textually identical in SkyDetailShader
         // and AtmosphereLutsShader; sceneDepthKm (real depth vs 1e20) and orbital (0 vs
         // orbitalView) are parameters, and CloudUnionSunTrans is a per-shader hook outside it.
@@ -1126,7 +1134,12 @@ namespace DivisionEngine.Rendering.Atmosphere
             span = 0f;
             if (layer.enabled == 0 || layer.thickness <= 0f || layer.coverage <= 0f) return false;
 
-            float camAlt = viewHeight - bottomRadius;
+            float camAlt = cloudViewHeight - bottomRadius;
+            // A camera below the sea-level datum is inside the planet sphere. Downward and
+            // level rays would see antipodal shells through the planet, so they get no cloud;
+            // upward rays pass through the datum to the shells above and skip the planet clip.
+            bool belowSurface = camAlt < 0f;
+            if (belowSurface && rd.y <= 0f) return false;
             insideWeight = CloudGenera.InsideCloudWeight(camAlt, layer.baseAltitude, layer.thickness);
             float horizonBlend = orbital != 0 ? 1f : math.saturate(
                 (camAlt - (layer.baseAltitude - CloudGenera.INSIDE_CLOUD_ALTITUDE_BLEND_KM)) /
@@ -1159,8 +1172,11 @@ namespace DivisionEngine.Rendering.Atmosphere
             spanFadeWeight = insideWeight * math.saturate(
                 capOver / CloudGenera.INSIDE_CLOUD_CAP_BLEND_KM);
             tEnd = math.lerp(tEnd, math.min(tEnd, cappedEnd), insideWeight);
-            float tPlanet = RaySphereNearest(ro, rd, bottomRadius);
-            if (tPlanet > 0f) tEnd = math.min(tEnd, tPlanet);
+            if (!belowSurface)
+            {
+                float tPlanet = RaySphereNearest(ro, rd, bottomRadius);
+                if (tPlanet > 0f) tEnd = math.min(tEnd, tPlanet);
+            }
             if (tEnd <= tStart) return false;
 
             span = tEnd - tStart;
@@ -1433,11 +1449,12 @@ namespace DivisionEngine.Rendering.Atmosphere
 
             // Fade clouds out through the last few degrees above the horizon. Grazing rays
             // cut a huge span of the shell and the coarse march aliases into a blocky band there.
-            // Doc 30: the horizon fade exists for a camera BELOW the layer (grazing rays
+            // The horizon fade exists for a camera BELOW the layer (grazing rays
             // cut a huge span and alias). Once the camera is inside or above the layer, the
             // same fade kills every downward/near-horizontal view (clouds get cut off), so
             // only apply it from below.
-            float camAlt = viewHeight - bottomRadius;
+            float camAlt = cloudViewHeight - bottomRadius;
+            if (camAlt < 0f && rd.y <= 0f) return new float3(0f);
             float insideWeight = CloudGenera.InsideCloudWeight(camAlt, layer.baseAltitude, layer.thickness);
             // The horizon fade used to switch from 0 to full at exactly baseAltitude. Blend it
             // in over the approach so the whole low band cannot flip in one frame.
@@ -1487,8 +1504,11 @@ namespace DivisionEngine.Rendering.Atmosphere
             // Downward rays from below a layer first cross the planet before reaching
             // that layer's far-side shell exit. Stop at the surface so the march does not
             // render an inverted antipodal copy of the layer through the Earth.
-            float tPlanet = RaySphereNearest(ro, rd, bottomRadius);
-            if (tPlanet > 0f) tEnd = math.min(tEnd, tPlanet);
+            if (camAlt >= 0f)
+            {
+                float tPlanet = RaySphereNearest(ro, rd, bottomRadius);
+                if (tPlanet > 0f) tEnd = math.min(tEnd, tPlanet);
+            }
             if (tEnd <= tStart) return new float3(0f);
 
             float span = tEnd - tStart;
@@ -1519,12 +1539,12 @@ namespace DivisionEngine.Rendering.Atmosphere
 
             float3 accum = new float3(0f);
             float trans = 1f;
-            // Doc 04 diagnostic map accumulators (only used when cloudAoDebug != 0).
+            // Diagnostic map accumulators (only used when cloudAoDebug != 0).
             float dbgW = 0f;
             float dbgF = 0f;
             float dbgAo = 0f;
             float dbgD = 0f;
-            // Doc 05 mean cloud depth: opacity-weighted mean march distance (km).
+            // Mean cloud depth: opacity-weighted mean march distance (km).
             float sumW = 0f;
             float sumWt = 0f;
             float soft = math.saturate(layer.lighting);
@@ -1597,6 +1617,15 @@ namespace DivisionEngine.Rendering.Atmosphere
 
             SDFWorldDTO world = worldData[0];
             float4 source = inputColor[pixel];
+            // Ocean-shaded pixels already include their water colour (path absorption and
+            // Snell window, or the ocean's CTSS partial blend). Keep them unchanged.
+            if (((int)materialBuffer[pixel].z & MATERIAL_FLAG_KEEP_SOURCE) != 0)
+            {
+                outputTexture[pixel] = new float4(source.rgb, 1f);
+                historyWrite[pixel] = new float4(0f, 0f, 0f, 1f);
+                historyMetaWrite[pixel] = new float4(0f, 0f, 0f, 0f);
+                return;
+            }
             // Sky pixels have no geometric normal (the SDF G-buffer leaves gba at zero);
             // hit pixels have a unit geometric normal. This mask is written by the same
             // primary dispatch as the colour, so it is always in sync with the frame.
@@ -1642,7 +1671,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             float dbgDens = 0f;
             float depthWeightSum = 0f;
             float depthMoment = 0f;
-            // Doc 31 follow-up: opacity-weighted cloud depth for history reprojection.
+            // Opacity-weighted cloud depth for history reprojection.
             float reprojDepthSum = 0f;
             float reprojWeightSum = 0f;
 
@@ -1653,9 +1682,9 @@ namespace DivisionEngine.Rendering.Atmosphere
                 int jf = frameIndex & 255;
                 float viewJitter = math.frac(ign + jf * 0.61803398875f);
                 float lightJitter = math.frac(ign + jf * 0.7548776662f + 0.5f);
-                float3 ro = new float3(0f, viewHeight, 0f);
+                float3 ro = new float3(0f, cloudViewHeight, 0f);
                 float cosSunView = math.dot(rayDir, sunDir);
-                // Doc 32B shared-layer union march: default on for cloudShapeV2 != 0 with
+                // Shared-layer union march: default on for cloudShapeV2 != 0 with
                 // >= 2 active layers. Single-active / union-off / v2-off keeps the old
                 // per-layer IntegrateCloudLayer + mean-depth sort path below exactly.
                 bool unionOn = cloudShapeV2 != 0 && cloudLayerUnion != 0 && cloudLayerCount > 1;
@@ -1740,7 +1769,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 }
             }
 
-            // Doc 04 diagnostic map (DIVISION_DEBUG_CLOUD_AO_MAP=1): R = opacity-weighted
+            // Diagnostic map (DIVISION_DEBUG_CLOUD_AO_MAP=1): R = opacity-weighted
             // mean f, G = opacity-weighted mean AO multiplier, B = weighted normalized
             // density. Debug only (cloudAoDebug = 0 in normal renders); writes no history.
             if (cloudAoDebug != 0)
@@ -1752,7 +1781,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 return;
             }
 
-            // Doc 05 diagnostic map (DIVISION_DEBUG_CLOUD_AERIAL_MAP=1): R = mean cloud depth
+            // Diagnostic map (DIVISION_DEBUG_CLOUD_AERIAL_MAP=1): R = mean cloud depth
             // / 32 km, G = aerial transmittance Tf (1 = no haze), B = cloud opacity 1 - T.
             // Debug only (cloudAerialDebug = 0 in normal renders); writes no history.
             if (cloudAerialDebug != 0)
@@ -1782,7 +1811,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     // reprojected at infinity (basis only), exact for rotation but not for
                     // translation: cloud history lagged/smeared while strafing. Rebuild the
                     // previous view direction from this pixel's opacity-weighted mean cloud
-                    // depth (depthMoment/depthWeightSum, already accumulated for doc 05).
+                    // depth (depthMoment/depthWeightSum, already accumulated for the aerial mean).
                     // meanDepth 0 (no cloud) reduces exactly to rayDir, so rotation-only
                     // behaviour is unchanged. CPU parallax gating is unchanged.
                     float meanDepthKm = reprojWeightSum > 1e-6f ? reprojDepthSum / reprojWeightSum
@@ -1821,7 +1850,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                                 // Cloud-only change gate: a transmittance jump means a newly opaque
                                 // cloud; a relative in-scatter jump catches thin cirrus where T is near 1.
                                 // Thresholds sit above the single-sample jitter noise so the gate only
-                                // rejects real changes (the design's 0.25/0.5 thresholds fired too often).
+                                // rejects real changes (the earlier 0.25/0.5 thresholds fired too often).
                                 float relNow = math.abs(lumH - lumC) / math.max(lumC, 1e-4f);
                                 if (tDelta > 0.75f || relNow > 4f) weight = 0f;
                                 else if (tDelta > 0.5f || relNow > 2f) weight *= 0.25f;
@@ -1844,7 +1873,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 historyMetaWrite[pixel] = new float4(0f, 0f, 0f, 0f);
             }
 
-            // Doc 05 cloud-only aerial perspective: after the temporal resolve (history keeps
+            // Cloud-only aerial perspective: after the temporal resolve (history keeps
             // the un-AP'd C/T) and before the final composite. AP is deterministic per frame.
             // Blend only the cloud delta: C' = Tf*C, T' = 1 - Tf*(1-T) => out = S + Tf*(C-(1-T)S).
             // Tf == 1 (near cloud / aerial off) skips the arithmetic so the old output is exact.
@@ -1893,6 +1922,18 @@ namespace DivisionEngine.Rendering.Atmosphere
             if (pixel.x >= (int)width || pixel.y >= (int)height) return;
 
             SDFWorldDTO world = worldData[0];
+            // Ocean-shaded pixels keep the ocean colour: hand ResolveClouds an empty raw
+            // result and invalidate history so no earlier cloud is reprojected over water.
+            if (((int)materialBuffer[pixel].z & MATERIAL_FLAG_KEEP_SOURCE) != 0)
+            {
+                cloudRawWrite[pixel] = new float4(0f, 0f, 0f, 1f);
+                cloudRawDepthWrite[pixel] = new float4(0f, 0f, 0f, 0f);
+                historyWrite[pixel] = new float4(0f, 0f, 0f, 1f);
+                historyMetaWrite[pixel] = new float4(0f, 0f, 0f, 0f);
+                if (cloudAoDebug != 0 || cloudAerialDebug != 0)
+                    outputTexture[pixel] = new float4(inputColor[pixel].rgb, 1f);
+                return;
+            }
             // Sky pixels have no geometric normal (the SDF G-buffer leaves gba at zero);
             // hit pixels have a unit geometric normal. This mask is written by the same
             // primary dispatch as the colour, so it is always in sync with the frame.
@@ -1938,7 +1979,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             float dbgDens = 0f;
             float depthWeightSum = 0f;
             float depthMoment = 0f;
-            // Doc 31 follow-up: opacity-weighted cloud depth for history reprojection.
+            // Opacity-weighted cloud depth for history reprojection.
             float reprojDepthSum = 0f;
             float reprojWeightSum = 0f;
 
@@ -1949,9 +1990,9 @@ namespace DivisionEngine.Rendering.Atmosphere
                 int jf = frameIndex & 255;
                 float viewJitter = math.frac(ign + jf * 0.61803398875f);
                 float lightJitter = math.frac(ign + jf * 0.7548776662f + 0.5f);
-                float3 ro = new float3(0f, viewHeight, 0f);
+                float3 ro = new float3(0f, cloudViewHeight, 0f);
                 float cosSunView = math.dot(rayDir, sunDir);
-                // Doc 32B shared-layer union march: default on for cloudShapeV2 != 0 with
+                // Shared-layer union march: default on for cloudShapeV2 != 0 with
                 // >= 2 active layers. Single-active / union-off / v2-off keeps the old
                 // per-layer IntegrateCloudLayer + mean-depth sort path below exactly.
                 bool unionOn = cloudShapeV2 != 0 && cloudLayerUnion != 0 && cloudLayerCount > 1;
@@ -2036,7 +2077,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 }
             }
 
-            // Doc 04 diagnostic map (DIVISION_DEBUG_CLOUD_AO_MAP=1): R = opacity-weighted
+            // Diagnostic map (DIVISION_DEBUG_CLOUD_AO_MAP=1): R = opacity-weighted
             // mean f, G = opacity-weighted mean AO multiplier, B = weighted normalized
             // density. Debug only (cloudAoDebug = 0 in normal renders); writes no history.
             if (cloudAoDebug != 0)
@@ -2048,7 +2089,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 return;
             }
 
-            // Doc 05 diagnostic map (DIVISION_DEBUG_CLOUD_AERIAL_MAP=1): R = mean cloud depth
+            // Diagnostic map (DIVISION_DEBUG_CLOUD_AERIAL_MAP=1): R = mean cloud depth
             // / 32 km, G = aerial transmittance Tf (1 = no haze), B = cloud opacity 1 - T.
             // Debug only (cloudAerialDebug = 0 in normal renders); writes no history.
             if (cloudAerialDebug != 0)
@@ -2062,9 +2103,9 @@ namespace DivisionEngine.Rendering.Atmosphere
                 return;
             }
 
-            // Doc 08 split: hand raw cloud C/T and both mean-depth statistics to ResolveClouds.
+            // Split: hand raw cloud C/T and both mean-depth statistics to ResolveClouds.
             // cloudRawDepthWrite.x is the full reprojection mean (incl. its luminance fallback),
-            // .y the doc-05 aerial mean, .z the aerial valid flag (was depthWeightSum > 1e-8f), .w 0.
+            // .y the aerial mean, .z the aerial valid flag (was depthWeightSum > 1e-8f), .w 0.
             float reprojMeanKm = reprojWeightSum > 1e-6f ? reprojDepthSum / reprojWeightSum
                 : (depthWeightSum > 1e-8f ? depthMoment / depthWeightSum : 0f);
             float aerialMeanKm = depthWeightSum > 1e-8f ? depthMoment / depthWeightSum : 0f;
@@ -2077,7 +2118,7 @@ namespace DivisionEngine.Rendering.Atmosphere
         public void TraceCloudsHalf(uint3 id)
         {
             int2 pixel = new int2((int)id.x, (int)id.y);
-            // Doc 09: half-resolution trace. cloudResScale < 1 (host: only when clouds are
+            // Half-resolution trace. cloudResScale < 1 (host: only when clouds are
             // enabled with an enabled layer) dispatches this kernel at cloudTraceWidth x
             // cloudTraceHeight; clear-sky / no-layer paths force cloudResScale == 1 (full).
             bool halfRes = cloudResScale < 0.999f;
@@ -2088,6 +2129,26 @@ namespace DivisionEngine.Rendering.Atmosphere
             else if (pixel.x >= (int)width || pixel.y >= (int)height) return;
 
             SDFWorldDTO world = worldData[0];
+
+            // Underwater flag lookup for the half-res path: map the trace pixel centre to its
+            // full-res pixel. Ocean-shaded pixels get an empty raw result and no clouds.
+            int2 flagPixel = pixel;
+            if (halfRes)
+            {
+                flagPixel = new int2(
+                    math.clamp((int)((pixel.x + 0.5f) * width / cloudTraceWidth), 0, (int)width - 1),
+                    math.clamp((int)((pixel.y + 0.5f) * height / cloudTraceHeight), 0, (int)height - 1));
+            }
+            if (((int)materialBuffer[flagPixel].z & MATERIAL_FLAG_KEEP_SOURCE) != 0)
+            {
+                cloudRawWrite[pixel] = new float4(0f, 0f, 0f, 1f);
+                cloudRawDepthWrite[pixel] = new float4(0f, 0f, 0f, 0f);
+                historyWrite[flagPixel] = new float4(0f, 0f, 0f, 1f);
+                historyMetaWrite[flagPixel] = new float4(0f, 0f, 0f, 0f);
+                if (cloudAoDebug != 0 || cloudAerialDebug != 0)
+                    outputTexture[pixel] = new float4(inputColor[pixel].rgb, 1f);
+                return;
+            }
 
             float2 uv;
             float2 noisePc;
@@ -2110,7 +2171,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             }
             else
             {
-                // Doc 09: map the half-res pixel centre into full-res screen coordinates (same
+                // Map the half-res pixel centre into full-res screen coordinates (same
                 // FOV and aspect as the full-res pass). The full-res TAA jitter is a pixel
                 // offset in full-res units: uv = (pixel+0.5)/traceSize + jitter/fullSize,
                 // then NDC. Aspect below always uses the full-res width/height.
@@ -2186,7 +2247,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             float dbgDens = 0f;
             float depthWeightSum = 0f;
             float depthMoment = 0f;
-            // Doc 31 follow-up: opacity-weighted cloud depth for history reprojection.
+            // Opacity-weighted cloud depth for history reprojection.
             float reprojDepthSum = 0f;
             float reprojWeightSum = 0f;
 
@@ -2197,9 +2258,9 @@ namespace DivisionEngine.Rendering.Atmosphere
                 int jf = frameIndex & 255;
                 float viewJitter = math.frac(ign + jf * 0.61803398875f);
                 float lightJitter = math.frac(ign + jf * 0.7548776662f + 0.5f);
-                float3 ro = new float3(0f, viewHeight, 0f);
+                float3 ro = new float3(0f, cloudViewHeight, 0f);
                 float cosSunView = math.dot(rayDir, sunDir);
-                // Doc 32B shared-layer union march: default on for cloudShapeV2 != 0 with
+                // Shared-layer union march: default on for cloudShapeV2 != 0 with
                 // >= 2 active layers. Single-active / union-off / v2-off keeps the old
                 // per-layer IntegrateCloudLayer + mean-depth sort path below exactly.
                 bool unionOn = cloudShapeV2 != 0 && cloudLayerUnion != 0 && cloudLayerCount > 1;
@@ -2284,7 +2345,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 }
             }
 
-            // Doc 04 diagnostic map (DIVISION_DEBUG_CLOUD_AO_MAP=1): R = opacity-weighted
+            // Diagnostic map (DIVISION_DEBUG_CLOUD_AO_MAP=1): R = opacity-weighted
             // mean f, G = opacity-weighted mean AO multiplier, B = weighted normalized
             // density. Debug only (cloudAoDebug = 0 in normal renders); writes no history.
             if (cloudAoDebug != 0)
@@ -2296,7 +2357,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 return;
             }
 
-            // Doc 05 diagnostic map (DIVISION_DEBUG_CLOUD_AERIAL_MAP=1): R = mean cloud depth
+            // Diagnostic map (DIVISION_DEBUG_CLOUD_AERIAL_MAP=1): R = mean cloud depth
             // / 32 km, G = aerial transmittance Tf (1 = no haze), B = cloud opacity 1 - T.
             // Debug only (cloudAerialDebug = 0 in normal renders); writes no history.
             if (cloudAerialDebug != 0)
@@ -2310,12 +2371,12 @@ namespace DivisionEngine.Rendering.Atmosphere
                 return;
             }
 
-            // Doc 08 split: hand raw cloud C/T and both mean-depth statistics to ResolveClouds.
+            // Split: hand raw cloud C/T and both mean-depth statistics to ResolveClouds.
             // cloudRawDepthWrite.x is the full reprojection mean (incl. its luminance fallback),
-            // .y the doc-05 aerial mean, .z the aerial valid flag (was depthWeightSum > 1e-8f).
-            // Doc 09: .w carries the trace footprint's geometry clip depth in km when the
+            // .y the aerial mean, .z the aerial valid flag (was depthWeightSum > 1e-8f).
+            // .w carries the trace footprint's geometry clip depth in km when the
             // half-res trace is active (0 = sky footprint); ResolveClouds uses it as the
-            // geometry/sky class for the upsample + 3x3 clip. Full-res keeps .w == 0.
+            // geometry/sky class for the upsample + 3x3 clip. Full-res keeps.w == 0.
             float reprojMeanKm = reprojWeightSum > 1e-6f ? reprojDepthSum / reprojWeightSum
                 : (depthWeightSum > 1e-8f ? depthMoment / depthWeightSum : 0f);
             float aerialMeanKm = depthWeightSum > 1e-8f ? depthMoment / depthWeightSum : 0f;
@@ -2335,6 +2396,15 @@ namespace DivisionEngine.Rendering.Atmosphere
 
             SDFWorldDTO world = worldData[0];
             float4 source = inputColor[pixel];
+            // Ocean-shaded pixels keep the ocean's own shading, so no cloud, aerial perspective
+            // or history is applied. Clearing history keeps a later above-water frame clean.
+            if (((int)materialBuffer[pixel].z & MATERIAL_FLAG_KEEP_SOURCE) != 0)
+            {
+                outputTexture[pixel] = new float4(source.rgb, 1f);
+                historyWrite[pixel] = new float4(0f, 0f, 0f, 1f);
+                historyMetaWrite[pixel] = new float4(0f, 0f, 0f, 0f);
+                return;
+            }
             // Sky pixels have no geometric normal (the SDF G-buffer leaves gba at zero);
             // hit pixels have a unit geometric normal. This mask is written by the same
             // primary dispatch as the colour, so it is always in sync with the frame.
@@ -2378,7 +2448,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             float cloudTransmittance = rawCT.a;
             float meanDepthKm = rawDepth.x;
             float aerialMeanKm = rawDepth.y;
-            // Doc 08 mean-depth meta (km): 0 when the current pixel is almost clear (1 - T <= .1).
+            // Mean-depth meta (km): 0 when the current pixel is almost clear (1 - T <= .1).
             float metaDepthKm = (1f - cloudTransmittance) > 0.1f ? meanDepthKm : 0f;
 
             float3 accumC = cloudAccum;
@@ -2389,7 +2459,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             {
                 if (historyValid != 0 && cloudsEnabled != 0 && cloudLayerCount > 0)
                 {
-                    // Doc 08 split: meanDepthKm is the TraceClouds raw reprojection depth
+                    // Split: meanDepthKm is the TraceClouds raw reprojection depth
                     // (cloudRawDepthRead.x); the march accumulators live in TraceClouds now.
                     float3 camDeltaKm = camOriginKm - prevCamOriginKm;
                     float3 prevRayDir = rayDir;
@@ -2409,7 +2479,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                         if (prevUv.x >= 0f && prevUv.x <= 1f && prevUv.y >= 0f && prevUv.y <= 1f)
                         {
                             float4 history = historyRead.SampleLevel(prevUv, 0f);
-                            // Doc 08: one meta sample provides both the count (.x) and the previous
+                            // One meta sample provides both the count (.x) and the previous
                             // frame's mean cloud depth in km (.y; 0 = no depth of record).
                             float4 histMeta = historyMetaRead.SampleLevel(prevUv, 0f);
                             float prevCount = histMeta.x * 16f;
@@ -2478,7 +2548,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                                 }
                                 weight *= validityScale;
 
-                                // Doc 08 mean-depth consistency gate: meta.y is the previous frame's
+                                // Mean-depth consistency gate: meta.y is the previous frame's
                                 // opacity-weighted mean cloud depth (km). A mismatch means the history
                                 // texel belongs to a different depth population (layer swap, silhouette,
                                 // depth-clipped geometry edge), so reject it: weight 0, count 1. The gate
@@ -2488,7 +2558,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                                     (1f - cloudTransmittance) > 0.1f &&
                                     math.abs(prevDepth - meanDepthKm) > cloudTemporalDepthTolerance * math.max(meanDepthKm, 0.5f))
                                 {
-                                    // Doc 08 fallback: weight *= scale (e.g. .25) instead of reject;
+                                    // Fallback: weight *= scale (e.g. .25) instead of reject;
                                     // scale 0 keeps the default reject (weight 0 -> count 1).
                                     if (cloudTemporalDepthWeightScale > 0f)
                                         weight *= cloudTemporalDepthWeightScale;
@@ -2509,7 +2579,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                                     // Cloud-only change gate: a transmittance jump means a newly opaque
                                     // cloud; a relative in-scatter jump catches thin cirrus where T is near 1.
                                     // Thresholds sit above the single-sample jitter noise so the gate only
-                                    // rejects real changes (the design's 0.25/0.5 thresholds fired too often).
+                                    // rejects real changes (the earlier 0.25/0.5 thresholds fired too often).
                                     float relNow = math.abs(lumH - lumC) / math.max(lumC, 1e-4f);
                                     if (tDelta > 0.75f || relNow > 4f) weight = 0f;
                                     else if (tDelta > 0.5f || relNow > 2f) weight *= 0.25f;
@@ -2533,7 +2603,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 historyMetaWrite[pixel] = new float4(0f, 0f, 0f, 0f);
             }
 
-            // Doc 05 cloud-only aerial perspective: after the temporal resolve (history keeps
+            // Cloud-only aerial perspective: after the temporal resolve (history keeps
             // the un-AP'd C/T) and before the final composite. AP is deterministic per frame.
             // Blend only the cloud delta: C' = Tf*C, T' = 1 - Tf*(1-T) => out = S + Tf*(C-(1-T)S).
             // Tf == 1 (near cloud / aerial off) skips the arithmetic so the old output is exact.
@@ -2584,6 +2654,15 @@ namespace DivisionEngine.Rendering.Atmosphere
 
             SDFWorldDTO world = worldData[0];
             float4 source = inputColor[pixel];
+            // Ocean-shaded pixels keep the ocean's own shading, so no cloud, aerial perspective
+            // or history is applied. Clearing history keeps a later above-water frame clean.
+            if (((int)materialBuffer[pixel].z & MATERIAL_FLAG_KEEP_SOURCE) != 0)
+            {
+                outputTexture[pixel] = new float4(source.rgb, 1f);
+                historyWrite[pixel] = new float4(0f, 0f, 0f, 1f);
+                historyMetaWrite[pixel] = new float4(0f, 0f, 0f, 0f);
+                return;
+            }
             // Sky pixels have no geometric normal (the SDF G-buffer leaves gba at zero);
             // hit pixels have a unit geometric normal. This mask is written by the same
             // primary dispatch as the colour, so it is always in sync with the frame.
@@ -2630,7 +2709,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             }
             else
             {
-                // Doc 09: full-res resolve reads the half-res raw targets. Four manual clamped
+                // Full-res resolve reads the half-res raw targets. Four manual clamped
                 // loads at the full-res pixel centre bilinearly upsample C/T and the depth
                 // stats. A tap only contributes when its trace footprint was classified like
                 // this pixel (geometry vs sky) so clipped geometry-footprint values do not
@@ -2675,7 +2754,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     rawDepth = bD;
                 }
             }
-            // Doc 09: rawDepth.z is a 0/1 validity flag per trace texel, so the weighted
+            // RawDepth.z is a 0/1 validity flag per trace texel, so the weighted
             // blend is a validity fraction and rawDepth.y is diluted by invalid taps.
             // Recover the valid-only weighted aerial mean (and gate AP on the fraction).
             if (rawDepth.z > 1e-6f) rawDepth.y = rawDepth.y / rawDepth.z;
@@ -2684,7 +2763,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             float cloudTransmittance = rawCT.a;
             float meanDepthKm = rawDepth.x;
             float aerialMeanKm = rawDepth.y;
-            // Doc 08 mean-depth meta (km): 0 when the current pixel is almost clear (1 - T <= .1).
+            // Mean-depth meta (km): 0 when the current pixel is almost clear (1 - T <= .1).
             float metaDepthKm = (1f - cloudTransmittance) > 0.1f ? meanDepthKm : 0f;
 
             float3 accumC = cloudAccum;
@@ -2695,7 +2774,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             {
                 if (historyValid != 0 && cloudsEnabled != 0 && cloudLayerCount > 0)
                 {
-                    // Doc 08 split: meanDepthKm is the TraceClouds raw reprojection depth
+                    // Split: meanDepthKm is the TraceClouds raw reprojection depth
                     // (cloudRawDepthRead.x); the march accumulators live in TraceClouds now.
                     float3 camDeltaKm = camOriginKm - prevCamOriginKm;
                     float3 prevRayDir = rayDir;
@@ -2715,7 +2794,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                         if (prevUv.x >= 0f && prevUv.x <= 1f && prevUv.y >= 0f && prevUv.y <= 1f)
                         {
                             float4 history = historyRead.SampleLevel(prevUv, 0f);
-                            // Doc 08: one meta sample provides both the count (.x) and the previous
+                            // One meta sample provides both the count (.x) and the previous
                             // frame's mean cloud depth in km (.y; 0 = no depth of record).
                             float4 histMeta = historyMetaRead.SampleLevel(prevUv, 0f);
                             float prevCount = histMeta.x * 16f;
@@ -2735,7 +2814,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                                     float tSq = 0f;
                                     float tMin = 1e30f;
                                     float tMax = -1e30f;
-                                    // Doc 09: at half-res the 3x3 clip neighbourhood is the 3x3
+                                    // At half-res the 3x3 clip neighbourhood is the 3x3
                                     // block of half-res raw texels around this pixel's half coord;
                                     // class comes from the trace footprint's geometry clip depth.
                                     int clipCenterX = pixel.x;
@@ -2808,7 +2887,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                                 }
                                 weight *= validityScale;
 
-                                // Doc 08 mean-depth consistency gate: meta.y is the previous frame's
+                                // Mean-depth consistency gate: meta.y is the previous frame's
                                 // opacity-weighted mean cloud depth (km). A mismatch means the history
                                 // texel belongs to a different depth population (layer swap, silhouette,
                                 // depth-clipped geometry edge), so reject it: weight 0, count 1. The gate
@@ -2818,7 +2897,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                                     (1f - cloudTransmittance) > 0.1f &&
                                     math.abs(prevDepth - meanDepthKm) > cloudTemporalDepthTolerance * math.max(meanDepthKm, 0.5f))
                                 {
-                                    // Doc 08 fallback: weight *= scale (e.g. .25) instead of reject;
+                                    // Fallback: weight *= scale (e.g. .25) instead of reject;
                                     // scale 0 keeps the default reject (weight 0 -> count 1).
                                     if (cloudTemporalDepthWeightScale > 0f)
                                         weight *= cloudTemporalDepthWeightScale;
@@ -2839,7 +2918,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                                     // Cloud-only change gate: a transmittance jump means a newly opaque
                                     // cloud; a relative in-scatter jump catches thin cirrus where T is near 1.
                                     // Thresholds sit above the single-sample jitter noise so the gate only
-                                    // rejects real changes (the design's 0.25/0.5 thresholds fired too often).
+                                    // rejects real changes (the earlier 0.25/0.5 thresholds fired too often).
                                     float relNow = math.abs(lumH - lumC) / math.max(lumC, 1e-4f);
                                     if (tDelta > 0.75f || relNow > 4f) weight = 0f;
                                     else if (tDelta > 0.5f || relNow > 2f) weight *= 0.25f;
@@ -2863,7 +2942,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 historyMetaWrite[pixel] = new float4(0f, 0f, 0f, 0f);
             }
 
-            // Doc 05 cloud-only aerial perspective: after the temporal resolve (history keeps
+            // Cloud-only aerial perspective: after the temporal resolve (history keeps
             // the un-AP'd C/T) and before the final composite. AP is deterministic per frame.
             // Blend only the cloud delta: C' = Tf*C, T' = 1 - Tf*(1-T) => out = S + Tf*(C-(1-T)S).
             // Tf == 1 (near cloud / aerial off) skips the arithmetic so the old output is exact.

@@ -1,3 +1,4 @@
+
 //
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
@@ -12,7 +13,6 @@
 // multiple bindings, math intrinsics on DivisionMath vectors, helper functions,
 // nested loops with branch/continue, and structured buffers with Length.
 //
-#pragma warning disable CA1416 // Validate platform compatibility
 
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
@@ -301,45 +301,6 @@ namespace DivisionEngine.Editor.CLI
             output[pixel] = new float4(sampled * scaled, 1.0f);
         }
     }
-
-    /// <summary>
-    /// Copies every field of every <c>SDFLightDTO</c> into a float buffer so the CPU can
-    /// verify the structured-buffer layout the renderer relies on. Area lights appended
-    /// fields to that struct, and a mismatch between the C# and HLSL layouts would read the
-    /// light size, epsilon and sample count from the wrong offsets.
-    /// </summary>
-    /// Note: DivisionCompute refuses to translate this for now
-    //[Shader]
-    //public struct LightLayoutProbe
-    //{
-    //    /// <summary>Lights to inspect.</summary>
-    //    [ShaderResource] public StructuredBuffer<SDFLightDTO> lights;
-
-    //    /// <summary>Eight float4 rows per light.</summary>
-    //    [ShaderResource] public RWStructuredBuffer<float4> output;
-
-    //    /// <summary>Writes one light's fields per thread.</summary>
-    //    [Kernel(64, 1, 1)]
-    //    public void Execute(uint3 id)
-    //    {
-    //        uint index = id.x;
-    //        if (index >= (uint)lights.Length) return;
-
-    //        SDFLightDTO light = lights[index];
-    //        uint row = index * 8u;
-    //        output[row + 0u] = new float4(light.type, light.position.x, light.position.y, light.position.z);
-    //        output[row + 1u] = light.rotation;
-    //        output[row + 2u] = light.color;
-    //        output[row + 3u] = new float4(light.intensity, light.radius, light.size.x, light.size.y);
-    //        output[row + 4u] = new float4(light.range, light.epsilon, light.samples, 0f);
-    //        output[row + 5u] = new float4(light.position.x * 2f, light.position.y * 2f, light.position.z * 2f,
-    //            light.rotation.x);
-    //        output[row + 6u] = new float4(light.size.x * 1000f, light.size.y * 1000f, light.epsilon * 1000f,
-    //            light.radius * 1000f);
-    //        output[row + 7u] = new float4(light.color.x * 7f, light.color.y * 11f, light.color.z * 13f,
-    //            light.intensity * 17f);
-    //    }
-    //}
 
     /// <summary>
     /// Reads a typed buffer and writes a typed buffer. Validates

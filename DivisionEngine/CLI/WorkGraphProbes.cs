@@ -1,3 +1,4 @@
+
 //
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
@@ -7,13 +8,11 @@
 //
 // Probe work graphs for `DivisionEngine.Editor.exe --cli compute featuretest`.
 //
-// Both graphs stay inside the verified work-graph slice documented in
-// DivisionTranslate's docs/MIGRATION.md: a broadcasting root that spawns thread
-// nodes, and CPU-supplied input records on a broadcasting entry node. They only
-// compile to lib_6_8 on devices that report shader model 6.8 and Work Graphs
+// Both graphs stay inside the verified work-graph slice: a broadcasting root that
+// spawns thread nodes, and CPU-supplied input records on a broadcasting entry node.
+// They only compile to lib_6_8 on devices that report shader model 6.8 and Work Graphs
 // Tier 1.0; FeatureTest.cs checks Features.SupportsWorkGraphs before compiling.
 //
-#pragma warning disable CA1416 // Validate platform compatibility
 
 using DivisionEngine.Graphics;
 

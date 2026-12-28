@@ -5,7 +5,7 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
-// `--ocean-scene` CLI scene presets (doc 08 section 4.3).
+// `--ocean-scene` CLI scene presets.
 //
 using System;
 using System.Collections.Generic;
@@ -50,20 +50,16 @@ namespace DivisionEngine.Editor
             public bool KeepsTerrain { get; }
         }
 
-        // Starting values from doc 08 section 4.3; tune only with a recorded calibration.
-        // shoreline calibrated 2026-12-26 (Phase 1A): level -88, camera 2.5 m above sea
-        // (0.7 m above ground), pitch -0.05 rad; see
-        // artifacts/ocean-simulation/after/phase1a/calibration/calibration.json.
+        // Framing and sea-datum presets for the built-in ocean scenes. The shoreline camera
+        // sits about 2.5 m above the sea datum and 0.7 m above the ground, pitched slightly down.
         private static readonly ScenePreset[] Presets =
         [
             new("open", 0f, new float3(0f, 30f, 0f), new float3(0f, -0.25f, -1f), keepsTerrain: false),
             new("horizon", 0f, new float3(0f, 2f, 7f), new float3(0f, 0f, -1f), keepsTerrain: false),
             new("shoreline", -88f, new float3(-110f, -85.5f, -70f), new float3(-0.4994f, -0.04998f, 0.8649f), keepsTerrain: true),
-            // Recalibrated for the rebuilt 8 km heightfield trace: -46 (the old short-trace
-            // preset) put the sea above every island summit, so the whole preset flooded.
+            // The sea datum sits below the island summits; a higher datum floods the scene.
             new("island", -65f, new float3(0f, 20f, 7f), new float3(0f, -0.18f, -1f), keepsTerrain: true),
-            // Hero framing of the Ms2SD1 reference: eye ~3 m above mean sea level, pitch -14
-            // deg (the original's 17-28 deg downward gaze), 3/4 across the wind.
+            // Hero framing: eye about 3 m above mean sea level, pitched 14 degrees down.
             new("seascape", 0f, new float3(0f, 3.0f, 6.5f), new float3(0f, -0.25f, -1f), keepsTerrain: false),
         ];
 

@@ -11,7 +11,7 @@ using DivisionEngine.MathLib;
 namespace DivisionEngine.Rendering.Atmosphere
 {
     /// <summary>
-    /// Doc 18 — screen-space sun shafts, pass 1 (half resolution): derives a bright sky /
+    /// Screen-space sun shafts, pass 1 (half resolution): derives a bright sky /
     /// cloud-gap visibility mask from the pre-tonemap atmosphere composite. Sky pixels are
     /// selected by the same depth-normal convention SkyDetailShader uses (no geometry normal =
     /// sky); brightness is luminance above a threshold; the sun-facing term fades the mask
@@ -80,7 +80,7 @@ namespace DivisionEngine.Rendering.Atmosphere
     }
 
     /// <summary>
-    /// Doc 18 — screen-space sun shafts, pass 2 (half resolution): radial blur of the mask
+    /// Screen-space sun shafts, pass 2 (half resolution): radial blur of the mask
     /// toward the sun's screen position. One sample sequence per pixel, offset by a stable
     /// interleaved-gradient-noise jitter so the 32-tap streak does not band.
     /// </summary>
@@ -124,7 +124,7 @@ namespace DivisionEngine.Rendering.Atmosphere
     }
 
     /// <summary>
-    /// Doc 18 — screen-space sun shafts, pass 3 (full resolution): additive warm composite
+    /// Screen-space sun shafts, pass 3 (full resolution): additive warm composite
     /// of the half-res shaft buffer onto the pre-tonemap atmosphere composite. Alpha is
     /// preserved so the sky coverage invariant is unchanged.
     /// </summary>

@@ -94,7 +94,6 @@ namespace DivisionEngine.Editor
 
             // Every pass samples pixel centres so the comparison isolates anti-aliasing,
             // not the phase of the primary ray sample grid.
-            RenderPipeline.ForceCenteredSampling = true;
 
             Console.WriteLine($"smaatest: rendering {width}x{height} no-AA, SMAA and a {width * 2}x{height * 2} reference...");
 
@@ -269,7 +268,6 @@ namespace DivisionEngine.Editor
                   $"settings round-trip {roundTripDetail})");
             DivisionCLI.SetExitCode(pass ? 0 : 1);
             RenderPipeline.DeterministicCapture = false;
-            RenderPipeline.ForceCenteredSampling = false;
             return true;
         }
 

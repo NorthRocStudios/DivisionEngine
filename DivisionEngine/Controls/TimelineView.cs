@@ -72,7 +72,6 @@ namespace DivisionEngine.Editor
         private static readonly IBrush MutedTextBrush = EditorPalette.Brush("Div.Timeline.TrackMuted", "#7A7A7A");
         private static readonly IBrush ButtonHoverBrush = EditorPalette.Brush("Div.Surface.ControlHover", "#3D3D3D");
         private static readonly IBrush TrackSeparatorBrush = EditorPalette.Brush("Div.Border.Subtle", "#222222");
-        private static readonly IBrush ToggleOnBrush = EditorPalette.Brush("Div.Accent.TabIndicator", "#008B8B");
         private static readonly IBrush ToggleWarnBrush = EditorPalette.Brush("Div.Accent.SliderRail", "#646464");
 
         private static readonly IBrush[] TrackColors =

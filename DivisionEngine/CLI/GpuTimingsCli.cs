@@ -20,7 +20,7 @@ using DivisionEngine.Rendering;
 namespace DivisionEngine.Editor
 {
     /// <summary>
-    /// Debug-only per-pass GPU timestamp probe for the whole frame (doc 06).
+    /// Debug-only per-pass GPU timestamp probe for the whole frame.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -96,11 +96,10 @@ namespace DivisionEngine.Editor
                 pipeline.GpuTiming = null;
             }
 
-            // Doc 06 harness fix: report the checkerboard state the measured frames actually
-            // rendered with. Sampling CheckerboardRenderingEnabled before the first frame read
-            // OceanRequiresFullWidth=false and mislabelled the standard ocean-on scene as
-            // checkerboard=true even though every frame was full-width. LastFrameCheckerboard is
-            // captured in RenderFrame after the ocean full-width gate.
+            // Report the checkerboard state the measured frames actually
+            // rendered with. Sampling CheckerboardRenderingEnabled before the first frame can
+            // be wrong when per-frame state changes; LastFrameCheckerboard is captured in
+            // RenderFrame once the frame's parity has been resolved.
             bool checkerboard = pipeline.LastFrameCheckerboard;
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "gputimings: checkerboard={0} (effective state of the measured frames; --no-checkerboard / --checkerboard override the editor setting)",
@@ -219,7 +218,7 @@ namespace DivisionEngine.Editor
                 });
             }
 
-            // Doc 06 P0.2: additive readback detail. Existing schema/keys and the Readback pass
+            // Additive readback detail: existing schema/keys and the Readback pass
             // row are unchanged; this object only adds the copy-vs-wait split.
             bool rbSplit = readbackTiming?.SplitAvailable ?? false;
             int rbFrames = readbackTiming?.Frames ?? 0;
@@ -269,6 +268,7 @@ namespace DivisionEngine.Editor
             var summary = new Dictionary<string, object?>
             {
                 ["schema"] = "divisionengine.gputimings.v2",
+                ["slotCount"] = GpuTimingCapture.SlotCount,
                 ["command"] = "gputimings",
                 ["generatedUtc"] = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
                 ["width"] = width,
@@ -287,8 +287,8 @@ namespace DivisionEngine.Editor
                 ["gpu"] = pipeline.Context?.Features.AdapterName ?? string.Empty,
                 ["build"] = BuildIdentity(),
                 ["captureMethod"] = "D3D12 timestamp query heap (QueryType.Timestamp): one begin/end query pair " +
-                    "around every SDF kernel, atmosphere LUT dispatch, sky detail, sun-shaft pass, denoise and " +
-                    "resolve; one span pair around the multi-dispatch spatial denoise block and optional post chain",
+                    "around every SDF kernel, atmosphere LUT dispatch, sky detail, sun-shaft pass, ocean pass, denoise and " +
+                    "resolve; one span pair around the multi-dispatch spatial denoise block, ocean snapshot copies, ocean foam steps and optional post chain",
                 ["timestampFrequencyHz"] = frequency,
                 ["capturedFrames"] = capturedFrames,
                 ["measuredFrames"] = framePassSumMs.Count,
@@ -323,7 +323,8 @@ namespace DivisionEngine.Editor
                     "wall is measured with timings on; a separate --cli bench run is the un-instrumented reference.",
                     "readback.mode: async consumes frame N-1's copy then enqueues frame N's copy (one-frame latency); sync is the legacy blocking GetData path (--readback sync / default sync).",
                     "readback.mode=async: passes[Readback] is the GPU copy only; CPU wait/copy-out/record are in readback.cpu. readback.mode=sync: passes[Readback] is the combined copy+wait+map block and only CPU consumeTotal is reported.",
-                    "checkerboard is the effective state of the measured frames (last-frame value after the ocean full-width gate), not the pre-frame setting.",
+                    "checkerboard is the effective state of the measured frames (last-frame value captured in RenderFrame), not the pre-frame setting.",
+                    "Ocean.* rows are append-only onto the fixed 0-23 slot map; reserved slots emit no row until their pass runs. Ocean.Snapshots spans the three pre-water copies; Ocean.SimUpload is the residual field upload; Ocean.Surface is the Seascape dispatch.",
                 },
             };
 

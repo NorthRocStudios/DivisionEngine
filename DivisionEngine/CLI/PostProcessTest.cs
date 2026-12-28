@@ -947,7 +947,6 @@ namespace DivisionEngine.Editor
                 this.height = height;
 
                 RenderPipeline.DeterministicCapture = true;
-                RenderPipeline.ForceCenteredSampling = true;
                 DivisionRandom.Seed(12345);
 
                 WorldManager.CreateDefaultWorld(makeCurrent: true);

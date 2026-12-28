@@ -45,7 +45,7 @@ namespace DivisionEngine.Rendering.Atmosphere
 
         // Inside a layer, near-tangent rays otherwise cross tens of kilometres of a thin
         // deck with only a handful of steps. The old 1.5x-thickness / 2 km cap left only
-        // 2-6 km of visible cloud once the camera flew inside a layer (doc 31 follow-up).
+        // 2-6 km of visible cloud once the camera flew inside a layer.
         // Span is now 8x thickness, 8 km floor, 32 km clamp; only the near-horizon strip is
         // clipped and its last 25 % faded, and an inside-layer step floor keeps sampling
         // at >= 0.5 km per step. The inside state is blended over the altitude/cap transition
@@ -156,7 +156,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             return math.saturate((shape - e) / math.max(1f - e, 1e-3f));
         }
 
-        // ---- Doc 29: multi-scale detail + HZD-style value erosion ----------------
+        // ---- Multi-scale detail + HZD-style value erosion ------------------------
         public const float DETAIL2_TILE_MUL = 0.37f;
         public const float DETAIL2_MIX = 0.5f;
         public const float CURL_FREQ = 0.25f;
@@ -165,7 +165,7 @@ namespace DivisionEngine.Rendering.Atmosphere
         public const float VALUE_EROSION_GAIN = 2.0f;
 
         /// <summary>
-        /// HZD-style value erosion (doc 29): the detail threshold is subtracted in shape
+        /// HZD-style value erosion: the detail threshold is subtracted in shape
         /// space and the result sharpened with a sub-1 exponent. Unlike the normalised
         /// Erode(), it still bites where the coverage mask saturates (shape == 1), so the
         /// detail noise carves the dense core too.
@@ -177,7 +177,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             return math.pow(v, VALUE_EROSION_GAMMA);
         }
 
-        // ---- Doc 31 Stage A: cloud shape model v2 --------------------------------
+        // ---- Cloud shape model v2 ------------------------------------------------
         // HZD coverage erosion (GPU Pro 7 p107): after the coverage remap the shape
         // amplitude is multiplied by coverage. Shape only: the gate and the top source
         // keep the normalised Cover() value. COVERAGE_TO_SHAPE is the source factor.
@@ -197,14 +197,14 @@ namespace DivisionEngine.Rendering.Atmosphere
         // HZD fades the curl displacement toward the top: *(1 - f).
         public const float DETAIL_CURL_HEIGHT_FADE = 1.0f;
 
-        /// <summary>Doc 31 v2: coverage-eroded shape amplitude (cH = c*cov); old path c.</summary>
+        /// <summary>V2: coverage-eroded shape amplitude (cH = c*cov); old path c.</summary>
         public static float ShapeAmplitude(float c, float cov, int shapeV2)
         {
             if (shapeV2 == 0) return c;
             return c * math.saturate(cov) * COVERAGE_TO_SHAPE;
         }
 
-        /// <summary>Doc 31 v2: cumulus top-heightfield slab; old path is the fixed dome.</summary>
+        /// <summary>V2: cumulus top-heightfield slab; old path is the fixed dome.</summary>
         public static float CumulusTopSlab(float c, float f, int shapeV2)
         {
             if (shapeV2 == 0) return 1f - math.smoothstep(0.62f, 1f, f);
@@ -212,7 +212,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             return math.saturate((top - f) / CUMULUS_TOP_SOFT);
         }
 
-        /// <summary>Doc 31 v2: coverage-weighted value erosion (source-faithful gamma/gain).</summary>
+        /// <summary>V2: coverage-weighted value erosion (source-faithful gamma/gain).</summary>
         public static float ErodeValueV2(float shape, float hi, float erosion, float coverage)
         {
             float e = erosion * math.lerp(1f, EROSION_COVERAGE_SCALE * math.saturate(coverage), EROSION_COVERAGE_WEIGHT);
@@ -221,29 +221,29 @@ namespace DivisionEngine.Rendering.Atmosphere
             return math.pow(v, VALUE_EROSION_GAMMA_V2);
         }
 
-        /// <summary>Doc 31 v2: curl height fade (1 at f=0, 1-DETAIL_CURL_HEIGHT_FADE at f=1).</summary>
+        /// <summary>V2: curl height fade (1 at f=0, 1-DETAIL_CURL_HEIGHT_FADE at f=1).</summary>
         public static float DetailCurlFade(float f)
         {
             return math.lerp(1f, 1f - math.saturate(f), DETAIL_CURL_HEIGHT_FADE);
         }
 
-        // ---- Doc 31 Stage B: 3-D altocumulus deck -------------------------------
+        // ---- 3-D altocumulus deck ------------------------------------------------
         // The 0.55 km altocumulus layer spans only ~0.09 of a 6 km base tile, so f is
         // stretched 3x through the volume: a zenith column then sees real billows, not
-        // a fixed 2-D slice. Start 3 (doc 31 suggests 2-4).
+        // a fixed 2-D slice. Start 3 (2-4 is a useful range).
         public const float ALTOCUMULUS_VERT_STRETCH = 3.0f;
         // Altocumulus top heightfield: per-column top from the coverage value.
         public const float ALTOCUMULUS_TOP_LOW = 0.30f;
         public const float ALTOCUMULUS_TOP_SOFT = 0.30f;
 
-        /// <summary>Doc 31 Stage B: altocumulus top-heightfield slab (3-D deck only).</summary>
+        /// <summary>Altocumulus top-heightfield slab (3-D deck only).</summary>
         public static float AltocumulusTopSlab(float c, float f)
         {
             float top = math.lerp(ALTOCUMULUS_TOP_LOW, 1f, math.saturate(c));
             return math.saturate((top - f) / ALTOCUMULUS_TOP_SOFT);
         }
 
-        // ---- Doc 32A: per-kind volumetric cloud generators ------------------------
+        // ---- Per-kind volumetric cloud generators --------------------------------
         // Stratocumulus (kind 1): a volumetric cell/roll deck. Cell mix .55 (higher
         // than the legacy shared deck), 2.8x vertical stretch and a 0.30 -> 1 top
         // heightfield with a .35 soft edge over a 6 % soft base ramp.
@@ -253,14 +253,14 @@ namespace DivisionEngine.Rendering.Atmosphere
         public const float STRATOCUMULUS_BASE_SOFT = 0.06f;
         public const float STRATOCUMULUS_CELL_MIX = 0.55f;
 
-        /// <summary>Doc 32A: stratocumulus top-heightfield slab (3-D deck only).</summary>
+        /// <summary>Stratocumulus top-heightfield slab (3-D deck only).</summary>
         public static float StratocumulusTopSlab(float c, float f)
         {
             float top = math.lerp(STRATOCUMULUS_TOP_LOW, 1f, math.saturate(c));
             return math.saturate((top - f) / STRATOCUMULUS_TOP_SOFT);
         }
 
-        /// <summary>Doc 32A: kind-1 wisp-detail blend weight (same scale as altocumulus).</summary>
+        /// <summary>Kind-1 wisp-detail blend weight (same scale as altocumulus).</summary>
         public static float StratocumulusWispMix(float weight)
         {
             return math.saturate(weight);
@@ -276,14 +276,14 @@ namespace DivisionEngine.Rendering.Atmosphere
         public const float STRATUS_CELL_MIX = 0.30f;
         public const float STRATUS_WISP_SCALE = 0.5f;
 
-        /// <summary>Doc 32A: stratus top-heightfield slab (3-D layer only).</summary>
+        /// <summary>Stratus top-heightfield slab (3-D layer only).</summary>
         public static float StratusTopSlab(float c, float f)
         {
             float top = math.lerp(STRATUS_TOP_LOW, 1f, math.saturate(c));
             return math.saturate((top - f) / STRATUS_TOP_SOFT);
         }
 
-        /// <summary>Doc 32A: kind-2 wisp-detail blend weight (halved: soft, low contrast).</summary>
+        /// <summary>Kind-2 wisp-detail blend weight (halved: soft, low contrast).</summary>
         public static float StratusWispMix(float weight)
         {
             return math.saturate(weight) * STRATUS_WISP_SCALE;
@@ -302,20 +302,20 @@ namespace DivisionEngine.Rendering.Atmosphere
         public const float CIRRUS_VOLUME_FIBRE_BASE = 0.35f;
         public const float CIRRUS_VOLUME_FIBRE_GAIN = 0.90f;
 
-        /// <summary>Doc 32A: cirrus volume top-heightfield slab.</summary>
+        /// <summary>Cirrus volume top-heightfield slab.</summary>
         public static float CirrusVolumeTopSlab(float c, float f)
         {
             float top = math.lerp(CIRRUS_VOLUME_TOP_LOW, 1f, math.saturate(c));
             return math.saturate((top - f) / CIRRUS_VOLUME_TOP_SOFT);
         }
 
-        /// <summary>Doc 32A: cirrus volume wisp-detail blend weight.</summary>
+        /// <summary>Cirrus volume wisp-detail blend weight.</summary>
         public static float CirrusVolumeWispMix(float weight)
         {
             return math.saturate(weight);
         }
 
-        // ---- Doc 13: cumulonimbus tower + anvil cap -----------------------------------
+        // ---- Cumulonimbus tower + anvil cap ------------------------------------------
         // 6 km thick at 44.48 km scale -> thickness/S = .135; 3x stretch spans .405 noise units.
         public const float CUMULONIMBUS_VERT_STRETCH = 3.0f;
         public const float CUMULONIMBUS_BASE_SOFT = 0.03f;
@@ -332,7 +332,7 @@ namespace DivisionEngine.Rendering.Atmosphere
         public const float CUMULONIMBUS_CAP_MASK_HIGH = 0.72f;
         public const float CUMULONIMBUS_CAP_COVERAGE_MUL = 1.8f;
 
-        /// <summary>Doc 13: cumulonimbus tower top-heightfield slab (0.60 -> 1, core-peaked).</summary>
+        /// <summary>Cumulonimbus tower top-heightfield slab (0.60 -> 1, core-peaked).</summary>
         public static float CumulonimbusTopSlab(float c, float f)
         {
             float peak = math.smoothstep(CUMULONIMBUS_TOP_CORE_LOW, CUMULONIMBUS_TOP_CORE_HIGH, c);
@@ -340,7 +340,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             return math.saturate((top - f) / CUMULONIMBUS_TOP_SOFT);
         }
 
-        /// <summary>Doc 13: anvil cap vertical mask: rises .60-.72, falls at top .70+.30*cCap.</summary>
+        /// <summary>Anvil cap vertical mask: rises .60-.72, falls at top .70+.30*cCap.</summary>
         public static float CumulonimbusCapMask(float cCap, float f)
         {
             float lift = math.smoothstep(CUMULONIMBUS_CAP_MASK_LOW, CUMULONIMBUS_CAP_MASK_HIGH, f);
@@ -348,7 +348,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             return lift * math.saturate((top - f) / CUMULONIMBUS_CAP_TOP_SOFT);
         }
 
-        /// <summary>Doc 13: bounded union of tower and cap shape (0..1, no double count).</summary>
+        /// <summary>Bounded union of tower and cap shape (0..1, no double count).</summary>
         public static float CumulonimbusUnion(float tower, float cap)
         {
             float t = math.saturate(tower);
@@ -363,13 +363,13 @@ namespace DivisionEngine.Rendering.Atmosphere
             return 0f;
         }
 
-        /// <summary>Default altocumulus wisp-detail blend weight (doc 28); 0 = old detail path.</summary>
+        /// <summary>Default altocumulus wisp-detail blend weight; 0 = old detail path.</summary>
         public const float DECK_WISP_DEFAULT = 0.35f;
 
         /// <summary>
-        /// Wisp-detail blend weight for the shared deck generator (doc 28): altocumulus
+        /// Wisp-detail blend weight for the shared deck generator: altocumulus
         /// (kind 3) blends the finer wisp volume into DetailHi; other deck kinds return 0
-        /// so their round-3 detail path is unchanged. weight = CloudSettings.cloudDetailWisp
+        /// so their base detail path is unchanged. weight = CloudSettings.cloudDetailWisp
         /// (0 = off, 1 = replace detail hi with wisp hi).
         /// </summary>
         public static float DeckWispMix(int kind, float weight)
@@ -432,17 +432,17 @@ namespace DivisionEngine.Rendering.Atmosphere
             return (1f / (4f * 3.14159265358979f)) * (1f - g2) / (denom * math.sqrt(denom));
         }
 
-        // ---- Light transport (doc 03, extended by the cloud-lighting follow-up) ---------
+        // ---- Light transport ---------------------------------------------------------
         // The direct sun term is a multiple-scattering octave sum. Each octave is a symmetric
         // pair of Henyey-Greenstein lobes (+g / -g), attenuated by exp(-tau*ms^o) and weighted
         // by ms^o. The first octave's eccentricity opens with lighting softness
         // (MS_ECCENTRICITY -> MS_ECCENTRICITY_SOFT) so ice (soft=1) keeps a forward glow.
         // MS_LIGHT_GAIN is the single energy calibration scalar (clear-midday luminance gate).
-        // Cloud-lighting follow-up: this used to stop at two octaves. At Cb density a cone tap
-        // is worth 15-35 optical depths and the 2-octave sum died by tau~3, so the lit ->
-        // shadow edge read as a hard cliff. Four octaves of the same a=b=c=.5 series carry
-        // the mid-tau tail further (measured midtone .5-.8 share .119 -> .163, mean Y .445 ->
-        // .444 on the Cb repro; see results/33-cloud-lighting-hard-edge-result.md).
+        // The sum uses four octaves by default. At Cb density a cone tap is worth 15-35
+        // optical depths and a 2-octave sum dies by tau~3, so the lit -> shadow edge read
+        // as a hard cliff. Four octaves of the same a=b=c=.5 series carry the mid-tau tail
+        // further (measured midtone .5-.8 share .119 -> .163, mean Y .445 -> .444 on the Cb
+        // repro).
         public const float MS_FACTOR = 0.5f;
         public const float MS_ECCENTRICITY = 0.70f;
         public const float MS_ECCENTRICITY_SOFT = 0.82f;
@@ -468,12 +468,12 @@ namespace DivisionEngine.Rendering.Atmosphere
         public const int DETAIL_LIGHT_TAPS = 2;
         public const float DETAIL_LIGHT_VIEW_KM = 25.0f;
 
-        // Cloud-lighting follow-up: HZD/Nubis use 5-6 cone light samples; our 3 samples at
-        // stepLen = thickness/3.5 made the tau estimate near-binary (one tap = 15-35 tau).
-        // Two sub-steps per cone tap (6 taps, same span, half the stride; detail-lit on the
-        // same share of taps) widened the measured bright->dark transition from 1-4 px to
-        // 6-8 px, and to 14-32 px combined with 4 octaves. Both are user-tunable on
-        // CloudSettings now (cloudLightConeTapMult / cloudMsOctaves; defaults 2 / 4).
+        // HZD/Nubis use 5-6 cone light samples; our 3 samples at stepLen = thickness/3.5
+        // made the tau estimate near-binary (one tap = 15-35 tau). Two sub-steps per cone
+        // tap (6 taps, same span, half the stride; detail-lit on the same share of taps)
+        // widened the measured bright->dark transition from 1-4 px to 6-8 px, and to 14-32
+        // px combined with 4 octaves. Both are user-tunable on CloudSettings
+        // (cloudLightConeTapMult / cloudMsOctaves; defaults 2 / 4).
 
         /// <summary>
         /// octaves-octave multiple-scattering sum (no sun transmittance, sunGain or calibration
@@ -516,7 +516,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             return math.lerp(withIntensity, 1f, s);
         }
 
-        /// <summary>Sky ambient term (unchanged from round 3): tinted sky + small floor, taller toward the top.</summary>
+        /// <summary>Sky ambient term (base tuning): tinted sky + small floor, taller toward the top.</summary>
         public static float3 CloudAmbient(float3 skyRadiance, float soft, float f)
         {
             float s = math.saturate(soft);
@@ -527,7 +527,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 * (0.30f + 0.70f * f) * ambGain;
         }
 
-        // ---- Ambient occlusion (doc 04) --------------------------------------------
+        // ---- Ambient occlusion ------------------------------------------------------
         // Cheap sky-visibility shade for the ambient fill only (never direct sun). f = 0 is
         // the layer base and f = 1 the top. The height shape falls from AO_BASE at the base
         // to 1 at the top; local relative density trims it further. The per-kind lighting
@@ -543,7 +543,7 @@ namespace DivisionEngine.Rendering.Atmosphere
         public const float AO_COOL_G = 0.98f;
         public const float AO_COOL_B = 1.06f;
 
-        /// <summary>Cheap sky-visibility multiplier for the ambient term (doc 04).</summary>
+        /// <summary>Cheap sky-visibility multiplier for the ambient term.</summary>
         public static float AmbientOcclusion(float f, float dens, float layerDensity, float coverage, float soft)
         {
             float s = math.saturate(soft);
@@ -573,7 +573,7 @@ namespace DivisionEngine.Rendering.Atmosphere
         }
 
         /// <summary>
-        /// Pre-doc-03 direct + ambient formula, kept ONLY for the debug A/B switch
+        /// Legacy direct + ambient formula, kept ONLY for the debug A/B switch
         /// (DIVISION_DEBUG_LIGHT_LEGACY=1). Same arithmetic sequence as the old inline block;
         /// GPU instruction ordering leaves ~0.02% of pixels <=4 LSB off the pre-change captures.
         /// </summary>

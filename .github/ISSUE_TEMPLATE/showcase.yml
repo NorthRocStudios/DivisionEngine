@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        These are the best kind of issue. Even a broken result is interesting — half the engine exists because someone tried something unreasonable with it.
+        These are the best kind of issue. Even a broken result is interesting: half the engine exists because someone tried something unreasonable with it.
 
         If you used the engine's node editor to build geometry, post the graph as well as the render.
 

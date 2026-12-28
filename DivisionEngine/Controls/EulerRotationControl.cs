@@ -30,7 +30,6 @@ namespace DivisionEngine.Editor.Controls
     public sealed class EulerRotationControl : Control
     {
         private const double DialAreaTop = 20;
-        private const double DialTextHeight = 16;
         private const double ContentMargin = 4;
         private static readonly IBrush DialBackground = NodeEditorTheme.FieldBackground;
         private static readonly IBrush DialBorder = NodeEditorTheme.FieldBorder;

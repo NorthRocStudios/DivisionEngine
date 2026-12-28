@@ -1002,8 +1002,20 @@ namespace DivisionEngine
                 if (legacyCloudProperties is not null && !HasComponent<Components.CloudSettings>(entityId))
                 {
                     var migratedClouds = new Components.CloudSettings();
-                    Deserialize.SetComponentProperties(migratedClouds, legacyCloudProperties);
-                    AddComponent(entityId, migratedClouds);
+                    // Retired flat Environment cloud fields no longer exist on the component; ignore
+                    // them instead of warning for every value in an older world.
+                    Dictionary<string, string> retainedProperties = new();
+                    foreach ((string key, string value) in legacyCloudProperties)
+                    {
+                        if (typeof(Components.CloudSettings).GetField(key,
+                            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance) is not null)
+                            retainedProperties[key] = value;
+                    }
+                    if (retainedProperties.Count > 0)
+                    {
+                        Deserialize.SetComponentProperties(migratedClouds, retainedProperties);
+                        AddComponent(entityId, migratedClouds);
+                    }
                 }
             }
             catch (Exception ex)
@@ -1195,8 +1207,6 @@ namespace DivisionEngine
                 return results;
             }
         }
-
-        private Dictionary<uint, IComponent> GetComponentStore(Type t) => components.GetValueOrDefault(t, []);
 
         #endregion
         #region cloning

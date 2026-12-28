@@ -1,3 +1,4 @@
+
 //
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
@@ -9,7 +10,6 @@
 // material can be exercised end to end (albedo + normal + roughness for the
 // ground, cliff and snow layers) without a project or any asset files.
 //
-#pragma warning disable CA1416 // Validate platform compatibility
 
 using DivisionEngine.MathLib;
 

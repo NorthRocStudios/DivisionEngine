@@ -38,7 +38,7 @@ namespace DivisionEngine.Rendering.Atmosphere
         public float detailScale;
         public float speed;
         public float seed;
-        // Round-3 genera fields: wind-aligned stretch, detail erosion, domain-warp amplitude,
+        // Layered genera fields: wind-aligned stretch, detail erosion, domain-warp amplitude,
         // lighting softness (0 = hard cumulus, 1 = translucent ice), Medium view steps.
         public float anisotropy;
         public float erosion;

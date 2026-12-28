@@ -919,7 +919,7 @@ public partial class ConsoleWindow : EditorWindow
         {
             Debug.Info("Available layouts:");
             foreach (EditorLayoutPreset available in EditorLayoutPresets.All)
-                Debug.Info($"  {available.Id,-14} {available.Name} — {available.Description}");
+                Debug.Info($"  {available.Id,-14} {available.Name} - {available.Description}");
             Debug.Info("Usage: layout <name>");
             return;
         }

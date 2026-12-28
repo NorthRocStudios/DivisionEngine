@@ -5,7 +5,7 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
-// Ocean rebuild: world-space Seascape surface pass and dispersive residual layer.
+// World-space Seascape ocean surface pass and dispersive residual layer.
 //
 // The sea is treated as a deformed implicit plane in world space:
 //     F(p, t) = p.y - oceanLevel - H(p.xz, t) = 0
@@ -17,7 +17,7 @@
 //   * reconstruct the jittered camera ray exactly like the SDF shader;
 //   * slab-bracket the implicit plane and solve a heightfield root;
 //   * depth-test against the pre-water snapshot;
-//   * write the same G-buffer handoff the SDF writes (renderTex, depthNormals,
+//   * write the same G-buffer data the SDF writes (renderTex, depthNormals,
 //     materialBuffer, reflection/refraction clear, entity id, primary position).
 // SkyDetail then applies aerial perspective and cloud clipping; DenoiseResolve
 // applies ACES. SDFShader3D.cs is not touched and its compile time is unchanged.
@@ -31,9 +31,8 @@ using DivisionEngine.Systems;
 namespace DivisionEngine.Rendering
 {
     /// <summary>
-    /// Ocean rebuild orchestration: Seascape surface dispatch plus the world-space
-    /// dispersive residual simulation. The old Phase-2 pipeline in
-    /// RenderPipeline.Ocean.cs is left in place but is no longer called.
+    /// Seascape ocean orchestration: surface dispatch plus the world-space dispersive
+    /// residual simulation.
     /// </summary>
     public partial class RenderPipeline
     {
@@ -45,9 +44,9 @@ namespace DivisionEngine.Rendering
         private bool oceanSeascapeSimSignatureSet;
         private float oceanSeascapeSimLastTime;
         private bool oceanSeascapeSimReady;
-        private int oceanSeascapeSimLastFrame = int.MinValue;
         private bool oceanSeascapeSimLogged;
         private bool oceanSeascapePassLogged;
+        private bool oceanTemporalCheckerboardLogged;
 
         /// <summary>Simulation resolution by quality tier; always a power of two.</summary>
         private static int OceanSeascapeSimResolution(OceanSettings.OceanQuality quality) => quality switch
@@ -72,7 +71,7 @@ namespace DivisionEngine.Rendering
             h.Add(o.oceanChop);
             h.Add(o.oceanTimeScale);
             h.Add(o.oceanWindDirectionDeg);
-            // Doc 09 config (never its derived per-frame U10/gust/chop: those would reset
+            // Sea-state config (never its derived per-frame U10/gust/chop: those would reset
             // the sim every frame). Off-mode manual values above also remain in the hash.
             h.Add((int)o.oceanSeaState);
             h.Add(o.oceanWindSpeed);
@@ -92,7 +91,6 @@ namespace DivisionEngine.Rendering
             oceanSeascapeSimReady = false;
             oceanSeascapeSimSignatureSet = false;
             oceanSeascapeSimLastTime = 0f;
-            oceanSeascapeSimLastFrame = int.MinValue;
         }
 
         /// <summary>Releases targets owned only by the rebuilt ocean path.</summary>
@@ -105,6 +103,7 @@ namespace DivisionEngine.Rendering
             oceanSeascapeDummyCurrentTex = null;
             oceanSeascapePassLogged = false;
             oceanSeascapeSimLogged = false;
+            oceanTemporalCheckerboardLogged = false;
         }
 
         /// <summary>
@@ -115,10 +114,10 @@ namespace DivisionEngine.Rendering
         private bool RunOceanSeascapeSurface(SDFWorldDTO worldData, int texWidth, int texHeight,
             float2 cameraJitter, int frameIndex, GpuTimingCapture? timedCapture)
         {
-            // The old gate is a pure eligibility check (procedural sky, active camera,
-            // ocean enabled, not orbital/debug). Reuse it; the old passes themselves are
-            // not run any more. A gated-off frame without a frame-index advance must not
-            // leave history 'consecutive' for the next enabled frame, so reset it here.
+            // OceanPassEnabled is a pure eligibility check (procedural sky, active camera,
+            // ocean enabled, not orbital/debug). A gated-off frame without a frame-index
+            // advance must not leave history 'consecutive' for the next enabled frame, so
+            // reset it here.
             if (!OceanPassEnabled(worldData))
             {
                 ResetOceanHistoryState();
@@ -128,8 +127,15 @@ namespace DivisionEngine.Rendering
             OceanSettings? ocean = GetActiveOceanSettings();
             if (ocean is null || Context is null) return false;
 
+            // Checkerboard parity is shared with SDF: dispatch half the columns on the same
+            // (frameIndex & 1) parity and touch only those pixels. The snapshots stay full
+            // resolution; the active parity reads fresh SDF data and the inactive parity is
+            // neither read nor written here.
+            bool checkerboard = CheckerboardRenderingEnabled;
+            int dispatchWidth = checkerboard ? (texWidth + 1) / 2 : texWidth;
+
             float oceanTime = OceanTimeOverride ?? worldData.time * ocean.oceanTimeScale;
-            // Doc 09: one sea-state block per frame. Off returns the manual wave fields
+            // One sea-state block per frame. Off returns the manual wave fields
             // (amplitude scale 1, chop/wind direction exactly the pre-09 values); Auto
             // adds Environment wind + the deterministic seeded gust. The derived values
             // drive amplitude (Seascape + sim), chop, heading, foam coverage and roughness.
@@ -153,6 +159,8 @@ namespace DivisionEngine.Rendering
                 System.Math.Floor(worldData.cameraOrigin.z / simDomainD) * simDomainD);
 
             // ---- pre-water snapshots (SRV copies before the live targets become UAVs) ----
+            if (timedCapture is not null)
+                TimedSectionBegin(timedCapture, GpuTimingCapture.SlotOceanSnapshots);
             if (oceanDepthBeforeTex is null || oceanDepthBeforeTex.Width != texWidth ||
                 oceanDepthBeforeTex.Height != texHeight)
             {
@@ -164,6 +172,8 @@ namespace DivisionEngine.Rendering
             EnsureOceanShoreSnapshots(texWidth, texHeight);
             materialTex!.CopyTo(oceanMaterialBeforeTex!);
             renderTex!.CopyTo(oceanColorBeforeTex!);
+            if (timedCapture is not null)
+                TimedSectionEnd(timedCapture, GpuTimingCapture.SlotOceanSnapshots);
 
             // ---- world-space dispersive Airy/eWave residual layer ----
             int simResolution = OceanSeascapeSimResolution(ocean.oceanQuality);
@@ -171,7 +181,7 @@ namespace DivisionEngine.Rendering
             // field, so it scales with the same amplitude knob (the Seascape field scales too).
             float simAmplitude = ocean.oceanSimAmplitudeM * MathF.Max(ocean.oceanWaveScale, 0f);
             bool simWanted = ocean.oceanSimEnabled && simAmplitude > 1e-5f;
-            // Doc 09 gust gain is applied at sample time (oceanSimGain), never baked into
+            // The gust gain is applied at sample time (oceanSimGain), never baked into
             // Reset: the derived U10/gust changes every frame and must not reset/desync the
             // closed-form phase. Off has gain 1.0, so the baseline sample arithmetic is exact.
             float simGain = seaStateAmpScale;
@@ -181,7 +191,7 @@ namespace DivisionEngine.Rendering
             if (simWanted)
             {
                 int signature = OceanSeascapeSimSignatureFor(ocean, simResolution, environment);
-                // C2: the linear Airy state is closed-form in oceanTime. Reset only on an
+                // The linear Airy state is closed-form in oceanTime. Reset only on an
                 // initial frame / config change; a frame-index gap or a frozen FrameCount
                 // must not invalidate an exact phase state. Time jumps are set exactly below.
                 bool reset = !oceanSeascapeSimReady || !oceanSeascapeSimSignatureSet ||
@@ -217,6 +227,8 @@ namespace DivisionEngine.Rendering
                     float4[] field = oceanSeascapeSim.Field;
                     if (field.Length > 0)
                     {
+                        if (timedCapture is not null)
+                            TimedSectionBegin(timedCapture, GpuTimingCapture.SlotOceanSimUpload);
                         if (oceanSeascapeSimBuffer is null || oceanSeascapeSimBuffer.Length != field.Length)
                         {
                             SafeDispose(oceanSeascapeSimBuffer, nameof(oceanSeascapeSimBuffer));
@@ -226,6 +238,8 @@ namespace DivisionEngine.Rendering
                         {
                             oceanSeascapeSimBuffer.SetData(field);
                         }
+                        if (timedCapture is not null)
+                            TimedSectionEnd(timedCapture, GpuTimingCapture.SlotOceanSimUpload);
                     }
 
                     if (!oceanSeascapeSimLogged)
@@ -250,8 +264,6 @@ namespace DivisionEngine.Rendering
                 oceanSeascapeDummySimBuffer ??= Context.CreateStructuredBuffer(new float4[1]);
             }
 
-            oceanSeascapeSimLastFrame = frameIndex;
-
             // ---- Seascape parameters ----
             // A0 = 0.6 * (Hs / 1.2) * waveScale, so the default 1.2 m / 1.0 scale is the
             // original TDM amplitude ladder. hMean = 0.6875 * scale is its mean.
@@ -267,7 +279,7 @@ namespace DivisionEngine.Rendering
             float totalHeightMin = seaHeightMin - simBound - boundPad;
             float totalHeightMax = seaHeightMax + simBound + boundPad;
 
-            // Doc 15 state: the rebuilt Seascape foam mask feeds a world-space ping-pong
+            // Foam state: the Seascape foam mask feeds a world-space ping-pong
             // field. Off (default) allocates/dispatches nothing; the surface keeps its
             // stateless mask exactly. Call after the sim upload so source and orbital slope
             // see this frame's Airy field.
@@ -276,12 +288,21 @@ namespace DivisionEngine.Rendering
             bool foamStateValid = PrepareOceanSeascapeFoamState(worldData, ocean, seaState,
                 environment, oceanTime, seaAmp0, seaMean, 2.2f + 2.8f * effectiveChop, foamCoverageGate,
                 frameIndex, simWanted && oceanSeascapeSimReady, simBaseBound, simGain,
-                simAnchorX, simAnchorZ);
+                simAnchorX, simAnchorZ, timedCapture);
 
-            // Doc 19 (opt-in): validate the previous camera/history before the surface pass
-            // decides whether to route water radiance to oceanCurrentTex. History is never
-            // routed for debug views. The old temporal shader is reused verbatim.
-            bool temporalWanted = ocean.oceanTemporalStrength > 0f && OceanDebugView == 0;
+            // Temporal history (opt-in): validate the previous camera/history before the
+            // surface pass decides whether to route water radiance to oceanCurrentTex.
+            // History is never routed for debug views.
+            // The resolve is full-resolution and not parity-aware, so it cannot run under
+            // checkerboard; gate it off and report once when both were requested.
+            bool temporalRequested = ocean.oceanTemporalStrength > 0f && OceanDebugView == 0;
+            if (temporalRequested && checkerboard && !oceanTemporalCheckerboardLogged)
+            {
+                oceanTemporalCheckerboardLogged = true;
+                Debug.Info("Renderer: ocean temporal accumulation is disabled while checkerboard rendering is active " +
+                    "(the full-resolution resolve is not parity-aware; use --no-checkerboard for --ocean-temporal).");
+            }
+            bool temporalWanted = temporalRequested && !checkerboard;
             bool temporalEnabled = false;
             bool historyValidNow = false;
             float oceanHistoryWeight = 0f;
@@ -358,6 +379,7 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("oceanSeaStateSlopeVariance", seaState.SlopeVariance);
             shader.SetVector("oceanGlitterWindDir", seaState.WindDir);
             shader.SetInt("oceanFrameIndex", frameIndex);
+            shader.SetInt("enableCheckerboard", checkerboard ? 1 : 0);
             shader.SetInt("oceanShoreDepth", ocean.oceanShoreDepth ? 1 : 0);
             shader.SetFloat("oceanShallowTint", ocean.oceanShallowTint);
             shader.SetFloat("oceanShallowDepthM", ocean.oceanShallowDepthM);
@@ -402,6 +424,9 @@ namespace DivisionEngine.Rendering
 
             shader.SetStructuredBuffer("worldData", SDFRenderSystem.WorldDataBuffer!);
             shader.SetTexture2D("atmosphereSkyView", atmosphereSkyViewLut!);
+            // Underwater light and the Snell window read the cloud-free map; the
+            // cloud-inclusive view stays for above-water reflections and the SDF sky match.
+            shader.SetTexture2D("atmosphereClearSkyView", atmosphereClearSkyViewLut!);
             shader.SetTexture2D("oceanDepthBeforeTex", oceanDepthBeforeTex);
             shader.SetTexture2D("oceanMaterialBeforeTex", oceanMaterialBeforeTex!);
             shader.SetTexture2D("oceanColorBeforeTex", oceanColorBeforeTex!);
@@ -414,7 +439,7 @@ namespace DivisionEngine.Rendering
             else
             {
                 // oceanFoamStateValid == 0 makes every sample return without dereferencing the
-                // state, so an already-bound SRV is a safe placeholder when advection is off.
+                // state, so an already-bound SRV is a safe stand-in when advection is off.
                 shader.SetTexture2D("oceanFoamState", oceanDepthBeforeTex);
             }
             shader.SetRWTexture2D("outputTexture", renderTex!);
@@ -434,12 +459,13 @@ namespace DivisionEngine.Rendering
                 shader.SetRWTexture2D("oceanCurrentTex", oceanSeascapeDummyCurrentTex);
             }
 
-            shader.Dispatch2D(shader.FindKernel("Execute"), texWidth, texHeight);
+            TimedDispatch2D(timedCapture, shader, shader.FindKernel("Execute"), dispatchWidth, texHeight,
+                GpuTimingCapture.SlotOceanSurface);
 
             if (temporalEnabled)
             {
-                // Doc 19 resolve: world-point reprojection through the previous camera, depth/
-                // normal/motion/count validity, YCoCg clip and count cap (old shader reused).
+                // Temporal resolve: world-point reprojection through the previous camera,
+                // depth/normal/motion/count validity, YCoCg clip and count cap.
                 DivisionShader temporalShader = GetShader(typeof(OceanTemporalShader));
                 temporalShader.SetFloat("width", texWidth);
                 temporalShader.SetFloat("height", texHeight);
@@ -467,7 +493,8 @@ namespace DivisionEngine.Rendering
                 temporalShader.SetRWTexture2D("outputTexture", renderTex!);
                 temporalShader.SetRWTexture2D("oceanHistoryWrite", writeHistory);
                 temporalShader.SetRWTexture2D("oceanHistoryMetaWrite", writeMeta);
-                temporalShader.Dispatch2D(temporalShader.FindKernel("Execute"), texWidth, texHeight);
+                TimedDispatch2D(timedCapture, temporalShader, temporalShader.FindKernel("Execute"), texWidth, texHeight,
+                    GpuTimingCapture.SlotOceanTemporal);
 
                 oceanPreviousCamera = oceanFrame;
                 oceanHasPreviousCamera = true;
@@ -481,7 +508,8 @@ namespace DivisionEngine.Rendering
             if (!oceanSeascapePassLogged)
             {
                 oceanSeascapePassLogged = true;
-                Debug.Info($"Renderer: ocean seascape pass dispatched ({texWidth}x{texHeight}, " +
+                Debug.Info($"Renderer: ocean seascape pass dispatched (dispatch={dispatchWidth}x{texHeight}, " +
+                    $"target={texWidth}x{texHeight}, checkerboard={(checkerboard ? "on" : "off")}, " +
                     $"quality={ocean.oceanQuality})");
             }
 
@@ -490,11 +518,10 @@ namespace DivisionEngine.Rendering
 
 
         // -------------------------------------------------------------------------
-        // Doc 15 — rebuilt-field foam advection/persistence state (opt-in).
+        // Foam advection/persistence state (opt-in).
         // State r is in the main shader's foamAmount units; source/mask constants mirror
-        // OceanSeascapeShader's doc-07 rewire exactly. Uses old state fields/targets
-        // (oceanFoamStateA/B, oceanFoamFlip, ...) that old PrepareOceanFoamState no longer
-        // drives, so DisposeOceanResources' ReleaseOceanFoamState still owns cleanup.
+        // OceanSeascapeShader's foam mask exactly. Uses the shared oceanFoamStateA/B
+        // targets and flip state; DisposeOceanResources' ReleaseOceanFoamState owns cleanup.
         // -------------------------------------------------------------------------
 
         private static bool OceanSeascapeFoamWanted(OceanSettings o)
@@ -511,7 +538,7 @@ namespace DivisionEngine.Rendering
             Components.Environment env)
         {
             HashCode h = new HashCode();
-            h.Add(2); // schema: rebuilt-field state (old schema 1 was Gerstner/old mask)
+            h.Add(2); // schema: Seascape-field state
             h.Add(resolution);
             h.Add(o.oceanSeed); h.Add(o.oceanTimeScale); h.Add(o.oceanWaveScale);
             h.Add(o.oceanWaveHeight); h.Add(o.oceanLevel); h.Add((int)o.oceanQuality);
@@ -543,13 +570,13 @@ namespace DivisionEngine.Rendering
             OceanSeaState seaState, Components.Environment environment, float oceanTime,
             float seaAmp0, float seaMean,
             float seaChop, float foamCoverageGate, int frameIndex, bool simActive,
-            float simBound, float simGain, float simAnchorX, float simAnchorZ)
+            float simBound, float simGain, float simAnchorX, float simAnchorZ,
+            GpuTimingCapture? timedCapture)
         {
             if (!OceanSeascapeFoamWanted(ocean))
             {
                 // Keep allocated targets alive; just invalidate state so re-enabling injects.
                 oceanFoamHasPrev = false;
-                oceanFoamHistoryValid = false;
                 oceanFoamLastFrameIndex = int.MinValue;
                 oceanFoamLastWorldTime = float.NaN;
                 oceanFoamSignatureSet = false;
@@ -628,6 +655,8 @@ namespace DivisionEngine.Rendering
                 oceanSeascapeSimBuffer ?? oceanSeascapeDummySimBuffer!);
 
             int kernel = foamShader.FindKernel("Execute");
+            if (timedCapture is not null)
+                TimedSectionBegin(timedCapture, GpuTimingCapture.SlotOceanFoam);
             for (int step = 0; step < steps; step++)
             {
                 RWTexture2D<float4> readState = oceanFoamFlip != 0 ? oceanFoamStateB! : oceanFoamStateA!;
@@ -652,17 +681,16 @@ namespace DivisionEngine.Rendering
                 foamShader.Dispatch2D(kernel, resolution, resolution);
                 oceanFoamFlip ^= 1;
             }
+            if (timedCapture is not null)
+                TimedSectionEnd(timedCapture, GpuTimingCapture.SlotOceanFoam);
 
             oceanFoamHasPrev = true;
-            oceanFoamHistoryValid = true;
             oceanFoamSignature = signature;
             oceanFoamSignatureSet = true;
             oceanFoamLastFrameIndex = frameIndex;
             oceanFoamLastWorldTime = worldData.time;
             oceanFoamPrevOriginX = originX;
             oceanFoamPrevOriginZ = originZ;
-            oceanFoamOriginX = originX;
-            oceanFoamOriginZ = originZ;
             oceanFoamPrevCamPos = worldData.cameraOrigin;
             oceanFoamPrevCamForward = worldData.camForward;
             return true;

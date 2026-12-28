@@ -43,7 +43,7 @@ namespace DivisionEngine.Editor.Undo
         {
             if (IsExecuting)
             {
-                // Called from within another command – just execute without recording
+                // Called from within another command, so just execute without recording
                 command.Do();
                 return;
             }

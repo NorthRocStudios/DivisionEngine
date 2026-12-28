@@ -25,23 +25,14 @@ namespace DivisionEngine.Components
             Low = 0, Medium = 1, High = 2
         }
 
-        // Legacy flat cloud fields. The layered system below owns new content; these
-        // remain serialized so older worlds do not lose data and the legacy fallback
-        // integrator still has its inputs.
-        [HideInEditor] public float cloudCoverage = 0.40f;
-        [HideInEditor] public float cloudDensity = 1.2f;
-        [HideInEditor] public float cloudBaseHeight = 400f;
-        [HideInEditor] public float cloudThickness = 900f;
-        [HideInEditor] public float cloudScale = 0.0012f;
-        [HideInEditor] public float cloudSpeed = 1f;
 
-        [Header("Clouds")]
+        [Foldout("Clouds", true)]
         [Tooltip("Master switch for all procedural cloud layers. The clear atmosphere and sun disc remain.")]
         public bool cloudsEnabled = false;
-        [Tooltip("Quality tier (doc 12): Low = half-res trace, fewer/softer steps, 1 light tap, coarser detail, 256x128 sky LUT, 128 shadow, 2-frame LUT cadence; Medium = validated default (full-res, per-kind taps, 512x256 sky LUT, 256 shadow); High = 1.5x steps, sharper detail (LOD bias 0.75), same LUT sizes as Medium (the bigger optional LUTs measured +4.5ms and were dropped)")]
+        [Tooltip("Quality tier: Low = half-res trace (0.5), 2/3 view steps, 1 light tap, coarser detail (LOD bias 1.5), 256x128 sky LUT, 128 cloud shadow map, 2-frame LUT cadence; Medium = 0.75 trace scale, per-kind light taps, 512x256 sky LUT, 256 shadow map, per-frame LUT rebuild; High = full-res trace, 1.5x view steps, sharper detail (LOD bias 0.75), same LUT sizes as Medium")]
         public CloudQuality cloudQuality = CloudQuality.Medium;
         [Tooltip("Number of typed cloud layers to evaluate (1-4; higher slots are ignored)")]
-        [Range(1, 4)] public int cloudLayerCount = 1;
+        [Range(1, 4)] public int cloudLayerCount = 2;
 
         [Tooltip("Projected 256x256 cloud light-depth map shadowing direct sun on opaque surfaces")]
         public bool cloudShadows = true;
@@ -52,16 +43,16 @@ namespace DivisionEngine.Components
         [Tooltip("Internal: cloud kind-profile migration version (0 = not yet migrated; old worlds)")]
         [HideInEditor] public int cloudProfileVersion = 0;
 
-        [Tooltip("Altocumulus wisp-detail blend weight (doc 28): 0 = round-3 detail path, 1 = full fine wisp erosion")]
-        [Range(0f, 1f)] public float cloudDetailWisp = 0.32f;
+        [Tooltip("Altocumulus wisp-detail blend weight: 0 = base detail path, 1 = full fine wisp erosion")]
+        [Range(0f, 1f)] [EndFoldout] public float cloudDetailWisp = 0.32f;
 
-        [Header("Cloud Lighting")]
-        [Tooltip("Multiple-scattering octaves for the direct sun term: 1 = single scattering only, 2 = pre-follow-up baseline, 4 = current default (soft shadow tail).")]
+        [Foldout("Cloud Lighting")]
+        [Tooltip("Multiple-scattering octaves for the direct sun term: 1 = single scattering only, 4 = default (soft shadow tail). Higher values add softer shadow tails at extra cost.")]
         [Range(1, 8)] public int cloudMsOctaves = 4;
         [Tooltip("Light-cone tap subdivision per sample: 1 = original 3-tap cone, 2 = 6 taps (default), 3 = 9 taps, 4 = 12 taps. Higher = smoother self-shadow, slower.")]
-        [Range(1, 4)] public int cloudLightConeTapMult = 2;
+        [Range(1, 4)] [EndFoldout] public int cloudLightConeTapMult = 2;
 
-        [Header("Cloud Layer 1 - Low (Cumulus)")]
+        [Foldout("Layer 1 - Low Level")]
         public bool cloud0Enabled = true;
         public CloudLayerKind cloud0Kind = CloudLayerKind.Cumulus;
         [Range(0f, 1f)] public float cloud0Coverage = 0.50f;
@@ -84,12 +75,12 @@ namespace DivisionEngine.Components
         [Range(0f, 1f)] public float cloud0Warp = 0.17f;
         [Tooltip("Lighting softness: 0 = hard cumulus self-shadow, 1 = translucent ice")]
         [Range(0f, 1f)] public float cloud0Lighting = 0.0f;
-        [Tooltip("Medium-quality view steps for this layer (0 = kind default)")]
+        [Tooltip("Base view steps for this layer at Medium quality (0 = kind default); Low uses 2/3 of these and High uses 3/2")]
         [Range(0, 48)] public int cloud0Steps = 36;
         [Tooltip("Cumulonimbus anvil strength: 0 = tower only, 1 = full wide anvil cap")]
-        [Range(0f, 1f)] public float cloud0Anvil = 0f;
+        [Range(0f, 1f)] [EndFoldout] public float cloud0Anvil = 0f;
 
-        [Header("Cloud Layer 2 - Mid (Altocumulus)")]
+        [Foldout("Layer 2 - Mid Level")]
         public bool cloud1Enabled = false;
         public CloudLayerKind cloud1Kind = CloudLayerKind.Altocumulus;
         [Range(0f, 1f)] public float cloud1Coverage = 1f;
@@ -108,12 +99,12 @@ namespace DivisionEngine.Components
         [Range(0f, 1f)] public float cloud1Warp = 0.25f;
         [Tooltip("Lighting softness: 0 = hard cumulus self-shadow, 1 = translucent ice")]
         [Range(0f, 1f)] public float cloud1Lighting = 0.28f;
-        [Tooltip("Medium-quality view steps for this layer (0 = kind default)")]
+        [Tooltip("Base view steps for this layer at Medium quality (0 = kind default); Low uses 2/3 of these and High uses 3/2")]
         [Range(0, 48)] public int cloud1Steps = 14;
         [Tooltip("Cumulonimbus anvil strength: 0 = tower only, 1 = full wide anvil cap")]
-        [Range(0f, 1f)] public float cloud1Anvil = 0f;
+        [Range(0f, 1f)] [EndFoldout] public float cloud1Anvil = 0f;
 
-        [Header("Cloud Layer 3 - High (Cirrus)")]
+        [Foldout("Layer 3 - High Level")]
         public bool cloud2Enabled = false;
         public CloudLayerKind cloud2Kind = CloudLayerKind.Cirrus;
         [Range(0f, 1f)] public float cloud2Coverage = 0.45f;
@@ -132,12 +123,12 @@ namespace DivisionEngine.Components
         [Range(0f, 1f)] public float cloud2Warp = 0.45f;
         [Tooltip("Lighting softness: 0 = hard cumulus self-shadow, 1 = translucent ice")]
         [Range(0f, 1f)] public float cloud2Lighting = 1f;
-        [Tooltip("Medium-quality view steps for this layer (0 = kind default)")]
+        [Tooltip("Base view steps for this layer at Medium quality (0 = kind default); Low uses 2/3 of these and High uses 3/2")]
         [Range(0, 48)] public int cloud2Steps = 6;
         [Tooltip("Cumulonimbus anvil strength: 0 = tower only, 1 = full wide anvil cap")]
-        [Range(0f, 1f)] public float cloud2Anvil = 0f;
+        [Range(0f, 1f)] [EndFoldout] public float cloud2Anvil = 0f;
 
-        [Header("Cloud Layer 4 - Optional")]
+        [Foldout("Layer 4 - Optional")]
         public bool cloud3Enabled = false;
         public CloudLayerKind cloud3Kind = CloudLayerKind.Stratus;
         [Range(0f, 1f)] public float cloud3Coverage = 0.95f;
@@ -156,19 +147,13 @@ namespace DivisionEngine.Components
         [Range(0f, 1f)] public float cloud3Warp = 0.08f;
         [Tooltip("Lighting softness: 0 = hard cumulus self-shadow, 1 = translucent ice")]
         [Range(0f, 1f)] public float cloud3Lighting = 0.60f;
-        [Tooltip("Medium-quality view steps for this layer (0 = kind default)")]
+        [Tooltip("Base view steps for this layer at Medium quality (0 = kind default); Low uses 2/3 of these and High uses 3/2")]
         [Range(0, 48)] public int cloud3Steps = 12;
         [Tooltip("Cumulonimbus anvil strength: 0 = tower only, 1 = full wide anvil cap")]
-        [Range(0f, 1f)] public float cloud3Anvil = 0f;
+        [Range(0f, 1f)] [EndFoldout] public float cloud3Anvil = 0f;
 
         public IComponent Clone() => new CloudSettings
         {
-            cloudCoverage = cloudCoverage,
-            cloudDensity = cloudDensity,
-            cloudBaseHeight = cloudBaseHeight,
-            cloudThickness = cloudThickness,
-            cloudScale = cloudScale,
-            cloudSpeed = cloudSpeed,
 
             cloudsEnabled = cloudsEnabled,
             cloudQuality = cloudQuality,

@@ -1,3 +1,4 @@
+
 //
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
@@ -7,7 +8,6 @@
 //
 // `DivisionEngine.Editor.exe --cli terrain <command>` - terrain tests, benchmark and capture.
 //
-#pragma warning disable CA1416 // Validate platform compatibility
 
 using System;
 using System.Collections.Generic;
@@ -1153,7 +1153,6 @@ namespace DivisionEngine.Editor
             {
                 WorldManager.ClearAllWorlds();
                 RenderPipeline.DeterministicCapture = false;
-                RenderPipeline.ForceCenteredSampling = false;
                 RenderPipeline.SampleCountOverride = null;
                 TextureSystem.ClearTestTextures();
             }
@@ -1163,7 +1162,6 @@ namespace DivisionEngine.Editor
         private static TerrainScene CreateTerrainScene(string[] args, int width, int height)
         {
             RenderPipeline.DeterministicCapture = true;
-            RenderPipeline.ForceCenteredSampling = true;
             RenderPipeline.SampleCountOverride = GetInt(args, "--spp", 1);
             MathUtilities.Random.Seed(GetInt(args, "--seed", 12345));
 
@@ -1368,7 +1366,7 @@ namespace DivisionEngine.Editor
                     (double glassGradient, double referenceGradient, int samples) =
                         CoveredGradient(glassImage, referenceImage, [.. coveredPixels], width);
                     double ratio = referenceGradient > 1e-6 ? glassGradient / referenceGradient : 0;
-                    // Historical runs sit around 0.35–0.45; the old 0.35 gate is the regression bound.
+                    // Historical runs sit around 0.35 to 0.45; the old 0.35 gate is the regression bound.
                     return (samples > 500 && glassGradient > 0.004 && ratio > 0.35,
                         $"gradient inside glass={glassGradient:E2}, reference={referenceGradient:E2} " +
                         $"(ratio {ratio:F2}, {samples}px)");

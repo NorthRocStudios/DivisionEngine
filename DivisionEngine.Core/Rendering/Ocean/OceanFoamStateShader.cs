@@ -11,22 +11,21 @@ using DivisionEngine.MathLib;
 namespace DivisionEngine.Rendering.Ocean
 {
     /// <summary>
-    /// Doc 15 (rebuilt) — world-space foam advection and persistence state pass.
-    /// One 8x8 dispatch evaluates this frame's state from the previous state:
-    /// semi-Lagrangian advection (rebuilt Seascape wind heading plus orbital motion from
-    /// the fixed-LOD Seascape geometry slope and the additive Airy field gradient), a 5-tap
-    /// explicit diffusion, exponential coverage/freshness decay, and injection from the
-    /// rebuilt Seascape crest/slope/noise/sim foam mask evaluated at the state texels.
+    /// World-space foam advection and persistence state pass. One 8x8 dispatch evaluates
+    /// this frame's state from the previous state: semi-Lagrangian advection (Seascape wind
+    /// heading plus orbital motion from the fixed-LOD Seascape geometry slope and the additive
+    /// Airy field gradient), a 5-tap explicit diffusion, exponential coverage/freshness
+    /// decay, and injection from the Seascape crest/slope/noise/sim foam mask evaluated at
+    /// the state texels.
     /// </summary>
     /// <remarks>
     /// <para>
     /// State layout is RGBA32F. r = coverage in the SAME units as the main shader's
-    /// <c>foamAmount</c> (the rebuilt mask's final pre-shallow amount, i.e. it already
-    /// includes oceanFoam * 0.55); g = freshness 0..1 (1 = just born); b = source 0..1
-    /// (debug); a = 1. This is deliberately not the old doc-15 normalized coverage mask:
-    /// the rebuilt surface blends <c>saturate(r)</c> directly and must not apply the old
-    /// smoothstep(0.05, 0.55, r) remap. Shallow damping is applied by the surface after
-    /// the state blend, once, and is not part of this state or its source.
+    /// <c>foamAmount</c> (the foam mask's final pre-shallow amount, i.e. it already includes
+    /// oceanFoam * 0.55); g = freshness 0..1 (1 = just born); b = source 0..1 (debug); a = 1.
+    /// This is deliberately not a normalized coverage mask: the surface blends
+    /// <c>saturate(r)</c> directly and applies shallow damping after the state blend, once;
+    /// shallow damping is not part of this state or its source.
     /// </para>
     /// <para>
     /// The camera-following square window is world-anchored: current texels map through
@@ -42,13 +41,12 @@ namespace DivisionEngine.Rendering.Ocean
     /// the previous state. A reset frame is the source injection, not a blank pop.
     /// </para>
     /// <para>
-    /// The impulse and velocity use the rebuilt Seascape field only: the Seascape
-    /// helpers below are duplicated literally from OceanSeascapeShader (same 3-octave
-    /// geometry, wind-frame rotation and seed offset) and the sim sample uses
-    /// <c>worldXZ - oceanSimShiftXZ</c>. There is no Gerstner/OceanGenera field, no
-    /// screen-space coordinate, no frame index, no wall clock and no global RNG. Time
-    /// enters only as the caller-supplied wave phase <c>oceanSeaTime</c>; oceanFoamDt is
-    /// the CPU-clamped advection step (<= 0.05 s per step, doc 15).
+    /// The impulse and velocity use the Seascape field only: the Seascape helpers below
+    /// are duplicated literally from OceanSeascapeShader (same 3-octave geometry, wind-frame
+    /// rotation and seed offset) and the sim sample uses <c>worldXZ - oceanSimShiftXZ</c>.
+    /// There is no Gerstner field, no screen-space coordinate, no frame index, no wall clock
+    /// and no global RNG. Time enters only as the caller-supplied wave phase <c>oceanSeaTime</c>;
+    /// oceanFoamDt is the CPU-clamped advection step (<= 0.05 s per step).
     /// </para>
     /// </remarks>
     [Shader]
@@ -68,7 +66,7 @@ namespace DivisionEngine.Rendering.Ocean
         public int oceanFoamReset;
 
         // -------------------------------------------------------------------------
-        // Domain, advection, decay and inject uniforms (doc 15).
+        // Domain, advection, decay and inject uniforms.
         // -------------------------------------------------------------------------
 
         /// <summary>Square domain side in metres (camera-following, world-anchored).</summary>
@@ -90,7 +88,7 @@ namespace DivisionEngine.Rendering.Ocean
         public float oceanFoamDt;
 
         // -------------------------------------------------------------------------
-        // Rebuilt Seascape field uniforms (same values as the rebuilt surface).
+        // Seascape field uniforms (same values as the surface pass).
         // -------------------------------------------------------------------------
 
         /// <summary>Seascape wave phase: the surface's post-transport seaTime (oceanTime * 0.8
@@ -103,23 +101,23 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Seascape height-field mean to subtract, metres.</summary>
         public float oceanSeaMean;
 
-        /// <summary>Seascape base wavenumber, rad/m (0.16 in the rebuilt shader).</summary>
+        /// <summary>Seascape base wavenumber, rad/m (0.16 in the Seascape shader).</summary>
         public float oceanSeaK0;
 
-        /// <summary>Seascape choppiness after the rebuilt 2.2 + 2.8 * oceanChop map.</summary>
+        /// <summary>Seascape choppiness after the 2.2 + 2.8 * oceanChop map.</summary>
         public float oceanSeaChop;
 
         /// <summary>Wind heading in degrees in XZ: 0 = +X, 90 = +Z.</summary>
         public float oceanWindDirectionDeg;
 
         // -------------------------------------------------------------------------
-        // Rebuilt 07 foam tuning (neutral defaults reproduce the rebuild's mask).
+        // Foam tuning (neutral defaults reproduce the default mask).
         // -------------------------------------------------------------------------
 
         /// <summary>Foam master strength, 0..1 (source scales with oceanFoam * 0.55).</summary>
         public float oceanFoam;
 
-        /// <summary>Optional core gate threshold; 0 = gate off (rebuilt neutral default).</summary>
+        /// <summary>Optional core gate threshold; 0 = gate off (neutral default).</summary>
         public float oceanFoamThreshold;
 
         /// <summary>Softness of the optional core gate threshold.</summary>
@@ -220,24 +218,24 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Per-octave choppiness relaxation toward 1 (original 0.2).</summary>
         private const float SeaChopBlend = 0.2f;
 
-        /// <summary>Orbital velocity per unit slope (doc 15: c_eff ~ 3 m/s).</summary>
+        /// <summary>Orbital velocity per unit slope (c_eff ~ 3 m/s).</summary>
         private const float OceanFoamOrbitalSpeed = 3f;
 
-        /// <summary>Freshness decay constant in seconds (doc 15 section 4.2: 1.2 s).</summary>
+        /// <summary>Freshness decay constant in seconds (1.2 s).</summary>
         private const float OceanFoamFreshnessSeconds = 1.2f;
 
-        /// <summary>Hard advection speed cap in m/s (doc 15 section 4.2).</summary>
+        /// <summary>Hard advection speed cap in m/s.</summary>
         private const float OceanFoamMaxSpeed = 4f;
 
-        /// <summary>Explicit-diffusion stability cap on kd (doc 15 section 4.2).</summary>
+        /// <summary>Explicit-diffusion stability cap on kd.</summary>
         private const float OceanFoamMaxDiffusionK = 0.2f;
 
-        /// <summary>Floor on the coverage decay time in seconds (doc 15 section 4.2).</summary>
+        /// <summary>Floor on the coverage decay time in seconds.</summary>
         private const float OceanFoamMinDecaySeconds = 0.05f;
 
         // -------------------------------------------------------------------------
-        // Seascape geometry helpers — duplicated literally from OceanSeascapeShader.cs
-        // (the state shader is self-contained and must use the rebuilt wave field).
+        // Seascape geometry helpers, duplicated literally from OceanSeascapeShader.cs
+        // (the state shader is self-contained and must use the same wave field).
         // -------------------------------------------------------------------------
 
         /// <summary>Seed-derived world-XZ domain offset in the wind frame (metres).</summary>
@@ -398,7 +396,7 @@ namespace DivisionEngine.Rendering.Ocean
         /// texture as a helper parameter). UV is clamped to [0,1] first, then mapped with
         /// texel centres at (i + 0.5) / res; the four texel indices are clamped to the
         /// grid, so a lookup outside the previous domain returns the nearest edge texel
-        /// (no torus / wrap). Duplicated from OceanFoamShader.cs.
+        /// (no torus / wrap).
         /// </summary>
         private float4 SampleFoamStatePrev(float2 uv)
         {
@@ -471,9 +469,8 @@ namespace DivisionEngine.Rendering.Ocean
                 / math.max(oceanFoamSlopeFull - oceanFoamSlopeStart, 0.01f));
 
             // Breakup: the neutral default (detailStrength exactly 0.9, both scale fields at
-            // their neutral values) reduces to the rebuild's original 0.55 + 0.45 * noise
-            // at q * 0.35 + SeedOffset, preserving the default mask bytes. Other strengths
-            // use the normalized detail01 form.
+            // their neutral values) reduces to 0.55 + 0.45 * noise at q * 0.35 + SeedOffset,
+            // preserving the default mask. Other strengths use the normalized detail01 form.
             float patchK = 35f / math.max(oceanFoamPatchScaleM, 5f);
             float detailK = 3.5f / math.max(oceanFoamDetailScaleM, 0.5f);
             float2 fq = worldXZ * (0.35f * patchK * detailK) + SeedOffset();
@@ -494,8 +491,8 @@ namespace DivisionEngine.Rendering.Ocean
             if (oceanSimEnabled == 1)
                 core = math.max(core, sim.w * 0.20f * math.saturate(0.25f + 0.75f * crestFoam));
 
-            // Doc 09 coverage gate applies to the whole mask (sim proxy included), matching
-            // the main shader order; -1 means no coverage source (baseline).
+            // The coverage gate applies to the whole mask (sim proxy included), matching the
+            // main shader order; -1 means no coverage source (baseline).
             if (oceanFoamCoverageGate >= 0f)
             {
                 float patch = 0.5f + 0.5f * ValueNoise(worldXZ

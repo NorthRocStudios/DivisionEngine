@@ -6,7 +6,7 @@
 // for full license terms.
 //
 // OceanDispersiveSimulation: bounded CPU spectral Airy/eWave residual layer for the
-// Seascape world-space ocean rebuild. This is the linear, finite-depth, constant-depth
+// Seascape world-space ocean. This is the linear, finite-depth, constant-depth
 // surface-wave branch of Jeschke & Wojtan, "Generalizing Shallow Water Simulations with
 // Dispersive Surface Waves", ACM TOG 42(4), 2023: Eq. 2 dispersion, and the eWave update
 // of Algorithm 2 reduced to its exact exponential (spectral) form.

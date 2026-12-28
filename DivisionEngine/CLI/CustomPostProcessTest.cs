@@ -268,7 +268,6 @@ namespace DivisionEngine.Editor
             // Deterministic timing, no checkerboard, no denoise, no AA: the only
             // difference between the frames compared below is the custom effect.
             RenderPipeline.DeterministicCapture = true;
-            RenderPipeline.ForceCenteredSampling = true;
             RenderPipeline.SampleCountOverride = 1;
             MathUtilities.Random.Seed(12345);
 

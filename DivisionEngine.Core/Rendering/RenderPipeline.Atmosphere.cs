@@ -22,8 +22,6 @@ namespace DivisionEngine.Rendering
         private const int AtmosphereTransmittanceWidth = 256;
         private const int AtmosphereTransmittanceHeight = 64;
         private const int AtmosphereMultiScatterSize = 32;
-        private const int AtmosphereSkyViewWidth = 512;
-        private const int AtmosphereSkyViewHeight = 256;
         private const int CloudBaseNoiseSize = 64;
         private const int CloudDetailNoiseSize = 32;
         private const int CloudWispNoiseSize = 32;
@@ -31,10 +29,9 @@ namespace DivisionEngine.Rendering
         private const int AtmosphereAerialSize = 32;
         private const int AtmosphereSkyIrradianceWidth = 32;
         private const int AtmosphereSkyIrradianceHeight = 16;
-        private const int CloudShadowMapSize = 256;
         private const float CloudShadowWorldKm = 16f;
 
-        // Doc 18 sun shaft tuning constants (host-side so the shader stays a pure kernel).
+        // Sun shaft tuning constants (host-side so the shader stays a pure kernel).
         private const float SunShaftThreshold = 0.45f;
         private const float SunShaftRange = 0.60f;
         private const float SunShaftFacingLow = 0.35f;
@@ -56,7 +53,7 @@ namespace DivisionEngine.Rendering
         private RWTexture2D<float4>? cloudShadowMap;
         private RWTexture2D<float4>? atmosphereCompositeTex;
         private RWTexture3D<float4>? atmosphereAerialPerspectiveLut;
-        // Doc 18 — screen-space sun shafts: half-res mask + radial blur, full-res additive
+        // Screen-space sun shafts: half-res mask + radial blur, full-res additive
         // composite. Allocated lazily only while the effect is on and the sun is in view.
         private RWTexture2D<float>? sunShaftMaskTex;
         private RWTexture2D<float>? sunShaftBlurTex;
@@ -78,7 +75,7 @@ namespace DivisionEngine.Rendering
         private RWTexture2D<float4>? atmosphereCloudHistoryB;
         private RWTexture2D<float4>? atmosphereCloudHistoryMetaA;
         private RWTexture2D<float4>? atmosphereCloudHistoryMetaB;
-        // Doc 08 Trace->Resolve split: raw cloud C/T (RGBA32F: rgb=C, a=T) and the packed
+        // Trace->Resolve split: raw cloud C/T (RGBA32F: rgb=C, a=T) and the packed
         // mean depths (RGBA32F: x=reprojection km, y=aerial km, z=aerial valid, w=0). They are
         // per-frame scratch (no history); atmosphereCloudRawParkTex is the 1x1 dummy that
         // parks the unused SRV/UAV field of each pair so DivisionShader never sees one
@@ -93,11 +90,11 @@ namespace DivisionEngine.Rendering
         private int atmosphereCloudHistorySignature;
         private bool atmosphereCloudHistorySignatureSet;
         private int atmosphereLastCloudFrameIndex = int.MinValue;
-        // Doc 09: last cloud trace scale/size reported to the log (one line per change).
+        // Last cloud trace scale/size reported to the log (one line per change).
         private float atmosphereCloudLoggedScale = -1f;
         private int atmosphereCloudLoggedW;
         private int atmosphereCloudLoggedH;
-        // Doc 12 — atmosphere LUT cadence cache state. The signature is computed from the
+        // Atmosphere LUT cadence cache state. The signature is computed from the
         // atmosphere/cloud inputs but deliberately NOT cloudTime (that is the N-frame cloud
         // staleness the cadence buys). A signature change or the first frame forces an immediate
         // rebuild; LUT reallocation clears the signature set flag.
@@ -107,22 +104,22 @@ namespace DivisionEngine.Rendering
         private int atmosphereLutCadenceLastRebuildCall;
         private long atmosphereLutCadenceRebuilds;
         private long atmosphereLutCadenceSkips;
-        private const int CloudHistoryMaxSamples = 16;
         private const float CloudHistoryWeightCap = 0.90f;
         private const float CloudTemporalClipKDefault = 1.5f;
-        // Doc 08 depth-gate fallback: tol 1.0 chosen from the walk trials (tol .25/.5 over-rejected).
+        // Depth-gate fallback: tol 1.0 chosen from the walk trials (tol .25/.5 over-rejected).
         private const float CloudTemporalDepthToleranceDefault = 1.0f;
         private const float CloudTemporalDepthWeightDefault = 0f;
         private const float CloudHistoryRotationFullDegrees = 0.4f;
         private const float CloudHistoryRotationLimitDegrees = 4f;
         private const float CloudHistoryParallaxLimitDegrees = 1f;
-        // 4 = doc 07 static hardware cloud-noise sampler (bumped on the shader change).
-        // 5 = doc 08 mean-depth meta.y (km): historyMeta.y stores the previous frame's mean cloud depth.
-        // 6 = doc 13: the anvil field is part of the layer DTO and history key.
-        // 7 = doc 09: cloud trace resolution scale is part of the history key.
-        // 8 = doc 12: tier footprint LOD bias + light-tap cap are part of the history key.
+        // 4 = static hardware cloud-noise sampler (bumped on the shader change).
+        // 5 = mean-depth meta.y (km): historyMeta.y stores the previous frame's mean cloud depth.
+        // 6 = the anvil field is part of the layer DTO and history key.
+        // 7 = cloud trace resolution scale is part of the history key.
+        // 8 = tier footprint LOD bias + light-tap cap are part of the history key.
         // 9 = cloud-lighting settings: cloudMsOctaves + cloudLightConeTapMult are history inputs.
-        private const int CloudHistorySchema = 9;
+        // 10 = cloud ray origins use the unclamped camera altitude; underwater pixels skip clouds.
+        private const int CloudHistorySchema = 10;
 
         /// <summary>The enabled Environment whose values the active world rendered with.</summary>
         private Components.Environment? GetActiveAtmosphereEnvironment()
@@ -219,7 +216,7 @@ namespace DivisionEngine.Rendering
         private void EnsureAtmosphereLutResources(CloudQualityBudget budget)
         {
             if (Context == null) return;
-            // Doc 12: sky-view + cloud-shadow LUTs are sized per quality tier. Consumers sample
+            // Sky-view + cloud-shadow LUTs are sized per quality tier. Consumers sample
             // them by normalized UV (sky-view internally via the sky-view size uniforms), so
             // only the texture dimensions change. Recreate on a tier change and force a rebuild.
             if (atmosphereSkyViewLut == null || atmosphereSkyViewLut.Width != budget.SkyViewWidth ||
@@ -293,7 +290,7 @@ namespace DivisionEngine.Rendering
             atmosphereCloudHistoryB = null;
             atmosphereCloudHistoryMetaA = null;
             atmosphereCloudHistoryMetaB = null;
-            // Doc 08 split raw targets + park dummy.
+            // Split raw targets + park dummy.
             SafeDispose(atmosphereCloudRawTex, nameof(atmosphereCloudRawTex));
             SafeDispose(atmosphereCloudRawDepthTex, nameof(atmosphereCloudRawDepthTex));
             SafeDispose(atmosphereCloudRawParkTex, nameof(atmosphereCloudRawParkTex));
@@ -328,7 +325,7 @@ namespace DivisionEngine.Rendering
         /// <summary>
         /// True when the procedural sky should use the orbital-space ray marcher. Auto mode
         /// triggers once the camera radius reaches the top of the atmosphere. The orbital path
-        /// draws a planet limb and spherical cloud shells; terrain is ground-path only for v1.
+        /// draws a planet limb and spherical cloud shells; terrain is ground-path only.
         /// </summary>
         private static bool IsOrbitalView(SDFWorldDTO worldData)
         {
@@ -342,14 +339,14 @@ namespace DivisionEngine.Rendering
             return rKm >= orbitalStartKm;
         }
 
-        // Debug-only doc 03 A/B switch: 1 runs the pre-change single-lobe direct formula.
+        // Debug-only A/B switch: 1 runs the legacy single-lobe direct formula.
         // Env var only; not a CloudSettings field and not hashed into temporal state.
         private static int CloudLightLegacyDebug()
         {
             return (System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_LIGHT_LEGACY") is "1" or "true") ? 1 : 0;
         }
 
-        // Debug-only doc 04 ambient-occlusion A/B switch. --cloud-ao 0|1 sets the override
+        // Debug-only ambient-occlusion A/B switch. --cloud-ao 0|1 sets the override
         // (DivisionCli); DIVISION_DEBUG_CLOUD_AO=0 is an equivalent env fallback for ad-hoc
         // captures. null / unset = AO on. Not a CloudSettings field; its value IS hashed into
         // cloud history through CloudAoDebug() in ComputeCloudHistorySignature.
@@ -362,14 +359,14 @@ namespace DivisionEngine.Rendering
             return env is "0" or "off" or "false" ? 0 : 1;
         }
 
-        // Doc 04 diagnostic map: when set, SkyDetailShader writes f / AO / normalized density
+        // Diagnostic map: when set, SkyDetailShader writes f / AO / normalized density
         // instead of colour (one-shot captures only; 0 in normal rendering).
         private static int CloudAoMapDebug()
         {
             return (System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_CLOUD_AO_MAP") is "1" or "true" or "on") ? 1 : 0;
         }
 
-        // Debug-only doc 05 cloud aerial-perspective A/B switch. --cloud-aerial 0|1 sets the
+        // Debug-only cloud aerial-perspective A/B switch. --cloud-aerial 0|1 sets the
         // override; DIVISION_DEBUG_CLOUD_AERIAL=0 is the env fallback. null / unset = on.
         // AP runs after the temporal resolve, so it is NOT part of the history signature.
         public static bool? CloudAerialOverride { get; set; }
@@ -381,13 +378,13 @@ namespace DivisionEngine.Rendering
             return env is "0" or "off" or "false" ? 0 : 1;
         }
 
-        // Doc 05 diagnostic map: cloud mean depth / Tf / opacity instead of colour.
+        // Diagnostic map: cloud mean depth / Tf / opacity instead of colour.
         private static int CloudAerialMapDebug()
         {
             return (System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_CLOUD_AERIAL_MAP") is "1" or "true" or "on") ? 1 : 0;
         }
 
-        // Debug-only doc 31 cloud-shape-v2 A/B switch. --cloud-shape-v2 on|off sets the
+        // Debug-only cloud-shape-v2 A/B switch. --cloud-shape-v2 on|off sets the
         // override; DIVISION_DEBUG_CLOUD_SHAPE=0 is the env fallback. null / unset = on.
         // Not a CloudSettings field; its value IS hashed into cloud history through
         // CloudShapeV2Debug() in ComputeCloudHistorySignature (it changes C/T).
@@ -400,7 +397,7 @@ namespace DivisionEngine.Rendering
             return env is "0" or "off" or "false" ? 0 : 1;
         }
 
-        // Debug-only doc 32B shared-layer union A/B switch. --cloud-layer-union on|off sets
+        // Debug-only shared-layer union A/B switch. --cloud-layer-union on|off sets
         // the override; DIVISION_DEBUG_CLOUD_LAYER_UNION=0 is the env fallback. null / unset
         // = on. Not a CloudSettings field; its value IS hashed into cloud history through
         // CloudLayerUnionDebug() in ComputeCloudHistorySignature (it changes C/T).
@@ -413,7 +410,7 @@ namespace DivisionEngine.Rendering
             return env is "0" or "off" or "false" ? 0 : 1;
         }
 
-        // Debug-only doc 31 follow-up A/B switch for the depth-aware cloud history
+        // Debug-only A/B switch for the depth-aware cloud history
         // reprojection: DIVISION_DEBUG_CLOUD_REPROJ=0 restores the old infinity (basis-only)
         // reprojection exactly. Env only; not part of the history signature.
         private static int CloudReprojDebug()
@@ -422,7 +419,7 @@ namespace DivisionEngine.Rendering
             return env is "0" or "off" or "false" ? 0 : 1;
         }
 
-        // Doc 08 3x3 variance clip A/B switch: --cloud-temporal-clip 0|1, default 1.
+        // 3x3 variance clip A/B switch: --cloud-temporal-clip 0|1, default 1.
         // Env fallback DIVISION_DEBUG_CLOUD_TEMPORAL_CLIP. Debug-only; not hashed.
         public static bool? CloudTemporalClipOverride { get; set; }
 
@@ -433,7 +430,7 @@ namespace DivisionEngine.Rendering
             return env is "0" or "off" or "false" ? 0 : 1;
         }
 
-        // Doc 08 mean-depth consistency gate A/B switch: --cloud-temporal-depth 0|1, default 1.
+        // Mean-depth consistency gate A/B switch: --cloud-temporal-depth 0|1, default 1.
         // Env fallback DIVISION_DEBUG_CLOUD_TEMPORAL_DEPTH. Debug-only; not hashed.
         public static bool? CloudTemporalDepthOverride { get; set; }
 
@@ -444,7 +441,7 @@ namespace DivisionEngine.Rendering
             return env is "0" or "off" or "false" ? 0 : 1;
         }
 
-        // Doc 08 depth-gate fallback trial knobs: tolerance multiplier and weight scale.
+        // Depth-gate fallback trial knobs: tolerance multiplier and weight scale.
         // --cloud-temporal-depth-tolerance (default 1.0, clamp .05-2.0) and
         // --cloud-temporal-depth-weight (default 0 = reject, clamp 0-1; >0 scales the weight).
         // Env fallbacks DIVISION_DEBUG_CLOUD_TEMPORAL_DEPTH_TOL / _WEIGHT. Debug-only; not hashed.
@@ -476,7 +473,7 @@ namespace DivisionEngine.Rendering
             return Math.Clamp(value, 0f, 1f);
         }
 
-        // Doc 08 clip sigma multiplier (--cloud-temporal-clip-k, default 1.5, clamped .5-3).
+        // Clip sigma multiplier (--cloud-temporal-clip-k, default 1.5, clamped .5-3).
         public static float? CloudTemporalClipKOverride { get; set; }
 
         private static float CloudTemporalClipKValue()
@@ -484,7 +481,7 @@ namespace DivisionEngine.Rendering
             return Math.Clamp(CloudTemporalClipKOverride ?? CloudTemporalClipKDefault, 0.5f, 3f);
         }
 
-        // Doc 08 steady-history weight cap (--cloud-history-weight-cap, default .90, clamped
+        // Steady-history weight cap (--cloud-history-weight-cap, default .90, clamped
         // .5-.94). Clip off keeps the legacy .90 cap unless an explicit override is given.
         public static float? CloudHistoryWeightCapOverride { get; set; }
 
@@ -493,7 +490,7 @@ namespace DivisionEngine.Rendering
             return Math.Clamp(CloudHistoryWeightCapOverride ?? CloudHistoryWeightCap, 0.5f, 0.94f);
         }
 
-        // Doc 08 A/B switch: --cloud-sky-legacy 1 runs the pre-split single Execute kernel.
+        // A/B switch: --cloud-sky-legacy 1 runs the legacy single Execute kernel.
         // Env fallback DIVISION_DEBUG_CLOUD_SKY_LEGACY; default 0 = TraceClouds -> ResolveClouds.
         public static bool? CloudSkyLegacyOverride { get; set; }
 
@@ -504,13 +501,13 @@ namespace DivisionEngine.Rendering
             return env is "1" or "on" or "true" or "yes" ? 1 : 0;
         }
 
-        // Doc 09: cloud trace resolution scale (--cloud-res 0.5|0.75|1; default 1 = full-res,
+        // Cloud trace resolution scale (--cloud-res 0.5|0.75|1; default 1 = full-res,
         // the pre-09 kernel path). Env fallback DIVISION_DEBUG_CLOUD_RES. Only the trace is
         // scaled: ResolveClouds stays full-res. Clamped .5-1. Affects cloud C/T, so the
         // requested scale is part of ComputeCloudHistorySignature.
         public static float? CloudResolutionScaleOverride { get; set; }
 
-        // Doc 12: when no explicit --cloud-res override is given, the trace scale comes from the
+        // When no explicit --cloud-res override is given, the trace scale comes from the
         // CloudQualityBudget (Low 0.5, Medium/High 1.0). --cloud-res still wins over the tier.
         private static float CloudResolutionScaleValue(CloudQualityBudget budget)
         {
@@ -531,8 +528,8 @@ namespace DivisionEngine.Rendering
             return value > 0.999f ? 1f : value;
         }
 
-        // Doc 12: atmosphere LUT cadence override (--lut-cadence 1|2|4; 1 = rebuild every frame,
-        // the pre-doc-12 default). null = per-tier default (Low 2, Medium/High 1). Env fallback
+        // Atmosphere LUT cadence override (--lut-cadence 1|2|4; 1 = rebuild every frame,
+        // the Legacy default). null = per-tier default (Low 2, Medium/High 1). Env fallback
         // DIVISION_DEBUG_LUT_CADENCE. Only the cloud-bearing sky-view/irradiance/shadow LUTs are
         // gated; transmittance, multiple scattering and aerial perspective rebuild every frame.
         public static int? AtmosphereLutCadenceOverride { get; set; }
@@ -565,7 +562,7 @@ namespace DivisionEngine.Rendering
                     break;
                 }
             }
-            // Doc 12: tier settings apply only when clouds are actually on. Clouds-off or a
+            // Tier settings apply only when clouds are actually on. Clouds-off or a
             // no-active-layer world falls back to Medium exactly (clear-sky byte identity).
             bool tierActive = clouds != null && clouds.cloudsEnabled && anyEnabledLayer;
             CloudQualityBudget budget = tierActive
@@ -597,10 +594,12 @@ namespace DivisionEngine.Rendering
             float3 planetPosKm = new float3(worldData.cameraOrigin.x,
                 worldData.cameraOrigin.y + worldData.planetRadius,
                 worldData.cameraOrigin.z) * 0.001f;
-            float viewHeightKm = math.length(planetPosKm);
+            // Clouds use the true camera radius so their shells stay at world altitude even
+            // when the camera is below the sea-level datum. The clear-sky atmosphere keeps
+            // the clamped radius so the Hillaire march always starts at or above the surface.
+            float cloudViewHeightKm = math.length(planetPosKm);
+            float viewHeightKm = cloudViewHeightKm;
             if (viewHeightKm <= bottomKm) viewHeightKm = bottomKm + 0.002f;
-            float3 up = planetPosKm / math.max(viewHeightKm, 1e-5f);
-            float sunZenithCos = math.clamp(math.dot(sunDirection, up), -1f, 1f);
 
             float nearKm = MathF.Max(worldData.nearPlane * 0.001f, 0.001f);
             float farKm = MathF.Max(worldData.farPlane * 0.001f, nearKm + 0.01f);
@@ -618,8 +617,8 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("multipleScatteringScale", env?.atmosphereMultiScatter ?? 1f);
             bool orbital = IsOrbitalView(worldData);
             shader.SetFloat("viewHeight", viewHeightKm);
+            shader.SetFloat("cloudViewHeight", cloudViewHeightKm);
             shader.SetInt("orbitalView", orbital ? 1 : 0);
-            shader.SetFloat("sunZenithCosAngle", sunZenithCos);
             shader.SetFloat("sunDiscSize", MathF.Max(worldData.sunDiscSize, 1e-4f));
             shader.SetFloat("sunFalloff", MathF.Max(worldData.sunFalloff, 1e-4f));
             shader.SetFloat("width", texWidth);
@@ -656,7 +655,7 @@ namespace DivisionEngine.Rendering
                 noiseShader.SetRWTexture3D("detailNoise", cloudDetailNoiseVolume);
                 noiseShader.SetRWTexture3D("wispNoise", cloudWispNoiseVolume);
                 noiseShader.SetRWTexture2D("curlNoise", cloudCurlNoiseTexture);
-                // Doc 28 Stage B: optional one-time noise-build timing (env-gated, not hashed).
+                // Optional one-time noise-build timing (env-gated, not hashed).
                 bool noiseTiming = System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_CLOUD_NOISE_TIMING") == "1";
                 System.Diagnostics.Stopwatch? noiseWatch = noiseTiming ? new System.Diagnostics.Stopwatch() : null;
                 if (noiseTiming) { Context!.DirectQueue.WaitIdle(); noiseWatch!.Start(); }
@@ -697,7 +696,7 @@ namespace DivisionEngine.Rendering
             shader.SetTexture3D("cloudWispNoise", cloudWispNoiseVolume);
             shader.SetTexture2D("cloudCurlNoise", cloudCurlNoiseTexture);
             shader.SetStructuredBuffer("cloudLayers", cloudLayersBuffer);
-            // Doc 12 tier uniforms: footprint LOD bias, light-cone tap cap, sky-view and
+            // Tier uniforms: footprint LOD bias, light-cone tap cap, sky-view and
             // cloud-shadow LUT dimensions (the shader bounds + manual sky-view bilinear use
             // the uniforms instead of the old fixed 512/256 constants).
             shader.SetFloat("cloudLodBias", budget.LodBias);
@@ -706,15 +705,17 @@ namespace DivisionEngine.Rendering
             shader.SetInt("skyViewHeight", budget.SkyViewHeight);
             shader.SetInt("cloudShadowSize", budget.CloudShadowMapSize);
 
-            // Doc 12 LUT cadence: only the cloud-bearing sky-view, irradiance and shadow-map
-            // rebuilds are gated — the expensive part (~1.5-2 ms). Their cadence key covers
+            // LUT cadence: only the cloud-bearing sky-view, irradiance and shadow-map
+            // rebuilds are gated: the expensive part (~1.5-2 ms). Their cadence key covers
             // every input except cloudTime (the N-frame cloud advection lag is the trade); a
             // key change or the first frame rebuilds immediately. Transmittance, multiple
             // scattering and the camera-frustum aerial perspective stay per-frame.
             int lutCadence = orbital ? 1 : AtmosphereLutCadenceValue(budget);
             HashCode cadenceHash = new();
             cadenceHash.Add(ComputeCloudHistorySignature(worldData, env, clouds, cloudLayerData));
-            cadenceHash.Add(BitConverter.SingleToInt32Bits(viewHeightKm));
+            // Cloud shells are anchored at world altitude, so the true (unclamped) camera
+            // radius is what changes the clouds baked into the sky-view LUT.
+            cadenceHash.Add(BitConverter.SingleToInt32Bits(cloudViewHeightKm));
             cadenceHash.Add(BitConverter.SingleToInt32Bits(planetPosKm.x));
             cadenceHash.Add(BitConverter.SingleToInt32Bits(planetPosKm.z));
             cadenceHash.Add(BitConverter.SingleToInt32Bits(worldData.mieAnisotropy));
@@ -748,7 +749,7 @@ namespace DivisionEngine.Rendering
                 // Sky-view cloud density footprint tracks the tier sky-view height
                 // (Medium: 256, exactly the old constant); the shadow map uses its own size.
                 shader.SetFloat("cloudLodResolution", budget.SkyViewHeight);
-                // Doc 30: the sky-view cloud path is world-anchored for this dispatch only; the
+                // The sky-view cloud path is world-anchored for this dispatch only; the
                 // shadow map / orbital paths already use world XZ, so the offset is reset after.
                 shader.SetVector("cloudWorldOffset", orbital ? new float2(0f, 0f)
                     : new float2(worldData.cameraOrigin.x, worldData.cameraOrigin.z) * 0.001f);
@@ -837,7 +838,7 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
-        /// Doc 09: ensures the per-frame raw cloud C/T + depth targets exist at the trace size.
+        /// Ensures the per-frame raw cloud C/T + depth targets exist at the trace size.
         /// At --cloud-res < 1 their size is (ceil(W*s), ceil(H*s)); ResolveClouds still runs
         /// full-res. Reallocation resets cloud history like any other target resize.
         /// </summary>
@@ -888,7 +889,7 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
-        /// Doc 18 — screen-space sun shafts. Runs after RunSkyDetailComposite (its cloud
+        /// Screen-space sun shafts. Runs after RunSkyDetailComposite (its cloud
         /// temporal resolve already happened) and before the denoise/tonemap resolve:
         /// half-res bright-sky mask -> half-res radial blur toward the sun -> full-res additive
         /// warm composite. Returns true when the caller should read sunShaftTex. Returns false
@@ -979,9 +980,9 @@ namespace DivisionEngine.Rendering
             h.Add(CloudHistorySchema);
             CloudQualityBudget budget = clouds != null && clouds.cloudsEnabled
                 ? CloudQualityBudget.For(clouds.cloudQuality) : CloudQualityBudget.Medium;
-            // Doc 09: trace resolution scale changes cloud C/T -> part of the history key.
+            // Trace resolution scale changes cloud C/T -> part of the history key.
             h.Add((int)MathF.Round(CloudResolutionScaleValue(budget) * 1000f));
-            // Doc 12: tier-derived footprint LOD bias and light-tap cap change cloud C/T.
+            // Tier-derived footprint LOD bias and light-tap cap change cloud C/T.
             h.Add((int)MathF.Round(budget.LodBias * 100f));
             h.Add(budget.LightTapCap);
             h.Add(w.mainLightDir.x); h.Add(w.mainLightDir.y); h.Add(w.mainLightDir.z);
@@ -998,12 +999,12 @@ namespace DivisionEngine.Rendering
                 // Cloud-lighting settings change C/T: octaves + light-cone tap multiplier.
                 h.Add(clouds.cloudMsOctaves); h.Add(clouds.cloudLightConeTapMult);
             }
-            // Doc 04: AO changes cloud in-scatter, so an in-session AO on/off toggle must
+            // AO changes cloud in-scatter, so a runtime AO on/off toggle must
             // invalidate cloud history (one-shot A/B captures never flip it mid-run).
             h.Add(CloudAoDebug());
-            // Doc 31: cloudShapeV2 changes the cumulus density, so it is part of the history key.
+            // CloudShapeV2 changes the cumulus density, so it is part of the history key.
             h.Add(CloudShapeV2Debug());
-            // Doc 32B: the union-vs-mean-sort gate changes cloud C/T for multi-layer shots.
+            // The union-vs-mean-sort gate changes cloud C/T for multi-layer shots.
             h.Add(CloudLayerUnionDebug());
             if (env != null)
             {
@@ -1033,6 +1034,7 @@ namespace DivisionEngine.Rendering
             int frameIndex, GpuTimingCapture? gpuTiming = null)
         {
             if (Context == null || renderTex == null || objectIdBuffer == null || depthNormalsTex == null ||
+                materialTex == null ||
                 atmosphereClearSkyViewLut == null || atmosphereTransmittanceLut == null ||
                 atmosphereAerialPerspectiveLut == null || cloudBaseNoiseVolume == null ||
                 cloudDetailNoiseVolume == null || cloudWispNoiseVolume == null || cloudLayersBuffer == null ||
@@ -1043,7 +1045,7 @@ namespace DivisionEngine.Rendering
                 return false;
 
             DivisionShader shader = GetShader(typeof(SkyDetailShader));
-            // Doc 09 kernel discovery: the original full-res TraceClouds/ResolveClouds stay
+            // Kernel discovery: the original full-res TraceClouds/ResolveClouds stay
             // untouched (byte-identical scale 1); TraceCloudsHalf/ResolveCloudsHalf are new.
             int traceKernel = shader.FindKernel("TraceClouds");
             int resolveKernel = shader.FindKernel("ResolveClouds");
@@ -1061,8 +1063,9 @@ namespace DivisionEngine.Rendering
             float3 planetPosKm = new float3(worldData.cameraOrigin.x,
                 worldData.cameraOrigin.y + worldData.planetRadius,
                 worldData.cameraOrigin.z) * 0.001f;
-            float viewHeightKm = math.length(planetPosKm);
-            if (viewHeightKm <= bottomKm) viewHeightKm = bottomKm + 0.002f;
+            // Cloud ray origins use the true camera radius from the planet centre (never
+            // clamped to the surface) so the cloud field stays at world altitude below y=0.
+            float cloudViewHeightKm = math.length(planetPosKm);
 
             float2 wind2 = worldData.windDirection;
             float windLen = math.length(wind2);
@@ -1096,7 +1099,7 @@ namespace DivisionEngine.Rendering
                     break;
                 }
             }
-            // Doc 12 tier budget: clouds-off / no-active-layer always uses Medium exactly.
+            // Tier budget: clouds-off / no-active-layer always uses Medium exactly.
             CloudQualityBudget cloudBudget = clouds != null && clouds.cloudsEnabled && anyEnabledLayer
                 ? CloudQualityBudget.For(clouds.cloudQuality) : CloudQualityBudget.Medium;
             float cloudTemporalStrength = clouds?.cloudTemporalStrength ?? 0f;
@@ -1104,7 +1107,7 @@ namespace DivisionEngine.Rendering
                 cloudTemporalStrength > 0f;
             if (!temporalWanted) ResetCloudHistoryState();
 
-            // Doc 09: half-res trace runs only while clouds are on with an enabled layer.
+            // Half-res trace runs only while clouds are on with an enabled layer.
             // Clear-sky / clouds-off / no-layer paths force the full-res scale so the clear
             // Hillaire sky stays byte-identical to the pre-09 output. Debug maps and the
             // legacy Execute kernel also stay full-res.
@@ -1157,7 +1160,7 @@ namespace DivisionEngine.Rendering
             // Translation is not rotation: the infinity reprojection is off by
             // atan(move / cloud distance). Gate on the nearest active layer's parallax angle
             // so a low stratus deck (0.3-0.6 km) is trusted far less than a 1.5 km cumulus base.
-            float cameraAltKm = MathF.Max(viewHeightKm - bottomKm, 0f);
+            float cameraAltKm = cloudViewHeightKm - bottomKm;
             float nearestKm = float.MaxValue;
             for (int i = 0; i < cloudLayerData.Length; i++)
             {
@@ -1196,7 +1199,7 @@ namespace DivisionEngine.Rendering
             shader.SetInt("historyValid", historyValid ? 1 : 0);
             shader.SetFloat("historyWeight", historyWeight);
             shader.SetInt("cloudReprojV2", CloudReprojDebug());
-            // Doc 08 flags: clip on by default, depth gate on by default; clip off keeps the
+            // Flags: clip on by default, depth gate on by default; clip off keeps the
             // legacy .90 weight cap unless the cap was explicitly overridden.
             int cloudTemporalClip = CloudTemporalClipDebug();
             shader.SetInt("cloudTemporalClip", cloudTemporalClip);
@@ -1213,7 +1216,7 @@ namespace DivisionEngine.Rendering
             shader.SetVector("prevCamUp", prevFrame.up);
             shader.SetFloat("prevCamScreenDist", prevFrame.screenDist);
             shader.SetFloat("prevAspect", prevFrame.aspect);
-            // Doc 31 follow-up: depth-aware history reprojection needs both camera origins.
+            // Depth-aware history reprojection needs both camera origins.
             shader.SetVector("camOriginKm", new float3(worldData.cameraOrigin.x, worldData.cameraOrigin.y, worldData.cameraOrigin.z) * 0.001f);
             shader.SetVector("prevCamOriginKm", new float3(prevFrame.position.x, prevFrame.position.y, prevFrame.position.z) * 0.001f);
             shader.SetTexture2D("historyRead", historyRead);
@@ -1232,7 +1235,7 @@ namespace DivisionEngine.Rendering
             shader.SetVector("jitter", jitter);
             shader.SetFloat("bottomRadius", bottomKm);
             shader.SetFloat("topRadius", topKm);
-            shader.SetFloat("viewHeight", viewHeightKm);
+            shader.SetFloat("cloudViewHeight", cloudViewHeightKm);
             shader.SetInt("cloudsEnabled", clouds != null && clouds.cloudsEnabled ? 1 : 0);
             shader.SetInt("cloudLayerCount", cloudLayerData.Length);
             shader.SetFloat("cloudTime", (float)Time);
@@ -1241,7 +1244,7 @@ namespace DivisionEngine.Rendering
             shader.SetInt("cloudQuality", (int)(clouds?.cloudQuality ?? Components.CloudSettings.CloudQuality.Medium));
             shader.SetInt("cloudMsOctaves", System.Math.Clamp(clouds?.cloudMsOctaves ?? 4, 1, 8));
             shader.SetInt("cloudLightConeTapMult", System.Math.Clamp(clouds?.cloudLightConeTapMult ?? 2, 1, 4));
-            // Doc 12 tier uniforms for the view trace.
+            // Tier uniforms for the view trace.
             shader.SetFloat("cloudLodBias", cloudBudget.LodBias);
             shader.SetInt("cloudLightTapCap", cloudBudget.LightTapCap);
             shader.SetInt("cloudLightLegacy", CloudLightLegacyDebug());
@@ -1255,13 +1258,12 @@ namespace DivisionEngine.Rendering
             shader.SetVector("cloudWorldOffset", new float2(worldData.cameraOrigin.x, worldData.cameraOrigin.z) * 0.001f);
             shader.SetInt("aerialEnabled", env == null || env.atmosphereAerialPerspective ? 1 : 0);
             shader.SetFloat("aerialStrength", env?.atmosphereAerialStrength ?? 1f);
-            shader.SetInt("cloudShadows", clouds != null && clouds.cloudShadows ? 1 : 0);
-            shader.SetFloat("cloudShadowStrength", clouds?.cloudShadowStrength ?? 0.55f);
 
             shader.SetStructuredBuffer("worldData", SDFRenderSystem.WorldDataBuffer!);
             shader.SetTexture2D("inputColor", renderTex);
             shader.SetBuffer("entityIdBuffer", objectIdBuffer);
             shader.SetTexture2D("depthNormals", depthNormalsTex);
+            shader.SetTexture2D("materialBuffer", materialTex!);
             shader.SetTexture2D("primaryPosition", primaryPositionTex!);
             shader.SetTexture2D("clearSkyView", atmosphereClearSkyViewLut);
             shader.SetTexture2D("transmittanceLut", atmosphereTransmittanceLut);

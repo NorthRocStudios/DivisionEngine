@@ -38,12 +38,12 @@ namespace DivisionEngine.Rendering.Atmosphere
         private const int TRANSMITTANCE_WIDTH = 256;
         private const int TRANSMITTANCE_HEIGHT = 64;
         private const int MULTI_SCATTER_SIZE = 32;
-        // Doc 12: sky-view LUT dimensions are per-tier uniforms (skyViewWidth/skyViewHeight);
+        // Sky-view LUT dimensions are per-tier uniforms (skyViewWidth/skyViewHeight);
         // the Medium tier value is the old 512x256.
         private const int CLOUD_BASE_SIZE = 64;
         private const int CLOUD_DETAIL_SIZE = 32;
         private const int CLOUD_WISP_SIZE = 32;
-        // Doc 07 static hardware-sampling A/B switch (both cloud shaders must match):
+        // Static hardware-sampling A/B switch (both cloud shaders must match):
         // 1 = hardware SampleLevel at LOD0, 0 = legacy manual 8-load trilinear.
         // Change both constants and rebuild for the old-path comparison capture.
         private const int CLOUD_MIPS_STATIC = 1;
@@ -51,7 +51,7 @@ namespace DivisionEngine.Rendering.Atmosphere
         private const int AERIAL_SIZE = 32;
         private const int IRRADIANCE_WIDTH = 32;
         private const int IRRADIANCE_HEIGHT = 16;
-        // Doc 12: cloud shadow-map size is the per-tier cloudShadowSize uniform (Medium: 256).
+        // Cloud shadow-map size is the per-tier cloudShadowSize uniform (Medium: 256).
 
         /// <summary>Planet radius at sea level, in kilometres.</summary>
         public float bottomRadius;
@@ -86,8 +86,13 @@ namespace DivisionEngine.Rendering.Atmosphere
         /// <summary>Camera radius from the planet centre, in kilometres (sky-view LUT).</summary>
         public float viewHeight;
 
-        /// <summary>Cosine of the sun zenith angle at the camera (sky-view LUT).</summary>
-        public float sunZenithCosAngle;
+        /// <summary>
+        /// True camera radius from the planet centre, in kilometres, without the surface
+        /// clamp. Cloud shells use this as their ray origin so they stay at world altitude
+        /// when the camera is below the sea-level datum; the clear-sky atmosphere keeps the
+        /// clamped <see cref="viewHeight"/>.
+        /// </summary>
+        public float cloudViewHeight;
 
         /// <summary>Sun angular radius in radians, used to add the direct disc to the sky map.</summary>
         public float sunDiscSize;
@@ -110,7 +115,7 @@ namespace DivisionEngine.Rendering.Atmosphere
         /// <summary>Effective vertical resolution of the consuming pass for the footprint LOD.</summary>
         public float cloudLodResolution;
 
-        // Doc 12 tier budget: footprint LOD bias multiplier and light-cone tap cap (0 = uncapped)
+        // Tier budget: footprint LOD bias multiplier and light-cone tap cap (0 = uncapped)
         // plus the per-tier sky-view LUT dimensions and cloud shadow-map size (replacing the old
         // fixed 512x256 and 256 constants). Host sets these from CloudQualityBudget every frame.
         public float cloudLodBias;
@@ -140,11 +145,11 @@ namespace DivisionEngine.Rendering.Atmosphere
         /// <summary>Width of the top-down cloud shadow light-depth map in kilometres (centred on the camera xz).</summary>
         public float cloudShadowWorldKm;
 
-        // Doc 30: camera world XZ (km) for the cloud field in the sky-view LUT path
+        // Camera world XZ (km) for the cloud field in the sky-view LUT path
         // only (set to the camera XZ before BuildSkyView and back to 0 after it).
         public float2 cloudWorldOffset;
 
-        // Deck wisp detail (doc 28): altocumulus wisp-detail blend weight; 0 = old path.
+        // Deck wisp detail: altocumulus wisp-detail blend weight; 0 = old path.
         public float cloudDetailWisp;
 
         /// <summary>1 when procedural clouds are enabled.</summary>
@@ -162,21 +167,21 @@ namespace DivisionEngine.Rendering.Atmosphere
         /// <summary>Extinction coefficient at full density, per kilometre.</summary>
         public float cloudExtinction;
 
-        /// <summary>0 low, 1 medium, 2 high — scales view-step budgets.</summary>
+        /// <summary>0 low, 1 medium, 2 high: scales view-step budgets.</summary>
         public int cloudQuality;
         // Cloud lighting (user-tunable on CloudSettings): multiple-scattering octaves for the
         // direct sun term and the light-cone tap subdivision; host sets these every frame.
         public int cloudMsOctaves;
         public int cloudLightConeTapMult;
 
-        // Debug-only doc 03 old-formula A/B switch (DIVISION_DEBUG_LIGHT_LEGACY=1).
+        // Debug-only old-formula A/B switch (DIVISION_DEBUG_LIGHT_LEGACY=1).
         public int cloudLightLegacy;
 
-        // Debug-only doc 04 ambient-occlusion A/B switch (--cloud-ao 0|1; default on).
+        // Debug-only ambient-occlusion A/B switch (--cloud-ao 0|1; default on).
         public int cloudAo;
-        // Debug-only doc 31 cloud-shape-v2 A/B switch (--cloud-shape-v2 on|off; default on).
+        // Debug-only cloud-shape-v2 A/B switch (--cloud-shape-v2 on|off; default on).
         public int cloudShapeV2;
-        // Debug-only doc 32B shared-layer union A/B switch (--cloud-layer-union on|off;
+        // Debug-only shared-layer union A/B switch (--cloud-layer-union on|off;
         // default on; only active for cloudShapeV2 != 0 with >= 2 active layers).
         public int cloudLayerUnion;
 
@@ -693,7 +698,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             float dome = 1f - math.smoothstep(0.62f, 1f, f);
             float shape = CloudGenera.ShapeAmplitude(c, cov, cloudShapeV2) * baseRamp * dome;
 
-            // Doc 31: under v2 the top follows the column coverage field (CumulusTopSlab)
+            // Under v2 the top follows the column coverage field (CumulusTopSlab)
             // instead of the single fixed dome (the 0.45..1.0 top heightfield).
             if (cloudShapeV2 != 0)
                 shape = CloudGenera.ShapeAmplitude(c, cov, cloudShapeV2) * baseRamp
@@ -707,13 +712,13 @@ namespace DivisionEngine.Rendering.Atmosphere
             float hi = CloudGenera.WORLEY_MEAN;
             if (CloudGenera.LodVisible(footKm, detailTile))
                 hi = CloudGenera.DetailHi(SampleCloudDetail(qd), footKm, detailTile);
-            // Doc 29: second detail scale, distorted by the 2D curl field on the xz plane.
+            // Second detail scale, distorted by the 2D curl field on the xz plane.
             float detailTile2 = detailTile * CloudGenera.DETAIL2_TILE_MUL;
             if (CloudGenera.LodVisible(footKm, detailTile2))
             {
                 float2 curl = SampleCloudCurl(new float2(qd.x, qd.z) * CloudGenera.CURL_FREQ);
                 float3 qd2 = qd * (detailTile / detailTile2);
-                // Doc 31: HZD fades the curl displacement out toward the layer top, *(1-f).
+                // HZD fades the curl displacement out toward the layer top, *(1-f).
                 float curlFade = cloudShapeV2 != 0 ? CloudGenera.DetailCurlFade(f) : 1f;
                 qd2.x += curl.x * CloudGenera.DETAIL_CURL_WARP * curlFade;
                 qd2.z += curl.y * CloudGenera.DETAIL_CURL_WARP * curlFade;
@@ -732,7 +737,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             wi = math.lerp(wi, 1f - wi, math.saturate(f * 10f));
             hi = math.lerp(hi, wi, CloudGenera.WispMix(layer.kind));
 
-            // Doc 31 v2: coverage-weighted value erosion with the source-faithful
+            // V2: coverage-weighted value erosion with the source-faithful
             // gamma/gain (ErodeValueV2); the old constants stay on the OF/OFF path.
             if (cloudShapeV2 != 0)
                 return CloudGenera.ErodeValueV2(shape, hi, layer.erosion, cov) * layer.density;
@@ -783,7 +788,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 float4 d = SampleCloudDetail(new float3(pD, 0.43f + 0.21f * math.frac(layer.seed)));
                 hi = CloudGenera.DetailHi(d, footKm, detailTile);
             }
-            // Doc 29: a second, higher-frequency detail octave (tile x 0.37), curl-warped.
+            // A second, higher-frequency detail octave (tile x 0.37), curl-warped.
             float detailTile2 = detailTile * CloudGenera.DETAIL2_TILE_MUL;
             if (CloudGenera.LodVisible(footKm, detailTile2))
             {
@@ -792,7 +797,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 float4 d2 = SampleCloudDetail(new float3(pD2, 0.61f + 0.17f * math.frac(layer.seed)));
                 hi = math.saturate(hi + (CloudGenera.DetailHi(d2, footKm, detailTile2) - CloudGenera.WORLEY_MEAN) * CloudGenera.DETAIL2_MIX);
             }
-            // Doc 28: altocumulus takes the finer wisp volume as an extra detail layer.
+            // Altocumulus takes the finer wisp volume as an extra detail layer.
             // One wisp read per detail step, footprint-guarded exactly like cumulus; no
             // other deck kind reads it (DeckWispMix is 0 there).
             float wispMix = CloudGenera.DeckWispMix(layer.kind, cloudDetailWisp);
@@ -811,7 +816,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             return CloudGenera.ErodeValue(shape, hi, layer.erosion) * layer.density;
         }
 
-        // Doc 31 Stage B: altocumulus is a real 3-D deck - base volume, detail and wisp
+        // Altocumulus is a real 3-D deck - base volume, detail and wisp
         // all use the altitude axis (plus the 3x vertical stretch) instead of DeckDensity's
         // fixed-y 2-D slice. Same lookup count as the old deck path; kind 3 only (v2 on).
         private float AltocumulusDensity(CloudLayerDTO layer, float2 h, float f, float altitude,
@@ -846,7 +851,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             float c = CloudGenera.Cover(sh, cov);
             if (c <= 0.001f) return 0f;
 
-            // Flat base + noise-driven per-column top (Stage A slab); the 3-D base
+            // Flat base + noise-driven per-column top (top-heightfield slab); the 3-D base
             // volume supplies the billows and overhangs inside the envelope.
             float baseRamp = math.smoothstep(0f, CloudGenera.DeckBaseSoft(layer.kind), f);
             float shape = CloudGenera.ShapeAmplitude(c, cov, cloudShapeV2) * baseRamp
@@ -873,7 +878,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             }
             hi = math.lerp(hi, 1f - hi, math.saturate(f * 10f));
 
-            // Altocumulus wisp detail (doc 28), now a 3-D lookup as well.
+            // Altocumulus wisp detail, now a 3-D lookup as well.
             float wispMix = CloudGenera.DeckWispMix(layer.kind, cloudDetailWisp);
             if (wispMix > 0.001f)
             {
@@ -949,7 +954,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             }
             return shape * layer.density;
         }
-        // Doc 32A: stratocumulus is its own 3-D cell/roll deck - the 3-D base, warp,
+        // Stratocumulus is its own 3-D cell/roll deck - the 3-D base, warp,
         // detail, detail2 and wisp all sample the altitude axis. Kind 1 only (v2 on).
         private float StratocumulusDensity(CloudLayerDTO layer, float2 h, float f, float altitude,
             bool useDetail, float footKm, float noiseScale)
@@ -1026,7 +1031,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             return CloudGenera.ErodeValueV2(shape, hi, layer.erosion, cov) * layer.density;
         }
 
-        // Doc 32A: stratus is a soft, wide 3-D layer: same 3-D coordinate recipe as
+        // Stratus is a soft, wide 3-D layer: same 3-D coordinate recipe as
         // altocumulus but a low cell mix (.30), wide base ramp, soft top, halved wisp.
         // Kind 2 only (v2 on).
         private float StratusDensity(CloudLayerDTO layer, float2 h, float f, float altitude,
@@ -1104,7 +1109,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             return CloudGenera.ErodeValueV2(shape, hi, layer.erosion, cov) * layer.density;
         }
 
-        // Doc 32A: cirrus is a true 3-D two-sheet volume - a wind-stretched veil sheet
+        // Cirrus is a true 3-D two-sheet volume - a wind-stretched veil sheet
         // (A) and the 0.42x strand sheet (B), both sampled on the altitude axis, plus a
         // 3-D wisp fibre field and 3-D detail/detail2. Kind 4 only (v2 on); no light cone.
         private float CirrusVolumeDensity(CloudLayerDTO layer, float2 h, float f, float altitude,
@@ -1193,7 +1198,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             return CloudGenera.ErodeValueV2(shape, hi, layer.erosion, cov) * layer.density;
         }
 
-        // Doc 13: cumulonimbus = tall 3-D tower + wide anvil cap. Tower reuses the cumulus
+        // Cumulonimbus = tall 3-D tower + wide anvil cap. Tower reuses the cumulus
         // 3-D base/warp/detail at 8 km; the cap is ONE extra fixed-y base sample at half
         // frequency, top-heightfielded (.70 + .30*cCap), with a 1.8x wider coverage.
         private float CumulonimbusDensity(CloudLayerDTO layer, float2 h, float f, float altitude,
@@ -1332,7 +1337,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             int taps = CloudGenera.LightConeTaps(layer.kind);
             if (cloudLightTapCap > 0 && taps > cloudLightTapCap) taps = cloudLightTapCap;
             if (taps <= 0) return 0f;
-            // Cloud-lighting follow-up: subdivide the cone (same span, half stride);
+            // Subdivide the cone (same span, half stride);
             // the multiplier is the CloudSettings.cloudLightConeTapMult uniform.
             int tapMult = cloudLightConeTapMult < 1 ? 1 : cloudLightConeTapMult;
             taps *= tapMult;
@@ -1365,7 +1370,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             return (orbitalView != 0 ? SampleTransmittanceToSunRead(p, sunDir) : SampleTransmittanceToSun(p, sunDir)) * earthShadow;
         }
         // <cloud-parity:union>
-        // Doc 32B shared-layer union march: pre-march interval factoring + one scalar-cursor
+        // Shared-layer union march: pre-march interval factoring + one scalar-cursor
         // union over all active layers. This block is textually identical in SkyDetailShader
         // and AtmosphereLutsShader; sceneDepthKm (real depth vs 1e20) and orbital (0 vs
         // orbitalView) are parameters, and CloudUnionSunTrans is a per-shader hook outside it.
@@ -1404,7 +1409,12 @@ namespace DivisionEngine.Rendering.Atmosphere
             span = 0f;
             if (layer.enabled == 0 || layer.thickness <= 0f || layer.coverage <= 0f) return false;
 
-            float camAlt = viewHeight - bottomRadius;
+            float camAlt = cloudViewHeight - bottomRadius;
+            // A camera below the sea-level datum is inside the planet sphere. Downward and
+            // level rays would see antipodal shells through the planet, so they get no cloud;
+            // upward rays pass through the datum to the shells above and skip the planet clip.
+            bool belowSurface = camAlt < 0f;
+            if (belowSurface && rd.y <= 0f) return false;
             insideWeight = CloudGenera.InsideCloudWeight(camAlt, layer.baseAltitude, layer.thickness);
             float horizonBlend = orbital != 0 ? 1f : math.saturate(
                 (camAlt - (layer.baseAltitude - CloudGenera.INSIDE_CLOUD_ALTITUDE_BLEND_KM)) /
@@ -1437,8 +1447,11 @@ namespace DivisionEngine.Rendering.Atmosphere
             spanFadeWeight = insideWeight * math.saturate(
                 capOver / CloudGenera.INSIDE_CLOUD_CAP_BLEND_KM);
             tEnd = math.lerp(tEnd, math.min(tEnd, cappedEnd), insideWeight);
-            float tPlanet = RaySphereNearest(ro, rd, bottomRadius);
-            if (tPlanet > 0f) tEnd = math.min(tEnd, tPlanet);
+            if (!belowSurface)
+            {
+                float tPlanet = RaySphereNearest(ro, rd, bottomRadius);
+                if (tPlanet > 0f) tEnd = math.min(tEnd, tPlanet);
+            }
             if (tEnd <= tStart) return false;
 
             span = tEnd - tStart;
@@ -1710,8 +1723,9 @@ namespace DivisionEngine.Rendering.Atmosphere
 
             // Fade clouds out through the last few degrees above the horizon. Grazing rays
             // cut a huge span of the shell and the coarse march aliases into a blocky band there.
-            // Doc 30: horizon fade only from below the layer (same gate as SkyDetailShader).
-            float camAlt = viewHeight - bottomRadius;
+            // Horizon fade only from below the layer (same gate as SkyDetailShader).
+            float camAlt = cloudViewHeight - bottomRadius;
+            if (camAlt < 0f && rd.y <= 0f) return new float3(0f);
             float insideWeight = CloudGenera.InsideCloudWeight(camAlt, layer.baseAltitude, layer.thickness);
             float horizonBlend = orbitalView != 0 ? 1f : math.saturate(
                 (camAlt - (layer.baseAltitude - CloudGenera.INSIDE_CLOUD_ALTITUDE_BLEND_KM)) /
@@ -1755,8 +1769,11 @@ namespace DivisionEngine.Rendering.Atmosphere
             // Downward rays from below a layer first cross the planet before reaching
             // that layer's far-side shell exit. Stop at the surface so the march does not
             // render an inverted antipodal copy of the layer through the Earth.
-            float tPlanet = RaySphereNearest(ro, rd, bottomRadius);
-            if (tPlanet > 0f) tEnd = math.min(tEnd, tPlanet);
+            if (camAlt >= 0f)
+            {
+                float tPlanet = RaySphereNearest(ro, rd, bottomRadius);
+                if (tPlanet > 0f) tEnd = math.min(tEnd, tPlanet);
+            }
             if (tEnd <= tStart) return new float3(0f);
 
             float span = tEnd - tStart;
@@ -1785,14 +1802,14 @@ namespace DivisionEngine.Rendering.Atmosphere
 
             float3 accum = new float3(0f);
             float trans = 1f;
-            // Doc 04 diagnostic map accumulators; this shader discards them (the map is
+            // Diagnostic map accumulators; this shader discards them (the map is
             // only written by SkyDetailShader) but keeps the IntegrateCloudLayer signature
             // parallel to the screen-space pass.
             float dbgW = 0f;
             float dbgF = 0f;
             float dbgAo = 0f;
             float dbgD = 0f;
-            // Doc 05 mean cloud depth: opacity-weighted mean march distance (km).
+            // Mean cloud depth: opacity-weighted mean march distance (km).
             float sumW = 0f;
             float sumWt = 0f;
             float soft = math.saturate(layer.lighting);
@@ -1866,7 +1883,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             float3 skyRadiance, float viewJitter, float lightJitter, out float totalTransmittance)
         {
             float cosSunView = math.dot(rd, sunDir);
-            // Doc 32B: shared-layer union march (LUT has no scene depth: sentinel 1e20).
+            // Shared-layer union march (LUT has no scene depth: sentinel 1e20).
             // Both BuildSkyView and OrbitalSky call this, so reflections get the same order.
             bool unionOn = cloudShapeV2 != 0 && cloudLayerUnion != 0 && cloudLayerCount > 1;
             if (unionOn && CountActiveCloudLayers(ro, rd, 1e20f, orbitalView) >= 2)
@@ -2057,13 +2074,16 @@ namespace DivisionEngine.Rendering.Atmosphere
                 elevation, math.cos(azimuth) * horizontal);
 
             float3 sunDirection = math.normalize(sunDir + new float3(1e-6f, 1e-6f, 1e-6f));
-            float3 ro = new float3(0f, viewHeight, 0f);
+            // Clear sky starts at the surface-clamped radius; cloud shells use the true
+            // camera radius so they stay anchored at world altitude below y=0.
+            float3 roSky = new float3(0f, viewHeight, 0f);
+            float3 roCloud = new float3(0f, cloudViewHeight, 0f);
             float3 throughput;
             float3 multiAs1;
-            float3 skyRadiance = IntegrateScattered(ro, viewDirLocal, sunDirection, 30, 1e9f,
+            float3 skyRadiance = IntegrateScattered(roSky, viewDirLocal, sunDirection, 30, 1e9f,
                 true, true, false, out throughput, out multiAs1);
 
-            float3 sunTrans = SampleTransmittanceToSun(ro, sunDirection);
+            float3 sunTrans = SampleTransmittanceToSun(roSky, sunDirection);
             float sunTransmittance = (sunTrans.x + sunTrans.y + sunTrans.z) / 3f;
             clearSkyViewLut[id.xy] = new float4(skyRadiance, sunTransmittance);
 
@@ -2074,7 +2094,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                 float viewJitter = CloudHash(new float2(id.x * 0.731f, id.y * 0.923f));
                 float lightJitter = CloudHash(new float2(id.x * 0.337f + 17.3f, id.y * 0.719f + 4.1f));
                 float cloudTransmittance;
-                float3 cloudAccum = CompositeCloudLayers(ro, viewDirLocal, sunDirection, skyRadiance,
+                float3 cloudAccum = CompositeCloudLayers(roCloud, viewDirLocal, sunDirection, skyRadiance,
                     viewJitter, lightJitter, out cloudTransmittance);
                 composite = cloudAccum + skyRadiance * cloudTransmittance;
                 totalTransmittance = cloudTransmittance;

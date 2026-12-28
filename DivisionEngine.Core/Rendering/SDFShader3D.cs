@@ -129,8 +129,11 @@ namespace DivisionEngine
 
         /// <summary>
         /// Per-pixel primary-surface data for the denoiser:
-        /// x = roughness, y = metallic, z = flags (1 reflection, 2 refraction,
-        /// 4 exact-path split channels), w = reflection weight (Fresnel magnitude).
+        /// x = roughness, y = metallic,
+        /// z = flags and ocean material bits: bit 0 reflection, bit 1 refraction, bit 2
+        /// exact-path split channels, bit 3 reflection ray traced, bit 4 surface is
+        /// underwater (set by the ocean pass), bits 8..23 = CTSS sky fraction encoded
+        /// as 0..65535 for partial-coverage pixels, w = CTSS captured-surface fraction.
         /// </summary>
         [ShaderResource] public RWTexture2D<float4> materialBuffer;
 
@@ -254,7 +257,7 @@ namespace DivisionEngine
         // The document's declared AABB is an advisory hint in the format spec; this bit is
         // only set when the CPU proved it contains the analytic union of the leaf bounds.
         const int DSDF_FLAG_BOUNDS_VERIFIED = 2;
-        // Next 2 self-AO probe-safe bit (see DsdfCertification.IsSelfAoProbeSafe): a
+        // Self-AO probe-safe bit (see DsdfCertification.IsSelfAoProbeSafe): a
         // conservative field whose magnitude may drive the calibrated 5-probe SDF self-AO.
         // It never licenses cone reconstruction, bounds culls or fixed-epsilon normals.
         const int DSDF_FLAG_SELF_AO_PROBE = 4;
@@ -289,7 +292,7 @@ namespace DivisionEngine
             return obj.type == 16 && ((int)obj.parameters.x & DSDF_FLAG_BOUNDS_VERIFIED) != 0;
         }
 
-        // ── Next 0 candidate-count instrumentation (debug-only) ────────────────────
+        // ── candidate-count instrumentation (debug-only) ────────────────────
         // Debug modes 24..32 repurpose outputTexture as a per-pixel counter target.
         // Every counter mode writes a single float4 per pixel (the raw Pixels readback;
         // the post chain is already skipped for every non-zero debug mode):
@@ -3088,14 +3091,14 @@ namespace DivisionEngine
                 // underestimate as surface and draw contour bands. Trace the six short
                 // AO rays instead; they depend on actual surface hits, not field magnitude.
                 bool conservative = IsApproximateDistance(sdf);
-                // Probe-safe conservative DSDF fields (Next 2: smooth unions/subtract with a
+                // Probe-safe conservative DSDF fields (smooth unions/subtract with a
                 // small smoothing radius) also use the calibrated 5-probe SDF estimator; see
                 // DsdfCertification.IsSelfAoProbeSafe. It is a quality heuristic for this
                 // estimator only - it never enables cone tests, bounds culls or normal fast paths.
                 bool probeSafe = conservative && DsdfIsSelfAoProbeSafe(sdf);
                 // Certified exact DSDF fields support the cheap 5-sample SDF estimator in
                 // both modes: for them the ray estimator's quantised 6-ray cone is both
-                // slower and worse (see artifacts next1.5/ao-analysis). It is calibrated by
+                // slower and worse. It is calibrated by
                 // DSDF_SELF_AO_GAIN. Other exact primitives keep the user-selected mode.
                 bool useSdfSamples = (!conservative && (selfAoMode == SELF_AO_MODE_SDF || DsdfIsCertified(sdf)))
                     || probeSafe;
@@ -3860,8 +3863,8 @@ namespace DivisionEngine
         /// <remarks>
         /// One refraction at the entry face, then the ray travels through glass (refractive
         /// bodies are left out of the distance field) until it reaches the surface behind it.
-        /// That surface is shaded with the same code the primary ray uses — including the full
-        /// layered terrain shading — so what is seen through glass is the scene as it renders
+        /// That surface is shaded with the same code the primary ray uses, including the full
+        /// layered terrain shading, so what is seen through glass is the scene as it renders
         /// normally, not a flat approximation. Absorption is integrated over the path length
         /// inside the entered body.
         /// </remarks>
@@ -4012,7 +4015,7 @@ namespace DivisionEngine
         /// <summary>
         /// Shades an opaque surface seen behind a refractive object. Terrains use their
         /// layered material; every other object uses its material. The shading is identical to
-        /// the primary hit path — including the ambient term, which has to be derived from the
+        /// the primary hit path, including the ambient term, which has to be derived from the
         /// surface that was hit rather than from the glass in front of it, otherwise everything
         /// seen through glass is tinted by the glass's colour.
         /// </summary>
@@ -5118,9 +5121,10 @@ namespace DivisionEngine
             float accumulatedDistance = 0f;
             int steps = 0;
             float4 ctr = new float4(0f, 0f, 0f, 0f);
-            int ctssSamples = 0;
-            float ctssCoverage = 1f;
-            int validSamples = 0;
+        int ctssSamples = 0;
+        float ctssCoverage = 1f;
+        int validSamples = 0;
+        int skySamples = 0;
 
             // The G-buffer has to describe one surface, not an average across a silhouette:
             // the reflection and refraction kernels start their rays from it. Keep the first
@@ -5131,10 +5135,9 @@ namespace DivisionEngine
             uint gbufferEntity = uint.MaxValue;
             float3 gbufferNormal = new float3(0f);
             float3 gbufferPosition = new float3(0f);
-            float gbufferDistance = 0f;
-            float gbufferRoughness = 0f;
-            float gbufferMetallic = 0f;
-            int gbufferFlags = 0;
+        float gbufferDistance = 0f;
+        float gbufferRoughness = 0f;
+        float gbufferMetallic = 0f;
 
             // A pixel the reconstructed silhouette crosses gets the 2x2 grid; everything
             // else takes a single centre sample. Both use the same trace call site, so this
@@ -5165,6 +5168,7 @@ namespace DivisionEngine
                 if (!IsFinite(baseColor) || !IsFinite(outputNormal) || !IsFinite(dist) ||
                     !IsFinite(roughness) || !IsFinite(metallic) || !IsFinite(reflectionWeight))
                     continue;
+                if (hitObject < 0) skySamples++;
 
                 if (!captured || SamplePriority(hitObject) > SamplePriority(gbufferObject))
                 {
@@ -5176,7 +5180,6 @@ namespace DivisionEngine
                     gbufferDistance = dist;
                     gbufferRoughness = roughness;
                     gbufferMetallic = metallic;
-                    gbufferFlags = flags;
                     gbufferMatches = 1;
                 }
                 else if (hitObject == gbufferObject)
@@ -5231,13 +5234,19 @@ namespace DivisionEngine
             float surfaceFraction = validSamples > 0
                 ? math.saturate(gbufferMatches / (float)validSamples)
                 : 1f;
+            // The ocean pass blends water into the sky share of a CTSS partial-coverage
+            // silhouette. Pack that share above the low flag bits so it can tell a
+            // silhouette against sky from a silhouette against another object.
+            int skyFraction16 = validSamples > 0 && surfaceFraction < 0.999f
+                ? (int)(math.saturate(skySamples / (float)validSamples) * 65535f + 0.5f)
+                : 0;
             materialBuffer[pixel] = new float4(
                 useCaptured ? gbufferRoughness : accumulatedRoughness * invSamples,
                 useCaptured ? gbufferMetallic : accumulatedMetallic * invSamples,
                 // Flags are a union, not a per-sample value: bit 8 records that a reflection
                 // ray will be traced, and which sample's stochastic lobe passes that test is
                 // random. Taking only the captured sample's flags dropped reflections.
-                accumulatedFlags,
+                accumulatedFlags | (skyFraction16 << 8),
                 surfaceFraction);
 
             // A1 dispatch gating: the CPU skipped the trace kernel for this channel because

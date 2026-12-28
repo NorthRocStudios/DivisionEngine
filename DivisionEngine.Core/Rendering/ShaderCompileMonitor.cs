@@ -199,7 +199,7 @@ namespace DivisionEngine.Rendering
         /// <summary>
         /// Reports the blocking D3D12 pipeline-state creation that follows DXC. The driver
         /// exposes no progress inside this call, so the task is indeterminate like the DXC
-        /// kernels; it keeps the task list alive across the compile-to-PSO handoff, which
+        /// kernels; it keeps the task list alive across the compile-to-PSO transition, which
         /// is the longest part of a cold optimized SDF build.
         /// </summary>
         /// <param name="shader">Shader type name.</param>

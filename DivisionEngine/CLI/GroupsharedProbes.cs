@@ -1,3 +1,4 @@
+
 //
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
@@ -19,12 +20,11 @@
 // feature test calls. It runs two cases and returns per-group expected and
 // actual sums:
 //
-//  - `groupshared-blocksum`      — 64 full blocks (16,384 elements).
-//  - `groupshared-blocksum-tail` — 8 blocks with a partial last block
+//  - `groupshared-blocksum`      - 64 full blocks (16,384 elements).
+//  - `groupshared-blocksum-tail` - 8 blocks with a partial last block
 //                                  (2,011 elements; 219 valid threads and
 //                                  37 idle threads in the last group).
 //
-#pragma warning disable CA1416 // Validate platform compatibility
 
 using System;
 using System.Collections.Generic;

@@ -81,9 +81,9 @@ namespace DivisionEngine.Rendering.Atmosphere
             float sunIntensity = 8f, lightIntensity = 1f, exposure = 12f;
             float aerosol = 1f, ozone = 1f, multiScatter = 1f, groundAlbedo = 0.30f;
             bool cloudsOn = true;
-            // Doc 18 screen-space sun shafts: on for every preset (the effect self-gates when the
+            // Screen-space sun shafts: on for every preset (the effect self-gates when the
             // sun is out of view, so the default camera sees no change); golden-hour / pink-sunset
-            // are tuned slightly higher after capture review.
+            // are tuned slightly higher.
             float sunShaftStrength = 0.5f;
 
             switch (name)
@@ -117,7 +117,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     elevationDeg = 24f; azimuthDeg = -70f; exposure = 13.5f;
                     sunColor = new float4(1.0f, 0.84f, 0.72f, 1f); sunIntensity = 8f; lightIntensity = 0.8f;
                     aerosol = 2.5f; ozone = 0.8f; multiScatter = 0.85f;
-                    // Doc 13: an anvil cumulonimbus tower on slot 0 with a low stratocumulus
+                    // An anvil cumulonimbus tower on slot 0 with a low stratocumulus
                     // shelf and a mid altocumulus veil; slot 3 adds a high cirrus canopy.
                     clouds.cloud0Kind = CloudLayerKind.Cumulonimbus;
                     clouds.cloud1Kind = CloudLayerKind.Stratocumulus;
@@ -169,8 +169,8 @@ namespace DivisionEngine.Rendering.Atmosphere
                     break;
                 case "alto-field":
                     ApplySingleFamily(clouds, CloudLayerKind.Altocumulus);
-                    // Doc 31 Stage B retune: with the 3-D deck this coverage fills 78.6% of the
-                    // sky here; 0.83 restores the 72.8% pre-Stage-B cover.
+                    // With the 3-D deck this coverage fills 78.6% of the
+                    // sky here; 0.83 restores the 72.8% single-slice cover.
                     clouds.cloud0Coverage = 0.83f;
                     break;
                 case "cirrus-veil":

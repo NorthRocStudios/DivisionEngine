@@ -1,7 +1,7 @@
 {
   "schema": "divisionengine-perf-baseline/1",
   "name": "rtx3060-next0-v2-calibrated",
-  "description": "Next 0 complexity gate baseline: v2 low-risk SDF culling patch, default 1280x720 scene. Calibrated by 5 gate rounds (cal1-cal5, 2026-12-20) on the idle RTX 3060 machine; raw data in artifacts/sdf-performance-research/next0/gate/runs/. Thresholds are regression guards, not targets.",
+  "description": "SDF complexity gate baseline for the default 1280x720 scene: v2 low-risk SDF culling. Calibrated over five runs on an idle RTX 3060 machine. Thresholds are regression guards, not targets.",
   "dateUtc": "2026-12-20T04:25:00Z",
   "machine": {
     "host": "REXSPC",
@@ -41,7 +41,7 @@
     "retryWhen": "threshold failure plus host-load evidence: any repeat p95Ms > 1.5x medianMs, GPU utilization >= 60%, CPU load >= 60%, or post-warm-up SM clock < 1200 MHz",
     "fpsConsistencyAbs": 0.05,
     "fpsRange": "0 < fps <= 1000 and |fps - 1000/avgMs| <= 0.05 (checked on every repeat); median fps >= minFps",
-    "thresholdBasis": "Narrowed from the initial guardrails (26/60/150/6.5) after calibration: thresholds are the round-up of ~1.2x the worst quiet median-of-3 (cal1, cal3, cal4, cal5) for absolute ms and ~1.1x for the T100/T0 slope. cal2's N0 round (23.204 ms, one repeat with p95 37.699 = 1.75x its median) is retained in measured but labelled a host-noise outlier; it is 3.4% below the N0 threshold.",
+    "thresholdBasis": "Narrowed from the initial guardrails (26/60/150/6.5) after calibration: thresholds are the round-up of ~1.2x the worst quiet median-of-3 for absolute ms and ~1.1x for the T100/T0 slope. One N=0 measurement (23.204 ms, one repeat with p95 37.699 = 1.75x its median) is retained in measured but labelled a host-noise outlier; it is 3.4% below the N0 threshold.",
     "headroomOverWorstQuietPct": {
       "0": 20.3,
       "30": 22.4,
@@ -159,6 +159,6 @@
         101.662
       ]
     },
-    "source": "5 gate rounds cal1-cal5 (2026-12-20T04:12Z-04:17Z), 3 repeats per N per round, 60 frames + 10 warmup at 1280x720. avgMs/medianMs/p95Ms are computed over all 15 per-run avgMs samples; roundMedianAvgMs is the 5 per-round median-of-3 values."
+    "source": "Five calibration sweeps, 3 repeats per N per sweep, 60 frames + 10 warmup at 1280x720. avgMs/medianMs/p95Ms are computed over all 15 per-run avgMs samples; the median-of-3 arrays hold the five per-sweep values."
   }
 }

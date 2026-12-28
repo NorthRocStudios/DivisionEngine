@@ -10,35 +10,32 @@ using DivisionEngine.Components;
 namespace DivisionEngine.Rendering.Atmosphere
 {
     /// <summary>
-    /// Doc 12 — the three quality gear ratios for the procedural cloud stack.
+    /// Per-tier quality settings for the procedural cloud stack: LUT sizes, trace
+    /// resolution scale, footprint LOD bias, light-cone tap cap and LUT cadence.
     /// One place owns every tier knob; <see cref="RenderPipeline"/> reads it when
     /// choosing LUT sizes, the cloud trace scale and the shader uniforms.
     ///
-    /// Medium is the validated default and reproduces the pre-doc-12 path exactly:
-    /// res scale 1.0 (full-res TraceClouds/ResolveClouds), footprint bias 1.0,
-    /// per-kind light cone taps (no cap), a 512x256 sky-view LUT, a 256x256 cloud
-    /// shadow map and a per-frame LUT rebuild (cadence 1).
+    /// Medium is the default: trace resolution scale 0.75, per-kind light cone taps
+    /// (no cap), footprint LOD bias 1.0, a 512x256 sky-view LUT, a 256x256 cloud shadow
+    /// map and a per-frame LUT rebuild.
     ///
-    /// Low trades measurable quality for speed: 2/3 view steps (the existing
-    /// cloudQuality path), 1 cone tap, half-res trace, +50% footprint LOD bias
-    /// (detail fades sooner), a 256x128 sky-view LUT, a 128x128 shadow map and a
-    /// 2-frame LUT cadence.
+    /// Low trades quality for speed: half-res trace (0.5), 2/3 view steps, 1 light cone
+    /// tap, +50% footprint LOD bias (detail fades sooner), a 256x128 sky-view LUT, a
+    /// 128x128 shadow map and a 2-frame LUT cadence.
     ///
-    /// High spends the headroom on more view steps (the existing cloudQuality
-    /// path) and -25% footprint LOD bias (detail held further). The doc's optional
-    /// 1024x512 sky-view LUT and 512x512 shadow map were measured at +4.5 ms on
-    /// clear-midday 1280x720 and are NOT shipped (doc: 'if cheap' / 'check cost').
-    /// High keeps the Medium LUT sizes.
+    /// High spends the headroom on full-resolution trace, 1.5x view steps and -25%
+    /// footprint LOD bias (detail held further), keeping the Medium LUT sizes and
+    /// per-frame cadence. Larger optional LUT sizes were measured at +4.5 ms on a
+    /// 1280x720 clear-midday view and are not shipped.
     ///
-    /// The temporal count cap stays 16 / .90 on every tier: doc 08 measured .92/.93
-    /// and found no lap gain. No cloud density cache is built (optional in doc 12).
+    /// The temporal count cap stays 16 / 0.90 on every tier: higher caps gave no extra
+    /// temporal convergence. No cloud density cache is built.
     ///
-    /// Clear-sky safety: the tier applies only when clouds are enabled and at least
-    /// one layer is active. Clouds-off / no-layer always uses Medium exactly, so the
-    /// cleared Hillaire sky stays byte-identical on every tier.
+    /// Clear-sky safety: the tier applies only when clouds are enabled and at least one
+    /// layer is active. Clouds-off or no active layer always uses Medium exactly, so the
+    /// clear sky stays byte-identical on every tier.
     /// </summary>
     public readonly record struct CloudQualityBudget(
-        float ViewStepScale,
         int LightTapCap,
         float CloudResolutionScale,
         float LodBias,
@@ -47,16 +44,16 @@ namespace DivisionEngine.Rendering.Atmosphere
         int CloudShadowMapSize,
         int LutCadence)
     {
-        /// <summary>The validated default budget (pre-doc-12 path).</summary>
+        /// <summary>The default budget.</summary>
         public static CloudQualityBudget Medium => For(CloudSettings.CloudQuality.Medium);
 
         /// <summary>Maps the user-facing CloudQuality enum to its budget.</summary>
         public static CloudQualityBudget For(CloudSettings.CloudQuality quality) => quality switch
         {
-            CloudSettings.CloudQuality.Low => new(2f / 3f, 1, 0.5f, 1.5f, 256, 128, 128, 2),
-            CloudSettings.CloudQuality.Medium => new(1f, 0, 0.75f, 1f, 512, 256, 256, 1),
-            CloudSettings.CloudQuality.High => new(1.5f, 0, 1f, 0.75f, 512, 256, 256, 1),
-            _ => new(1f, 0, 0.75f, 1f, 512, 256, 256, 1),
+            CloudSettings.CloudQuality.Low => new(1, 0.5f, 1.5f, 256, 128, 128, 2),
+            CloudSettings.CloudQuality.Medium => new(0, 0.75f, 1f, 512, 256, 256, 1),
+            CloudSettings.CloudQuality.High => new(0, 1f, 0.75f, 512, 256, 256, 1),
+            _ => new(0, 0.75f, 1f, 512, 256, 256, 1),
         };
     }
 }

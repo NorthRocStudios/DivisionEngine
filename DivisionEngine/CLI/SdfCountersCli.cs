@@ -18,7 +18,7 @@ using DivisionEngine.Rendering;
 namespace DivisionEngine.Editor
 {
     /// <summary>
-    /// Next 0 debug-only candidate-count probe. Runs the deterministic benchmark scene
+    /// Debug-only candidate-count probe. Runs the deterministic benchmark scene
     /// through SDFShader3D's counter debug modes (24..32) and reports per-pixel/per-ray
     /// object-bound tests, bound-pass candidates, ObjectSDF evaluations and march steps.
     /// </summary>

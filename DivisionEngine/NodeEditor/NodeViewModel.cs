@@ -478,7 +478,7 @@ namespace DivisionEngine.Editor.ViewModels
             object? value = Value;
             return value switch
             {
-                null => "—",
+                null => "-",
                 float f => f.ToString("0.###", CultureInfo.InvariantCulture),
                 double d => d.ToString("0.###", CultureInfo.InvariantCulture),
                 bool b => b ? "On" : "Off",
@@ -486,7 +486,7 @@ namespace DivisionEngine.Editor.ViewModels
                 float3 v => string.Format(CultureInfo.InvariantCulture, "{0:0.##}, {1:0.##}, {2:0.##}", v.x, v.y, v.z),
                 float4 v => string.Format(CultureInfo.InvariantCulture, "{0:0.##}, {1:0.##}, {2:0.##}, {3:0.##}", v.x, v.y, v.z, v.w),
                 Enum e => e.ToString(),
-                _ => value.ToString() ?? "—",
+                _ => value.ToString() ?? "-",
             };
         }
 

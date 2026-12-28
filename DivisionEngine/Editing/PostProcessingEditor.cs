@@ -44,9 +44,6 @@ namespace DivisionEngine.Editor.Editing
         private static readonly FieldInfo EnabledField =
             typeof(CustomPostProcessComponent).GetField(nameof(CustomPostProcessComponent.enabled))!;
 
-        private static readonly FieldInfo SortOrderField =
-            typeof(CustomPostProcessComponent).GetField(nameof(CustomPostProcessComponent.sortOrder))!;
-
         /// <inheritdoc/>
         public Control BuildEditor(ComponentEditorContext context)
         {

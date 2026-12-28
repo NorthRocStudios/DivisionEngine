@@ -750,7 +750,7 @@ namespace DivisionEngine.Editor
                 return (false, "no view model or sequence");
             if (viewModel.Title != uiSequence.Name)
                 return (false, $"tab title was '{viewModel.Title}', expected '{uiSequence.Name}'");
-            if (viewModel.Title.Contains('—', StringComparison.Ordinal))
+            if (viewModel.Title.Contains('\u2014', StringComparison.Ordinal))
                 return (false, "the tab title still contains the old separator text");
             return (true, null);
         }

@@ -811,7 +811,7 @@ namespace DivisionEngine.Editor
 
         #region ocean wave probe
 
-        // Handoff 02, §4.6: absolute CPU/GPU parity gates for the wind-wave field.
+        // Absolute CPU/GPU parity gates for the wind-wave field.
         private const float OceanHeightTolerance = 2e-4f;
         private const float OceanSlopeTolerance = 2e-5f;
         private const float OceanVelocityTolerance = 2e-3f;
@@ -820,7 +820,7 @@ namespace DivisionEngine.Editor
         private const ulong OceanHashOffset = 14695981039346656037UL;
         private const ulong OceanHashPrime = 1099511628211UL;
 
-        /// <summary>One OceanWaveProbe configuration (defaults are the 02 default settings).</summary>
+        /// <summary>One OceanWaveProbe configuration (defaults are the standard settings).</summary>
         private sealed class OceanWaveConfig
         {
             public string Name = "";
@@ -901,7 +901,7 @@ namespace DivisionEngine.Editor
         }
 
         /// <summary>
-        /// §4.6 coverage: seeds 1/7/12345 at t=0.5333333, t=13.37 and t=0, chop 0/1,
+        /// Coverage: seeds 1/7/12345 at t=0.5333333, t=13.37 and t=0, chop 0/1,
         /// count 4/16, waveHeight 0, plus the default setting block. Three extra
         /// edge configs cover wind 0 with no spread, wind 90 deg, and the min/max swap guard.
         /// </summary>
@@ -948,7 +948,7 @@ namespace DivisionEngine.Editor
             {
                 for (int x = 0; x < ProbeWidth; x++)
                 {
-                    // §4.6 sampling deviation: wrap the additive seed offset to 4 bits so seed=12345
+                    // Sampling deviation: wrap the additive seed offset to 4 bits so seed=12345
                     // stays in the intended ±47/±28 m window (and out of the ~21 km float32 phase-loss
                     // region); the seed passed to OceanGenera is unchanged. See ocean-wave-parity.log.
                     float seedOffset = (float)(config.Seed & 15);
@@ -1058,7 +1058,7 @@ namespace DivisionEngine.Editor
         }
 
         /// <summary>
-        /// §4.6 CPU/GPU parity: for every coverage config, compare the OceanWaveProbe output
+        /// CPU/GPU parity: for every coverage config, compare the OceanWaveProbe output
         /// against a plain C# loop calling OceanGenera.EvaluateWaveField with identical args,
         /// then record per-category max/RMS errors, determinism hashes and exact-zero evidence.
         /// OceanWaveProbe lives in DivisionEngine.Core beside OceanGenera: the translator only
@@ -1113,7 +1113,7 @@ namespace DivisionEngine.Editor
             ulong repeatedHash = OceanHashM4(OceanHashOffset, repeated);
             bool repeatIdentical = repeatedHash == defaultRun.Hash;
 
-            // §4.6: unrelated world RNG calls must not change the deterministic wave field.
+            // Unrelated world RNG calls must not change the deterministic wave field.
             DivisionEngine.MathUtilities.Random.Seed(12345);
             for (int i = 0; i < 8; i++)
                 DivisionEngine.MathUtilities.Random.NextFloat();
@@ -1195,7 +1195,7 @@ namespace DivisionEngine.Editor
 
             // ---- detailed log (written only with --out) ----
             StringBuilder log = new StringBuilder();
-            log.AppendLine("ocean-wave-parity.log - OceanWaveProbe CPU/GPU parity (Ocean Round 1, handoff 02 section 4.6)");
+            log.AppendLine("ocean-wave-parity.log - OceanWaveProbe CPU/GPU parity");
             log.AppendLine("probe     : DivisionEngine.Rendering.Ocean.OceanWaveProbe (Core, next to OceanGenera); 256x192 texels (49152); [Kernel(8,8,1)]");
             log.AppendLine("output    : x=height (m), y=slope.x (dh/dx), z=slope.y (dh/dz), w=verticalVelocity (m/s)");
             log.AppendLine("sample    : xz = (pixel.x*0.37 - 47 + (seed&15)*1.7, pixel.y*0.29 - 27 + (seed&15)*0.9)  [wrapped; see SAMPLING DEVIATION]");
@@ -1209,11 +1209,11 @@ namespace DivisionEngine.Editor
             log.AppendLine("adapter   : " + context.Features.AdapterName);
             log.AppendLine();
             log.AppendLine("SAMPLING DEVIATION (probe sampling only; OceanGenera is unchanged)");
-            log.AppendLine("  §4.6 maps xz = pixel*step - origin + seed*(1.7, 0.9). With the literal seed, the");
+            log.AppendLine("  The probe maps xz = pixel*step - origin + seed*(1.7, 0.9). With the literal seed, the");
             log.AppendLine("  required seed=12345 config samples x=20939.5..21033.9 m, z=11083.5..11138.9 m. At");
             log.AppendLine("  |xz| ~ 23.8 km the 4 m shortest wave reaches theta ~ 3.7e4 rad and the float32 phase ULP");
-            log.AppendLine("  (~0.002 rad) makes CPU Math.Sin and HLSL sin differ by more than the fixed gates (doc 31");
-            log.AppendLine("  float32 phase loss). Pre-fix measurement with the literal formula (patched OceanGenera, RTX 3060):");
+            log.AppendLine("  (~0.002 rad) makes CPU Math.Sin and HLSL sin differ by more than the fixed gates allow");
+            log.AppendLine("  (float32 phase loss). Measurement with the literal formula (patched OceanGenera, RTX 3060):");
             log.AppendLine("    seed-12345: max|dh|=7.188e-4 m, |dslope.x|=5.846e-4, |dslope.y|=3.778e-4, |dv|=2.325e-3 m/s;");
             log.AppendLine("                rms dh=1.556e-4, sx=1.134e-4, sy=7.041e-5, dv=4.454e-4; NaN 0; 88558 components over tolerance.");
             log.AppendLine("  Fix: wrap only the additive world-sample offset to the seed low 4 bits:");
@@ -1221,7 +1221,7 @@ namespace DivisionEngine.Editor
             log.AppendLine("  Seeds 1 and 7 are unchanged; seed 12345 still hashes as 12345 and stays in the intended");
             log.AppendLine("  window (|xz| <= ~72 m). The sweep below is the wrapped-offset final run.");
             log.AppendLine();
-            log.AppendLine("CONFIGS (table order; the last three rows are extra edge coverage beyond the §4.6 minimum)");
+            log.AppendLine("CONFIGS (table order; the last three rows are extra edge coverage beyond the minimum)");
             for (int c = 0; c < configs.Count; c++)
             {
                 OceanWaveConfig config = configs[c];

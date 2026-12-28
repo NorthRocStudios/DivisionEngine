@@ -11,7 +11,7 @@ namespace DivisionEngine.Rendering.Atmosphere
 {
     /// <summary>
     /// Profile-owned field values for one cloud genus: the natural altitude, thickness, scale,
-    /// coverage, density and the round-3 generator tuning (wind-aligned anisotropy, detail
+    /// coverage, density and the base generator tuning (wind-aligned anisotropy, detail
     /// erosion, domain-warp amplitude, lighting softness and Medium view-step budget), plus
     /// the cumulonimbus anvil strength.
     /// <c>enabled</c> and <c>seed</c> are deliberately not part of a profile: switching kind
@@ -73,7 +73,7 @@ namespace DivisionEngine.Rendering.Atmosphere
     }
 
     /// <summary>
-    /// Single source of truth for the cloud genera profiles (cloud-genera-design.md §4.1).
+    /// Single source of truth for the cloud genera profiles.
     /// Every caller that resets a layer to its kind defaults - the editor kind change, the CLI
     /// kind pre-pass, sky presets and old-world migration - reads this same table.
     /// </summary>
@@ -82,38 +82,29 @@ namespace DivisionEngine.Rendering.Atmosphere
         /// <summary>Current <see cref="CloudSettings.cloudProfileVersion"/> after migration.</summary>
         public const int CurrentVersion = 1;
 
-        /// <summary>The default slot kinds: 0 Cumulus, 1 Altocumulus, 2 Cirrus, 3 Stratus.</summary>
-        public static readonly CloudLayerKind[] DefaultKinds =
-        [
-            CloudLayerKind.Cumulus,
-            CloudLayerKind.Altocumulus,
-            CloudLayerKind.Cirrus,
-            CloudLayerKind.Stratus,
-        ];
-
         // The kind profiles. Order matches the CloudLayerProfile constructor:
         // coverage, density, baseAltitude, thickness, scale, detailScale, speed,
         // anisotropy, erosion, warp, lighting, steps, anvil.
         private static readonly CloudLayerProfile CumulusProfile = new(
             0.50f, 0.60f, 1.5f, 2.0f, 12f, 2.0f, 1.00f, 1.0f, 0.65f, 0.17f, 0.00f, 36, 0f);
-        // Stratocumulus defaults: user editor tweak (2026-12-24 14:56): coverage .92, density .95,
+        // Stratocumulus defaults (editor-tuned): coverage .92, density .95,
         // base 3.7 km, thickness 1.0, scale 15, detail 1.26, speed 2.80, aniso 1.0, erosion .32,
         // warp .18, lighting .40, steps 20, anvil 0.
         private static readonly CloudLayerProfile StratocumulusProfile = new(
             0.92f, 0.95f, 3.7f, 1.0f, 15f, 1.26f, 2.80f, 1.0f, 0.32f, 0.18f, 0.40f, 20, 0f);
         private static readonly CloudLayerProfile StratusProfile = new(
             0.69f, 0.75f, 0.6f, 0.45f, 40f, 4.0f, 0.60f, 1.0f, 0.15f, 0.08f, 0.60f, 12, 0f);
-        // Altocumulus defaults: user editor tweak (2026-12-24 14:39): coverage .60, density .65,
+        // Altocumulus defaults (editor-tuned): coverage .60, density .65,
         // base 3.61 km, thickness .55, scale 6, detail 1, speed .55, aniso 1.6, erosion .30,
         // warp .05, lighting .28, steps 14, anvil 0.
         private static readonly CloudLayerProfile AltocumulusProfile = new(
             0.60f, 0.65f, 3.61f, 0.55f, 6f, 1.0f, 0.55f, 1.6f, 0.30f, 0.05f, 0.28f, 14, 0f);
-        // Cirrus defaults: user editor tweak (2026-12-24 16:00): coverage .64, density .05,
+        // Cirrus defaults (editor-tuned): coverage .64, density .05,
         // base 8 km, thickness .5, scale 90, detail 8, speed .30, aniso 6, erosion .30,
         // warp .80, lighting 1.0, steps 6, anvil 0.
         private static readonly CloudLayerProfile CirrusProfile = new(
             0.64f, 0.05f, 8.0f, 0.5f, 90f, 8.0f, 0.30f, 6.0f, 0.30f, 0.80f, 1.00f, 6, 0f);
-        // Doc 13: a thunderstorm tower. Profile values are the user's editor tweak (2026-12-24):
+        // Thunderstorm tower (editor-tuned):
         // 6 km deep (base 1.0 km), 44.48 km base scale, detail 5, erosion .62, warp .10,
         // wind stretch 1 (round towers), lighting .05, 44 Medium steps, full-strength anvil (1.0),
         // coverage .36, density .55.
@@ -313,7 +304,7 @@ namespace DivisionEngine.Rendering.Atmosphere
 
         /// <summary>
         /// One-time migration for worlds saved before kind profiles existed (profile version 0).
-        /// Writes only the five new round-3 fields from the layer's current kind so a deliberately
+        /// Writes only the five profile-owned generator fields from the layer's current kind so a deliberately
         /// tuned altitude/thickness/scale/coverage/density is not thrown away; then marks the
         /// stack version 1. Called before the DTO is built and from the CLI option pass.
         /// </summary>

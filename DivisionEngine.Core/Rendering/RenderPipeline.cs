@@ -46,7 +46,7 @@ namespace DivisionEngine.Rendering
             TerrainLod = 19, AmbientOcclusionBreakdown = 20,
             SecondaryRayDiagnostics = 21, TriplanarWeights = 22,
             NormalMapInfluence = 23,
-            // Next 1.5 DSDF bounds diagnostics (24..32 stay reserved for the counter modes).
+            // DSDF bounds diagnostics (24..32 stay reserved for the counter modes).
             DsdfCertification = 33,
             DsdfLeafMask = 34,
             BoundCandidates = 35,
@@ -131,11 +131,11 @@ namespace DivisionEngine.Rendering
         private static readonly int simulateDeviceLossAfterFrames = ResolveSimulatedDeviceLossFrame();
         private float currentDpiScale = 1f;
 
-        // Doc 06 P0.2: per-invocation sync/async colour readback switch for the embedded
+        // Per-invocation sync/async colour readback switch for the embedded
         // editor live loop and Benchmark(). Null resolves from DIVISION_READBACK or the
         // compiled default. shot, --fixed-frame/RenderFixedFrames, frameRendered,
         // RenderSingleFrame, offscreen tests and PresentToGL always use the synchronous
-        // GetData readback regardless of this switch (see levers/readback/DESIGN.md).
+        // GetData readback regardless of this switch.
         private const bool DefaultAsyncColorReadback = true;
         private static bool s_readbackEnvWarned;
 
@@ -429,7 +429,7 @@ namespace DivisionEngine.Rendering
         private bool offscreenRendering;
         private bool skipColorReadbackForBenchmark;
 
-        // Doc 06 P0.2: non-blocking colour readback state. asyncColorReadback is only set
+        // Non-blocking colour readback state. asyncColorReadback is only set
         // by EmbeddedLoop and Benchmark; every offscreen/deterministic/PresentToGL caller
         // leaves it false and therefore runs the synchronous path. colorReadback is the
         // persistent staging object (one allocation per context+size, reused every frame).
@@ -457,17 +457,6 @@ namespace DivisionEngine.Rendering
         /// step. Set by <c>--cli shot --fixed-frame</c> before rendering.
         /// </summary>
         public static bool DeterministicCapture { get; set; }
-
-        /// <summary>
-        /// Test-only switch that samples every primary ray through the pixel centre
-        /// instead of the usual corner. CTSS always centres its own cone; this flag
-        /// lets comparison renders use the same pixel phase.
-        /// </summary>
-        /// <remarks>
-        /// Every mode samples pixel centres now, so this is kept only so existing call
-        /// sites keep compiling; it no longer changes the render.
-        /// </remarks>
-        public static bool ForceCenteredSampling { get; set; }
 
         /// <summary>
         /// Runs the CTSS sub-pixel edge reconstruction pass (internal edges). On by
@@ -523,30 +512,20 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
-        /// Phase 1A checkerboard fix: true while the ocean surface pass is eligible for the
-        /// current frame. The ocean is dispatched full width and reads the same-frame
-        /// depth/material/colour snapshots for every pixel; a checkerboard SDF frame
-        /// refreshes only half the columns and leaves the other half with the previous
-        /// frame's camera data, so the water would read a stale depth and lag the terrain
-        /// by one frame whenever the camera moves. While this is true the checkerboard
-        /// path is disabled for the frame (see OceanSurfaceNeedsFullWidth).
-        /// </summary>
-        public static bool OceanRequiresFullWidth { get; private set; }
-
-        /// <summary>
-        /// Effective checkerboard state of the most recently rendered frame: the value of
-        /// <see cref="CheckerboardRenderingEnabled"/> after the ocean full-width gate
-        /// (<see cref="OceanRequiresFullWidth"/>) was applied for that frame. gputimings
-        /// reports this after Benchmark() instead of sampling the pre-frame value, which
-        /// is wrong on the standard ocean-on scene (doc 06 harness fix).
+        /// Effective checkerboard state of the most recently rendered frame:
+        /// <see cref="CheckerboardRenderingEnabled"/> captured once the frame's parity was
+        /// resolved. gputimings reports this after Benchmark() instead of sampling the
+        /// pre-frame setting.
         /// </summary>
         public bool LastFrameCheckerboard { get; private set; }
 
         /// <summary>
-        /// Is checkerboard rendering enabled (renders half the pixels each frame).
+        /// Is checkerboard rendering enabled (renders half the pixels each frame). The SDF
+        /// and ocean passes share this state and the same parity mapping; a deterministic
+        /// capture stays full width unless a positive --checkerboard on override is given.
         /// </summary>
-        public static bool CheckerboardRenderingEnabled => !OceanRequiresFullWidth && (CheckerboardOverride
-            ?? (!DeterministicCapture && (EngineSettings.Instance?.CheckerboardRendering ?? false)));
+        public static bool CheckerboardRenderingEnabled => CheckerboardOverride
+            ?? (!DeterministicCapture && (EngineSettings.Instance?.CheckerboardRendering ?? false));
 
         /// <summary>
         /// Optional runtime override for checkerboard rendering. CLI tests use it to
@@ -1073,7 +1052,7 @@ namespace DivisionEngine.Rendering
 
                     // IMPORTANT: This will set DeltaTime and Time for the TimeSystem
                     RenderFrame(delta, frameWidth, frameHeight, presentToGL: false);
-                    // Doc 06 P0.2: only convert/raise when this call produced a frame at the
+                    // Only convert/raise when this call produced a frame at the
                     // current size. Async mode has no N-1 yet on the first frame after start,
                     // a resize or device recovery (Pixels may be zeroed/reallocated); sync mode
                     // writes Pixels every completed frame. Avoids converting a stale/zero buffer.
@@ -1114,7 +1093,7 @@ namespace DivisionEngine.Rendering
         /// <para>
         /// Because the ring is persistently mapped host memory reserved per context, large
         /// packs (several 4K textures, large infinite terrains) no longer need a bigger
-        /// ring, but raising it with <c>DIVISION_COMPUTE_UPLOAD_RING_MB</c> (1–1024) can
+        /// ring, but raising it with <c>DIVISION_COMPUTE_UPLOAD_RING_MB</c> (1-1024) can
         /// still reduce ring wraps. A single non-chunked allocation (for example shader
         /// uniform data) that does not fit is reported by the renderer instead of crashing
         /// the render thread.
@@ -1274,7 +1253,7 @@ namespace DivisionEngine.Rendering
         /// <summary>
         /// Shader models the current device can compile for, ascending from 6.0. The
         /// settings window builds its dropdown from this list so an unsupported model
-        /// cannot be selected. Falls back to 6.0–6.8 when no device has been created yet.
+        /// cannot be selected. Falls back to 6.0-6.8 when no device has been created yet.
         /// </summary>
         public static IReadOnlyList<DivisionShaderModel> GetSupportedShaderModels()
         {
@@ -1912,7 +1891,7 @@ namespace DivisionEngine.Rendering
 
             // Offscreen callers need a complete frame: wait for the large shader instead
             // of skipping frames the way the editor's embedded loop does. Deterministic /
-            // offscreen captures always use the synchronous colour readback (doc 06 P0.2).
+            // offscreen captures always use the synchronous colour readback.
             bool wasOffscreen = offscreenRendering;
             bool wasAsyncReadback = asyncColorReadback;
             offscreenRendering = true;
@@ -1995,7 +1974,7 @@ namespace DivisionEngine.Rendering
         #region benchmark
 
         /// <summary>
-        /// CPU readback timing split captured by <see cref="Benchmark"/> (doc 06 P0.2).
+        /// CPU readback timing split captured by <see cref="Benchmark"/>.
         /// </summary>
         public sealed class ReadbackTimingStats
         {
@@ -2045,7 +2024,7 @@ namespace DivisionEngine.Rendering
             public double P95Ms { get; } = p95Ms;
             /// <summary>Frames per second derived from the mean frame time.</summary>
             public double Fps => AverageMs > 0 ? 1000.0 / AverageMs : 0;
-            /// <summary>Readback CPU timing split for the measured frames (doc 06 P0.2).</summary>
+            /// <summary>Readback CPU timing split for the measured frames.</summary>
             public ReadbackTimingStats? ReadbackTiming { get; } = readbackTiming;
         }
 
@@ -2093,11 +2072,11 @@ namespace DivisionEngine.Rendering
                 {
                     if (cameraMovePerFrame != 0f) MoveActiveCamera(cameraMovePerFrame);
                     Stopwatch sw = Stopwatch.StartNew();
-                    // Doc 06 P0.2: this is the real live-loop readback lifecycle. Async mode
+                    // This is the real live-loop readback lifecycle. Async mode
                     // consumes frame N-1 inside RenderFrame (wait only for N-1's copy fence +
                     // map/copy-out into Pixels) and enqueues frame N's copy; the wait is not
                     // dropped and this is not a CPU-submit-only number. Sync mode blocks in
-                    // GetData as the baseline did. See levers/readback/DESIGN.md §3.4.
+                    // GetData as the baseline did.
                     RenderFrame(1.0 / 60.0, width, height, presentToGL: false);
                     sw.Stop();
                     times[i] = sw.Elapsed.TotalMilliseconds;
@@ -2160,7 +2139,7 @@ namespace DivisionEngine.Rendering
             }
         }
 
-        // ---- Doc 06 P0.2: persistent-staging colour readback helpers ---------------------
+        // ---- Persistent-staging colour readback helpers ---------------------
 
         /// <summary>
         /// Consumes the pending async colour readback token (frame N-1) into <see cref="Pixels"/>
@@ -2611,7 +2590,7 @@ namespace DivisionEngine.Rendering
             long profileSetupEnd = 0, profileSdfEnd = 0, profilePostEnd = 0;
             DeltaTime = delta; // Track frame time
             Time += delta;
-            // Doc 06 P0.2: per-frame readback state; a frame that returns early (shader not
+            // Per-frame readback state; a frame that returns early (shader not
             // ready, no world, device lost) leaves the embedded loop nothing fresh to show.
             colorReadbackFresh = false;
             readbackWaitMs = readbackCopyOutMs = readbackRecordMs = readbackConsumeMs = -1;
@@ -2709,7 +2688,7 @@ namespace DivisionEngine.Rendering
             // the shader runs its original flat mask scan.
             SDFGroupBound[] sdfGroupDTO = BuildSdfGroups(sdfBoundDTO, out int sdfGroupCount);
 
-            // Next 1.5 per-ray leaf mask: expand each certified DSDF program's local leaf
+            // Per-ray leaf mask: expand each certified DSDF program's local leaf
             // bounding lobes into world-space records and give every masked DSDF instance
             // its own 32-bit leaf-mask word (up to four instances; the rest stay unmasked).
             // `sdfLeafMeta` is the compact per-object record the candidate-mask loop reads
@@ -2789,7 +2768,7 @@ namespace DivisionEngine.Rendering
 
                 bool atmosphereDetailApplied = false;
                 bool sunShaftsApplied = false;
-                // Doc 06: open the GPU timing frame before the atmosphere LUTs so the
+                // Open the GPU timing frame before the atmosphere LUTs so the
                 // timestamp slots cover the whole frame, not just the SDF kernels. Declared
                 // outside the lock block so the post-processing stage can use it too.
                 GpuTimingCapture? timedCapture = null;
@@ -3024,19 +3003,24 @@ namespace DivisionEngine.Rendering
                         UpdateTerrainBuffers();
                     }
 
-                    // Phase 1A checkerboard fix: a checkerboard SDF frame updates only half
-                    // the columns, so the full-width ocean would read the previous frame's
-                    // depth/material/colour for the other half (water one frame behind the
-                    // terrain when the camera moves). If the ocean surface pass is eligible,
-                    // the SDF frame is rendered full width instead.
-                    OceanRequiresFullWidth = OceanSurfaceNeedsFullWidth(worldDTO);
-
-                    // Checkerboard rendering toggle
-                    int checkerboardEnabled = CheckerboardRenderingEnabled ? 1 : 0;
+                    // Checkerboard parity is shared by the SDF and ocean passes: both dispatch
+                    // (width+1)/2 columns on the same frameIndex parity. The ocean reads only
+                    // the active parity's fresh snapshot data and leaves the other parity alone.
+                    // A parity change invalidates every temporal history, including TAA:
+                    // ResetDenoiseHistory() also calls DivisionPostProcess.ResetTaaHistory().
+                    // Resolve the toggle here, before the SDF block, so debug views that skip
+                    // the post block still observe it.
+                    bool checkerboardNow = CheckerboardRenderingEnabled;
+                    if (checkerboardNow != lastFrameCheckerboard)
+                    {
+                        ResetDenoiseHistory();
+                        lastFrameCheckerboard = checkerboardNow;
+                    }
+                    int checkerboardEnabled = checkerboardNow ? 1 : 0;
                     LastFrameCheckerboard = checkerboardEnabled != 0;
                     int shaderFrameCount = frameIndex;
                     int dispatchWidth, dispatchHeight;
-                    if (CheckerboardRenderingEnabled)
+                    if (checkerboardNow)
                     {
                         dispatchWidth = (texWidth + 1) / 2;
                         dispatchHeight = texHeight;
@@ -3236,7 +3220,7 @@ namespace DivisionEngine.Rendering
                     }
                     // Ocean surface pass: the only hook, immediately after the SDF
                     // dispatch block and before sky detail. The rebuilt world-space
-                    // Seascape pass owns the gate; the Phase-2 pipeline is no longer called.
+                    // Seascape pass owns the gate; the legacy ocean pipeline is no longer called.
                     RunOceanSeascapeSurface(worldDTO, texWidth, texHeight, cameraJitter, frameIndex, timedCapture);
                     bool ctssDebugViewForComposite = renderCamera is { enableCtss: true } &&
                         (renderCamera.debugCTSS == Camera.AntiAliasingDebugMode.CtssSamples ||
@@ -3392,11 +3376,6 @@ namespace DivisionEngine.Rendering
                             ResetDenoiseHistory();
                         lastRenderCamera = renderCamera;
 
-                        bool checkerboardNow = CheckerboardRenderingEnabled;
-                        if (checkerboardNow != lastFrameCheckerboard)
-                            ResetDenoiseHistory();
-                        lastFrameCheckerboard = checkerboardNow;
-
                         bool cameraJump = hasPreviousCameraFrame &&
                             (math.length(frame.position - previousCameraFrame.position) > 1f ||
                              math.dot(frame.forward, previousCameraFrame.forward) < 0.98f ||
@@ -3415,7 +3394,7 @@ namespace DivisionEngine.Rendering
                             temporal.SetFloat("width", texWidth);
                             temporal.SetFloat("height", texHeight);
                             temporal.SetInt("checkerboard", CheckerboardRenderingEnabled ? 1 : 0);
-                            temporal.SetInt("framePass", (FrameCountOverride ?? TimeSystem.FrameCount) & 1);
+                            temporal.SetInt("framePass", frameIndex & 1);
                             temporal.SetInt("historyValid", temporalHistoryValid ? 1 : 0);
                             temporal.SetFloat("temporalAlpha",
                                 math.clamp(postCamera.denoiseTemporalWeight, 0.02f, 0.5f));
@@ -3641,7 +3620,7 @@ namespace DivisionEngine.Rendering
 
                 #endregion handlesAndIcons
 
-                // Doc 06: resolve any timestamp queries recorded after the SDF batch (sky
+                // Resolve any timestamp queries recorded after the SDF batch (sky
                 // detail, sun shafts, denoise) before the colour readback synchronises the GPU.
                 if (timedCapture is not null) timedCapture.FlushQueries(Context!);
 
@@ -3657,11 +3636,11 @@ namespace DivisionEngine.Rendering
                 }
                 if (asyncColorReadback)
                 {
-                    // Doc 06 P0.2: consume frame N-1's copy into Pixels, then enqueue frame N's
+                    // Consume frame N-1's copy into Pixels, then enqueue frame N's
                     // copy into the same persistent staging buffer. The consume wait is the only
                     // blocking point: it waits for frame N-1's copy fence, which was submitted a
                     // full frame earlier and overlaps frame N's GPU execution. Pixels therefore
-                    // holds frame N-1 (one frame of latency, documented in DESIGN.md §3.2).
+                    // holds frame N-1 (one frame of latency).
                     if (!skipColorReadbackForBenchmark && currentTexture is not null)
                     {
                         if (colorReadback is not null && (colorReadback.Width != texWidth || colorReadback.Height != texHeight))
@@ -4192,7 +4171,7 @@ namespace DivisionEngine.Rendering
             // inside CreateShader is allowed to finish before the context is released.
             List<Task> buildsUsingContext = DetachInFlightBuildsLocked();
 
-            // Doc 06 P0.2: drop the persistent colour readback staging before the render
+            // Drop the persistent colour readback staging before the render
             // targets it copies from are disposed (drains a pending copy on a live device;
             // no-op/never throws on a dead device).
             DisposeColorReadback();
@@ -4640,7 +4619,7 @@ namespace DivisionEngine.Rendering
             };
         }
 
-        // ---- Doc 06: timestamped dispatch helpers --------------------------------
+        // ---- Timestamped dispatch helpers --------------------------------
         // GpuTiming is null in normal rendering, so every helper below takes the exact
         // existing untimed path; only GpuTimingsCli sets it.
 
@@ -4744,7 +4723,8 @@ namespace DivisionEngine.Rendering
     /// </para>
     /// <para>
     /// Slots are fixed in SDF dispatch order: ExecuteEdge, Execute, ExecuteSer,
-    /// ExecuteReflection, ExecuteRefraction, ExecuteDebug. A slot whose kernel did not
+    /// ExecuteReflection, ExecuteRefraction, ExecuteDebug. The Ocean.* block is appended
+    /// at slots 24-34 after the existing post passes. A slot whose kernel did not
     /// run in a frame is simply absent from that frame's samples. The measured span
     /// includes the resource barriers the dispatch records (they are part of the
     /// dispatch's command-list footprint).
@@ -4765,9 +4745,9 @@ namespace DivisionEngine.Rendering
         /// <summary>Query slot for the debug-view kernel.</summary>
         public const int SlotExecuteDebug = 5;
 
-        // Doc 06: the passes that complete the frame after the SDF batch. Slots 0-21 are fixed
-        // and contiguous after the six SDF kernels, so a report can name every pass. Doc 08
-        // appends slots 22-23 (SkyDetail.Trace / SkyDetail.Resolve) outside that dispatch order.
+        // The passes that complete the frame after the SDF batch. Slots 0-21 are fixed
+        // and contiguous after the six SDF kernels, so a report can name every pass.
+        // Slots 22-23 (SkyDetail.Trace / SkyDetail.Resolve) are appended outside that dispatch order.
         /// <summary>Query slot for the atmosphere transmittance LUT rebuild.</summary>
         public const int SlotBuildTransmittance = 6;
         /// <summary>Query slot for the atmosphere multiple-scattering LUT rebuild.</summary>
@@ -4800,12 +4780,36 @@ namespace DivisionEngine.Rendering
         public const int SlotPostChain = 20;
         /// <summary>Query slot for the blocking colour readback (GPU copy plus its wait).</summary>
         public const int SlotReadback = 21;
-        /// <summary>Query slot for the doc 08 split TraceClouds kernel.</summary>
+        /// <summary>Query slot for the split TraceClouds kernel.</summary>
         public const int SlotSkyDetailTrace = 22;
-        /// <summary>Query slot for the doc 08 split ResolveClouds kernel.</summary>
+        /// <summary>Query slot for the split ResolveClouds kernel.</summary>
         public const int SlotSkyDetailResolve = 23;
+
+        // Ocean block (append only; slots 0-23 above are fixed ids).
+        /// <summary>Query slot for the ocean surface dispatch.</summary>
+        public const int SlotOceanSurface = 24;
+        /// <summary>Query slot for the ocean temporal resolve dispatch (opt-in, not run under checkerboard).</summary>
+        public const int SlotOceanTemporal = 25;
+        /// <summary>Reserved slot for an SDF-traced ocean reflection kernel.</summary>
+        public const int SlotOceanReflectionTrace = 26;
+        /// <summary>Reserved slot for an SDF-traced ocean refraction kernel.</summary>
+        public const int SlotOceanRefractionTrace = 27;
+        /// <summary>Query slot for the multiple ocean foam-state dispatches.</summary>
+        public const int SlotOceanFoam = 28;
+        /// <summary>Reserved slot for ocean spectrum generation.</summary>
+        public const int SlotOceanSpectrum = 29;
+        /// <summary>Reserved slot for the dispersive simulation step.</summary>
+        public const int SlotOceanSimulation = 30;
+        /// <summary>Reserved slot for ocean caustics.</summary>
+        public const int SlotOceanCaustics = 31;
+        /// <summary>Reserved slot for the underwater volume pass.</summary>
+        public const int SlotOceanUnderwater = 32;
+        /// <summary>Query slot for the three full-resolution pre-water snapshot copies.</summary>
+        public const int SlotOceanSnapshots = 33;
+        /// <summary>Query slot for the dispersive residual field buffer upload.</summary>
+        public const int SlotOceanSimUpload = 34;
         /// <summary>Number of kernel slots reserved per frame.</summary>
-        public const int SlotCount = 24;
+        public const int SlotCount = 35;
         /// <summary>Number of timestamp queries reserved per frame (two per slot).</summary>
         public const int QueriesPerFrame = SlotCount * 2;
 
@@ -4819,8 +4823,13 @@ namespace DivisionEngine.Rendering
             "SunShaft.Mask", "SunShaft.Blur", "SunShaft.Composite",
             "Denoise.Spatial", "Denoise.Temporal", "Denoise.Resolve", "Post.Chain",
             "Readback",
-            // Doc 08: appended out-of-order slots (they are pass ids, not dispatch order).
+            // Appended out-of-order slots (they are pass ids, not dispatch order).
             "SkyDetail.Trace", "SkyDetail.Resolve",
+            // Appended ocean block (reserved slots emit no row until their pass runs).
+            "Ocean.Surface", "Ocean.Temporal",
+            "Ocean.ReflectionTrace", "Ocean.RefractionTrace", "Ocean.Foam",
+            "Ocean.Spectrum", "Ocean.Simulation", "Ocean.Caustics", "Ocean.Underwater",
+            "Ocean.Snapshots", "Ocean.SimUpload",
         ];
 
         /// <summary>Display names for the fixed GPU timing slots, in slot order.</summary>
@@ -4990,7 +4999,7 @@ namespace DivisionEngine.Rendering
 
         /// <summary>
         /// Resolves the timestamp queries written since the last resolve and keeps the frame
-        /// open. Doc 06 adds slots after the SDF batch (sky detail, sun shafts, post), so the
+        /// open. Slots are added after the SDF batch (sky detail, sun shafts, post), so the
         /// frame is resolved in pieces instead of all at once; <see cref="FlushQueries"/>
         /// handles whatever is still outstanding at the end of the frame.
         /// </summary>

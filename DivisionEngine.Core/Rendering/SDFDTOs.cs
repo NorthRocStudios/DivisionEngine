@@ -44,12 +44,6 @@ namespace DivisionEngine.Rendering
         public float sunFalloff; // 4b
         public float sunIntensity; // 4b
         public float4 sunColor; // 16b
-        public float cloudCoverage; // 4b
-        public float cloudDensity; // 4b
-        public float cloudBaseHeight; // 4b
-        public float cloudThickness; // 4b
-        public float cloudScale; // 4b
-        public float cloudSpeed; // 4b
 
         // Misc Properties
         public float time; // 4b
@@ -153,7 +147,7 @@ namespace DivisionEngine.Rendering
         public int dsdfMaterialOffset;
         public int dsdfMaterialCount;
 
-        // Next 1.5 per-ray leaf mask metadata (type 16 only).
+        // Per-ray leaf mask metadata (type 16 only).
         /// <summary>
         /// Which 32-bit word of the per-ray leaf mask holds this instance's leaf bits
         /// (0..3, assigned per frame by the render pipeline). -1 = no leaf mask for this

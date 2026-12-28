@@ -175,7 +175,7 @@ namespace DivisionEngine.Rendering
         /// Types without parameter extents (pyramid, cone, ellipsoid, fractals, …) fall
         /// back to a cube of the culling radius; the editor box is a visual aid and is never
         /// used as a runtime bound. DSDF is drawn separately from its per-leaf bound lobes
-        /// (see DrawBoundingBoxes) — the old local-radius fallback was wrong for it.
+        /// (see DrawBoundingBoxes); the old local-radius fallback was wrong for it.
         /// </remarks>
         private static void LocalBounds(SDFObjectDTO obj, out float3 center, out float3 halfExtent)
         {

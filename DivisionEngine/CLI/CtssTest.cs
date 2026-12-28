@@ -95,7 +95,6 @@ namespace DivisionEngine.Editor
             // The main renderer samples pixel corners; a 2x reference downsampled from
             // that grid is phase-shifted by a quarter pixel. Put every pass on pixel
             // centres so the comparison isolates anti-aliasing, not sample phase.
-            RenderPipeline.ForceCenteredSampling = true;
 
             Console.WriteLine($"ctsstest: rendering {width}x{height} no-AA, CTSS and a {width * 2}x{height * 2} reference...");
 
@@ -214,7 +213,6 @@ namespace DivisionEngine.Editor
                   $"(need {RequiredChangedImprovement:P0}), edge-mask improvement {improvement:P1} (need {RequiredEdgeImprovement:P1}))");
             DivisionCLI.SetExitCode(pass ? 0 : 1);
             RenderPipeline.DeterministicCapture = false;
-            RenderPipeline.ForceCenteredSampling = false;
             return true;
         }
 

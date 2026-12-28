@@ -276,7 +276,7 @@ namespace DivisionEngine.Editor
 
             // Cloning must not delete or move the camera in the world it is cloning.
             return world.EntityExists(EditorCamera.EditorCameraId)
-                && Near(world.GetComponent<Transform>(EditorCamera.EditorCameraId).position, new float3(5, 6, 7));
+                && Near(world.GetComponent<Transform>(EditorCamera.EditorCameraId)!.position, new float3(5, 6, 7));
         }
 
         private static bool CheckRestoreIds()
@@ -289,7 +289,7 @@ namespace DivisionEngine.Editor
                 && world.EntityExists(third)
                 && world.NextEntityId == nextBeforeClone
                 && world.EntityExists(EditorCamera.EditorCameraId)
-                && Near(world.GetComponent<Transform>(EditorCamera.EditorCameraId).position, new float3(5, 6, 7));
+                && Near(world.GetComponent<Transform>(EditorCamera.EditorCameraId)!.position, new float3(5, 6, 7));
         }
 
         /// <summary>

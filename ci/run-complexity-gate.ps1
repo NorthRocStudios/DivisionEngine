@@ -12,8 +12,8 @@
     warm-up frames and takes the median-of-3 avgMs. It asserts the bench JSON contract
     (extraObjects echo, sdfObjectCount == 3 + N, GPU name, build/source timestamps),
     checks NaN/fps sanity, and compares median avgMs and T(100)/T(0) with the thresholds
-    in the checked-in baseline: ci/perf-baselines/rtx3060-next1.json (current, Next 1
-    candidate mask). ci/perf-baselines/rtx3060.json holds the Next 0 v2 calibration.
+    in the checked-in baseline: ci/perf-baselines/rtx3060-next1.json (current, candidate
+    mask). ci/perf-baselines/rtx3060.json holds the earlier calibration.
     It also prints every raw per-run value and the
     exact bench command line.
 
@@ -38,7 +38,7 @@
 
 .PARAMETER Baseline
     Checked-in baseline and thresholds. Default: ci\perf-baselines\rtx3060-next1.json
-    (Next 0 v2 calibration is kept at ci\perf-baselines\rtx3060.json)
+    (the earlier calibration is kept at ci\perf-baselines\rtx3060.json)
 
 .PARAMETER OutDir
     Output directory for raw logs and summary.json. Default: artifacts\perf-gate

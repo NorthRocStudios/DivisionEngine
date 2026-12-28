@@ -164,9 +164,9 @@ namespace DivisionEngine.Editor
             // adapter description.
             int sdfObjectCount = DivisionEngine.Systems.SDFRenderSystem.PreparedSDFObjectsDTO.Length;
             string gpuName = pipeline.Context?.Features.AdapterName ?? string.Empty;
-            // Effective state of the measured frames (post ocean full-width gate), not the pre-frame setting.
+            // Effective state of the measured frames (last rendered frame), not the pre-frame setting.
             bool checkerboard = pipeline.LastFrameCheckerboard;
-            // Doc 06 P0.2: additive keys only; all existing keys/order stay intact.
+            // additive keys only; all existing keys/order stay intact.
             string readbackMode = result.ReadbackTiming?.Mode ?? RenderPipeline.ReadbackModeName;
             bool readbackNoCopy = result.ReadbackTiming?.NoReadback ?? false;
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
@@ -316,7 +316,7 @@ namespace DivisionEngine.Editor
                 throw new ArgumentException("--turn-per-frame requires --fixed-frame.");
             if (turnPerFrame.HasValue && !float.IsFinite(turnPerFrame.Value))
                 throw new ArgumentException("--turn-per-frame must be a finite number of degrees.");
-            // Translation ghosting test hook (doc 31 follow-up): --move-per-frame is either
+            // Translation ghosting test hook: --move-per-frame is either
             // a scalar (metres along the active camera's current Forward) or x,y,z world-space
             // metres. --move-from-frame N (1-based) makes the first N-1 fixed frames static
             // (default 1 = move before every frame, the original vector behaviour).
@@ -377,7 +377,7 @@ namespace DivisionEngine.Editor
 
             WorldManager.CreateDefaultWorld(makeCurrent: true);
             World world = WorldManager.CurrentWorld!;
-            // Doc 08: apply the optional scene preset before anything binds the world.
+            // apply the optional scene preset before anything binds the world.
             OceanScenes.Apply(world, args);
 
             // Same deterministic sphere cloud as `bench`, so a capture can be compared at
@@ -468,7 +468,7 @@ namespace DivisionEngine.Editor
             }
 
             ApplyTestRenderOptions(args);
-            // Doc 06 P0.2: shot/deterministic captures always use the synchronous colour
+            // shot/deterministic captures always use the synchronous colour
             // readback; a --readback override is accepted but not used here (log it).
             if (GetOptionalString(args, "--readback") is string shotReadback)
                 Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
@@ -786,7 +786,6 @@ namespace DivisionEngine.Editor
         /// </summary>
         private static void ApplyCtssOptions(string[] args)
         {
-            if (HasFlag(args, "--sample-center")) RenderPipeline.ForceCenteredSampling = true;
 
             Camera? camera = FindFirstCamera();
             if (camera is null) return;
@@ -1015,8 +1014,8 @@ namespace DivisionEngine.Editor
                     clouds = new CloudSettings();
                     world.AddComponent(environmentEntityId, clouds);
                 }
-                // Old worlds: fill the five round-3 fields from each layer's current kind
-                // without overwriting the tuned classic fields. Fresh settings are a no-op
+                // Old worlds: fill the kind-profile fields from each layer's current kind
+                // without overwriting the tuned legacy fields. Fresh settings are a no-op
                 // because their literals already match the profiles.
                 CloudKindProfiles.EnsureMigrated(clouds);
                 int cloudIndex = Array.IndexOf(args, "--clouds");
@@ -1154,7 +1153,7 @@ namespace DivisionEngine.Editor
                     };
                 }
 
-                // Doc 04 ambient-occlusion A/B switch: default on; off = the pre-04 ambient
+                // Ambient-occlusion A/B switch: default on; off = the single-sample ambient
                 // term exactly. Debug-only, not a CloudSettings field; hashed via CloudAoDebug().
                 string? cloudAo = GetOptionalString(args, "--cloud-ao");
                 if (cloudAo is not null)
@@ -1167,7 +1166,7 @@ namespace DivisionEngine.Editor
                     };
                 }
 
-                // Doc 31 cloud-shape-v2 A/B switch: default on; off = the pre-31 shape
+                // Cloud-shape-v2 A/B switch: default on; off = the earlier shape model
                 // exactly. Debug-only, not a CloudSettings field; hashed via CloudShapeV2Debug().
                 string? cloudShapeV2 = GetOptionalString(args, "--cloud-shape-v2");
                 if (cloudShapeV2 is not null)
@@ -1180,7 +1179,7 @@ namespace DivisionEngine.Editor
                     };
                 }
 
-                // Doc 32B shared-layer union A/B switch: default on; off = the 32A
+                // Shared-layer union A/B switch: default on; off = the 32A
                 // mean-depth-sort path exactly. Debug-only, not a CloudSettings field;
                 // hashed via CloudLayerUnionDebug().
                 string? cloudLayerUnion = GetOptionalString(args, "--cloud-layer-union");
@@ -1194,7 +1193,7 @@ namespace DivisionEngine.Editor
                     };
                 }
 
-                // Doc 05 cloud aerial-perspective A/B switch: default on; off = pre-05 output.
+                // Cloud aerial-perspective A/B switch: default on; off = no cloud aerial perspective.
                 // AP is applied after temporal, so this switch is not part of the history signature.
                 string? cloudAerial = GetOptionalString(args, "--cloud-aerial");
                 if (cloudAerial is not null)
@@ -1207,7 +1206,7 @@ namespace DivisionEngine.Editor
                     };
                 }
 
-                // Doc 08 temporal 3x3 variance clip / mean-depth gate / legacy-kernel switches.
+                // Temporal 3x3 variance clip / mean-depth gate / legacy-kernel switches.
                 // Defaults: clip on, depth gate on, split Trace->Resolve path (legacy off).
                 string? cloudTemporalClip = GetOptionalString(args, "--cloud-temporal-clip");
                 if (cloudTemporalClip is not null)
@@ -1231,7 +1230,7 @@ namespace DivisionEngine.Editor
                     };
                 }
 
-                // Doc 08 depth-gate fallback trial knobs (clamped in the value helpers).
+                // Depth-gate fallback trial knobs (clamped in the value helpers).
                 float? cloudTemporalDepthTolerance = GetOptionalFloat(args, "--cloud-temporal-depth-tolerance");
                 if (cloudTemporalDepthTolerance is not null)
                     RenderPipeline.CloudTemporalDepthToleranceOverride = cloudTemporalDepthTolerance.Value;
@@ -1259,20 +1258,20 @@ namespace DivisionEngine.Editor
                     };
                 }
 
-                // Doc 09: cloud trace resolution scale. 1 = full-res (default, byte-identical
-                // to doc 08); 0.5 traces at ceil(W*.5) x ceil(H*.5). Resolve stays full-res.
+                // Cloud trace resolution scale. 1 = full-res (default); 0.5 traces at
+                // ceil(W*.5) x ceil(H*.5). Resolve stays full-res.
                 float? cloudRes = GetOptionalFloat(args, "--cloud-res");
                 if (cloudRes is not null)
                     RenderPipeline.CloudResolutionScaleOverride = cloudRes.Value;
 
-                // Doc 12: atmosphere LUT cadence (1 = rebuild every frame; 2/4 = reuse the
+                // atmosphere LUT cadence (1 = rebuild every frame; 2/4 = reuse the
                 // cloud-bearing sky-view/irradiance/shadow LUTs for up to N frames).
                 int? lutCadence = GetOptionalInt(args, "--lut-cadence");
                 if (lutCadence is not null)
                     RenderPipeline.AtmosphereLutCadenceOverride = System.Math.Clamp(lutCadence.Value, 1, 4);
             }
 
-            // Doc 18: screen-space sun shafts. The Environment field is the source of truth;
+            // screen-space sun shafts. The Environment field is the source of truth;
             // this CLI override is applied after the preset (presets set golden-hour /
             // pink-sunset defaults). --sun-shafts 0 forces the exact pre-doc output.
             float? sunShafts = GetOptionalFloat(args, "--sun-shafts");
@@ -1304,7 +1303,7 @@ namespace DivisionEngine.Editor
         }
 
         /// <summary>
-        /// Doc 12: validation-only aerial-perspective A/B on the first Environment. These set
+        /// validation-only aerial-perspective A/B on the first Environment. These set
         /// the EXISTING Environment.atmosphereAerialPerspective / atmosphereAerialStrength
         /// fields (no OceanSettings field), applied after ApplySkyAndCloudOptions so a sky
         /// preset cannot undo them. They are not --ocean flags.
@@ -1335,7 +1334,7 @@ namespace DivisionEngine.Editor
         }
 
         /// <summary>
-        /// Ocean flags accepted by the CLI (docs 01-05). Any argument starting with <c>--ocean</c>
+        /// Ocean flags accepted by the CLI. Any argument starting with <c>--ocean</c>
         /// that is not one of these (or a <c>--flag=value</c> form of one) is rejected so a
         /// misspelled flag cannot silently run with the ocean off.
         /// </summary>
@@ -1343,8 +1342,7 @@ namespace DivisionEngine.Editor
         [
             "--ocean", "--no-ocean", "--ocean-quality", "--ocean-seed", "--ocean-level",
             "--ocean-time-scale", "--ocean-wave-scale",
-            "--ocean-wave-count", "--ocean-wave-min-wavelength", "--ocean-wave-max-wavelength",
-            "--ocean-wave-height", "--ocean-wind-direction-deg", "--ocean-wind-spread-deg",
+            "--ocean-wave-height", "--ocean-wind-direction-deg",
             "--ocean-chop",
             "--ocean-reflection", "--no-ocean-reflection", "--ocean-reflection-gain",
             "--ocean-deep-color", "--ocean-sun-highlight-strength", "--ocean-debug",
@@ -1367,9 +1365,6 @@ namespace DivisionEngine.Editor
             "--ocean-sun-glitter-strength", "--ocean-sun-glitter-clamp", "--ocean-wind-roughness",
             "--ocean-sss", "--no-ocean-sss", "--ocean-sss-crest-start", "--ocean-sss-crest-span",
             "--ocean-sss-thickness", "--ocean-sss-view-power", "--ocean-sss-gain",
-            "--ocean-fft", "--no-ocean-fft", "--ocean-fft-resolution", "--ocean-fft-wind-speed",
-            "--ocean-fft-choppiness", "--ocean-fft-amplitude", "--ocean-fft-tile-size", "--ocean-fft-view",
-            "--ocean-fft-lod-bias", "--ocean-fft-band-scale", "--ocean-fft-foam",
             "--ocean-foam-advect", "--no-ocean-foam-advect", "--ocean-foam-decay", "--ocean-foam-diffusion",
             "--ocean-foam-wind-drift", "--ocean-foam-orbital", "--ocean-foam-domain", "--ocean-foam-inject",
             "--ocean-temporal", "--no-ocean-temporal", "--ocean-temporal-strength", "--ocean-temporal-debug",
@@ -1377,7 +1372,7 @@ namespace DivisionEngine.Editor
             "--ocean-sim-amplitude",
         ];
 
-        /// <summary>CLI controls for the ocean settings component (docs 01-05).</summary>
+        /// <summary>CLI controls for the ocean settings component.</summary>
         private static void ApplyOceanOptions(string[] args)
         {
             foreach (string arg in args)
@@ -1471,30 +1466,6 @@ namespace DivisionEngine.Editor
             if (waveScaleText is not null)
                 ocean.oceanWaveScale = ParseOceanFloat("--ocean-wave-scale", waveScaleText, 0f, 4f);
 
-            string? waveCountText = GetOceanOptionValue(args, "--ocean-wave-count");
-            if (waveCountText is not null)
-            {
-                if (!int.TryParse(waveCountText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int waveCount))
-                    throw new ArgumentException($"--ocean-wave-count expects an integer, got '{waveCountText}'.");
-                ocean.oceanWaveCount = System.Math.Clamp(waveCount, 4, 16);
-            }
-
-            string? waveMinText = GetOceanOptionValue(args, "--ocean-wave-min-wavelength");
-            if (waveMinText is not null)
-                ocean.oceanWaveMinWavelength = ParseOceanFloat("--ocean-wave-min-wavelength", waveMinText, 0.5f, 64f);
-
-            string? waveMaxText = GetOceanOptionValue(args, "--ocean-wave-max-wavelength");
-            if (waveMaxText is not null)
-                ocean.oceanWaveMaxWavelength = ParseOceanFloat("--ocean-wave-max-wavelength", waveMaxText, 8f, 512f);
-
-            if (ocean.oceanWaveMinWavelength > ocean.oceanWaveMaxWavelength)
-            {
-                (ocean.oceanWaveMinWavelength, ocean.oceanWaveMaxWavelength) =
-                    (ocean.oceanWaveMaxWavelength, ocean.oceanWaveMinWavelength);
-                ocean.oceanWaveMinWavelength = System.Math.Clamp(ocean.oceanWaveMinWavelength, 0.5f, 64f);
-                ocean.oceanWaveMaxWavelength = System.Math.Clamp(ocean.oceanWaveMaxWavelength, 8f, 512f);
-            }
-
             string? waveHeightText = GetOceanOptionValue(args, "--ocean-wave-height");
             if (waveHeightText is not null)
                 ocean.oceanWaveHeight = ParseOceanFloat("--ocean-wave-height", waveHeightText, 0f, 6f);
@@ -1503,15 +1474,11 @@ namespace DivisionEngine.Editor
             if (windDirectionText is not null)
                 ocean.oceanWindDirectionDeg = ParseOceanFloat("--ocean-wind-direction-deg", windDirectionText, 0f, 360f);
 
-            string? windSpreadText = GetOceanOptionValue(args, "--ocean-wind-spread-deg");
-            if (windSpreadText is not null)
-                ocean.oceanWindSpreadDeg = ParseOceanFloat("--ocean-wind-spread-deg", windSpreadText, 0f, 90f);
-
             string? chopText = GetOceanOptionValue(args, "--ocean-chop");
             if (chopText is not null)
                 ocean.oceanChop = ParseOceanFloat("--ocean-chop", chopText, 0f, 1f);
 
-            // Doc 04 reflection block: --ocean-reflection on|off (or --no-ocean-reflection)
+            // Reflection block: --ocean-reflection on|off (or --no-ocean-reflection)
             // is the A/B switch; gain 0..2, deep colour rgb in 0..1, sun highlight 0..4.
             string? reflectionText = GetOceanOptionValue(args, "--ocean-reflection");
             if (reflectionText is not null)
@@ -1544,7 +1511,7 @@ namespace DivisionEngine.Editor
                 ocean.oceanSunHighlightStrength = ParseOceanFloat(
                     "--ocean-sun-highlight-strength", sunHighlightText, 0f, 4f);
 
-            // Doc 05 detail normals: strength 0..1, scale 0.25..4 and octaves 0..8.
+            // Detail normals: strength 0..1, scale 0.25..4 and octaves 0..8.
             // --no-ocean-detail is the A/B switch and zeroes strength after the explicit parse.
             string? detailStrengthText = GetOceanOptionValue(args, "--ocean-detail-strength");
             if (detailStrengthText is not null)
@@ -1563,7 +1530,7 @@ namespace DivisionEngine.Editor
             }
             if (HasFlag(args, "--no-ocean-detail")) ocean.oceanDetailStrength = 0f;
 
-            // Doc 04 minimal 08 section 4.5 debug switch (views 1 and 2; 08 extends it).
+            // Ocean debug view switch (views 1 and 2).
             string? oceanDebugText = GetOceanOptionValue(args, "--ocean-debug");
             if (oceanDebugText is not null)
             {
@@ -1572,7 +1539,7 @@ namespace DivisionEngine.Editor
                 RenderPipeline.OceanDebugView = System.Math.Clamp(oceanDebugView, 0, 2);
             }
 
-            // Doc 08: --ocean-time pins the ocean clock and the sea-state gust; the static is
+            // --ocean-time pins the ocean clock and the sea-state gust; the static is
             // per-invocation (reset at the top of ApplyTestRenderOptions).
             string? oceanTimeText = GetOceanOptionValue(args, "--ocean-time");
             if (oceanTimeText is not null)
@@ -1583,11 +1550,11 @@ namespace DivisionEngine.Editor
                 RenderPipeline.OceanTimeOverride = oceanTimePin;
             }
 
-            // Doc 08: validates --ocean-scene (throws for a missing/unknown value); the actual
+            // validates --ocean-scene (throws for a missing/unknown value); the actual
             // scene transform is applied by OceanScenes.Apply before the world is bound.
             string sceneName = OceanScenes.ActiveName(args);
 
-            // Doc 09: sea-state coupling fields.
+            // sea-state coupling fields.
             string? seaStateText = GetOceanOptionValue(args, "--ocean-sea-state");
             if (seaStateText is not null)
             {
@@ -1611,7 +1578,7 @@ namespace DivisionEngine.Editor
             if (foamCoverageText is not null)
                 ocean.oceanFoamCoverage = ParseOceanFloat("--ocean-foam-coverage", foamCoverageText, 0f, 1f);
 
-            // Doc 06 shoreline block: depth adoption, shallow tint and soft waterline.
+            // Shoreline block: depth adoption, shallow tint and soft waterline.
             string? shoreDepthText = GetOceanOptionValue(args, "--ocean-shore-depth");
             if (shoreDepthText is not null)
                 ocean.oceanShoreDepth = ParseOceanToggle("--ocean-shore-depth", shoreDepthText);
@@ -1632,7 +1599,7 @@ namespace DivisionEngine.Editor
             if (shoreFadeText is not null)
                 ocean.oceanShoreFadeM = ParseOceanFloat("--ocean-shore-fade", shoreFadeText, 0f, 5f);
 
-            // Doc 10 water absorption + scattering block (the 0..1 master is the A/B).
+            // Water absorption and scattering block (the 0..1 master is the A/B).
             string? waterOpticsText = GetOceanOptionValue(args, "--ocean-water-optics");
             if (waterOpticsText is not null)
                 ocean.oceanWaterOptics = ParseOceanFloat("--ocean-water-optics", waterOpticsText, 0f, 1f);
@@ -1652,11 +1619,11 @@ namespace DivisionEngine.Editor
             if (waterMaxPathText is not null)
                 ocean.oceanWaterMaxPathM = ParseOceanFloat("--ocean-water-max-path", waterMaxPathText, 1f, 400f);
 
-            // Phase 1A validation-only measurement aid: --ocean-depth-far <m> sets the active
+            // Validation-only measurement aid: --ocean-depth-far <m> sets the active
             // camera's far clip for a depth-band capture. debug2 stores depth as 8-bit
             // G/B over (far - near): at far 10000 that quantises to 39 m/LSB and the 1-4 /
             // 4-16 m bands cannot be measured at all. Band captures use a closer far clip;
-            // the acceptance screenshot and every look gate keep the default far 10000.
+            // normal captures keep the default far clip.
             string? depthFarText = GetOceanOptionValue(args, "--ocean-depth-far");
             if (depthFarText is not null)
             {
@@ -1667,8 +1634,7 @@ namespace DivisionEngine.Editor
                     "depth-far: {0:F0} m (validation-only band capture; camera farClip override)", depthFar));
             }
 
-            // Doc 12 horizon blend (conditional in the doc; shipped default 1 because the
-            // 08 seam gate failed at 6.05% outlier columns). 0 = pre-blend bytes.
+            // Horizon blend (default 1; 0 disables the far-water sky blend).
             string? horizonBlendText = GetOceanOptionValue(args, "--ocean-horizon-blend");
             if (horizonBlendText is not null)
                 ocean.oceanHorizonBlend = ParseOceanFloat("--ocean-horizon-blend", horizonBlendText, 0f, 1f);
@@ -1679,7 +1645,7 @@ namespace DivisionEngine.Editor
             if (horizonBlendEndText is not null)
                 ocean.oceanHorizonBlendEndM = ParseOceanFloat("--ocean-horizon-blend-end", horizonBlendEndText, 1f, 40000f);
 
-            // Doc 07 crest foam block: master 0..1 (--no-ocean-foam alias), threshold +
+            // Crest foam block: master 0..1 (--no-ocean-foam alias), threshold +
             // softness, crest/slope band, patch/detail noise scales and detail strength.
             string? foamText = GetOceanOptionValue(args, "--ocean-foam");
             if (foamText is not null)
@@ -1713,7 +1679,7 @@ namespace DivisionEngine.Editor
             if (foamDetailStrengthText is not null)
                 ocean.oceanFoamDetailStrength = ParseOceanFloat("--ocean-foam-detail-strength", foamDetailStrengthText, 0f, 1f);
 
-            // Doc 16 sun glitter block: enabled switch (alias --ocean-glitter), strength and clamp.
+            // Sun glitter block: enabled switch (alias --ocean-glitter), strength and clamp.
             string? sunGlitterText = GetOceanOptionValue(args, "--ocean-sun-glitter");
             if (sunGlitterText is null) sunGlitterText = GetOceanOptionValue(args, "--ocean-glitter");
             if (sunGlitterText is not null)
@@ -1730,7 +1696,7 @@ namespace DivisionEngine.Editor
             if (windRoughText is not null)
                 ocean.oceanWindRoughness = ParseOceanFloat("--ocean-wind-roughness", windRoughText, 0f, 1f);
 
-            // Doc 11 subsurface scattering block: master 0..1 (--no-ocean-sss alias),
+            // Subsurface scattering block: master 0..1 (--no-ocean-sss alias),
             // crest band, thickness proxy, view power and gain.
             string? sssText = GetOceanOptionValue(args, "--ocean-sss");
             if (sssText is not null) ocean.oceanSss = ParseOceanFloat("--ocean-sss", sssText, 0f, 1f);
@@ -1751,48 +1717,7 @@ namespace DivisionEngine.Editor
             if (sssGainText is not null)
                 ocean.oceanSssGain = ParseOceanFloat("--ocean-sss-gain", sssGainText, 0f, 4f);
 
-            // Doc 20/21: FFT spectrum, cascade LOD and the analytic fallback switch.
-            string? fftText = GetOceanOptionValue(args, "--ocean-fft");
-            if (fftText is not null) ocean.oceanFftEnabled = ParseOceanToggle("--ocean-fft", fftText);
-            if (HasFlag(args, "--no-ocean-fft")) ocean.oceanFftEnabled = false;
-            string? fftResolutionText = GetOceanOptionValue(args, "--ocean-fft-resolution");
-            if (fftResolutionText is not null)
-            {
-                if (!int.TryParse(fftResolutionText, NumberStyles.Integer, CultureInfo.InvariantCulture,
-                        out int fftResolution) || (fftResolution != 128 && fftResolution != 256 && fftResolution != 512))
-                    throw new ArgumentException("--ocean-fft-resolution expects 128, 256 or 512.");
-                ocean.oceanFftResolution = fftResolution;
-            }
-            string? fftWindText = GetOceanOptionValue(args, "--ocean-fft-wind-speed");
-            if (fftWindText is not null)
-                ocean.oceanFftWindSpeed = ParseOceanFloat("--ocean-fft-wind-speed", fftWindText, 0f, 40f);
-            string? fftChopText = GetOceanOptionValue(args, "--ocean-fft-choppiness");
-            if (fftChopText is not null)
-                ocean.oceanFftChoppiness = ParseOceanFloat("--ocean-fft-choppiness", fftChopText, 0f, 1.5f);
-            string? fftAmpText = GetOceanOptionValue(args, "--ocean-fft-amplitude");
-            if (fftAmpText is not null)
-                ocean.oceanFftAmplitude = ParseOceanFloat("--ocean-fft-amplitude", fftAmpText, 0f, 4f);
-            string? fftTileText = GetOceanOptionValue(args, "--ocean-fft-tile-size");
-            if (fftTileText is not null)
-                ocean.oceanFftTileSize = ParseOceanFloat("--ocean-fft-tile-size", fftTileText, 8f, 1024f);
-            string? fftViewText = GetOceanOptionValue(args, "--ocean-fft-view");
-            if (fftViewText is not null)
-            {
-                if (!int.TryParse(fftViewText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int fftView))
-                    throw new ArgumentException("--ocean-fft-view expects an integer 0..4.");
-                ocean.oceanFftDebugView = System.Math.Clamp(fftView, 0, 4);
-            }
-            string? fftLodText = GetOceanOptionValue(args, "--ocean-fft-lod-bias");
-            if (fftLodText is not null)
-                ocean.oceanFftLodBias = ParseOceanFloat("--ocean-fft-lod-bias", fftLodText, 0.25f, 4f);
-            string? fftBandText = GetOceanOptionValue(args, "--ocean-fft-band-scale");
-            if (fftBandText is not null)
-                ocean.oceanFftBandScale = ParseOceanFloat("--ocean-fft-band-scale", fftBandText, 0.25f, 4f);
-            string? fftFoamText = GetOceanOptionValue(args, "--ocean-fft-foam");
-            if (fftFoamText is not null)
-                ocean.oceanFftFoamStrength = ParseOceanFloat("--ocean-fft-foam", fftFoamText, 0f, 2f);
-
-            // Doc 15: world-space foam advection / persistence.
+            // world-space foam advection / persistence.
             string? foamAdvectText = GetOceanOptionValue(args, "--ocean-foam-advect");
             if (foamAdvectText is not null)
                 ocean.oceanFoamAdvectEnabled = ParseOceanToggle("--ocean-foam-advect", foamAdvectText);
@@ -1816,7 +1741,7 @@ namespace DivisionEngine.Editor
             if (foamInjectText is not null)
                 ocean.oceanFoamInject = ParseOceanFloat("--ocean-foam-inject", foamInjectText, 0f, 4f);
 
-            // Doc 19: pre-AP water temporal history. --ocean-temporal accepts on/off or 0..1.
+            // pre-AP water temporal history. --ocean-temporal accepts on/off or 0..1.
             string? temporalText = GetOceanOptionValue(args, "--ocean-temporal");
             if (temporalText is not null)
             {
@@ -1837,7 +1762,7 @@ namespace DivisionEngine.Editor
                 ocean.oceanTemporalDebug = System.Math.Clamp(tdbg, 0, 4);
             }
 
-            // Ocean rebuild: world-space dispersive Airy/eWave residual layer.
+            // World-space dispersive Airy/eWave residual layer.
             string? simText = GetOceanOptionValue(args, "--ocean-sim");
             if (simText is not null)
                 ocean.oceanSimEnabled = ParseOceanToggle("--ocean-sim", simText);
@@ -1855,11 +1780,10 @@ namespace DivisionEngine.Editor
                 ? RenderPipeline.OceanTimeOverride.Value.ToString("F3", CultureInfo.InvariantCulture)
                 : "auto";
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "ocean: enabled={0} quality={1} level={2:F2} seed={3} timeScale={4:F3} waveScale={5:F3} waveCount={6} minWavelength={7:F3} maxWavelength={8:F3} waveHeight={9:F3} windDirectionDeg={10:F1} windSpreadDeg={11:F1} chop={12:F3} reflection={13} reflectionGain={14:F3} deepColor={15:F3},{16:F3},{17:F3} sunHighlight={18:F3} detailStrength={19:F3} detailScale={20:F3} detailOctaves={21} scene={22} debug={23} time={24} shore={25} shallow={26:F2} shallowDepth={27:F1} shallowColor={28:F3},{29:F3},{30:F3} shoreFade={31:F2} waterOptics={32:F2} abs={33:F3},{34:F3},{35:F3} scat={36:F3},{37:F3},{38:F3} deep={39:F3},{40:F3},{41:F3} maxPath={42:F0} horizonBlend={43:F2} blendStart={44:F0} blendEnd={45:F0} foam={46:F2} thr={47:F2} soft={48:F2} crest={49:F2}..{50:F2} slope={51:F2}..{52:F2} patch={53:F0} detail={54:F1} detailStrength={55:F2} sunGlitter={56} strength={57:F2} clamp={58:F0} sss={59:F2} gain={60:F2} thick={61:F2} viewPower={62:F1} sssCrest={63:F2}..{64:F2} windRoughness={65:F2}",
+                "ocean: enabled={0} quality={1} level={2:F2} seed={3} timeScale={4:F3} waveScale={5:F3} waveHeight={6:F3} windDirectionDeg={7:F1} chop={8:F3} reflection={9} reflectionGain={10:F3} deepColor={11:F3},{12:F3},{13:F3} sunHighlight={14:F3} detailStrength={15:F3} detailScale={16:F3} detailOctaves={17} scene={18} debug={19} time={20} shore={21} shallow={22:F2} shallowDepth={23:F1} shallowColor={24:F3},{25:F3},{26:F3} shoreFade={27:F2} waterOptics={28:F2} abs={29:F3},{30:F3},{31:F3} scat={32:F3},{33:F3},{34:F3} deep={35:F3},{36:F3},{37:F3} maxPath={38:F0} horizonBlend={39:F2} blendStart={40:F0} blendEnd={41:F0} foam={42:F2} thr={43:F2} soft={44:F2} crest={45:F2}..{46:F2} slope={47:F2}..{48:F2} patch={49:F0} detail={50:F1} detailStrength={51:F2} sunGlitter={52} strength={53:F2} clamp={54:F0} sss={55:F2} gain={56:F2} thick={57:F2} viewPower={58:F1} sssCrest={59:F2}..{60:F2} windRoughness={61:F2}",
                 ocean.oceanEnabled ? "true" : "false", ocean.oceanQuality, ocean.oceanLevel,
                 ocean.oceanSeed, ocean.oceanTimeScale, ocean.oceanWaveScale,
-                ocean.oceanWaveCount, ocean.oceanWaveMinWavelength, ocean.oceanWaveMaxWavelength,
-                ocean.oceanWaveHeight, ocean.oceanWindDirectionDeg, ocean.oceanWindSpreadDeg,
+                ocean.oceanWaveHeight, ocean.oceanWindDirectionDeg,
                 ocean.oceanChop,
                 ocean.oceanReflectionEnabled ? "on" : "off", ocean.oceanReflectionGain,
                 ocean.oceanDeepColor.x, ocean.oceanDeepColor.y, ocean.oceanDeepColor.z,
@@ -1882,10 +1806,7 @@ namespace DivisionEngine.Editor
                 ocean.oceanSssCrestStartM, ocean.oceanSssCrestSpanM, ocean.oceanWindRoughness));
 
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "ocean: fft={0} res={1} wind={2:F1} chop={3:F2} amp={4:F2} tile={5:F0} lod={6:F2} band={7:F2} fftFoam={8:F2} foamAdvect={9} decay={10:F1} diff={11:F2} drift={12:F3} orbital={13:F2} domain={14:F0} inject={15:F1} temporal={16} strength={17:F2} debug={18}",
-                ocean.oceanFftEnabled ? "on" : "off", ocean.oceanFftResolution, ocean.oceanFftWindSpeed,
-                ocean.oceanFftChoppiness, ocean.oceanFftAmplitude, ocean.oceanFftTileSize,
-                ocean.oceanFftLodBias, ocean.oceanFftBandScale, ocean.oceanFftFoamStrength,
+                "ocean: foamAdvect={0} decay={1:F1} diff={2:F2} drift={3:F3} orbital={4:F2} domain={5:F0} inject={6:F1} temporal={7} strength={8:F2} debug={9}",
                 ocean.oceanFoamAdvectEnabled ? "on" : "off", ocean.oceanFoamDecaySeconds,
                 ocean.oceanFoamDiffusion, ocean.oceanFoamWindDrift, ocean.oceanFoamOrbital,
                 ocean.oceanFoamDomainM, ocean.oceanFoamInject,
@@ -1897,17 +1818,14 @@ namespace DivisionEngine.Editor
                 ocean.oceanSimEnabled ? "on" : "off", ocean.oceanSimDomainM,
                 ocean.oceanSimDepthM, ocean.oceanSimAmplitudeM));
 
-            // Doc 09: the evaluated sea-state block (at --ocean-time if pinned, else t = 0),
-            // on its own ocean: line so the 08 runner can store every ocean: line.
+            // The evaluated sea-state block (at --ocean-time if pinned, otherwise t = 0),
+            // on its own ocean: line.
             OceanSeaState seaStateEcho = OceanSeaState.Evaluate(ocean, env, RenderPipeline.OceanTimeOverride ?? 0f);
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "ocean: seastate={0} u10={1:F2} windDir={2:F1} spreadDeg={3:F1} chop={4:F3} amp={5:F3} foam={6:F5} gust={7:F3} storm={8:F2}",
+                "ocean: seastate={0} u10={1:F2} windDir={2:F1} chop={3:F3} amp={4:F3} foam={5:F5} gust={6:F3} storm={7:F2}",
                 ocean.oceanSeaState == OceanSeaStateMode.Off ? "off" : "auto",
-                seaStateEcho.U10, seaStateEcho.WindDirDeg, seaStateEcho.Spread * 90f, seaStateEcho.Chop,
+                seaStateEcho.U10, seaStateEcho.WindDirDeg, seaStateEcho.Chop,
                 seaStateEcho.AmplitudeScale, seaStateEcho.FoamCoverage, seaStateEcho.Gust, seaStateEcho.Storm));
-            // Honest echo note for the remaining legacy fields (accepted so old scripts do not
-            // crash, but no longer read by the rebuilt Seascape + Airy path).
-            Console.WriteLine("ocean: legacyInert=waveCount,minWavelength,maxWavelength,windSpreadDeg,fft* (accepted but ignored by the rebuilt Seascape + Airy path)");
         }
 
         /// <summary>Parses an on/off token for an ocean switch flag.</summary>
@@ -2024,15 +1942,15 @@ namespace DivisionEngine.Editor
 
         internal static void ApplyTestRenderOptions(string[] args)
         {
-            // Doc 04/08: the --ocean-debug and --ocean-time per-invocation overrides reset
+            // the --ocean-debug and --ocean-time per-invocation overrides reset
             // with the rest; a prior shot's pin must not leak into the next capture.
             RenderPipeline.OceanDebugView = 0;
             RenderPipeline.OceanTimeOverride = null;
-            // Doc 07: the checkerboard override is per-invocation too. Without this reset,
+            // the checkerboard override is per-invocation too. Without this reset,
             // a previous --checkerboard or --no-checkerboard would leak into the next
             // command in the same process (bench/gputimings now share the override).
             RenderPipeline.CheckerboardOverride = null;
-            // Doc 06 P0.2: the colour readback mode override is per-invocation too; reset so a
+            // the colour readback mode override is per-invocation too; reset so a
             // previous --readback cannot leak into the next command in the same process.
             RenderPipeline.AsyncReadbackOverride = null;
 
@@ -2056,13 +1974,13 @@ namespace DivisionEngine.Editor
                     "DIVISION_COMPUTE_SHADER_MODEL", RenderPipeline.FormatShaderModel(model));
             }
 
-            // Doc 04 A/B override is per-invocation (a previous --cloud-ao must not leak
+            // The cloud AO override is per-invocation (a previous --cloud-ao must not leak
             // into a later capture in the same process).
             RenderPipeline.CloudAoOverride = null;
             RenderPipeline.CloudAerialOverride = null;
             RenderPipeline.CloudShapeV2Override = null;
             RenderPipeline.CloudLayerUnionOverride = null;
-            // Doc 08: clip/depth/k/cap/legacy overrides are per-invocation as well.
+            // clip/depth/k/cap/legacy overrides are per-invocation as well.
             RenderPipeline.CloudTemporalClipOverride = null;
             RenderPipeline.CloudTemporalDepthOverride = null;
             RenderPipeline.CloudTemporalDepthToleranceOverride = null;
@@ -2070,19 +1988,19 @@ namespace DivisionEngine.Editor
             RenderPipeline.CloudTemporalClipKOverride = null;
             RenderPipeline.CloudHistoryWeightCapOverride = null;
             RenderPipeline.CloudSkyLegacyOverride = null;
-            // Doc 09: cloud trace resolution scale is per-invocation too.
+            // cloud trace resolution scale is per-invocation too.
             RenderPipeline.CloudResolutionScaleOverride = null;
-            // Doc 12: atmosphere LUT cadence override is per-invocation as well.
+            // atmosphere LUT cadence override is per-invocation as well.
             RenderPipeline.AtmosphereLutCadenceOverride = null;
             ApplySkyAndCloudOptions(args);
-            // Doc 12: validation-only aerial A/B, applied AFTER the sky preset so it wins.
+            // validation-only aerial A/B, applied AFTER the sky preset so it wins.
             ApplyAtmosphereAerialOptions(args);
             ApplyOceanOptions(args);
-            // Doc 05 phase-0 repair: a positive --checkerboard on|off override for an
+            // A positive --checkerboard on|off override for an
             // editor-like capture. CheckerboardOverride also wins over --fixed-frame's
             // DeterministicCapture = true (see CheckerboardRenderingEnabled), so a look
             // capture can run the real checkerboard path deterministically.
-            // Doc 07: --no-checkerboard is the negative alias shared by shot, bench and
+            // --no-checkerboard is the negative alias shared by shot, bench and
             // gputimings. It sets an explicit off override, so a benchmark can turn the
             // editor default off without pretending to be a deterministic capture.
             // Combining it with --checkerboard is rejected rather than silently resolved.
@@ -2094,7 +2012,7 @@ namespace DivisionEngine.Editor
             else if (checkerboardText is not null)
                 RenderPipeline.CheckerboardOverride = ParseOceanToggle("--checkerboard", checkerboardText);
 
-            // Doc 06 P0.2: --readback sync|async selects the colour readback path for the
+            // --readback sync|async selects the colour readback path for the
             // embedded editor live loop and bench/gputimings (offline/deterministic captures
             // always stay synchronous). It is a per-invocation override; the compiled default
             // applies when the flag and DIVISION_READBACK are absent.
@@ -2125,7 +2043,7 @@ namespace DivisionEngine.Editor
             // 3 = base shading.
             int denoiseChannel = GetInt(args, "--denoise-channel", 0);
             if (denoiseChannel > 0) RenderPipeline.DenoiseChannelDebug = denoiseChannel;
-            // Doc 04/08: --ocean-debug reads linearly through the resolve's channel 3
+            // --ocean-debug reads linearly through the resolve's channel 3
             // (saturate(baseColor), no ACES) so Fresnel/depth masks are not tonemapped.
             if (RenderPipeline.OceanDebugView != 0) RenderPipeline.DenoiseChannelDebug = 3;
 

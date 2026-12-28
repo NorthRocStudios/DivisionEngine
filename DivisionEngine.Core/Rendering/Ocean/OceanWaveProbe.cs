@@ -5,16 +5,14 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
-// OceanWaveProbe: CPU/GPU parity probe for the OceanGenera wind-wave field
-// (Ocean Round 1, handoff 02 section 4.6).
+// OceanWaveProbe: CPU/GPU parity probe for the OceanGenera wind-wave field.
 //
 // Lives next to OceanGenera in DivisionEngine.Core rather than in
 // DivisionEngine/CLI/ComputeProbes.cs: DivisionCompute translates helper-class
 // source inside the shader's own compilation, and a shader in the Editor
 // project cannot translate a call to a static helper in another project
 // (DIVSGEN001: "Helper classes must be compiled from source in the same
-// project as the shader"). Keeping the probe in the OceanGenera compilation is
-// the documented deviation from the handoff 02 file placement.
+// project as the shader"). The probe therefore shares the OceanGenera project.
 //
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
@@ -25,7 +23,7 @@ namespace DivisionEngine.Rendering.Ocean
     /// Evaluates the shared <see cref="OceanGenera"/> wind-wave field once per texel.
     /// The output is <c>(height, slope.x, slope.y, verticalVelocity)</c>, the exact tuple
     /// the CPU reference in <c>RunOceanWaveProbe</c> calls. This probes C# to HLSL
-    /// translation fidelity for the wind-wave math (handoff 02, §4.6).
+    /// translation fidelity for the wind-wave math.
     /// </summary>
     [Shader]
     public struct OceanWaveProbe
@@ -65,11 +63,10 @@ namespace DivisionEngine.Rendering.Ocean
         public void Execute(uint3 id)
         {
             int2 pixel = new int2((int)id.x, (int)id.y);
-            // Sampling deviation (see ocean-wave-parity.log SAMPLING DEVIATION): the additive seed
-            // offset is wrapped to 4 bits so seed=12345 stays in the intended ±47/±28 m window
-            // instead of sampling at ~21 km, where float32 theta ULP exceeds the parity gates.
-            // The seed uniform passed to OceanGenera is unchanged (12345). Seeds 1 and 7 are
-            // unaffected by the wrap.
+            // The additive seed offset is wrapped to 4 bits so seed=12345 stays in the intended
+            // +-47/+-28 m window instead of sampling at ~21 km, where the float32 theta ULP
+            // exceeds the parity gates. The seed uniform passed to OceanGenera is unchanged
+            // (12345); seeds 1 and 7 are unaffected by the wrap.
             float seedOffset = (float)(seed & 15);
             float2 xz = new float2((float)pixel.x * 0.37f - 47f + seedOffset * 1.7f,
                 (float)pixel.y * 0.29f - 27f + seedOffset * 0.9f);

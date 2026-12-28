@@ -1,3 +1,4 @@
+
 //
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
@@ -12,7 +13,6 @@
 // three times with different uniform values so the CPU reference can tell which
 // dispatches ran and in which order.
 //
-#pragma warning disable CA1416 // Validate platform compatibility
 
 using DivisionEngine.Graphics;
 

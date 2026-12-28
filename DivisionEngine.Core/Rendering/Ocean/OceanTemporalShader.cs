@@ -12,7 +12,7 @@ using DivisionEngine.Rendering.ShaderUtilities;
 namespace DivisionEngine.Rendering.Ocean
 {
     /// <summary>
-    /// Doc 19: ocean-only temporal history resolve. Takes this frame's pre-aerial-perspective
+    /// Ocean-only temporal history resolve. Takes this frame's pre-aerial-perspective
     /// water radiance and coverage (oceanCurrentTex), reconstructs the finite-depth water point
     /// from depthNormals, and reprojects it through the previous frame's camera. The previous
     /// history is validated (count, depth, normal, screen motion), clipped to the current 3x3
@@ -21,8 +21,9 @@ namespace DivisionEngine.Rendering.Ocean
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Dispatched by RenderPipeline.Ocean.cs after OceanSurfaceShader, with temporal on and
-    /// the surface pass routed to oceanCurrentTex. Reads are read-only SRVs: oceanCurrentTex,
+    /// Dispatched by RenderPipeline.OceanRebuild.RunOceanSeascapeSurface after the Seascape
+    /// surface pass, with temporal history on and water radiance routed to oceanCurrentTex.
+    /// Reads are read-only SRVs: oceanCurrentTex,
     /// depthNormals, oceanHistoryRead and oceanHistoryMetaRead. Writes go to outputTexture
     /// (the renderTex UAV), oceanHistoryWrite and oceanHistoryMetaWrite; the ping-pong pair
     /// (read vs write) is CPU-owned. Uses SampleLevel(..., 0) throughout: compute has no
@@ -46,8 +47,8 @@ namespace DivisionEngine.Rendering.Ocean
     /// shading stays intact under every debug view.
     /// </para>
     /// <para>
-    /// The contract mirrors doc 19 section 4.3-4.6. The history weight is
-    /// min(prevCount / (prevCount + 1), 0.90) * saturate(historyWeight), and the stored
+    /// The history weight is min(prevCount / (prevCount + 1), 0.90) * saturate(historyWeight),
+    /// and the stored
     /// meta is (count/16, this frame's ray length in metres, octahedral normal in [0,1]).
     /// No clock, camera state or frame index is hashed here; CPU owns that signature.
     /// </para>
@@ -100,7 +101,7 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Current frame RGBA32F: rgb = pre-AP water radiance, a = water coverage (1 water, 0 not water).</summary>
         [ShaderResource] public Texture2D<float4> oceanCurrentTex;
 
-        /// <summary>Surface-pass handoff: r = water ray length / (far - near), gba = world normal.</summary>
+        /// <summary>Surface-pass write: r = water ray length / (far - near), gba = world normal.</summary>
         [ShaderResource] public Texture2D<float4> depthNormals;
 
         /// <summary>Previous frame's accumulated water radiance (RGB, alpha 1); ping-pong read side.</summary>
@@ -125,10 +126,9 @@ namespace DivisionEngine.Rendering.Ocean
         private const float NormalDotMin = 0.9f;
 
         /// <summary>
-        /// Motion gate: maximum unjittered screen-space displacement, in pixels. The 24 px
-        /// rebuild value allowed a ~2 deg/frame yaw to accumulate reprojection ghost; 12 px
-        /// is conservative (fast pans reject history rather than smear). Recorded honestly
-        /// in the restore report along with the original 24 px failure.
+        /// Motion gate: maximum unjittered screen-space displacement, in pixels. A 24 px
+        /// limit let a ~2 deg/frame yaw accumulate reprojection ghost; 12 px is conservative
+        /// (fast pans reject history rather than smear).
         /// </summary>
         private const float MotionLimitPx = 12f;
 

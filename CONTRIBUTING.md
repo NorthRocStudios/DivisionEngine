@@ -40,8 +40,7 @@ budget, measured launch order). It was ~12 minutes and peaked around 15 GB priva
 the shader shrank from 10.5 MB to 2.9 MB of DXIL). Later runs hit the driver's DXCache (per
 executable) and create all six in ~60 ms. The editor task list shows each DXC kernel and
 the driver pipeline-state phase, so the wait is visible.
-O2 is the default; it is also ~1.5x faster than the old FXC/D3D11 path at 1280x720. The
-details are in artifacts/dxc-runtime/dxc-runtime-report.md.
+O2 is the default; it is also ~1.5x faster than the old FXC/D3D11 path at 1280x720.
 
 Keep the shader model at **cs_6_0** unless a shader specifically needs a newer model: on this
 RTX 3060 the driver's cold PSO JIT at cs_6_2 was ~2.6x slower than cs_6_0 for the same
@@ -149,8 +148,8 @@ It parses the one-line bench JSON and asserts `extraObjects == N` and
 `sdfObjectCount == 3 + N` (read from the prepared frame, not inferred), plus the GPU
 name, build/source timestamps, finite numbers and fps consistency. Median avgMs and
 T(100)/T(0) are compared with `ci/perf-baselines/rtx3060-next1.json` (calibrated
-thresholds after Next 1: N=0 <= 24 ms, N=30 <= 26 ms, N=100 <= 31 ms, T100/T0 <= 1.6; the
-earlier Next 0 v2 calibration is kept at `ci/perf-baselines/rtx3060.json`). It prints every raw value
+thresholds: N=0 <= 24 ms, N=30 <= 26 ms, N=100 <= 31 ms, T100/T0 <= 1.6; the
+earlier calibration is kept at `ci/perf-baselines/rtx3060.json`). It prints every raw value
 and the exact commands, captures nvidia-smi GPU name/clocks/power before, after warm-up
 and after the sweep, and writes raw stdout/stderr, gate.log and summary.json under
 `artifacts/perf-gate/<label-timestamp>/` (override with `-OutDir`). It exits non-zero on
@@ -167,9 +166,7 @@ calibration runs. `-AllowStaleBuild` skips the source-newer-than-exe refusal.
 An optional self-hosted job (`perf-complexity`) in `.github/workflows/ci.yml` is
 workflow_dispatch-only and guarded by `vars.RUN_PERF_GATE == 'true'`; it targets
 `[self-hosted, windows, rtx-3060]`. **No such runner exists yet**, so the gate is manual
-for now; hosted CI keeps running only the GPU-free build and headless checks. The
-calibration record and injected-threshold failure proof are in
-`artifacts/sdf-performance-research/next0/gate/REPORT.md`.
+for now; hosted CI keeps running only the GPU-free build and headless checks.
 
 ## Shader passes
 
@@ -194,8 +191,8 @@ second, crease-placed sample into fully covered pixels. CTSS is resolved by thes
 dispatches rather than inside `Execute` for a measured reason: under the old FXC backend
 adding a second primary trace call site to `Execute` raised its compile time from ~111 s to
 over 12 minutes. The separate kernels keep each graph smaller and compile in parallel; with
-DXC the whole six-kernel struct compiles in roughly 60 s wall on the development machine (see
-`artifacts/migration-notes/benchmark-report.md`). `RenderPipeline.CtssSerEnabled`
+DXC the whole six-kernel struct compiles in roughly 60 s wall on the development machine.
+`RenderPipeline.CtssSerEnabled`
 (`--cli ... --no-ser`) toggles the SER stage for A/B comparisons.
 
 The two secondary kernels rebuild the primary hit from the G-buffer
@@ -240,8 +237,7 @@ Rules for touching this shader:
   primary trace. That is exactly what made the shader take minutes to compile.
 - Keep one primary-trace call site per kernel. A conditional second call site is not free:
   it is inlined twice, and DXC's compile cost grows with the inlined graph.
-- Every mode samples the pixel centre (`BaseSampleUv`). `ForceCenteredSampling` is a
-  no-op kept for existing call sites; do not reintroduce corner sampling.
+- Every mode samples the pixel centre (`BaseSampleUv`); do not reintroduce corner sampling.
 - Editing any kernel recompiles every kernel of the struct (the bytecode cache key covers
   the whole HLSL), but the kernels compile in parallel.
 
@@ -249,7 +245,7 @@ Rules for touching this shader:
 
 Every engine shader compiles at the **Shader Optimization Level** selected in
 Settings ▸ Engine Settings: **Od**, **O1**, **O2** (default), or **O3**. The **Shader Model**
-dropdown targets `cs_6_0`–`cs_6_9`; the editor lists the models the current device reports
+dropdown targets `cs_6_0` to `cs_6_9`; the editor lists the models the current device reports
 (an RTX 3060 shows through `cs_6_8`). Changing the optimization level drops the in-memory
 shaders and recompiles on the next frame; changing the shader model also rebuilds the D3D12
 device. The editor task list shows every kernel that is inside DXC (with the level in the

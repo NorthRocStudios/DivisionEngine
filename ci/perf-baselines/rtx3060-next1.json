@@ -1,7 +1,7 @@
 {
   "schema": "divisionengine-perf-baseline/1",
   "name": "rtx3060-next1-candidate-mask",
-  "description": "Next 1 complexity gate baseline: Next 1 candidate-mask patch on top of Next 0 counters/timestamps (SDFShader3D 2026-12-20T04:34:06Z, RenderPipeline 04:34:17Z, exe/Editor.dll 04:34:29Z, Core.dll 04:34:24Z). Calibrated by 5 gate rounds (next1-cal1..5) on the idle RTX 3060; raw data in artifacts/sdf-performance-research/next0/gate/runs/. Supersedes tools/perf-baselines/rtx3060.json (Next 0 v2 calibration, kept for history). Thresholds are regression guards, not targets.",
+  "description": "SDF complexity gate baseline with the candidate-mask patch on top of the counters/timestamps build (SDFShader3D 2026-12-20T04:34:06Z, RenderPipeline 04:34:17Z, exe/Editor.dll 04:34:29Z, Core.dll 04:34:24Z). Calibrated over five runs on an idle RTX 3060. Supersedes the earlier calibration kept at ci/perf-baselines/rtx3060.json. Thresholds are regression guards, not targets.",
   "dateUtc": "2026-12-20T04:56:00Z",
   "machine": {
     "host": "REXSPC",
@@ -41,14 +41,14 @@
     "retryWhen": "threshold failure plus host-load evidence: any repeat p95Ms > 1.5x medianMs, GPU utilization >= 60%, CPU load >= 60%, or post-warm-up SM clock < 1200 MHz",
     "fpsConsistencyAbs": 0.05,
     "fpsRange": "0 < fps <= 1000 and |fps - 1000/avgMs| <= 0.05 (checked on every repeat); median fps >= minFps",
-    "thresholdBasis": "Next 1 calibration (next1-cal1..5): thresholds = round-up of ~1.2x the worst calibrated median-of-3 for N=30/N=100 and T100/T0, and N=0 = 24.0 = 1.10x the worst N=0 med3 (21.814 in next1-cal3; a single-repeat host-noise spike; quiet N=0 med3 range 19.129-19.790). Headroom: N0 10.0% over worst / 21.3% over quiet worst; N30 18.8%; N100 20.1%; ratio 21.1%.",
+    "thresholdBasis": "Thresholds = round-up of ~1.2x the worst calibrated median-of-3 for N=30/N=100 and T100/T0, and N=0 = 24.0 = 1.10x the worst N=0 median-of-3 (21.814 ms, a single-repeat host-noise spike; quiet N=0 median-of-3 range 19.129-19.790). Headroom: N0 10.0% over worst / 21.3% over quiet worst; N30 18.8%; N100 20.1%; ratio 21.1%.",
     "headroomOverWorstPct": {
       "0": 10,
       "30": 18.8,
       "100": 20.1,
       "ratio100to0": 21.1
     },
-    "notes": "Thresholds are regression guards, not performance targets. The previous Next 0 v2 baseline (thresholds 25/50/120/5.5) is tools/perf-baselines/rtx3060.json. Re-calibrate after a material hardware/driver change."
+    "notes": "Thresholds are regression guards, not performance targets. The earlier baseline (thresholds 25/50/120/5.5) is ci/perf-baselines/rtx3060.json. Re-calibrate after a material hardware/driver change."
   },
   "measured": {
     "0": {
@@ -159,6 +159,6 @@
         25.801
       ]
     },
-    "source": "5 gate rounds next1-cal1..5 (2026-12-20T04:52Z-04:58Z), 3 repeats per N per round, 60 frames + 10 warmup at 1280x720. avgMs/medianMs/p95Ms are computed over all 15 per-run avgMs samples; roundMedianAvgMs is the 5 per-round median-of-3 values."
+    "source": "Five calibration sweeps, 3 repeats per N per sweep, 60 frames + 10 warmup at 1280x720. avgMs/medianMs/p95Ms are computed over all 15 per-run avgMs samples; the median-of-3 arrays hold the five per-sweep values."
   }
 }

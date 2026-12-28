@@ -12,8 +12,8 @@ using EngineEnvironment = DivisionEngine.Components.Environment;
 namespace DivisionEngine.Rendering.Ocean
 {
     /// <summary>
-    /// Doc 09 sea-state mode: Auto couples wind and gust to the 02 wave inputs; Off is the
-    /// complete bypass back to 02's manual fields.
+    /// Sea-state mode: Auto couples wind and gust to the wave inputs; Off is the complete
+    /// bypass back to the manual fields.
     /// </summary>
     public enum OceanSeaStateMode
     {
@@ -22,30 +22,27 @@ namespace DivisionEngine.Rendering.Ocean
     }
 
     /// <summary>
-    /// Doc 09 - the one per-frame sea-state block: U10, wind direction, spread, chop, foam
-    /// coverage, gust, storm, amplitude scale and Cox-Munk slope variance. <see cref="Evaluate"/>
-    /// is the only place the coupled values are derived.
+    /// The one per-frame sea-state block: U10, wind direction, chop, foam coverage, gust,
+    /// storm, amplitude scale and Cox-Munk slope variance. <see cref="Evaluate"/> is the
+    /// only place the coupled values are derived.
     /// </summary>
     /// <remarks>
     /// Plain CPU C# (not shader-translatable, not in <see cref="OceanGenera"/>).
     /// <see cref="WindDirDeg"/> is atan2(WindDir.y, WindDir.x) in degrees normalised to
-    /// 0..360 (0 = +X, 90 = +Z); <see cref="Spread"/> is 0..1 (1 = a 90 degree cone), so
-    /// spreadDeg = Spread * 90; <see cref="Chop"/> is 02's oceanChop shape blend directly;
-    /// <see cref="AmplitudeScale"/> is the wave-height multiplier (1 at U10 = 10); and
+    /// 0..360 (0 = +X, 90 = +Z); <see cref="Chop"/> is the oceanChop crest-shape blend
+    /// directly; <see cref="AmplitudeScale"/> is the wave-height multiplier (1 at U10 = 10); and
     /// <see cref="Storm"/> is a 0..1 hint that alters no term by itself.
     /// <para>
     /// NaN and non-finite inputs are repaired before use: time, wind angle, chop, gust
     /// strength and gust rate fall back to zero; NaN windStrength, spread, windSpeed and
     /// foamOverride take the clamp floor or the auto path; a zero or non-finite wind
-    /// vector falls back to normalize(0.8, 0.2). All clamps of doc 09 section 4.3 are
-    /// applied as written.
+    /// vector falls back to normalize(0.8, 0.2).
     /// </para>
     /// </remarks>
     public readonly record struct OceanSeaState(
         float U10,
         float WindDirDeg,
         float2 WindDir,
-        float Spread,
         float Chop,
         float FoamCoverage,
         float Gust,
@@ -54,15 +51,14 @@ namespace DivisionEngine.Rendering.Ocean
         float SlopeVariance)
     {
         /// <summary>
-        /// The neutral block (doc 09 section 4.4): the default 02 manual fields at U10 = 10,
-        /// with gust 1, storm 0 and amplitude scale 1. It equals Off at the default settings
-        /// and Evaluate at the default Environment wind with gust strength 0.
+        /// The neutral block: the default manual fields at U10 = 10, with gust 1, storm 0
+        /// and amplitude scale 1. It equals Off at the default settings and Evaluate at the
+        /// default Environment wind with gust strength 0.
         /// </summary>
         public static OceanSeaState Neutral { get; } = new OceanSeaState(
             U10: 10f,
             WindDirDeg: 45f,
             WindDir: new float2(0.70710677f, 0.70710677f), // normalize(0.5, 0.5)
-            Spread: 35f / 90f,
             Chop: 0.65f,
             FoamCoverage: FoamPrior(10f),
             Gust: 1f,
@@ -71,9 +67,9 @@ namespace DivisionEngine.Rendering.Ocean
             SlopeVariance: 0.003f + 0.00512f * 10f);
 
         /// <summary>
-        /// Evaluates the doc 09 section 4.3 sea-state ladder from the shared wind and the
-        /// deterministic seed gust, or returns the complete Off bypass (section 4.4) built
-        /// from 02's manual fields. <paramref name="time"/> is the ocean clock in seconds.
+        /// Evaluates the sea-state ladder from the shared wind and the deterministic seed
+        /// gust, or returns the complete Off bypass built from the manual fields.
+        /// <paramref name="time"/> is the ocean clock in seconds.
         /// </summary>
         public static OceanSeaState Evaluate(OceanSettings s, EngineEnvironment env, float time)
         {
@@ -83,18 +79,16 @@ namespace DivisionEngine.Rendering.Ocean
             float foamOverride = s.oceanFoamCoverage;
             bool hasFoamOverride = foamOverride >= 0f; // NaN takes the derived prior
 
-            // Section 4.4: complete Off bypass from 02's manual fields.
+            // Complete Off bypass from the manual fields.
             if (s.oceanSeaState == OceanSeaStateMode.Off)
             {
                 float offDirectionDeg = Sanitize(s.oceanWindDirectionDeg);
-                float offSpreadDeg = ClampFinite(s.oceanWindSpreadDeg, 0f, 90f);
                 float offChop = ClampFinite(s.oceanChop, 0f, 1f);
                 float offFoam = hasFoamOverride ? ClampFinite(foamOverride, 0f, 1f) : FoamPrior(10f);
                 return new OceanSeaState(
                     U10: 10f,
                     WindDirDeg: offDirectionDeg,
                     WindDir: OceanGenera.WindDirFromDegrees(offDirectionDeg),
-                    Spread: offSpreadDeg / 90f,
                     Chop: offChop,
                     FoamCoverage: offFoam,
                     Gust: 1f,
@@ -103,7 +97,7 @@ namespace DivisionEngine.Rendering.Ocean
                     SlopeVariance: 0.003f + 0.00512f * 10f);
             }
 
-            // Section 4.2: wind map (saturate windStrength; the atmosphere's (0.8, 0.2) fallback).
+            // Wind map (saturate windStrength; the atmosphere's (0.8, 0.2) fallback).
             float windStrength = ClampFinite(env.windStrength, 0f, 1f);
             float2 wind2 = NormalizeWind(env.windDirection);
 
@@ -112,7 +106,7 @@ namespace DivisionEngine.Rendering.Ocean
                 ? ClampFinite(windSpeed, 0f, 40f)
                 : 4f + 20f * windStrength;
 
-            // Section 4.3: deterministic gust phases from the integer seed (no RNG, no time hash).
+            // Deterministic gust phases from the integer seed (no RNG, no time hash).
             double seed = s.oceanSeed;
             double phi1 = Frac(Math.Sin(seed * 12.9898 + 1.17) * 43758.5453) * (2.0 * Math.PI);
             double phi2 = Frac(Math.Sin(seed * 78.233 + 4.31) * 43758.5453) * (2.0 * Math.PI);
@@ -124,9 +118,6 @@ namespace DivisionEngine.Rendering.Ocean
 
             float u10 = Math.Clamp(u10Base * gust, 0f, 40f);
 
-            float spreadDeg = ClampFinite(s.oceanWindSpreadDeg, 0f, 90f);
-            float spread = spreadDeg / 90f;
-
             // Guard the 1.5 power at U10 = 0 with a small epsilon (pow(0, 3.41) is fine below).
             float chopRatio = MathF.Max(u10, 1e-6f) / 10f;
             float chop = ClampFinite(Sanitize(s.oceanChop) * (0.15f + 0.85f * MathF.Pow(chopRatio, 1.5f)), 0f, 1f);
@@ -137,17 +128,17 @@ namespace DivisionEngine.Rendering.Ocean
             float foamCoverage = hasFoamOverride ? ClampFinite(foamOverride, 0f, 1f) : FoamPrior(u10);
             float slopeVariance = ClampFinite(0.003f + 0.00512f * u10, 0f, 1f);
 
-            // Double atan2 so +X -> exactly 0 and +Z -> exactly 90 in float (test D).
+            // Double atan2 so +X -> exactly 0 and +Z -> exactly 90 in float.
             float windDirDeg = (float)(Math.Atan2(wind2.y, wind2.x) * (180.0 / Math.PI));
             if (windDirDeg < 0f) windDirDeg += 360f;
             if (windDirDeg >= 360f) windDirDeg -= 360f;
 
             return new OceanSeaState(
-                u10, windDirDeg, wind2, spread, chop, foamCoverage, gust, storm,
+                u10, windDirDeg, wind2, chop, foamCoverage, gust, storm,
                 amplitudeScale, slopeVariance);
         }
 
-        // Whitecap coverage prior (doc 09 section 4.3/4.4): 3.84e-6 * U10^3.41, clamped 0..1.
+        // Whitecap coverage prior: 3.84e-6 * U10^3.41, clamped 0..1.
         private static float FoamPrior(float u10) =>
             ClampFinite(3.84e-6f * MathF.Pow(u10, 3.41f), 0f, 1f);
 
@@ -159,10 +150,10 @@ namespace DivisionEngine.Rendering.Ocean
         // Non-finite scalar guard for the unclamped inputs: fall back to 0.
         private static float Sanitize(float value) => float.IsFinite(value) ? value : 0f;
 
-        // frac(x) = x - floor(x), as written in the doc 09 section 4.3 seed hash.
+        // frac(x) = x - floor(x), for the gust seed hash.
         private static double Frac(double value) => value - Math.Floor(value);
 
-        // Section 4.2 wind normalisation: unit vector, or normalize(0.8, 0.2) for a zero/NaN vector.
+        // Wind normalisation: unit vector, or normalize(0.8, 0.2) for a zero/NaN vector.
         private static float2 NormalizeWind(float2 w)
         {
             double length = Math.Sqrt((double)w.x * w.x + (double)w.y * w.y);

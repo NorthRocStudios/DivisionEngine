@@ -13,7 +13,7 @@ carry their own licenses as well.
   (the Phacelle noise and `ErosionFilter` portions)
 - **Author:** Rune Skovbo Johansen
 - **Source:** <https://www.shadertoy.com/view/wXcfWn> ("Advanced Terrain Erosion Filter")
-- **License:** Mozilla Public License, v. 2.0 — <https://mozilla.org/MPL/2.0/>
+- **License:** Mozilla Public License, v. 2.0 (<https://mozilla.org/MPL/2.0/>)
 
 These portions remain under MPL-2.0 and are not relicensed by this project. The
 remainder of that file, and the rest of Division Engine, is MIT. The original
@@ -83,7 +83,7 @@ CC BY-NC-SA 3.0 `XslGRr` Shadertoys.
 - **Author:** Alexander Alekseev (TDM)
 - **Source:** <https://www.shadertoy.com/view/Ms2SD1> ("Seascape", 2014)
 - **License:** Creative Commons Attribution-NonCommercial-ShareAlike 3.0
-  Unported — <https://creativecommons.org/licenses/by-nc-sa/3.0/>
+  Unported (<https://creativecommons.org/licenses/by-nc-sa/3.0/>)
 
 The Seascape octave ladder, sea-octave shaping and look model are adapted from the
 original Shadertoy at the project owner's request. This portion remains under

@@ -887,7 +887,7 @@ public partial class NodeEditorWindow : EditorWindow
 
         TextBox readOnly = new()
         {
-            Text = value?.ToString() ?? "—",
+            Text = value?.ToString() ?? "-",
             IsReadOnly = true,
             FontSize = 10,
             Classes = { "field-editor" },

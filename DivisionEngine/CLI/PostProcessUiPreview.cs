@@ -253,7 +253,8 @@ namespace DivisionEngine.Editor
         }
 
         /// <summary>
-        /// Checks the component foldouts added to Camera, SDFTerrain and SDFTerrainMaterial.
+        /// Checks the component foldouts added to Camera, SDFTerrain, SDFTerrainMaterial,
+        /// CloudSettings and OceanSettings.
         /// </summary>
         private static (bool Success, string? Detail) CheckComponentFoldouts(PropertiesWindow owner)
         {
@@ -266,8 +267,19 @@ namespace DivisionEngine.Editor
                  "Erosion Filter", "Ridge Noise", "Edge Falloff"]);
             if (!terrainOk) return (false, terrainDetail);
 
-            return CheckFoldoutGroups(owner, new SDFTerrainMaterial(), entityId: 0,
+            (bool materialOk, string? materialDetail) = CheckFoldoutGroups(owner, new SDFTerrainMaterial(), entityId: 0,
                 ["Ground Layer", "Cliff Layer", "Snow Layer", "Detail", "Grass"]);
+            if (!materialOk) return (false, materialDetail);
+
+            (bool cloudOk, string? cloudDetail) = CheckFoldoutGroups(owner, new CloudSettings(), entityId: 0,
+                ["Clouds", "Cloud Lighting", "Layer 1 - Low (Cumulus)", "Layer 2 - Mid (Altocumulus)",
+                 "Layer 3 - High (Cirrus)", "Layer 4 - Optional"]);
+            if (!cloudOk) return (false, cloudDetail);
+
+            return CheckFoldoutGroups(owner, new OceanSettings(), entityId: 0,
+                ["Ocean", "Wind Waves", "Detail Normals", "Sea State", "Reflection", "Shoreline",
+                 "Water Optics", "Horizon Blend", "Crest Foam", "Sun Glitter",
+                 "Subsurface Scattering", "Foam Advection", "Temporal History", "Dispersive Wave Layer"]);
         }
 
         /// <summary>

@@ -351,16 +351,6 @@ public partial class SettingsWindow : EditorWindow
         _ => "O3",
     };
 
-    private void AddNote(string text)
-    {
-        Border border = CreateSettingBorder();
-        border.Child = new TextBlock
-        {
-            Text = text,
-            Classes = { "settings-note" },
-        };
-        settingsPanel.Children.Add(border);
-    }
 
     private static Border CreateSettingBorder()
     {

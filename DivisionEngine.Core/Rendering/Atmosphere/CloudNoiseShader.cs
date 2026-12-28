@@ -27,7 +27,7 @@ namespace DivisionEngine.Rendering.Atmosphere
         private const int BASE_SIZE = 64;
         private const int DETAIL_SIZE = 32;
         private const int WISP_SIZE = 32;
-        // 2D curl field (doc 29): 128^2, RG = curl vector packed 0..1, 0.5 = zero.
+        // 2D curl field: 128^2, RG = curl vector packed 0..1, 0.5 = zero.
         private const int CURL_SIZE = 128;
 
         /// <summary>64^3 base volume, RGBA float.</summary>
@@ -208,7 +208,7 @@ namespace DivisionEngine.Rendering.Atmosphere
         }
 
         /// <summary>
-        /// 128^2 tileable 2D curl field (doc 29). The scalar potential is a periodic
+        /// 128^2 tileable 2D curl field. The scalar potential is a periodic
         /// 4-cell Perlin field at a fixed z slice; curl = (dpsi/dy, -dpsi/dx), packed to
         /// 0..1 in RG (0.5 = zero) so the detail sampler can warp with one 4-load sample.
         /// </summary>
