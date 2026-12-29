@@ -180,6 +180,31 @@ namespace DivisionEngine.Components
         [Tooltip("Target RMS elevation of the dispersive residual in metres; 0 = flat residual.")]
         [Range(0f, 1.5f)] public float oceanSimAmplitudeM = 0.22f;
 
+        // Ocean Fluid: a bounded FLIP/APIC cage that follows an OceanFluidTarget entity
+        // (or falls back to oceanFluidAnchor). Off by default; the ocean surface pass and
+        // fire/smoke are untouched while off. The Cage is 12 m cube, 5 m of water below
+        // the sea datum and 7 m of air above it; see OceanFluidConstants.
+        [Foldout("Ocean Fluid")]
+        [Tooltip("Enable real FLIP/APIC 3D water in a bounded moving cage coupled to the ocean. Off by default; requires the ocean pass. Off allocates and dispatches nothing.")]
+        public bool oceanFluidEnabled = false;
+        [Tooltip("Ocean Fluid quality tier: Low = 40^3 / 80k particles, Medium = 48^3 / 140k particles, High = 64^3 / 300k particles.")]
+        public OceanFluidQuality oceanFluidQuality = OceanFluidQuality.Medium;
+        [Tooltip("FLIP -> ocean local height/foam feedback. Off still simulates and renders the local liquid but does not perturb the Seascape ocean.")]
+        public bool oceanFluidCoupling = true;
+        [Tooltip("Add FLIP-driven foam and splash whitewater to the local ocean and liquid surface.")]
+        public bool oceanFluidFoam = true;
+        [Tooltip("Follow target: add an OceanFluidTarget component to the hero object. This anchor is the fallback cage position in world metres when no enabled OceanFluidTarget exists.")]
+        public float3 oceanFluidAnchor = new float3(0f, 0f, 0f);
+        [Tooltip("Ocean Fluid diagnostic view; None renders the normal frame. OceanOnly/FlipOnly/Mask/Feedback/Pressure/Particles are debug views.")]
+        public OceanFluidDebugView oceanFluidDebug = OceanFluidDebugView.None;
+        [Tooltip("Pause the Ocean Fluid simulation while keeping the current particles/targets rendered.")]
+        public bool oceanFluidPaused = false;
+        [Tooltip("Deterministic particle initialization seed.")]
+        [Range(0, 1000000)] public int oceanFluidSeed = 1;
+        [Tooltip("Increment to clear particles and restart the Ocean Fluid cage deterministically.")]
+        [Range(0, 1000000)] public int oceanFluidResetToken = 0;
+        [HideInEditor] [EndFoldout] public int oceanFluidStateVersion = 0;
+
         public IComponent Clone() => new OceanSettings
         {
             oceanEnabled = oceanEnabled,
@@ -247,6 +272,16 @@ namespace DivisionEngine.Components
             oceanSimDomainM = oceanSimDomainM,
             oceanSimDepthM = oceanSimDepthM,
             oceanSimAmplitudeM = oceanSimAmplitudeM,
+            oceanFluidEnabled = oceanFluidEnabled,
+            oceanFluidQuality = oceanFluidQuality,
+            oceanFluidCoupling = oceanFluidCoupling,
+            oceanFluidFoam = oceanFluidFoam,
+            oceanFluidAnchor = oceanFluidAnchor,
+            oceanFluidDebug = oceanFluidDebug,
+            oceanFluidPaused = oceanFluidPaused,
+            oceanFluidSeed = oceanFluidSeed,
+            oceanFluidResetToken = oceanFluidResetToken,
+            oceanFluidStateVersion = oceanFluidStateVersion,
         };
     }
 }

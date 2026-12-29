@@ -279,7 +279,7 @@ namespace DivisionEngine.Editor
             return CheckFoldoutGroups(owner, new OceanSettings(), entityId: 0,
                 ["Ocean", "Wind Waves", "Detail Normals", "Sea State", "Reflection", "Shoreline",
                  "Water Optics", "Horizon Blend", "Crest Foam", "Sun Glitter",
-                 "Subsurface Scattering", "Foam Advection", "Dispersive Wave Layer"]);
+                 "Subsurface Scattering", "Foam Advection", "Dispersive Wave Layer", "Ocean Fluid"]);
         }
 
         /// <summary>

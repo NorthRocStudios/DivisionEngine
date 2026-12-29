@@ -10,6 +10,7 @@ using System.Runtime.InteropServices;
 using Vortice.DXGI;
 using DivisionEngine.Rendering;
 using DivisionEngine.Rendering.Fluid;
+using DivisionEngine.Rendering.Ocean;
 using Process = System.Diagnostics.Process;
 
 namespace DivisionEngine.Editor
@@ -43,13 +44,18 @@ namespace DivisionEngine.Editor
         string Error);
 
     /// <summary>One reading for the Memory window.</summary>
-    internal readonly record struct MemorySnapshot(RamMemorySnapshot Ram, GpuMemorySnapshot Gpu, FluidMemoryStats Fluid);
+    internal readonly record struct MemorySnapshot(
+        RamMemorySnapshot Ram,
+        GpuMemorySnapshot Gpu,
+        FluidMemoryStats Fluid,
+        OceanFluidMemoryStats OceanFluid);
 
     /// <summary>
     /// Live memory probe for the editor. RAM comes from the current process and the GC;
     /// VRAM comes from DXGI's per-process QueryVideoMemoryInfo (the same counter Task
-    /// Manager / GPU-Z report as "dedicated GPU memory"); fluid figures come from the
-    /// renderer's own resource accounting. Cheap enough to poll at 2 Hz from the UI thread.
+    /// Manager / GPU-Z report as "dedicated GPU memory"); fluid and ocean fluid figures
+    /// come from the renderer's own resource accounting. Cheap enough to poll at 2 Hz from
+    /// the UI thread.
     /// </summary>
     internal static class MemoryProbe
     {
@@ -58,7 +64,8 @@ namespace DivisionEngine.Editor
             RamMemorySnapshot ram = ReadRam();
             GpuMemorySnapshot gpu = ReadGpu();
             FluidMemoryStats fluid = RenderPipeline.Instance?.GetFluidMemoryStats() ?? default;
-            return new MemorySnapshot(ram, gpu, fluid);
+            OceanFluidMemoryStats oceanFluid = RenderPipeline.Instance?.GetOceanFluidMemoryStats() ?? default;
+            return new MemorySnapshot(ram, gpu, fluid, oceanFluid);
         }
 
         private static RamMemorySnapshot ReadRam()

@@ -69,6 +69,7 @@ namespace DivisionEngine.Editor
             WorldManager.CreateDefaultWorld(makeCurrent: true);
             OceanScenes.Apply(WorldManager.CurrentWorld!, args);
             FluidScenes.Apply(WorldManager.CurrentWorld!, args);
+            OceanFluidScenes.Apply(WorldManager.CurrentWorld!, args);
             if (extraObjects > 0) AddBenchmarkObjects(extraObjects);
 
             RenderPipeline pipeline = new();
@@ -288,8 +289,9 @@ namespace DivisionEngine.Editor
                 ["gpu"] = pipeline.Context?.Features.AdapterName ?? string.Empty,
                 ["build"] = BuildIdentity(),
                 ["captureMethod"] = "D3D12 timestamp query heap (QueryType.Timestamp): one begin/end query pair " +
-                    "around every SDF kernel, atmosphere LUT dispatch, sky detail, sun-shaft pass, ocean pass, denoise and " +
-                    "resolve; one span pair around the multi-dispatch spatial denoise block, ocean snapshot copies, ocean foam steps and optional post chain",
+                    "around every SDF kernel, atmosphere LUT dispatch, sky detail, sun-shaft pass, ocean pass, ocean fluid pass, " +
+                    "fire/smoke pass, denoise and resolve; one span pair around the multi-dispatch spatial denoise block, " +
+                    "ocean snapshot copies, ocean foam steps, the Ocean Fluid sim/SDF/feedback blocks and optional post chain",
                 ["timestampFrequencyHz"] = frequency,
                 ["capturedFrames"] = capturedFrames,
                 ["measuredFrames"] = framePassSumMs.Count,
@@ -325,7 +327,7 @@ namespace DivisionEngine.Editor
                     "readback.mode: async consumes frame N-1's copy then enqueues frame N's copy (one-frame latency); sync is the legacy blocking GetData path (--readback sync / default sync).",
                     "readback.mode=async: passes[Readback] is the GPU copy only; CPU wait/copy-out/record are in readback.cpu. readback.mode=sync: passes[Readback] is the combined copy+wait+map block and only CPU consumeTotal is reported.",
                     "checkerboard is the effective state of the measured frames (last-frame value captured in RenderFrame), not the pre-frame setting.",
-                    "Ocean.* rows are append-only onto the fixed 0-23 slot map; reserved slots emit no row until their pass runs. Ocean.Snapshots spans the three pre-water copies; Ocean.SimUpload is the residual field upload; Ocean.Surface is the Seascape dispatch.",
+                    "Ocean.* rows are append-only onto the fixed 0-41 slot map; reserved slots emit no row until their pass runs. Ocean.Snapshots spans the three pre-water copies; Ocean.SimUpload is the residual field upload; Ocean.Surface is the Seascape dispatch. OceanFluid.Sim covers the outer field, init and FLIP/APIC substeps; OceanFluid.Sdf the particle-to-SDF pass; OceanFluid.Feedback the local coupling update; OceanFluid.Render the sphere-traced liquid surface.",
                 },
             };
 

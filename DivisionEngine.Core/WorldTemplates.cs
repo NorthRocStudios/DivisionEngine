@@ -86,6 +86,28 @@ namespace DivisionEngine
         }
 
         /// <summary>
+        /// Gives a world loaded from an older file the opt-in Ocean settings card on its
+        /// active Environment. New worlds already carry one; worlds saved before the ocean
+        /// feature existed predate the component and would otherwise show neither the ocean
+        /// controls nor the Ocean Fluid foldout. The added component is default-off, so the
+        /// off state and existing worlds keep rendering exactly as before until someone
+        /// enables it.
+        /// </summary>
+        /// <param name="world">World whose Environment should offer the ocean settings</param>
+        /// <returns>True when an OceanSettings component was added</returns>
+        public static bool EnsureOceanSettings(World world)
+        {
+            foreach ((uint _, OceanSettings _) in world.QueryData<OceanSettings>()) return false;
+            foreach ((uint id, Environment _) in world.QueryData<Environment>())
+            {
+                if (!world.IsEntityEnabled(id)) continue;
+                world.AddComponent(id, new OceanSettings());
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
         /// Builds the serialized starter scene for a new world asset.
         /// </summary>
         /// <param name="name">Name to store in the world data</param>

@@ -2655,6 +2655,12 @@ namespace DivisionEngine.Rendering
             // wait for it.
             bool largeShaderReady = EnsureShaderReady(typeof(SDFShader3D), ResolveShaderFlags(typeof(SDFShader3D)));
 
+            // Ocean Fluid auto-sail moves the hero targets before the world data is
+            // gathered, so the SDF pass and the FLIP cage see the same transform this
+            // frame. No-op unless an enabled Ocean Fluid checkbox exists on an auto-sail
+            // target; the off state leaves every transform untouched.
+            if (largeShaderReady) UpdateOceanFluidTargets(renderWorlds, delta);
+
             foreach (World world in renderWorlds)
             {
                 try
@@ -3288,6 +3294,11 @@ namespace DivisionEngine.Rendering
                     // dispatch block and before sky detail. The rebuilt world-space
                     // Seascape pass owns the gate; the legacy ocean pipeline is no longer called.
                     RunOceanSeascapeSurface(worldDTO, texWidth, texHeight, cameraJitter, frameIndex, timedCapture);
+                    // Ocean Fluid liquid surface: a bounded sphere-traced particle SDF
+                    // written into the same G-buffer after the ocean and before SkyDetail,
+                    // so clouds/aerial/sun shafts/denoise/TAA treat it as water geometry.
+                    // It snapshots the ocean G-buffer first and depth-tests against it.
+                    RunOceanFluidSurface(worldDTO, texWidth, texHeight, cameraJitter, frameIndex, timedCapture);
                     bool ctssDebugViewForComposite = renderCamera is { enableCtss: true } &&
                         (renderCamera.debugCTSS == Camera.AntiAliasingDebugMode.CtssSamples ||
                          renderCamera.debugCTSS == Camera.AntiAliasingDebugMode.CtssCoverage);
@@ -3298,7 +3309,7 @@ namespace DivisionEngine.Rendering
                     }
                     else if (worldDTO.skyType == (int)Components.Environment.SkyType.Procedural &&
                         CurrentDebugMode == DebugMode.None && !ctssDebugViewForComposite &&
-                        OceanDebugView == 0)
+                        OceanDebugView == 0 && !OceanFluidAovActive)
                     {
                         atmosphereDetailApplied = RunSkyDetailComposite(worldDTO, texWidth, texHeight, cameraJitter, frameIndex, timedCapture);
                         if (atmosphereDetailApplied)
@@ -3308,7 +3319,7 @@ namespace DivisionEngine.Rendering
                     // sun shafts, before denoise/ACES resolve. The trace and depth-aware resolve
                     // write a separate full-width target; DenoiseResolve reads it as inputColor.
                     if (!orbitalView && CurrentDebugMode == DebugMode.None && !ctssDebugViewForComposite &&
-                        OceanDebugView == 0)
+                        OceanDebugView == 0 && !OceanFluidAovActive)
                     {
                         RWTexture2D<float4>? fluidInput = sunShaftsApplied ? sunShaftTex
                             : atmosphereDetailApplied ? atmosphereCompositeTex : renderTex;
@@ -4300,6 +4311,7 @@ namespace DivisionEngine.Rendering
             DisposeAtmosphereLutResources();
             DisposeOceanResources();
             DisposeFluidResources();
+            DisposeOceanFluidResources();
             // Post-process owns its own shaders and targets; drop it before the cached
             // shaders so nothing it shares is disposed after its owner.
             SafeDispose(divisionPostProcess, nameof(divisionPostProcess));
@@ -4897,8 +4909,17 @@ namespace DivisionEngine.Rendering
         public const int SlotFluidRender = 36;
         /// <summary>Query slot for the depth-aware full-res fluid composite.</summary>
         public const int SlotFluidResolve = 37;
+        // Ocean Fluid block (append only; slots 0-37 above are fixed ids).
+        /// <summary>Query slot for the Ocean Fluid outer field, init and FLIP/APIC substeps.</summary>
+        public const int SlotOceanFluidSim = 38;
+        /// <summary>Query slot for the particle-to-SDF reconstruction.</summary>
+        public const int SlotOceanFluidSdf = 39;
+        /// <summary>Query slot for the FLIP-driven local feedback wave/foam update.</summary>
+        public const int SlotOceanFluidFeedback = 40;
+        /// <summary>Query slot for the sphere-traced liquid surface pass.</summary>
+        public const int SlotOceanFluidRender = 41;
         /// <summary>Number of kernel slots reserved per frame.</summary>
-        public const int SlotCount = 38;
+        public const int SlotCount = 42;
         /// <summary>Number of timestamp queries reserved per frame (two per slot).</summary>
         public const int QueriesPerFrame = SlotCount * 2;
 
@@ -4921,6 +4942,8 @@ namespace DivisionEngine.Rendering
             "Ocean.Snapshots", "Ocean.SimUpload",
             // Appended fire/smoke block (one slot per phase; sim covers all solver kernels).
             "Fluid.Sim", "Fluid.Render", "Fluid.Resolve",
+            // Appended Ocean Fluid block.
+            "OceanFluid.Sim", "OceanFluid.Sdf", "OceanFluid.Feedback", "OceanFluid.Render",
         ];
 
         /// <summary>Display names for the fixed GPU timing slots, in slot order.</summary>

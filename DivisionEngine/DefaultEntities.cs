@@ -79,6 +79,7 @@ namespace DivisionEngine.Editor
             }
             uint environment = W.CreateEntity(name);
             W.AddComponent(environment, new Environment());
+            W.AddComponent(environment, new OceanSettings());
             W.AddComponent(environment, new FluidSettings());
             var components = WorldManager.CurrentWorld!.GetClonedComponents(environment);
             AddEntityCommand command = new AddEntityCommand(environment, components, name);

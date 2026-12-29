@@ -12,6 +12,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using DivisionEngine.Rendering.Fluid;
+using DivisionEngine.Rendering.Ocean;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -21,8 +22,9 @@ namespace DivisionEngine.Editor
 {
     /// <summary>
     /// Memory profiler window: live CPU RAM, DXGI per-process VRAM usage/budget and the
-    /// fire/smoke volume's owned GPU/CPU memory, with 60 seconds of working-set and
-    /// dedicated-VRAM history. Polled at 2 Hz; does not read any fluid field back.
+    /// fire/smoke volume's and Ocean Fluid module's owned GPU memory, with 60 seconds of
+    /// working-set and dedicated-VRAM history. Polled at 2 Hz; does not read any fluid
+    /// field back.
     /// </summary>
     public partial class MemoryWindow : EditorWindow
     {
@@ -37,12 +39,14 @@ namespace DivisionEngine.Editor
         private static readonly Color RamColor = Color.FromRgb(102, 187, 106);
         private static readonly Color VramColor = Color.FromRgb(79, 195, 247);
         private static readonly Color FluidColor = Color.FromRgb(255, 152, 67);
+        private static readonly Color OceanFluidColor = Color.FromRgb(92, 200, 255);
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
         private readonly DispatcherTimer refreshTimer;
         private readonly Dictionary<string, TextBlock> ramDetail = [];
         private readonly Dictionary<string, TextBlock> gpuDetail = [];
         private readonly Dictionary<string, TextBlock> fluidDetail = [];
+        private readonly Dictionary<string, TextBlock> oceanFluidDetail = [];
 
         private MemoryGraph ramGraph = null!;
         private MemoryGraph vramGraph = null!;
@@ -56,6 +60,9 @@ namespace DivisionEngine.Editor
         private TextBlock fluidBigText = null!;
         private TextBlock fluidSubText = null!;
         private TextBlock fluidSub2Text = null!;
+        private TextBlock oceanFluidBigText = null!;
+        private TextBlock oceanFluidSubText = null!;
+        private TextBlock oceanFluidSub2Text = null!;
         private TextBlock ramRangeText = null!;
         private TextBlock vramRangeText = null!;
         private ProgressBar ramBar = null!;
@@ -102,7 +109,7 @@ namespace DivisionEngine.Editor
             };
             TextBlock subtitle = new()
             {
-                Text = "RAM · VRAM · fire/smoke — live at 2 Hz, 60 s history",
+                Text = "RAM · VRAM · fire/smoke · ocean fluid — live at 2 Hz, 60 s history",
                 FontSize = 11,
                 Foreground = MutedText,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -159,7 +166,7 @@ namespace DivisionEngine.Editor
 
             // --- Summary cards -------------------------------------------------------
             StackPanel ramContent = CardContent("CPU RAM", RamColor);
-            ramBigText = new TextBlock { Text = "—", FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryText };
+            ramBigText = new TextBlock { Text = "—", FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryText, TextWrapping = TextWrapping.Wrap };
             ramSubText = new TextBlock { Text = "Private — · Managed —", FontSize = 11, Foreground = SecondaryText, TextWrapping = TextWrapping.Wrap };
             ramSub2Text = new TextBlock { Text = "System RAM —", FontSize = 10, Foreground = MutedText, TextWrapping = TextWrapping.Wrap };
             ramBar = new ProgressBar
@@ -178,7 +185,7 @@ namespace DivisionEngine.Editor
             ramContent.Children.Add(ramSub2Text);
 
             StackPanel gpuContent = CardContent("GPU VRAM (this process)", VramColor);
-            gpuBigText = new TextBlock { Text = "—", FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryText };
+            gpuBigText = new TextBlock { Text = "—", FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryText, TextWrapping = TextWrapping.Wrap };
             gpuSubText = new TextBlock { Text = "Dedicated usage / budget", FontSize = 11, Foreground = SecondaryText, TextWrapping = TextWrapping.Wrap };
             gpuSub2Text = new TextBlock { Text = "Shared spill —", FontSize = 10, Foreground = MutedText, TextWrapping = TextWrapping.Wrap };
             gpuBar = new ProgressBar
@@ -197,12 +204,20 @@ namespace DivisionEngine.Editor
             gpuContent.Children.Add(gpuSub2Text);
 
             StackPanel fluidContent = CardContent("FIRE / SMOKE", FluidColor);
-            fluidBigText = new TextBlock { Text = "Off", FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryText };
+            fluidBigText = new TextBlock { Text = "Off", FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryText, TextWrapping = TextWrapping.Wrap };
             fluidSubText = new TextBlock { Text = "Enable Fluid on the Environment to allocate", FontSize = 11, Foreground = SecondaryText, TextWrapping = TextWrapping.Wrap };
             fluidSub2Text = new TextBlock { Text = "No fluid D3D12 resources are allocated while off", FontSize = 10, Foreground = MutedText, TextWrapping = TextWrapping.Wrap };
             fluidContent.Children.Add(fluidBigText);
             fluidContent.Children.Add(fluidSubText);
             fluidContent.Children.Add(fluidSub2Text);
+
+            StackPanel oceanFluidContent = CardContent("OCEAN FLUID", OceanFluidColor);
+            oceanFluidBigText = new TextBlock { Text = "Off", FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryText, TextWrapping = TextWrapping.Wrap };
+            oceanFluidSubText = new TextBlock { Text = "Enable Ocean Fluid on the Environment (Ocean on required) to allocate", FontSize = 11, Foreground = SecondaryText, TextWrapping = TextWrapping.Wrap };
+            oceanFluidSub2Text = new TextBlock { Text = "No Ocean Fluid D3D12 resources while off", FontSize = 10, Foreground = MutedText, TextWrapping = TextWrapping.Wrap };
+            oceanFluidContent.Children.Add(oceanFluidBigText);
+            oceanFluidContent.Children.Add(oceanFluidSubText);
+            oceanFluidContent.Children.Add(oceanFluidSub2Text);
 
             Grid cards = new()
             {
@@ -212,17 +227,23 @@ namespace DivisionEngine.Editor
                     new ColumnDefinition(GridLength.Star),
                     new ColumnDefinition(GridLength.Star),
                     new ColumnDefinition(GridLength.Star),
+                    // Ocean Fluid carries a longer big line (grid · particles · VRAM), so it
+                    // gets a little more room than the three fixed-format cards.
+                    new ColumnDefinition(new GridLength(1.25, GridUnitType.Star)),
                 },
             };
             Border ramCard = Card(ramContent, 8);
             Border gpuCard = Card(gpuContent, 8);
-            Border fluidCard = Card(fluidContent, 0);
+            Border fluidCard = Card(fluidContent, 8);
+            Border oceanFluidCard = Card(oceanFluidContent, 0);
             Grid.SetColumn(ramCard, 0);
             Grid.SetColumn(gpuCard, 1);
             Grid.SetColumn(fluidCard, 2);
+            Grid.SetColumn(oceanFluidCard, 3);
             cards.Children.Add(ramCard);
             cards.Children.Add(gpuCard);
             cards.Children.Add(fluidCard);
+            cards.Children.Add(oceanFluidCard);
 
             // --- History graphs ------------------------------------------------------
             ramGraph = new MemoryGraph(HistoryLength, RamColor);
@@ -259,6 +280,11 @@ namespace DivisionEngine.Editor
                 "State", "Grid", "Fields (VRAM)", "Render targets (VRAM)", "Buffers (VRAM)",
                 "Total (VRAM)", "CPU floor snapshot", "Data path",
             ], fluidDetail);
+            Control oceanFluidDetails = DetailsColumn("OCEAN FLUID DETAILS", OceanFluidColor, [
+                "State", "Quality / grid", "Particles", "SDF grid", "Particle buffers (VRAM)",
+                "Grid buffers (VRAM)", "SDF buffers (VRAM)", "Coupling buffers (VRAM)",
+                "Render targets (VRAM)", "Total (VRAM)", "Substeps / PCG",
+            ], oceanFluidDetail);
 
             Grid detailGrid = new()
             {
@@ -268,23 +294,29 @@ namespace DivisionEngine.Editor
                     new ColumnDefinition(GridLength.Star),
                     new ColumnDefinition(GridLength.Star),
                     new ColumnDefinition(GridLength.Star),
+                    new ColumnDefinition(new GridLength(1.25, GridUnitType.Star)),
                 },
             };
             Border ramDetailCard = Card(ramDetails, 8);
             Border gpuDetailCard = Card(gpuDetails, 8);
-            Border fluidDetailCard = Card(fluidDetails, 0);
+            Border fluidDetailCard = Card(fluidDetails, 8);
+            Border oceanFluidDetailCard = Card(oceanFluidDetails, 0);
             Grid.SetColumn(ramDetailCard, 0);
             Grid.SetColumn(gpuDetailCard, 1);
             Grid.SetColumn(fluidDetailCard, 2);
+            Grid.SetColumn(oceanFluidDetailCard, 3);
             detailGrid.Children.Add(ramDetailCard);
             detailGrid.Children.Add(gpuDetailCard);
             detailGrid.Children.Add(fluidDetailCard);
+            detailGrid.Children.Add(oceanFluidDetailCard);
 
             TextBlock footer = new()
             {
                 Text = "VRAM: DXGI QueryVideoMemoryInfo for this process (Local = dedicated VRAM, NonLocal = shared system memory). " +
                        "Fluid figures are the volume's owned D3D12 fields, render targets and buffers; the only non-trivial CPU-side fluid state is the " +
-                       "collision floor snapshot. Simulation and rendering run on the GPU, and fields are read back only by on-demand test diagnostics.",
+                       "collision floor snapshot. Ocean Fluid figures are the module's owned D3D12 particle, grid, SDF, coupling and liquid-pass snapshot " +
+                       "allocations (coupling includes the 64² pressure debug slice); the CPU keeps only settings and state. Simulation and rendering run " +
+                       "on the GPU, and fields are read back only by on-demand test diagnostics.",
                 FontSize = 10,
                 Foreground = MutedText,
                 TextWrapping = TextWrapping.Wrap,
@@ -335,6 +367,7 @@ namespace DivisionEngine.Editor
             RamMemorySnapshot ram = snapshot.Ram;
             GpuMemorySnapshot gpu = snapshot.Gpu;
             FluidMemoryStats fluid = snapshot.Fluid;
+            OceanFluidMemoryStats oceanFluid = snapshot.OceanFluid;
 
             // CPU RAM
             adapterText.Text = gpu.Available ? "GPU: " + gpu.AdapterName : "GPU: unavailable";
@@ -424,6 +457,49 @@ namespace DivisionEngine.Editor
                 fluidDetail["Total (VRAM)"].Text = "—";
                 fluidDetail["CPU floor snapshot"].Text = "—";
                 fluidDetail["Data path"].Text = "No fluid resources";
+            }
+
+            // Ocean Fluid
+            if (oceanFluid.Active)
+            {
+                string quality = oceanFluid.Quality switch
+                {
+                    (int)OceanFluidQuality.Low => "Low",
+                    (int)OceanFluidQuality.Medium => "Medium",
+                    (int)OceanFluidQuality.High => "High",
+                    _ => oceanFluid.Quality.ToString(Inv),
+                };
+                oceanFluidBigText.Text = $"{oceanFluid.GridResolution}³ · {oceanFluid.ParticleCapacity.ToString("N0", Inv)} particles · {FormatMiB(oceanFluid.TotalBytes)} VRAM";
+                oceanFluidSubText.Text = $"SDF {oceanFluid.SdfResolution}³ · particles {FormatMiB(oceanFluid.ParticleBufferBytes)} · grid {FormatMiB(oceanFluid.GridBytes)} · SDF {FormatMiB(oceanFluid.SdfBytes)}";
+                oceanFluidSub2Text.Text = $"coupling {FormatMiB(oceanFluid.CouplingBytes)} · targets {FormatMiB(oceanFluid.RenderTargetBytes)} · CPU: settings only";
+                oceanFluidDetail["State"].Text = "Active";
+                oceanFluidDetail["Quality / grid"].Text = $"{quality} · {oceanFluid.GridResolution}³";
+                oceanFluidDetail["Particles"].Text = $"{oceanFluid.ParticleCapacity.ToString("N0", Inv)} (capacity)";
+                oceanFluidDetail["SDF grid"].Text = $"{oceanFluid.SdfResolution}³";
+                oceanFluidDetail["Particle buffers (VRAM)"].Text = FormatMiB(oceanFluid.ParticleBufferBytes);
+                oceanFluidDetail["Grid buffers (VRAM)"].Text = FormatMiB(oceanFluid.GridBytes);
+                oceanFluidDetail["SDF buffers (VRAM)"].Text = FormatMiB(oceanFluid.SdfBytes);
+                oceanFluidDetail["Coupling buffers (VRAM)"].Text = FormatMiB(oceanFluid.CouplingBytes);
+                oceanFluidDetail["Render targets (VRAM)"].Text = FormatMiB(oceanFluid.RenderTargetBytes);
+                oceanFluidDetail["Total (VRAM)"].Text = FormatMiB(oceanFluid.TotalBytes);
+                oceanFluidDetail["Substeps / PCG"].Text = $"{oceanFluid.SimulatedSubsteps} per frame · PCG {oceanFluid.PressureIterations} iters";
+            }
+            else
+            {
+                oceanFluidBigText.Text = "Off";
+                oceanFluidSubText.Text = "Enable Ocean Fluid on the Environment (Ocean on required) to allocate";
+                oceanFluidSub2Text.Text = "No Ocean Fluid D3D12 resources while off";
+                oceanFluidDetail["State"].Text = "Off";
+                oceanFluidDetail["Quality / grid"].Text = "—";
+                oceanFluidDetail["Particles"].Text = "—";
+                oceanFluidDetail["SDF grid"].Text = "—";
+                oceanFluidDetail["Particle buffers (VRAM)"].Text = "—";
+                oceanFluidDetail["Grid buffers (VRAM)"].Text = "—";
+                oceanFluidDetail["SDF buffers (VRAM)"].Text = "—";
+                oceanFluidDetail["Coupling buffers (VRAM)"].Text = "—";
+                oceanFluidDetail["Render targets (VRAM)"].Text = "—";
+                oceanFluidDetail["Total (VRAM)"].Text = "—";
+                oceanFluidDetail["Substeps / PCG"].Text = "—";
             }
         }
 

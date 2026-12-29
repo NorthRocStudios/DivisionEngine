@@ -538,6 +538,10 @@ namespace DivisionEngine.Projects
 			// Environment; Bind() below takes its snapshot afterwards, so old worlds still
 			// open clean and only become dirty when the user actually edits or saves them.
 			WorldTemplates.EnsureFluidSettings(world);
+			// Worlds saved before the ocean feature existed have no OceanSettings either, so
+			// the Ocean controls and the Ocean Fluid foldout would be missing. Add the
+			// default-off card to the Environment for the same reason, still before Bind().
+			WorldTemplates.EnsureOceanSettings(world);
 
 			// The editor camera is viewport state that WorldData deliberately leaves out.
 			if (editorCamera != null)

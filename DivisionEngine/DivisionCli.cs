@@ -140,6 +140,7 @@ namespace DivisionEngine.Editor
             WorldManager.CreateDefaultWorld(makeCurrent: true);
             OceanScenes.Apply(WorldManager.CurrentWorld!, args);
             FluidScenes.Apply(WorldManager.CurrentWorld!, args);
+            OceanFluidScenes.Apply(WorldManager.CurrentWorld!, args);
             if (extraObjects > 0) AddBenchmarkObjects(extraObjects);
 
             if (GetString(args, "--sky", "default").Equals("procedural", StringComparison.OrdinalIgnoreCase))
@@ -381,6 +382,8 @@ namespace DivisionEngine.Editor
             // apply the optional scene presets before anything binds the world.
             OceanScenes.Apply(world, args);
             FluidScenes.Apply(world, args);
+            // The ocean-fluid scene runs last so its stage/camera/sky win when scene flags combine.
+            OceanFluidScenes.Apply(world, args);
 
             // Same deterministic sphere cloud as `bench`, so a capture can be compared at
             // N>0 (e.g. before/after a culling or BVH change). Deterministic for --fixed-frame.
@@ -1380,6 +1383,10 @@ namespace DivisionEngine.Editor
             {
                 if (!arg.StartsWith("--ocean", StringComparison.Ordinal) &&
                     !arg.StartsWith("--no-ocean", StringComparison.Ordinal)) continue;
+                // Ocean Fluid owns its own --ocean-fluid* / --no-ocean-fluid* namespace and
+                // strict allowlist (OceanFluidCli); it is not part of the ocean-flag set.
+                if (arg.StartsWith("--ocean-fluid", StringComparison.Ordinal) ||
+                    arg.StartsWith("--no-ocean-fluid", StringComparison.Ordinal)) continue;
                 if (Array.IndexOf(OceanFlagNames, arg) >= 0) continue;
                 int equals = arg.IndexOf('=');
                 if (equals > 0 && arg.Substring(0, equals) != "--no-ocean" &&
@@ -1924,6 +1931,9 @@ namespace DivisionEngine.Editor
             // with the rest; a prior shot's pin must not leak into the next capture.
             RenderPipeline.OceanDebugView = 0;
             RenderPipeline.OceanTimeOverride = null;
+            // --ocean-fluid-diagnostics is per-invocation too; OceanFluidCli.Apply sets it
+            // again below only when the flag is present.
+            RenderPipeline.OceanFluidDiagnostics = false;
             // the checkerboard override is per-invocation too. Without this reset,
             // a previous --checkerboard or --no-checkerboard would leak into the next
             // command in the same process (bench/gputimings now share the override).
@@ -1974,6 +1984,7 @@ namespace DivisionEngine.Editor
             // validation-only aerial A/B, applied AFTER the sky preset so it wins.
             ApplyAtmosphereAerialOptions(args);
             ApplyOceanOptions(args);
+            OceanFluidCli.Apply(WorldManager.CurrentWorld, args);
             FluidCli.Apply(WorldManager.CurrentWorld, args);
             // A positive --checkerboard on|off override for an
             // editor-like capture. CheckerboardOverride also wins over --fixed-frame's

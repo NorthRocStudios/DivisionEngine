@@ -114,6 +114,9 @@ namespace DivisionEngine.Rendering
             // nothing.
             if (!OceanPassEnabled(worldData))
             {
+                // Ocean Fluid only acts while the ocean pass is enabled. Release rather
+                // than park: toggling the ocean off drops the FLIP/SDF allocations.
+                ReleaseOceanFluidIfIdle();
                 return false;
             }
 
@@ -128,6 +131,8 @@ namespace DivisionEngine.Rendering
             int dispatchWidth = checkerboard ? (texWidth + 1) / 2 : texWidth;
 
             float oceanTime = OceanTimeOverride ?? worldData.time * ocean.oceanTimeScale;
+            // Phase transport in metres, matching the Seascape shader: speed 0.8 at k0=.16.
+            float seaTime = oceanTime * 0.8f;
             // One sea-state block per frame. Off returns the manual wave fields
             // (amplitude scale 1, chop/wind direction exactly the pre-09 values); Auto
             // adds Environment wind + the deterministic seeded gust. The derived values
@@ -283,6 +288,34 @@ namespace DivisionEngine.Rendering
                 frameIndex, simWanted && oceanSeascapeSimReady, simBaseBound, simGain,
                 simAnchorX, simAnchorZ, timedCapture);
 
+            // Ocean Fluid runs here, after the Airy residual is uploaded this frame and
+            // before the Seascape surface dispatch. It returns the local feedback field's
+            // bounds/origin for the ocean shader and the liquid pass. Off = no allocation
+            // and no dispatch, and FeedbackActive stays false so the ocean arithmetic is
+            // unchanged.
+            OceanFluidFrameInfo fluidInfo = PrepareOceanFluid(worldData, ocean, oceanTime, seaTime,
+                seaAmp0, seaMean, 0.16f, 2.2f + 2.8f * effectiveChop, effectiveWindDirDeg,
+                simWanted && oceanSeascapeSimReady, simResolution, simBaseBound, simGain,
+                simAnchorX, simAnchorZ, frameIndex, timedCapture);
+            if (fluidInfo.FeedbackActive)
+            {
+                totalHeightMin -= fluidInfo.Bound;
+                totalHeightMax += fluidInfo.Bound;
+            }
+            // Combine the local FLIP feedback into a copy of the Airy residual field so the
+            // untouched Seascape shader picks up eta/slope/foam through its existing
+            // oceanSimField sampling. Null when feedback is off (the original Airy buffer is
+            // bound and the off frame stays byte-identical).
+            RWStructuredBuffer<float4>? combinedSimField = InjectOceanFluidFeedbackIntoSimField(
+                ocean, fluidInfo, simResolution, simWanted && oceanSeascapeSimReady);
+            // FlipOnly debug: the simulation/coupling ran, but leave the SDF pixels untouched
+            // so the liquid pass is judged without Seascape water underneath.
+            if (fluidInfo.FeedbackActive && ocean.oceanFluidDebug == OceanFluidDebugView.FlipOnly)
+                return false;
+            bool simEnabledForOcean = (simWanted && oceanSeascapeSimReady) || combinedSimField is not null;
+            float simBoundForOcean = simBaseBound +
+                (combinedSimField is not null ? OceanFluidConstants.FeedbackMaxEtaM : 0f);
+
             DivisionShader shader = GetShader(typeof(OceanSeascapeShader));
             shader.SetFloat("width", texWidth);
             shader.SetFloat("height", texHeight);
@@ -350,10 +383,10 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("oceanSssCrestSpanM", ocean.oceanSssCrestSpanM);
             shader.SetFloat("oceanSssThicknessM", ocean.oceanSssThicknessM);
             shader.SetFloat("oceanSssViewPower", ocean.oceanSssViewPower);
-            shader.SetInt("oceanSimEnabled", simWanted && oceanSeascapeSimReady ? 1 : 0);
+            shader.SetInt("oceanSimEnabled", simEnabledForOcean ? 1 : 0);
             shader.SetFloat("oceanSimDomainM", ocean.oceanSimDomainM);
             shader.SetInt("oceanSimResolution", simResolution);
-            shader.SetFloat("oceanSimBound", simBaseBound);
+            shader.SetFloat("oceanSimBound", simBoundForOcean);
             shader.SetFloat("oceanSimGain", simGain);
             shader.SetVector("oceanSimAnchorXZ", new float2(simAnchorX, simAnchorZ));
 
@@ -368,7 +401,11 @@ namespace DivisionEngine.Rendering
             // The primary SDF pass wrote entityIdBuffer.x; the ocean reads it for the
             // pre-water object type so the shoreline look only applies to terrain.
             shader.SetStructuredBuffer("sdfObjects", sdfObjBuffer!);
-            shader.SetStructuredBuffer("oceanSimField", oceanSeascapeSimBuffer ?? oceanSeascapeDummySimBuffer!);
+            if (combinedSimField is not null)
+                shader.SetStructuredBuffer("oceanSimField", combinedSimField);
+            else
+                shader.SetStructuredBuffer("oceanSimField",
+                    oceanSeascapeSimBuffer ?? oceanSeascapeDummySimBuffer!);
             if (foamStateValid && oceanFoamStateA is not null && oceanFoamStateB is not null)
             {
                 RWTexture2D<float4> foamStateNow = oceanFoamFlip != 0 ? oceanFoamStateB! : oceanFoamStateA!;
