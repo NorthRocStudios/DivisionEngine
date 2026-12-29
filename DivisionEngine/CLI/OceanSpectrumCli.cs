@@ -146,7 +146,7 @@ namespace DivisionEngine.Editor
         {
             Console.WriteLine("Usage: divisioncli --cli ocean-spectrum [--cpu|--gpu|--parity] [options]");
             Console.WriteLine("Modes: --cpu (CPU only, no D3D12), --gpu (GPU only), --parity (default: CPU vs GPU)");
-            Console.WriteLine("Options: --preset calm|breeze|swell|storm (default swell)");
+            Console.WriteLine("Options: --preset calm|breeze|swell|storm|windsea (default swell)");
             Console.WriteLine("         --resolution 256|512|1024 (default 512 Medium)  or  --quality low|medium|high");
             Console.WriteLine("         --seed N  --time S (default 0)  --parity-time S (default time + 2.5)");
             Console.WriteLine("         --model jonswap|pm|phillips  --wind-speed M/S  --fetch-m M  --swell-height M");

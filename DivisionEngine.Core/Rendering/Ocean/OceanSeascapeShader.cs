@@ -42,7 +42,8 @@
 //      not skipped: the sky share is replaced with water (see Execute);
 //   4. solves the two-iteration c0..c2 displacement map at the hit and shades with FFT
 //      normals (c0..c5), fold foam, shallow depth attenuation and the FLIP feedback;
-//   5. shades with Schlick F0 = 0.0204, the cloud-inclusive engine sky-view LUT,
+//   5. shades with Schlick F0 = 0.0204, the cloud-inclusive engine sky-view LUT (or the
+//      screen-space reflection of terrain/objects traced against the pre-water snapshot),
 //      a crest-tinted body, a distance-widened GGX sun highlight or Cox-Munk glitter,
 //      optional crest SSS, foam, shallow tint, a soft waterline and a narrow
 //      (0.02 rad) horizon blend; direct sun is attenuated by the cloud-shadow map and
@@ -107,7 +108,7 @@ namespace DivisionEngine.Rendering.Ocean
 
         /// <summary>Debug view: 0 normal; 1 (Fresnel, foam, 1); 2 (1, pre.r, t/(far-near));
         /// 3 (breaking, foldCore, envelope); 4 (lace, erosion, foamAlpha); 5 (shoreFoam, bubble, dense);
-        /// 6 (fresh, old, foamAlpha).</summary>
+        /// 6 (fresh, old, foamAlpha); 7 shore diagnostics; 8 (SSR weight, SSR hit distance, SSR steps).</summary>
         public int oceanDebug;
 
         /// <summary>Quality tier: 0 = Low (cheaper trace: c0+c1 only, lower step budget), 1 = Medium, 2 = High.</summary>
@@ -130,6 +131,24 @@ namespace DivisionEngine.Rendering.Ocean
 
         /// <summary>Distance/wind sky-reflection roughness (0 = crisp LUT mirror).</summary>
         public float oceanReflectionRoughness;
+
+        /// <summary>1 = trace screen-space reflections of terrain/objects from the pre-water snapshot; 0 = sky LUT only.</summary>
+        public int oceanSsrEnabled;
+
+        /// <summary>Strength 0..1 of the screen-space reflection when the trace hits geometry.</summary>
+        public float oceanSsrStrength;
+
+        /// <summary>Maximum screen-space reflection ray length in metres before falling back to the sky LUT.</summary>
+        public float oceanSsrMaxDistanceM;
+
+        /// <summary>Host gate: 1 when the scene contains SDF geometry in the pre-water snapshot (terrain/objects).</summary>
+        public int oceanSsrSceneGeometry;
+
+        /// <summary>1 = the atmosphere aerial-perspective LUT is bound for SSR reflected-hit haze.</summary>
+        public int oceanAerialEnabled;
+
+        /// <summary>Strength 0..1 matching SkyDetail's atmosphereAerialStrength.</summary>
+        public float oceanAerialStrength;
 
         /// <summary>Deep-water scatter colour used by the Beer-Lambert body (rgb); alpha ignored.</summary>
         public float4 oceanDeepColor;
@@ -188,6 +207,18 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Crest subsurface-scattering strength (Crest-strength A/B: 0.06-0.15).</summary>
         public float oceanSssStrength;
 
+        /// <summary>Crest SSS tint (Crest _SubSurfaceColour; linear RGB).</summary>
+        public float4 oceanSssTint;
+
+        /// <summary>Crest non-directional SSS base (Crest _SubSurfaceBase; default 0).</summary>
+        public float oceanSssBase;
+
+        /// <summary>Crest directional/backlit SSS strength (Crest _SubSurfaceSun; default 1.7).</summary>
+        public float oceanSssSun;
+
+        /// <summary>Crest backlight falloff power (Crest _SubSurfaceSunFallOff; default 5).</summary>
+        public float oceanSssSunFallOff;
+
         /// <summary>Foam master strength, 0..1 (0 skips the foam path).</summary>
         public float oceanFoam;
 
@@ -226,6 +257,27 @@ namespace DivisionEngine.Rendering.Ocean
 
         /// <summary>Near-field surface bubble/air-pocket strength (0..1; default .3); visual only.</summary>
         public float oceanFoamBubbles;
+
+        /// <summary>Stateless residual/patch foam source 0..1 (0 = legacy source; default after handoff 09 tuning).</summary>
+        public float oceanFoamResidual;
+
+        /// <summary>Local cap-breakup cell size in metres for the small-caps foam model (default 3 m).</summary>
+        public float oceanFoamCapScaleM;
+
+        /// <summary>Foam fade-out distance in metres (0.45x..1x; default 180 m).</summary>
+        public float oceanFoamMaxDistanceM;
+
+        /// <summary>1 when the opt-in Plan A persistent foam state is valid this frame; 0 = stateless path only.</summary>
+        public int oceanFoamStateValid;
+
+        /// <summary>World X origin of the current Plan A foam state window (metres).</summary>
+        public float oceanFoamStateOriginX;
+
+        /// <summary>World Z origin of the current Plan A foam state window (metres).</summary>
+        public float oceanFoamStateOriginZ;
+
+        /// <summary>Side of the Plan A foam state window in metres (High 256, Medium 128; 0 = off).</summary>
+        public float oceanFoamStateDomainM;
 
         /// <summary>Terrain shoreline foam strength (0..1; default .5); terrain only.</summary>
         public float oceanShoreFoam;
@@ -490,12 +542,26 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Sun-projected cloud light-depth map (R = sun transmittance), same map as SDFShader3D.</summary>
         [ShaderResource] public Texture2D<float4> atmosphereCloudShadow;
 
+        // ---- Plan A persistent foam state + runtime lace (appended after atmosphereCloudShadow). ----
+
+        /// <summary>R32F foam coverage field for the current camera-following window; sampled at q.</summary>
+        [ShaderResource] public Texture2D<float> oceanFoamState;
+
+        /// <summary>Runtime-generated 1024^2 R32F tiled foam lace (Plan B composition; no mip chain).</summary>
+        [ShaderResource] public Texture2D<float> oceanFoamLace;
+
+        /// <summary>Atmosphere aerial-perspective LUT (32^3) for SSR reflected-hit haze; dummy when disabled.</summary>
+        [ShaderResource] public Texture3D<float4> oceanAerialPerspective;
+
         // ----------------------------------------------------------------------------
         // Compile-time constants (trace / shading calibration).
         // ----------------------------------------------------------------------------
 
         /// <summary>Schlick F0 for water (n = 1.333 -> 0.0204).</summary>
         private const float SeaF0 = 0.0204f;
+
+        /// <summary>Atmosphere aerial-perspective LUT resolution (matches SkyDetailShader.AERIAL_SIZE).</summary>
+        private const int SeaAerialSize = 32;
 
         /// <summary>Same sky-view calibration the SDF uses (AtmosphereSkyCalibration = 0.12).</summary>
         private const float SeaSkyCalibration = 0.12f;
@@ -552,9 +618,6 @@ namespace DivisionEngine.Rendering.Ocean
         /// the light path through the water is shorter. Intensity is in linear radiance per
         /// unit sun radiance; tuned for this engine's sunIntensity 8 / exposure scale.
         /// </summary>
-        private const float SeaSssBase = 0.25f;
-        private const float SeaSssSun = 1.7f;
-        private const float SeaSssFalloff = 5f;
 
         // ----------------------------------------------------------------------------
         // Value-noise foam breakup (retained shading calibration).
@@ -664,6 +727,86 @@ namespace DivisionEngine.Rendering.Ocean
                     + 0.38f * ValueNoise(p * 2.1f + new float2(2.7f, 8.1f));
             float v = math.saturate(0.5f + 0.5f * n);
             return math.pow(v, 6f) * lod;
+        }
+
+        /// <summary>
+        /// Plan B foam coverage from the runtime lace tile and the black-point feather
+        /// (Crest OceanFoam.hlsl:29-38, MIT): smoothstep(1 - foam, 1 - foam + 0.40, tex).
+        /// The single mip-less 1024^2 tile is sampled at three world scales (32 / 128 / 512 m,
+        /// frac-wrapped because the engine's Texture2D sampler is linear/clamp) and blended
+        /// by footprint and distance. wf is the wind-stretched world frame already used by
+        /// the stateless lace. Called only when oceanFoamStateValid == 1.
+        /// </summary>
+        private float FoamStateCoverage(float2 wf, float threshold, float feather,
+            float footprintM, float distanceM, float seaTime)
+        {
+            float2 scrollA = new float2(seaTime * 0.012f, seaTime * 0.009f);
+            float2 scrollB = new float2(seaTime * 0.004f, seaTime * 0.003f);
+            float closeK = 1f - math.smoothstep(3f, 12f, distanceM);
+            float2 uvD = math.frac(wf / 8f + scrollA * 1.7f);
+            float2 uvA = math.frac(wf / 32f + scrollA);
+            float2 uvB = math.frac(wf / 128f + scrollB);
+            float2 uvC = math.frac(wf / 512f + scrollB * 0.5f);
+            float lA = oceanFoamLace.SampleLevel(uvA, 0f);
+            float lB = oceanFoamLace.SampleLevel(uvB, 0f);
+            float lC = oceanFoamLace.SampleLevel(uvC, 0f);
+            float lD = closeK > 0.001f ? oceanFoamLace.SampleLevel(uvD, 0f) : lA;
+            float nearK = math.smoothstep(0.08f, 0.9f, footprintM);
+            float farK = math.smoothstep(18f, 90f, distanceM);
+            float tex = math.lerp(math.lerp(lA, lB, nearK), lC, farK);
+            // Close-range adaptive lace scale: finer detail only when the camera is close, so
+            // the 1024^2 runtime tile stays detailed near the viewer and coarse far away.
+            tex = math.lerp(tex, lD, closeK * 0.55f);
+            return math.smoothstep(threshold, threshold + feather, tex);
+        }
+
+        /// <summary>
+        /// Small-caps foam breakup: a local, world-anchored cell mask that limits whitecap
+        /// patches to roughly oceanFoamCapScaleM metres instead of letting the coverage
+        /// envelope merge into broad connected sheets. Two octaves break up the cell centres;
+        /// the threshold keeps only the high spots so caps stay sparse and lacy.
+        /// </summary>
+        private float FoamCapBreakup(float2 wf, float2 seedOff, float capScaleM)
+        {
+            float cell = math.max(capScaleM, 1f);
+            float2 p = wf / cell + seedOff * 0.19f;
+            float n = 0.66f * FoamFbm2(p) + 0.34f * FoamFbm2(p * 2.37f + new float2(4.7f, 9.1f));
+            return math.smoothstep(0.40f, 0.68f, math.saturate(0.5f + 0.5f * n));
+        }
+
+        /// <summary>Fade oil/foam out toward the configured distance so far water does not collapse into low-res bands.</summary>
+        private float FoamFarFade(float distanceM)
+        {
+            float maxD = math.max(oceanFoamMaxDistanceM, 20f);
+            return 1f - math.smoothstep(0.45f * maxD, maxD, distanceM);
+        }
+
+        /// <summary>
+        /// Near-field weight for adaptive foam detail: 1 close to the camera, fading to 0 by
+        /// ~24 m. Used to fade in finer cap breakup and lace cells only where the footprint can
+        /// resolve them, so open-sea foam never turns into coarse distant bands.
+        /// </summary>
+        private float FoamNearK(float distanceM)
+        {
+            return 1f - math.smoothstep(4f, 24f, distanceM);
+        }
+
+        /// <summary>
+        /// Small-cap mask with adaptive near-field detail. Far water keeps the stable
+        /// oceanFoamCapScaleM cells; near the camera a finer (~0.6x) breakup carves the caps
+        /// into smaller lace pieces instead of letting a 2 m blob fill in at close range.
+        /// </summary>
+        private float FoamCapMask(float2 wf, float2 seedOff, float distanceM)
+        {
+            float cap = FoamCapBreakup(wf, seedOff, oceanFoamCapScaleM);
+            float nearK = FoamNearK(distanceM);
+            if (nearK > 0.001f)
+            {
+                float fine = FoamCapBreakup(wf, seedOff + new float2(9.7f, 4.1f),
+                    oceanFoamCapScaleM * 0.60f + 0.4f);
+                cap = math.lerp(cap, cap * fine, nearK * 0.85f);
+            }
+            return cap;
         }
 
         // ----------------------------------------------------------------------------
@@ -1194,13 +1337,15 @@ namespace DivisionEngine.Rendering.Ocean
         /// Jprod = product_c lerp(1, J_c, w_c); D *= smoothstep(-0.15, 0.20, Jprod);
         /// |D| is clamped to oceanSpectrumDispBound. Exactly two iterations, used at the hit.
         /// </summary>
-        private float2 SolveSpectrumX0(float2 worldXZ, float footprintM, float distanceM, float depth)
+        private float2 SolveSpectrumX0(float2 worldXZ, float footprintM, float distanceM, float depth,
+            out float jacobianOut)
         {
             float w0 = SpectrumGeometryWeightFor(0, footprintM, distanceM, depth);
             float w1 = SpectrumGeometryWeightFor(1, footprintM, distanceM, depth);
             float w2 = SpectrumGeometryWeightFor(2, footprintM, distanceM, depth);
             float bound = math.max(oceanSpectrumDispBound, 0f);
             float2 x0 = worldXZ;
+            float jacobian = 1f;
             for (int iter = 0; iter < 2; iter++)
             {
                 float2 disp = new float2(0f);
@@ -1223,12 +1368,14 @@ namespace DivisionEngine.Rendering.Ocean
                     disp += w2 * d2.xy;
                     jp *= math.lerp(1f, d2.z, w2);
                 }
+                jacobian = jp;
                 float dispFade = math.smoothstep(-0.15f, 0.20f, jp);
                 disp *= dispFade;
                 float len = math.length(disp);
                 if (len > bound && len > 1e-8f) disp *= bound / len;
                 x0 = worldXZ - disp;
             }
+            jacobianOut = jacobian;
             return x0;
         }
 
@@ -1299,13 +1446,13 @@ namespace DivisionEngine.Rendering.Ocean
         private float SpectrumShadeField(float2 worldXZ, float seaTime, float tHit,
             float pixelAngle, float footprintM, float distanceM, float4 simSample, out float3 normal,
             out float2 slopeOut, out float foldOut, out float foldCoreOut, out float foldMicroOut,
-            out float detailVar, out float depthOut, out float shoreElevOut)
+            out float detailVar, out float jacobianOut, out float depthOut, out float shoreElevOut)
         {
             float shoreElev;
             float depth = SampleShallowDepth(worldXZ, out shoreElev);
             depthOut = depth;
             shoreElevOut = shoreElev;
-            float2 x0 = SolveSpectrumX0(worldXZ, footprintM, distanceM, depth);
+            float2 x0 = SolveSpectrumX0(worldXZ, footprintM, distanceM, depth, out jacobianOut);
             float g0 = SpectrumGeometryWeightFor(0, footprintM, distanceM, depth);
             float g1 = SpectrumGeometryWeightFor(1, footprintM, distanceM, depth);
             float g2 = SpectrumGeometryWeightFor(2, footprintM, distanceM, depth);
@@ -1922,6 +2069,264 @@ namespace DivisionEngine.Rendering.Ocean
         }
 
         /// <summary>
+        /// Trilinear sample of the 32^3 atmosphere aerial-perspective LUT, matching
+        /// SkyDetailShader.SampleAerial so reflected-hit haze agrees with the direct view.
+        /// </summary>
+        private float4 SampleOceanAerial(float3 uvw)
+        {
+            float fx = uvw.x * SeaAerialSize - 0.5f;
+            float fy = uvw.y * SeaAerialSize - 0.5f;
+            float fz = uvw.z * SeaAerialSize - 0.5f;
+            int x0 = (int)math.floor(fx);
+            int y0 = (int)math.floor(fy);
+            int z0 = (int)math.floor(fz);
+            float tx = fx - x0;
+            float ty = fy - y0;
+            float tz = fz - z0;
+            int x1 = math.clamp(x0 + 1, 0, SeaAerialSize - 1);
+            int y1 = math.clamp(y0 + 1, 0, SeaAerialSize - 1);
+            int z1 = math.clamp(z0 + 1, 0, SeaAerialSize - 1);
+            x0 = math.clamp(x0, 0, SeaAerialSize - 1);
+            y0 = math.clamp(y0, 0, SeaAerialSize - 1);
+            z0 = math.clamp(z0, 0, SeaAerialSize - 1);
+            float4 c000 = oceanAerialPerspective[new int3(x0, y0, z0)];
+            float4 c100 = oceanAerialPerspective[new int3(x1, y0, z0)];
+            float4 c010 = oceanAerialPerspective[new int3(x0, y1, z0)];
+            float4 c110 = oceanAerialPerspective[new int3(x1, y1, z0)];
+            float4 c001 = oceanAerialPerspective[new int3(x0, y0, z1)];
+            float4 c101 = oceanAerialPerspective[new int3(x1, y0, z1)];
+            float4 c011 = oceanAerialPerspective[new int3(x0, y1, z1)];
+            float4 c111 = oceanAerialPerspective[new int3(x1, y1, z1)];
+            float4 c00 = math.lerp(c000, c100, tx);
+            float4 c10 = math.lerp(c010, c110, tx);
+            float4 c01 = math.lerp(c001, c101, tx);
+            float4 c11 = math.lerp(c011, c111, tx);
+            return math.lerp(math.lerp(c00, c10, ty), math.lerp(c01, c11, ty), tz);
+        }
+
+        private static bool SeaAerialFinite(float value)
+        {
+            return math.abs(value) < 1e30f;
+        }
+
+        private static bool SeaAerialFinite(float3 value)
+        {
+            return SeaAerialFinite(value.x) && SeaAerialFinite(value.y) && SeaAerialFinite(value.z);
+        }
+
+        private static bool SeaAerialFinite(float4 value)
+        {
+            return SeaAerialFinite(value.x) && SeaAerialFinite(value.y) && SeaAerialFinite(value.z)
+                && SeaAerialFinite(value.w);
+        }
+
+        /// <summary>
+        /// One validated screen-space neighbour tap for SSR roughness blur: the sample must
+        /// still hit captured geometry facing the reflected ray at roughly the accepted hit's
+        /// distance and full material coverage. Returns (colour, 0) on any failure so the
+        /// caller's weighted average drops the tap instead of smearing unrelated geometry.
+        /// </summary>
+        private float4 SampleSsrBlurTap(float2 tapPx, float3 dir, float depthSpan, float expectedDist)
+        {
+            if (tapPx.x < 1f || tapPx.y < 1f || tapPx.x > width - 2f || tapPx.y > height - 2f)
+                return new float4(0f, 0f, 0f, 0f);
+            float2 tuv = tapPx / new float2(width, height);
+            float4 d = oceanDepthBeforeTex.SampleLevel(tuv, 0f);
+            if (math.dot(d.gba, d.gba) <= 0.01f || math.dot(d.gba, -dir) <= 0.02f)
+                return new float4(0f, 0f, 0f, 0f);
+            if (math.abs(d.r * depthSpan - expectedDist) > math.max(1.5f, 0.10f * expectedDist))
+                return new float4(0f, 0f, 0f, 0f);
+            if (oceanMaterialBeforeTex.SampleLevel(tuv, 0f).w < 0.85f)
+                return new float4(0f, 0f, 0f, 0f);
+            float3 c = oceanColorBeforeTex.SampleLevel(tuv, 0f).rgb;
+            c = math.min(math.max(c, new float3(0f)), new float3(8f));
+            return new float4(c, 1f);
+        }
+
+        /// <summary>
+        /// Screen-space reflection trace against the pre-water SDF snapshot (SDF-depth SSR).
+        /// Marches the mirror ray in world space, projects each sample back to screen space and
+        /// compares its camera distance with the pre-water depth (ray length, not view-Z). A
+        /// crossing is accepted only when the ray point is within a distance-scaled thickness slab
+        /// of the captured surface and the hit normal faces the ray, which rejects ground/seabed
+        /// seen through the water and distant overlaps. Returns the pre-water base radiance of the
+        /// hit; confidence is 0 when the ray escapes the screen, only crosses sky, or fails the
+        /// tests (the caller keeps the sky-LUT reflection). Roughness and screen-edge fades are
+        /// folded into the confidence so rough/storm water stays sky-like.
+        /// </summary>
+        private float3 TraceScreenSpaceReflection(float3 pos, float3 normal, float3 reflectionDir,
+            float roughness, float tHit, out float confidence, out float hitDistance, out float stepsTaken,
+            out float2 hitUv, out float hitSceneDist)
+        {
+            confidence = 0f;
+            hitDistance = 0f;
+            stepsTaken = 0f;
+            hitUv = new float2(0f);
+            hitSceneDist = 0f;
+            if (oceanSsrEnabled == 0 || oceanSsrSceneGeometry == 0 || oceanSsrStrength <= 0f)
+                return new float3(0f);
+            SDFWorldDTO world = worldData[0];
+            float depthSpan = math.max(world.farPlane - world.nearPlane, 1e-4f);
+            float maxDist = math.clamp(oceanSsrMaxDistanceM, 10f, 2000f);
+            float aspectR = width / math.max(height, 1f);
+            // Rough water must not become a mirror: fade the hit out over the same roughness
+            // range the sky-LUT blur already uses (0.35 default -> about 0.72 near the camera).
+            float roughFade = 1f - 0.65f * math.saturate(roughness * 1.35f);
+            if (roughFade <= 0.02f) return new float3(0f);
+
+            float3 origin = world.cameraOrigin;
+            float3 dir = math.normalize(reflectionDir);
+            // Start just off the surface so the water pixel never self-hits; the start scales a
+            // little with distance so far-water depth precision never trips a false crossing.
+            float tStart = math.max(0.25f, 0.004f * tHit);
+            float3 start = pos + normal * math.max(0.03f, 0.5f * tStart);
+            // Exponential world-space spacing with a fixed step count: the last sample lands on
+            // maxDist and the 4-step bisection below refines the first crossing.
+            const int maxSteps = 28;
+            float growth = math.pow(maxDist / tStart, 1f / (float)(maxSteps - 1));
+            float t = tStart;
+            float prevT = 0f;
+            // Signed "ray behind surface" distance at the previous sample; a sky sample counts as
+            // far in front so entering a silhouette reads as a crossing.
+            float prevDelta = -1e9f;
+            bool found = false;
+            float foundT = 0f;
+            float foundEdge = 0f;
+            float foundThickness = 0f;
+            for (int i = 0; i < maxSteps; i++)
+            {
+                if (i > 0) t *= growth;
+                float3 p = start + dir * t;
+                float3 rel = p - origin;
+                float z = math.dot(rel, world.camForward);
+                if (z <= 0.05f) break;
+                float ndcX = math.dot(rel, world.camRight) / (z * aspectR * world.camScreenDist);
+                float ndcY = math.dot(rel, world.camUp) / (z * world.camScreenDist);
+                if (ndcX < -1f || ndcX > 1f || ndcY < -1f || ndcY > 1f) break;
+                stepsTaken = (float)(i + 1);
+                float2 screen = new float2((ndcX * 0.5f + 0.5f) * width, (ndcY * 0.5f + 0.5f) * height);
+                int tx = (int)math.floor(math.clamp(screen.x, 0f, width - 1f));
+                int ty = (int)math.floor(math.clamp(screen.y, 0f, height - 1f));
+                float4 d = oceanDepthBeforeTex[new int2(tx, ty)];
+                float3 hitN = d.gba;
+                if (math.dot(hitN, hitN) <= 0.01f)
+                {
+                    // Sky: the ray is above the captured geometry here; keep marching.
+                    prevDelta = -1e9f;
+                    prevT = t;
+                    continue;
+                }
+                float sceneDist = d.r * depthSpan;
+                float rayDist = math.length(rel);
+                float delta = rayDist - sceneDist;
+                float thickness = math.max(0.6f, 0.08f * sceneDist);
+                float facing = math.dot(hitN, -dir);
+                // A crossing is either a sign change between samples (the exponential step can
+                // jump over a far hill; the thickness slab is validated after bisection) or a
+                // sample already inside the thin slab after passing another surface. Deep
+                // behind-surface samples with a behind previous sample are overlaps -> skip.
+                bool entering = prevDelta <= 0f && delta > 0f;
+                bool inSlab = prevDelta > 0f && delta > 0f && delta < thickness;
+                if ((entering || inSlab) && facing > 0.02f)
+                {
+                    found = true;
+                    foundT = t;
+                    foundEdge = math.min(math.min(screen.x, width - screen.x), math.min(screen.y, height - screen.y));
+                    foundThickness = thickness;
+                    break;
+                }
+                prevDelta = facing > 0.02f ? delta : -1e9f;
+                prevT = t;
+            }
+            if (!found) return new float3(0f);
+
+            // Bisection between the last non-hit sample and the hit sample (same predicate) so the
+            // look-up pixel is stable frame to frame instead of snapping between step endpoints.
+            float lo = prevT;
+            float hi = foundT;
+            float2 hitScreen = new float2(0f);
+            bool haveScreen = false;
+            for (int k = 0; k < 4; k++)
+            {
+                float mid = 0.5f * (lo + hi);
+                float3 p = start + dir * mid;
+                float3 rel = p - origin;
+                float z = math.dot(rel, world.camForward);
+                if (z <= 0.05f) break;
+                float ndcX = math.dot(rel, world.camRight) / (z * aspectR * world.camScreenDist);
+                float ndcY = math.dot(rel, world.camUp) / (z * world.camScreenDist);
+                float2 screen = new float2((ndcX * 0.5f + 0.5f) * width, (ndcY * 0.5f + 0.5f) * height);
+                int tx = (int)math.floor(math.clamp(screen.x, 0f, width - 1f));
+                int ty = (int)math.floor(math.clamp(screen.y, 0f, height - 1f));
+                float4 d = oceanDepthBeforeTex[new int2(tx, ty)];
+                float3 hitN = d.gba;
+                float sceneDist = d.r * depthSpan;
+                float rayDist = math.length(rel);
+                bool crossed = math.dot(hitN, hitN) > 0.01f && rayDist > sceneDist + 0.02f;
+                if (crossed)
+                {
+                    hi = mid;
+                    hitScreen = screen;
+                    haveScreen = true;
+                }
+                else lo = mid;
+            }
+            if (!haveScreen)
+            {
+                float3 p = start + dir * foundT;
+                float3 rel = p - origin;
+                float z = math.max(math.dot(rel, world.camForward), 0.05f);
+                float ndcX = math.dot(rel, world.camRight) / (z * aspectR * world.camScreenDist);
+                float ndcY = math.dot(rel, world.camUp) / (z * world.camScreenDist);
+                hitScreen = new float2((ndcX * 0.5f + 0.5f) * width, (ndcY * 0.5f + 0.5f) * height);
+            }
+            hitDistance = hi;
+            float2 uv = math.clamp(hitScreen / new float2(width, height), new float2(0f), new float2(1f));
+            // Validate the refined hit: it must still be inside the thickness slab at the final
+            // screen pixel (a bisected silhouette against near ground is not a valid reflection)
+            // and the captured normal must face the ray. Reject CTSS silhouette pixels too: the
+            // pre-water colour there is a coverage blend with sky, so reflecting it would bleed a
+            // bright fringe onto the water.
+            float4 hitDepth4 = oceanDepthBeforeTex.SampleLevel(uv, 0f);
+            float3 refN = hitDepth4.gba;
+            if (math.dot(refN, refN) <= 0.01f || math.dot(refN, -dir) <= 0.02f) return new float3(0f);
+            float3 refRel = start + dir * hi - origin;
+            float refDelta = math.length(refRel) - hitDepth4.r * depthSpan;
+            if (refDelta > 2f * foundThickness + 0.05f) return new float3(0f);
+            float coverage = oceanMaterialBeforeTex.SampleLevel(uv, 0f).w;
+            if (coverage < 0.85f) return new float3(0f);
+            // Reflected-hit identity for aerial-perspective pre-compensation: the captured
+            // surface's own screen uv and camera distance, as SkyDetail would see it directly.
+            hitUv = uv;
+            hitSceneDist = hitDepth4.r * depthSpan;
+            float edgeFade = math.saturate(foundEdge / 28f);
+            float distFade = 1f - math.smoothstep(0.9f, 1f, hi / maxDist);
+            // The facing test above already rejected back-facing surfaces; accepted hits keep the
+            // full roughness/edge/distance weight (gentle camera-facing hills have small facing).
+            confidence = math.saturate(edgeFade * roughFade * distFade);
+            // Pre-water base shading (linear HDR, before SkyDetail's aerial perspective). Clamp
+            // bright sun-lit patches so a reflection never becomes a firefly.
+            float3 color = oceanColorBeforeTex.SampleLevel(uv, 0f).rgb;
+            color = math.min(math.max(color, new float3(0f)), new float3(8f));
+            // Roughness blur without tracing extra rays: two validated screen-space taps around
+            // the accepted hit, weighted 2:1:1 against the centre. The radius follows roughness
+            // and hit distance, so near-mirror/close hits stay crisp while rough-water far hills
+            // soften like a rough reflection instead of a hard mirror ghost.
+            // Only distant hits get the extra blur taps (>50 m, full by 100 m): near-shore/near-mirror
+            // reflections stay single-tap, which keeps the terrain SSR overhead inside the +0.7 ms
+            // budget while distant rough hills still soften.
+            float blurPx = math.clamp(1.5f + 9f * roughness, 1.5f, 7f) * math.saturate((hi - 50f) / 50f);
+            if (blurPx > 0.75f)
+            {
+                float2 blurOff = new float2(0.78f, 0.62f) * blurPx;
+                float4 tapA = SampleSsrBlurTap(hitScreen + blurOff, dir, depthSpan, hitSceneDist);
+                float4 tapB = SampleSsrBlurTap(hitScreen - blurOff, dir, depthSpan, hitSceneDist);
+                color = (color * 2f + tapA.rgb * tapA.a + tapB.rgb * tapB.a) / (2f + tapA.a + tapB.a);
+            }
+            return color;
+        }
+
+        /// <summary>
         /// Distance-widened GGX sun highlight (Trowbridge-Reitz NDF, height-correlated Smith
         /// visibility, Fresnel at V.H). The Seascape glint widens with distance as a Phong
         /// exponent s = 600 / t; we use the equivalent GGX alpha = sqrt(2 / (s + 2)) so a
@@ -2072,13 +2477,13 @@ namespace DivisionEngine.Rendering.Ocean
             if (shoreElev < -0.05f) return;
             float seaAmp = math.max(oceanSeaAmp0, 1e-3f);
             float reach = SwashReach(seaAmp);
-            if (shoreElev > reach + 0.30f) return;
+            if (shoreElev > reach * 3.35f + 0.30f) return;
             float2 hitXZ = new float2(origin.x + rayDir.x * preDist, origin.z + rayDir.z * preDist);
             float wash = 0.5f + 0.5f * math.sin(SwashPhase(hitXZ, seaTime));
             float noise = 0.5f + 0.5f * FoamFbm2(hitXZ * 0.35f + new float2(3.7f, 1.9f));
             // The wet band advances with the run-up and retreats on the backwash (receding
             // wash): the same phase as the surface swash and the shore foam.
-            float bandReach = reach * (0.58f + 0.32f * wash + 0.10f * noise);
+            float bandReach = reach * (1.95f + 0.85f * wash + 0.28f * noise);
             float wetB = (1f - math.smoothstep(0.05f, bandReach, shoreElev))
                 * math.smoothstep(-0.05f, 0.03f, shoreElev);
             float front = 1f - math.smoothstep(0f, 0.32f, shoreElev);
@@ -2086,7 +2491,7 @@ namespace DivisionEngine.Rendering.Ocean
             if (wet <= 0.002f) { wet = 0f; return; }
             float3 dry = oceanColorBeforeTex[pixel].rgb;
             // Wet sand/soil: darker, slightly cooler and more saturated (red darkens a touch more).
-            float3 wetMul = new float3(0.54f, 0.58f, 0.62f);
+            float3 wetMul = new float3(0.44f, 0.48f, 0.52f);
             wetCol = dry * math.lerp(new float3(1f), wetMul, wet);
             // Thin water film: Fresnel sky sheen from the captured terrain normal (no direct
             // sun term: the ocean pass has no object shadows yet, so an unshadowed sun glint
@@ -2284,11 +2689,12 @@ namespace DivisionEngine.Rendering.Ocean
             float foldCoreAtHit = 0f;
             float foldMicroAtHit = 0f;
             float detailVar = 0f;
+            float jacobianAtHit = 1f;
             float hitDepth = 0f;
             float shoreElev = 1e30f;
             h = SpectrumShadeField(q, seaTime, tHit, pixelAngle, footprintM, distanceM,
                 simSample, out normal, out slopeAtHit, out foldAtHit, out foldCoreAtHit,
-                out foldMicroAtHit, out detailVar, out hitDepth, out shoreElev);
+                out foldMicroAtHit, out detailVar, out jacobianAtHit, out hitDepth, out shoreElev);
             float3 pos = new float3(q.x, oceanLevel + h, q.y);
 
             if (cameraUnderwater)
@@ -2349,7 +2755,6 @@ namespace DivisionEngine.Rendering.Ocean
             }
 
             float seaAmp = math.max(oceanSeaAmp0, 1e-3f);
-            float3 seaWater = new float3(0.48f, 0.54f, 0.36f);
 
             // Direct-sun visibility and a cheap, visible 2D shading mask. The mask comes
             // straight from the hit height/normal/sun direction: sun-facing facets brighten,
@@ -2370,6 +2775,60 @@ namespace DivisionEngine.Rendering.Ocean
             sunRadiance *= sunVis * (1f - 0.22f * shadeMask);
             skyReflection *= ao;
 
+            // SDF-depth screen-space reflection: trace the mirror ray against the pre-water
+            // snapshot and blend terrain/object radiance over the sky-LUT fallback. The hit is
+            // darkened by the same trough/lee AO as the sky reflection; the sky LUT stays the
+            // fallback when the trace misses, exits the screen or the scene has no geometry (the
+            // host-gated oceanSsrSceneGeometry keeps open-ocean views at zero extra cost).
+            float ssrWeight = 0f;
+            float ssrDistance = 0f;
+            float ssrSteps = 0f;
+            float3 reflectionColor = skyReflection;
+            if (oceanSsrEnabled == 1 && oceanSsrSceneGeometry == 1 && oceanReflectionEnabled == 1 && oceanSsrStrength > 0f)
+            {
+                float3 ssrColor = TraceScreenSpaceReflection(pos, normal, reflectionDir, reflRough, tHit,
+                    out float ssrConfidence, out ssrDistance, out ssrSteps,
+                    out float2 ssrHitUv, out float ssrHitDist);
+                ssrWeight = math.saturate(ssrConfidence * oceanSsrStrength);
+                if (ssrWeight > 0f)
+                {
+                    float3 ssrRadiance = ssrColor * ao;
+                    float3 ssrShaded = ssrRadiance;
+                    if (oceanAerialEnabled != 0 && oceanAerialStrength > 0f)
+                    {
+                        // A reflected hill is seen at its OWN screen uv and camera distance, but
+                        // SkyDetail applies aerial perspective at the water pixel's depth tHit.
+                        // Pre-compensate so the post-SkyDetail SSR term equals A_hit + T_hit * rad:
+                        //   hazed = (A_hit + T_hit * rad - A_water) / T_water,
+                        // and SkyDetail's A_water + T_water * lerp(sky, hazed, w) yields exactly
+                        // w * (A_hit + T_hit * rad) beside the water's own (1-w) sky/body term.
+                        // Identity when the LUT is off or no hit was accepted; skip when the water
+                        // path is nearly opaque (T_water < 0.15) to avoid amplifying noise.
+                        float aerialMaxKm = math.clamp(math.max(world.farPlane * 0.001f, 0.01f) * 1.15f, 8f, 128f);
+                        float aerialK = math.saturate(oceanAerialStrength);
+                        float2 waterUv = new float2((pixel.x + 0.5f) / width, (pixel.y + 0.5f) / height);
+                        float wWater = math.sqrt(math.saturate(tHit * 0.001f / aerialMaxKm));
+                        float wHit = math.sqrt(math.saturate(ssrHitDist * 0.001f / aerialMaxKm));
+                        float4 apWater = SampleOceanAerial(new float3(waterUv.x, waterUv.y, wWater));
+                        float4 apHit = SampleOceanAerial(new float3(ssrHitUv.x, ssrHitUv.y, wHit));
+                        if (SeaAerialFinite(apWater) && SeaAerialFinite(apHit))
+                        {
+                            float3 aWater = apWater.rgb * aerialK;
+                            float3 aHit = apHit.rgb * aerialK;
+                            float tWater = 1f - math.saturate(apWater.a * aerialK);
+                            float tHitA = 1f - math.saturate(apHit.a * aerialK);
+                            if (tWater >= 0.15f)
+                            {
+                                float3 hazed = (aHit + tHitA * ssrRadiance - aWater) / tWater;
+                                if (SeaAerialFinite(hazed))
+                                    ssrShaded = math.clamp(hazed, new float3(0f), new float3(12f));
+                            }
+                        }
+                    }
+                    reflectionColor = math.lerp(skyReflection, ssrShaded, ssrWeight);
+                }
+            }
+
             // Body: Beer-Lambert is the only water-body path. Extinction c = a + b,
             // transmittance exp(-c*path), body = (1-T)*deep*light + T*shallowBottom, with
             // the ray-path depth capped by oceanWaterMaxPathM. The shallow bottom reads
@@ -2386,14 +2845,6 @@ namespace DivisionEngine.Rendering.Ocean
             float pathM = math.min(depthRay, oceanWaterMaxPathM);
             float3 body = OceanGenera.OceanWaterBody(extinction, oceanDeepColor.rgb,
                 lightTerm, bottom, pathM);
-            float nDotL = math.dot(normal, sunDir);
-            float wrapGlow = math.pow(math.saturate(nDotL * 0.4f + 0.6f), 80f);
-            wrapGlow *= sunVis;
-            body += seaWater * (0.16f * wrapGlow);
-            float crestTint = math.saturate((h - 0.3f * seaAmp) / (0.8f * seaAmp));
-            float crestAtten = math.saturate(1f - 0.001f * tHit * tHit);
-            body += seaWater * (0.22f * crestTint * crestAtten);
-
             // Trough AO darkens the body (and the sky reflection above) gently; the
             // Fresnel split and the direct sun terms keep their own shadow handling.
             body *= ao;
@@ -2412,26 +2863,24 @@ namespace DivisionEngine.Rendering.Ocean
             // reflection (and below, the crest foam) by the same shallow-column weight.
             if (shallowK > 0f) fresnel *= 1f - 0.55f * shallowK;
 
-            // Crest/Sea of Thieves subsurface scattering (OceanEmission.hlsl ScatterColour; Ang et al.,
-            // SIGGRAPH 2018): sun light passing through thin wave peaks toward
-            // the camera (camera looking toward the sun), masked by crest height / FFT fold.
-            // ("towardsSun" is the Sea of Thieves / Crest backlighting term; thin peaks have a
-            // shorter light path, so they glow teal while troughs stay deep.) Cloud-shadowed
-            // sun does not glow; the base term keeps a little scatter in every crest.
-            float towardsSun = math.pow(math.saturate(math.dot(sunDir, rayDir)), SeaSssFalloff);
-            float sssMask = math.saturate(math.max(crestTint, foldCoreAtHit * 0.7f));
-            float3 sssTint = new float3(0.10f, 0.50f, 0.44f);
-            // Crest (OceanEmission.hlsl:42-43): the subsurface term fades with the square of
-            // the view elevation, so steep views stay deep and grazing backlit crests glow.
+            // Crest ScatterColour approximation (OceanEmission.hlsl:29-50, MIT). Crest derives its
+            // SSS mask from the displacement-Jacobian pinch: sss = saturate(0.6 - 0.12 * det), so
+            // flat water is ~0.48 and compressed/overlapping crests approach 0.6. There is no
+            // crest-height mask, the non-directional base defaults to 0, and the term is gated by
+            // the same direct sunlight (clouds + trough/lee shading + wave AO) as the other sun
+            // terms. Foam no longer adds this term a second time.
+            float towardsSun = math.pow(math.saturate(math.dot(sunDir, rayDir)), oceanSssSunFallOff);
+            float sssPinch = math.saturate(0.6f - 0.12f * jacobianAtHit);
             float sssView = 1f - math.saturate(viewDir.y * viewDir.y);
-            float3 sss = (SeaSssBase + SeaSssSun * towardsSun) * sssTint *
-                (world.sunColor.rgb * (world.sunIntensity * cloudT)) *
-                (sssMask * oceanSssStrength * sssView);
+            float sunAboveHorizon = sunDir.y > 0f ? 1f : 0f;
+            float3 sss = oceanSssTint.rgb * (oceanSssBase + oceanSssSun * towardsSun)
+                * (sunRadiance * (ao * sunAboveHorizon))
+                * (sssPinch * sssView * oceanSssStrength);
             body += sss;
 
             float3 water;
             if (oceanReflectionEnabled == 1)
-                water = math.lerp(body, skyReflection * oceanReflectionGain, fresnel);
+                water = math.lerp(body, reflectionColor * oceanReflectionGain, fresnel);
             else
                 water = body;
             // Keep the shading readable even where the body dominates: a light facet lift
@@ -2554,6 +3003,26 @@ namespace DivisionEngine.Rendering.Ocean
                 }
                 if (shoreBreak > 0f)
                     foamBreaking = math.max(foamBreaking, shoreBreak * 0.95f);
+
+                // ---- residual/patch foam source (stateless; handoff 09) ----
+                // Whitecaps leave thin, patchy foam in the patch bands after a breaking crest has
+                // passed. Stateless proxy: the coverage patch CDF times an independent patch-break
+                // noise and a broad crest/steepness tail, gated to energetic sea states (crest
+                // reference above the ordinary swell band, so golden/calm/swell looks and the
+                // shoreline surf stay untouched). It bypasses the breaking coverage envelope below
+                // and is mixed in as ragged veil (not dense), so it fills the patch bands around
+                // cores without fattening them. oceanFoamResidual = 0 leaves the source exact.
+                float residualSea = math.saturate((seaAmp - 0.65f) / 0.55f);
+                float residualSource = 0f;
+                if (oceanFoamResidual > 0f && residualSea > 0f)
+                {
+                    float residualDrive = math.saturate(0.55f * crestWide + 0.45f * steepT);
+                    float residualN = 0.5f + 0.5f * FoamFbm2(wf / math.max(oceanFoamPatchScaleM * 0.55f, 6f)
+                        + seedOff * 0.11f + new float2(4.3f, 8.1f));
+                    float residualPatch = patchCdf * (0.55f + 0.45f * residualN);
+                    residualSource = math.saturate(oceanFoamResidual * residualSea * residualPatch
+                        * (0.55f + 0.45f * residualDrive));
+                }
                 shoreBreakDbg = shoreBreak;
                 foamBreakingDbg = foamBreaking;
                 foamFoldCoreDbg = foldCoreAtHit;
@@ -2591,14 +3060,26 @@ namespace DivisionEngine.Rendering.Ocean
                 float3 foamOldAlb = new float3(0.70f, 0.77f, 0.79f);
                 float3 foamFreshAlb = new float3(0.98f, 0.975f, 0.955f);
 
-                float foamSource = math.saturate(foamBreaking * foamEnvelope);
+                float breakSource = math.saturate(foamBreaking * foamEnvelope);
+                // Residual foam is only shown while the coverage gate is active (coverage 0 = no foam).
+                float residualDriver = coverageTarget > 0f ? residualSource : 0f;
+                float foamSource = math.saturate(breakSource + residualDriver);
+                // Small-caps model: limit each cap to a local cell so coverage cannot merge
+                // into broad connected foam sheets. The far-field path below is a fade-out,
+                // not a coarse FBM replacement.
+                float foamNearK = FoamNearK(distanceM);
+                foamSource *= FoamCapMask(wf, seedOff, distanceM);
                 if (foamSource > 0.002f)
                 {
                     // ---- lace: 1/3/5 octaves by tier. Low = one coarse octave; Medium adds the
                     // base cell; High adds 0.63 m, 0.31 m and 0.14 m octaves so close-ups get fine
                     // filament/hole detail instead of 1.4 m blobs. Every octave footprint-fades on
-                    // its own cell size, so the extra ALU only runs near the camera. ----
-                    float foamCell = math.max(oceanFoamDetailScaleM, 0.5f);
+                    // its own cell size, so the extra ALU only runs near the camera. The whole
+                    // cell set shrinks toward 0.70x near the camera (adaptive resolution), so
+                    // the feature size follows the screen footprint rather than staying 1.4 m
+                    // even in a close-up. ----
+                    float foamCell = math.max(oceanFoamDetailScaleM, 0.5f)
+                        * math.lerp(1f, 0.70f, foamNearK);
                     // Domain warp for the finer octaves breaks the regular Voronoi look; the coarse
                     // far-field octave stays unwarped so the distant pattern does not swim.
                     float2 wfWarp = wf + 0.35f * new float2(
@@ -2613,20 +3094,20 @@ namespace DivisionEngine.Rendering.Ocean
                     if (oceanTier >= 2) o3 = FoamLaceTap(wfWarp, foamCell * 0.22f, foamSeed + 4f, footprintM);
                     float2 o4 = new float2(0f);
                     if (oceanTier >= 2) o4 = FoamLaceTap(wfWarp, foamCell * 0.10f, foamSeed + 5f, footprintM);
-                    float lace = math.saturate((o0.x * 0.34f + o1.x * 0.27f + o2.x * 0.18f
-                        + o3.x * 0.13f + o4.x * 0.08f) * 1.9f);
+                    // Adaptive weighting: near the camera more energy goes into the fine octaves
+                    // so caps break into filaments instead of one smooth 2 m blob; far water
+                    // keeps the stable coarse mix.
+                    float w0 = math.lerp(0.34f, 0.16f, foamNearK);
+                    float w1 = math.lerp(0.27f, 0.14f, foamNearK);
+                    float w2 = math.lerp(0.18f, 0.22f, foamNearK);
+                    float w3 = math.lerp(0.13f, 0.24f, foamNearK);
+                    float w4 = math.lerp(0.08f, 0.24f, foamNearK);
+                    float lace = math.saturate((o0.x * w0 + o1.x * w1 + o2.x * w2
+                        + o3.x * w3 + o4.x * w4) * 1.9f);
                     float core = math.saturate(math.max(o0.y * 0.55f, o1.y * 1.15f));
                     core = math.saturate(math.max(core, o2.y * 0.90f));
                     core = math.saturate(math.max(core, o3.y * 0.72f));
                     core = math.saturate(math.max(core, o4.y * 0.50f));
-
-                    // Far field: broad soft foam takes over before the fine lace footprint fade dies
-                    // (hero footprint fades base lace by ~20-40 m); remains readable at 100-300 m.
-                    float farK = math.smoothstep(15f, 80f, distanceM);
-                    float farN = 0.5f + 0.5f * FoamFbm2(wf / math.max(foamCell * 6f, 8f) + seedOff * 0.01f);
-                    float farLace = math.saturate(0.35f + 0.65f * farN);
-                    lace = math.lerp(lace, farLace, farK);
-                    core = math.lerp(core, farLace, farK);
 
                     // ---- 3D foam normal from the lace field (Crest OceanFoam.hlsl:127-140, MIT) ----
                     // Finite-difference the thresholded lace field over a distance-scaled offset
@@ -2651,7 +3132,8 @@ namespace DivisionEngine.Rendering.Ocean
                     }
 
                     // ---- erosion (breaks edges into ragged holes/froth) ----
-                    float2 ep = wf / 1.8f + seedOff * 0.05f + new float2(3.1f, 1.7f);
+                    float erCell = 1.8f * math.lerp(1f, 0.72f, foamNearK);
+                    float2 ep = wf / erCell + seedOff * 0.05f + new float2(3.1f, 1.7f);
                     float erN = ValueNoise(ep);
                     if (oceanTier >= 1) erN = FoamFbm3(ep);
                     float erosion = math.saturate(0.5f + 0.5f * erN);
@@ -2664,30 +3146,35 @@ namespace DivisionEngine.Rendering.Ocean
                     float holeField = erosion;
                     if (oceanTier >= 2)
                     {
-                        float fineE = 0.5f + 0.5f * FoamFbm2(wfWarp / 0.42f + seedOff * 0.07f + new float2(7.4f, 2.6f));
-                        holeField = math.saturate(erosion * 0.75f + fineE * 0.25f);
+                        float fineCell = 0.42f * math.lerp(1f, 0.70f, foamNearK);
+                        float fineE = 0.5f + 0.5f * FoamFbm2(wfWarp / fineCell + seedOff * 0.07f + new float2(7.4f, 2.6f));
+                        holeField = math.saturate(erosion * 0.55f + fineE * 0.45f);
                     }
                     // Interior holes: a hard-ish cut of holeField punches alpha and colour inside dense
                     // cores (not just at patch edges), while edgeMask feathers the patch boundary.
-                    float holeCut = math.smoothstep(0.36f, 0.64f, holeField);
-                    float edgeMask = math.smoothstep(1f - foamSource - 0.10f, 1f - foamSource + 0.25f, holeField);
-                    float holeMask = math.saturate(math.min(edgeMask, 0.12f + 0.88f * holeCut));
-                    holeMask = math.lerp(holeMask, 0.55f + 0.45f * farLace, farK);
+                    float holeCut = math.smoothstep(0.50f, 0.64f, holeField);
+                    float maskSource = math.saturate(breakSource + 0.65f * residualDriver);
+                    float edgeMask = math.smoothstep(1f - maskSource - 0.10f, 1f - maskSource + 0.25f, holeField);
+                    float holeMask = math.saturate(math.min(edgeMask, 0.08f + 0.92f * holeCut));
 
-                    // ---- dense core vs thin veil; oceanFoamDetailStrength=0 gives smooth lobes ----
-                    float pm = math.saturate(oceanFoamDetailStrength);
-                    float denseP = math.saturate(math.lerp(0.65f, 0.10f + 0.68f * core + 0.30f * lace, pm)
-                        - 0.35f * (erosion - 0.5f) * pm);
-                    float veilP = math.saturate(math.lerp(0.45f, 0.15f + 0.60f * lace + 0.15f * core, pm)
-                        - 0.18f * (erosion - 0.5f) * pm);
-                    // Keep the pattern in the signal: no early saturate/2.6 gain; denseRaw carries the
-                    // lace/core/erosion variation into alpha and colour.
-                    float denseRaw = foamSource * denseP * 1.95f * holeMask;
+                    // ---- thresholded lace = the foam shape itself (Crest black-point feather) ----
+                    // The old lobe-based alpha filled the cap centre with solid white and left only
+                    // shallow decorative holes, which read as a smudge. Now the lace filaments are
+                    // thresholded directly so holes and ragged edges are structural: only the
+                    // strongest lace peaks survive in weak cells, and even dense caps are perforated.
+                    // Keep the threshold high (0.54 at full source) because the analytic lace is
+                    // distributed around ~0.5: lowering it toward 0.26 for strong crests is what
+                    // filled whole caps with solid alpha. Source strength now widens the surviving
+                    // peaks instead of collapsing the cut.
+                    float threshold = math.saturate(1f - foamSource * 0.54f);
+                    float feather = math.lerp(0.30f, 0.16f, foamNearK);
+                    float shapeField = math.saturate(lace * 0.74f + core * 0.34f);
+                    float whiteFoam = math.smoothstep(threshold, threshold + feather, shapeField);
+                    float denseRaw = whiteFoam * (0.16f + 0.84f * holeMask) * (0.72f + 0.28f * core);
                     float dense = math.saturate(denseRaw);
-                    float veil = math.saturate(foamSource * veilP * 1.00f) * (0.45f + 0.55f * holeMask);
                     // Stateless fresh/old proxy: fresh = breaking core/high fold; old = eroded/thin;
                     // unresolved far foam reads older/cooler.
-                    float fresh = math.saturate(0.20f + 0.65f * foamBreakCore + 0.30f * core - 0.35f * erosion * pm);
+                    float fresh = math.saturate(0.15f + 0.60f * foamBreakCore + 0.26f * core - 0.35f * erosion);
                     fresh *= 1f - 0.5f * foamVarComp;
 
                     // ---- bubbles: near-field cellular rims + dark air pockets, dense foam only ----
@@ -2698,23 +3185,25 @@ namespace DivisionEngine.Rendering.Ocean
                         float bLod = 1f - math.smoothstep(0.04f, 0.18f, footprintM);
                         if (bLod > 0f)
                         {
-                            float2 bp = wf / 0.10f + new float2(7.1f, 3.3f);
+                            float2 bp = wf / 0.18f + new float2(7.1f, 3.3f);
                             float2 bw = FoamWorleyF1F2(bp, foamSeed + 11f);
                             float rim = 1f - math.saturate((bw.y - bw.x) * 3.0f);
                             float pocket = math.saturate(1f - bw.x * 1.35f);
-                            foamBubble = math.saturate(rim * 0.85f + pocket * 0.25f) * bLod * dense
+                            foamBubble = math.saturate(rim * 0.95f + pocket * 0.35f) * bLod
+                                * (0.35f + 0.65f * dense)
                                 * math.saturate(0.45f + 0.55f * foamBreaking) * oceanFoamBubbles;
                             foamBubblePocket = pocket;
                         }
                         if (oceanTier >= 2)
                         {
                             // High: second, wider air-pocket layer for mid-field bubbles.
-                            float2 bp2 = wf / 0.42f + new float2(2.3f, 9.7f);
+                            float2 bp2 = wf / 0.55f + new float2(2.3f, 9.7f);
                             float2 bw2 = FoamWorleyF1F2(bp2, foamSeed + 17f);
                             float rim2 = 1f - math.saturate((bw2.y - bw2.x) * 3.2f);
                             float lod2 = 1f - math.smoothstep(0.12f, 0.55f, footprintM);
-                            foamBubble = math.saturate(foamBubble + rim2 * lod2 * dense * oceanFoamBubbles * 0.55f);
-                            foamBubblePocket = math.max(foamBubblePocket, math.saturate(1f - bw2.x * 1.3f) * 0.5f);
+                            foamBubble = math.saturate(foamBubble + rim2 * lod2 * (0.35f + 0.65f * dense)
+                                * oceanFoamBubbles * 0.65f);
+                            foamBubblePocket = math.max(foamBubblePocket, math.saturate(1f - bw2.x * 1.3f) * 0.75f);
                         }
                     }
 
@@ -2725,46 +3214,51 @@ namespace DivisionEngine.Rendering.Ocean
                     if (microLod > 0f) micro = FoamMicroSparkle(wf, footprintM);
                     float3 foamAlbedo = math.lerp(foamOldAlb, foamFreshAlb, fresh);
                     float foamNdl3 = math.saturate(math.dot(foamN, sunDir));
-                    float3 foamLight3 = sunRadiance * (0.52f * foamNdl3 + 0.04f)
-                        + skyUp * (0.46f * foamAmbient) + skyReflection * 0.06f;
+                    float3 foamLight3 = sunRadiance * (0.34f * foamNdl3 + 0.03f)
+                        + skyUp * (0.36f * foamAmbient) + skyReflection * 0.05f;
                     // Pattern AO/tonal variation: cell centres thick and bright, filaments/lace and
                     // holes thinner and cooler, so the internal noise is visible in the colour too.
-                    float patternAO = 0.62f + 0.38f * core + 0.10f * lace;
+                    float patternAO = 0.42f + 0.34f * core + 0.24f * holeMask;
                     float3 foamLit = foamAlbedo * foamLight3 * patternAO;
                     float foamThin = 1f - math.saturate(dense * 1.25f);
                     // Sun transmitted through thin translucent foam toward the camera (the old
                     // forward-scatter term used the wrong vector and never applied here).
-                    foamLit += foamAlbedo * sunRadiance * (foamBack * 0.42f * foamThin);
-                    // Crest foam is an opaque white blend with no SSS; keep only a subdued share of
-                    // the crest transmission/SSS glow so foam does not double-count the body backlight.
-                    foamLit += sss * (0.40f * (0.25f + 0.75f * foamThin));
+                    foamLit += foamAlbedo * sunRadiance * (foamBack * 0.30f * foamThin);
+                    // Crest foam is an opaque white blend with no SSS; the body SSS is not added
+                    // to foam a second time.
                     // Wet specular lobe from the foam normal (Crest falloff 293 / boost 0.15; widened
                     // here because our work footprint is coarser than Crest's foam texture).
                     float3 foamRefl = ReflectionDirection(rayDir, foamN);
                     float foamSpec = math.pow(math.saturate(math.dot(foamRefl, sunDir)), 220f);
-                    foamLit += sunRadiance * (foamSpec * 0.30f * (0.30f + 0.70f * dense) * (0.45f + 0.55f * foamAmbient));
-                    foamLit += sunRadiance * (0.12f * micro * dense);              // near-camera wet sparkle
+                    foamLit += sunRadiance * (foamSpec * 0.24f * (0.30f + 0.70f * dense) * (0.45f + 0.55f * foamAmbient));
+                    foamLit += sunRadiance * (0.08f * micro * dense);              // near-camera wet sparkle
                     if (foamBubble > 0f)
                     {
-                        foamLit = math.lerp(foamLit, foamLit * new float3(0.78f, 0.83f, 0.86f),
-                            foamBubble * 0.50f * foamBubblePocket);
-                        foamLit += new float3(0.88f, 0.90f, 0.88f) * (sunRadiance * 0.10f + skyUp * 0.20f)
-                            * (foamBubble * (1f - foamBubblePocket) * 0.55f);
+                        float pocketW = math.saturate(foamBubble * foamBubblePocket);
+                        float rimW = math.saturate(foamBubble * (1f - foamBubblePocket));
+                        // Air pockets read as dark, locally occluded holes; bubble rims catch the
+                        // sun/sky as bright wet edges. Both fade with footprint (bLod above).
+                        foamLit = math.lerp(foamLit, foamLit * new float3(0.38f, 0.46f, 0.50f), pocketW * 0.95f);
+                        foamLit += new float3(0.92f, 0.94f, 0.92f) * (sunRadiance * 0.20f + skyUp * 0.32f)
+                            * rimW;
                     }
 
-                    // ---- compose dense vs thin alpha; thin veil transmits water/sky ----
-                    // Alpha carries the unclamped pattern: thin lace stays translucent, cores reach
-                    // opaque only where denseRaw is high, and holes cut alpha back down.
-                    float foamDenseAlpha = math.saturate(denseRaw * 1.00f);
-                    float foamVeilAlpha = math.saturate(veil);
-                    float foamAlpha = math.saturate(foamDenseAlpha + foamVeilAlpha * (1f - foamDenseAlpha));
-                    float3 foamVeilColor = math.lerp(water, foamLit, 0.50f + 0.14f * foamBack);
-                    foamColor = math.lerp(foamVeilColor, foamLit, math.saturate(denseRaw * 1.05f));
+                    // ---- compose dense caps only; the broad veil is gone ----
+                    // Let the tiny air pockets cut a little alpha as well as darken the colour, so
+                    // they are visible in close-ups rather than being hidden by opaque foam.
+                    float foamDenseAlpha = math.saturate(denseRaw)
+                        * (1f - 0.38f * foamBubble * foamBubblePocket);
+                    foamColor = foamLit;
+                    // Thick cores are slightly dimmer than the fresh 1.0 albedo: the Crest reference has
+                    // mean foam L 200 and core 3.0% (our v4 was 203 / 3.8%), so this pulls the brightest
+                    // caps toward the veil bucket without lowering the foam mask's coverage.
+                    foamColor *= math.lerp(1f, 0.90f, math.saturate(denseRaw * 1.05f));
                     // Slightly thinner than the old 0.9 (Crest demo alpha is 0.686): dense cores stay
                     // opaque, lace edges and veil let the water/sky through.
                     // Shore breakers are exempt from most of the shallow-column damping: the surf
                     // is the white element in the shallow band, not the water it sits on.
-                    foamAmount = math.saturate(foamAlpha * oceanFoam * 0.86f)
+                    foamAmount = math.saturate(foamDenseAlpha * oceanFoam * 0.92f)
+                        * FoamFarFade(distanceM)
                         * (1f - 0.35f * shallowK * (1f - 0.75f * shoreBreak));
 
                     foamLaceDbg = lace;
@@ -2783,22 +3277,119 @@ namespace DivisionEngine.Rendering.Ocean
                     // The band follows the swash: it runs further up the beach at run-up and
                     // drains back on the receding wash, leaving only the persistent thin edge.
                     float wash = 0.5f + 0.5f * math.sin(seaTime * 0.85f - alongshore * 0.22f + seedPhase);
-                    float washDepth = shoreDepth * (0.55f + 0.45f * wash);
-                    float shoreBand = math.pow(1f - math.smoothstep(0f, washDepth, depthColumn), 1.35f);
-                    float shoreBreath = 0.62f + 0.38f * wash;
+                    float washDepth = shoreDepth * (0.59f + 0.445f * wash);
+                    float shoreBand = math.pow(1f - math.smoothstep(0f, washDepth, depthColumn), 1.085f);
+                    float shoreBreath = 0.66f + 0.34f * wash;
                     float2 sp = wf / math.max(oceanFoamDetailScaleM * 3f, 2f) + seedOff * 0.02f;
                     float shoreLace = math.saturate(0.50f + 0.50f * FoamFbm2(sp + new float2(1.7f, 4.3f)));
+                    // High tiers add a finer alongshore lace so the surf band breaks into ragged,
+                    // textured sheets (denser cores, lacy holes) instead of a smooth white ring.
+                    if (oceanTier >= 2)
+                    {
+                        float shoreLace2 = math.saturate(0.50f + 0.5f * FoamFbm2(sp * 2.6f + new float2(5.1f, 2.7f) + seedOff * 0.03f));
+                        shoreLace = math.saturate(shoreLace * 0.62f + shoreLace2 * 0.38f + 0.08f);
+                    }
                     float shoreEdge = math.saturate(1f - depthColumn / math.max(0.35f * washDepth, 0.08f));
-                    float shoreAlpha = shoreBand * shoreBreath * (0.45f + 0.55f * shoreLace)
+                    float shoreAlpha = shoreBand * shoreBreath * (0.55f + 0.45f * shoreLace)
                         * (0.72f + 0.28f * shoreEdge);
+                    // Depth-biased black-point holes: the dense core at the waterline holds the
+                    // peak brightness, while the wider outer band breaks into ragged lace instead
+                    // of a smooth white swath. The +0.08*shoreEdge bias keeps the immediate
+                    // waterline denser so the surf peak survives the hole cut.
+                    float shoreHoleFloor = math.lerp(0.43f, 0.17f, shoreBand);
+                    float shoreHole = math.smoothstep(shoreHoleFloor, shoreHoleFloor + 0.24f,
+                        shoreLace + 0.11f * shoreEdge);
                     // Do not double-count where the breaker/main foam already covers the water.
                     // Crest's shore deposit is strength 2 at 0.65 m; our master field defaults to
                     // 0.5, so the internal gain keeps a default shoreline readable without changing
                     // the authoring range (0 still turns it off).
-                    shoreFoamAmount = math.saturate(shoreAlpha * oceanShoreFoam * 2.15f)
+                    shoreFoamAmount = math.saturate(shoreAlpha * oceanShoreFoam * 2.96f) * shoreHole
                         * (1f - 0.65f * foamAmount) * (1f - 0.5f * shoreBreak);
-                    float3 shoreAlb = new float3(0.90f, 0.92f, 0.90f);
+                    float3 shoreAlb = new float3(0.92f, 0.93f, 0.90f);
                     shoreFoamColor = shoreAlb * foamLight + shoreAlb * sunRadiance * (0.16f * foamBack);
+                }
+
+                // ---- Plan A persistent foam + Plan B composition (only when state is valid) ----
+                // State off/invalid skips this whole block: the stateless path above is exact.
+                if (oceanFoamStateValid == 1)
+                {
+                    float2 stateUv = (q - new float2(oceanFoamStateOriginX, oceanFoamStateOriginZ)) /
+                        math.max(oceanFoamStateDomainM, 1f);
+                    float2 stateEdge = math.min(stateUv, new float2(1f, 1f) - stateUv);
+                    float stateWeight = math.smoothstep(0f, 0.15f, math.min(stateEdge.x, stateEdge.y));
+                    float stateFoam = math.saturate(oceanFoamState.SampleLevel(math.saturate(stateUv), 0f)) * stateWeight;
+                    // Blend the state amount with the stateless source over the 15% window edge
+                    // and the far field, then drive the shared sharp threshold + lace + feather.
+                    float foamField = math.lerp(foamSource, stateFoam, stateWeight);
+                    float threshold = math.saturate(1f - foamField);
+                    float feather = 0.40f;
+                    float whiteFoam = FoamStateCoverage(wf, threshold, feather, footprintM, distanceM, seaTime);
+                    // Same small-caps breakup and distance fade as the stateless path so the
+                    // persistent state cannot reintroduce broad low-res sheets.
+                    whiteFoam *= FoamCapMask(wf, seedOff, distanceM);
+                    float3 foamN2 = normal;
+                    float normalStrength = 2.4f * (1f - math.smoothstep(0.35f, 2.2f, footprintM));
+                    if (normalStrength > 0.02f)
+                    {
+                        float dd = math.max(0.25f * footprintM, 0.04f);
+                        float fx = FoamStateCoverage(wf + new float2(dd / stretch, 0f), threshold, feather,
+                            footprintM, distanceM, seaTime);
+                        float fz = FoamStateCoverage(wf + new float2(0f, dd), threshold, feather,
+                            footprintM, distanceM, seaTime);
+                        foamN2 = math.normalize(normal +
+                            new float3(-(fx - whiteFoam), 0f, -(fz - whiteFoam)) * normalStrength);
+                    }
+                    float fresh2 = math.saturate(stateFoam * 1.5f);
+                    float3 foamAlbedo2 = math.lerp(foamOldAlb, foamFreshAlb, fresh2);
+                    float foamNdl2 = math.saturate(math.dot(foamN2, sunDir));
+                    float3 foamLight2 = sunRadiance * (0.52f * foamNdl2 + 0.04f)
+                        + skyUp * (0.46f * foamAmbient) + skyReflection * 0.06f;
+                    float patternAO2 = 0.62f + 0.38f * whiteFoam;
+                    float3 foamLit2 = foamAlbedo2 * foamLight2 * patternAO2;
+                    float foamThin2 = 1f - math.saturate(whiteFoam * 1.25f);
+                    foamLit2 += foamAlbedo2 * sunRadiance * (foamBack * 0.42f * foamThin2);
+                    float3 foamRefl2 = ReflectionDirection(rayDir, foamN2);
+                    float foamSpec2 = math.pow(math.saturate(math.dot(foamRefl2, sunDir)), 220f);
+                    foamLit2 += sunRadiance * (foamSpec2 * 0.30f * (0.30f + 0.70f * whiteFoam)
+                        * (0.45f + 0.55f * foamAmbient));
+                    // Lower alpha cap (Crest demo alpha 0.686): lace edges and old foam let water through.
+                    foamAmount = math.saturate(whiteFoam * oceanFoam * 0.70f)
+                        * FoamFarFade(distanceM)
+                        * (1f - 0.35f * shallowK * (1f - 0.75f * shoreBreak));
+                    foamColor = foamLit2;
+                    foamLaceDbg = foamField;
+                    foamErosionDbg = threshold;
+                    foamDenseDbg = whiteFoam;
+                    foamFreshDbg = fresh2;
+                    foamAlphaDbg = foamAmount;
+                }
+
+                // ---- near-field froth micro detail (adaptive resolution) ----
+                // A close-up camera resolves ~8 cm froth cells that the 0.35-1.4 m lace octaves
+                // cannot show: dark pinholes cut the alpha and bright bubble rims lift the
+                // colour, so foam reads as frothy lace instead of a smooth milky sheet. Gated on
+                // distance + footprint, so high-camera/fixed views (water > ~7 m) are untouched.
+                float microNear = (1f - math.smoothstep(2.0f, 10.0f, distanceM))
+                    * (1f - math.smoothstep(0.03f, 0.10f, footprintM));
+                if (oceanTier >= 2 && microNear > 0.001f && foamAmount > 0.005f)
+                {
+                    // 8 cm froth cells: pockets are pinholes (alpha removed), cell borders are
+                    // bright bubble rims that keep the foam structure.
+                    float2 mp = wf / 0.085f + new float2(5.3f, 2.9f);
+                    float2 mw = FoamWorleyF1F2(mp, foamSeed + 29f);
+                    float mRim = 1f - math.saturate((mw.y - mw.x) * 2.3f);
+                    float mPocket = math.saturate(1f - mw.x * 1.35f);
+                    float mHole = math.smoothstep(0.20f, 0.85f, mPocket) * (1f - 0.75f * mRim);
+                    // 22 cm bubbles add a second scale so the froth is not a uniform stipple.
+                    float2 mp2 = wf / 0.22f + new float2(1.7f, 7.3f);
+                    float2 mw2 = FoamWorleyF1F2(mp2, foamSeed + 31f);
+                    float mRim2 = 1f - math.saturate((mw2.y - mw2.x) * 2.0f);
+                    float mPocket2 = math.saturate(1f - mw2.x * 1.25f);
+                    float mHole2 = math.smoothstep(0.25f, 0.85f, mPocket2) * (1f - 0.75f * mRim2);
+                    float mHoleAll = math.saturate(mHole * 0.65f + mHole2 * 0.45f);
+                    float mRimAll = math.saturate(mRim * 0.55f + mRim2 * 0.45f);
+                    foamAmount *= math.lerp(1f, 1f - 0.80f * mHoleAll, microNear);
+                    foamColor *= math.lerp(1f, 0.45f + 0.75f * mRimAll, microNear);
                 }
 
                 foamAlphaDbg = math.saturate(foamAmount + shoreFoamAmount);
@@ -2863,6 +3454,7 @@ namespace DivisionEngine.Rendering.Ocean
             else if (oceanDebug == 5) outColor = new float3(shoreFoamAmount, foamBubbleDbg, foamDenseDbg);
             else if (oceanDebug == 6) outColor = new float3(foamFreshDbg, 1f - foamFreshDbg, foamAlphaDbg);
             else if (oceanDebug == 7) outColor = new float3(math.saturate(hitDepth / 4f), math.saturate(depthColumn / 4f), shoreBreakDbg);
+            else if (oceanDebug == 8) outColor = new float3(ssrWeight, math.saturate(ssrDistance / 64f), math.saturate(ssrSteps / 28f));
             else if (oceanDebug != 0) outColor = new float3(0f);
 
             outputTexture[pixel] = new float4(outColor, 1f);

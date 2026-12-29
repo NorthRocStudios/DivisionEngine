@@ -45,6 +45,7 @@ namespace DivisionEngine.Rendering
         private Buffer<float4>? oceanTerrainDummyHeight;
         private Buffer<int4>? oceanTerrainDummyChunk;
         private StructuredBuffer<TerrainDTO>? oceanTerrainDummyMetadata;
+        private RWTexture3D<float4>? oceanAerialDummy;
 
         /// <summary>Feedback transport field resolution by quality tier; always a power of two.</summary>
         private static int OceanFeedbackFieldResolution(OceanSettings.OceanQuality quality) => quality switch
@@ -60,12 +61,15 @@ namespace DivisionEngine.Rendering
             SafeDispose(oceanFluidFeedbackDummyBuffer, nameof(oceanFluidFeedbackDummyBuffer));
             oceanFluidFeedbackDummyBuffer = null;
             DisposeOceanSpectrumResources();
+            DisposeOceanFoamState();
             SafeDispose(oceanTerrainDummyHeight, nameof(oceanTerrainDummyHeight));
             oceanTerrainDummyHeight = null;
             SafeDispose(oceanTerrainDummyChunk, nameof(oceanTerrainDummyChunk));
             oceanTerrainDummyChunk = null;
             SafeDispose(oceanTerrainDummyMetadata, nameof(oceanTerrainDummyMetadata));
             oceanTerrainDummyMetadata = null;
+            SafeDispose(oceanAerialDummy, nameof(oceanAerialDummy));
+            oceanAerialDummy = null;
             oceanSpectrumSetup = null;
             oceanSpectrumSetupReady = false;
             oceanSpectrumSetupSignature = 0;
@@ -89,6 +93,7 @@ namespace DivisionEngine.Rendering
                 // Ocean Fluid only acts while the ocean pass is enabled. Release rather
                 // than park: toggling the ocean off drops the FLIP/SDF allocations.
                 ReleaseOceanFluidIfIdle();
+                ReleaseOceanFoamState();
                 return false;
             }
 
@@ -247,6 +252,12 @@ namespace DivisionEngine.Rendering
             float simBoundForOcean = combinedSimField is not null ? OceanFluidConstants.FeedbackMaxEtaM : 0f;
             const float simGain = 1f;
 
+            // Opt-in persistent foam state (Plan A): advances at 30 Hz from world time
+            // after the FFT targets exist, and before the surface pass samples the latest
+            // target. Off/Low/failure returns false and the surface uses the stateless path.
+            bool foamStateValid = PrepareOceanFoamState(worldData, ocean, setup, seaState,
+                foamCoverageGate, frameIndex, timedCapture);
+
             DivisionShader shader = GetShader(typeof(OceanSeascapeShader));
             shader.SetFloat("width", texWidth);
             shader.SetFloat("height", texHeight);
@@ -264,6 +275,13 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("oceanReflectionGain", ocean.oceanReflectionGain);
             shader.SetFloat("oceanFresnelCap", ocean.oceanFresnelCap);
             shader.SetFloat("oceanReflectionRoughness", ocean.oceanReflectionRoughness);
+            // SDF-depth SSR: only trace when the scene actually has SDF geometry; open-ocean
+            // views (no terrain/objects in the snapshot) keep the sky-LUT reflection at zero cost.
+            bool ssrSceneGeometry = objectRefs is { Length: > 0 };
+            shader.SetInt("oceanSsrEnabled", ocean.oceanSsrEnabled ? 1 : 0);
+            shader.SetFloat("oceanSsrStrength", ocean.oceanSsrStrength);
+            shader.SetFloat("oceanSsrMaxDistanceM", ocean.oceanSsrMaxDistanceM);
+            shader.SetInt("oceanSsrSceneGeometry", ssrSceneGeometry ? 1 : 0);
             shader.SetVector("oceanDeepColor", ocean.oceanDeepColor);
             shader.SetFloat("oceanSunHighlightStrength", ocean.oceanSunHighlightStrength);
             shader.SetInt("oceanSunGlitterEnabled", ocean.oceanSunGlitterEnabled ? 1 : 0);
@@ -283,6 +301,10 @@ namespace DivisionEngine.Rendering
             shader.SetVector("oceanWaterScattering", ocean.oceanWaterScattering);
             shader.SetFloat("oceanWaterMaxPathM", ocean.oceanWaterMaxPathM);
             shader.SetFloat("oceanSssStrength", ocean.oceanSssStrength);
+            shader.SetVector("oceanSssTint", ocean.oceanSssTint);
+            shader.SetFloat("oceanSssBase", ocean.oceanSssBase);
+            shader.SetFloat("oceanSssSun", ocean.oceanSssSun);
+            shader.SetFloat("oceanSssSunFallOff", ocean.oceanSssSunFallOff);
             shader.SetFloat("oceanFoam", ocean.oceanFoam);
             shader.SetFloat("oceanFoamThreshold", ocean.oceanFoamThreshold);
             shader.SetFloat("oceanFoamSoftness", ocean.oceanFoamSoftness);
@@ -296,6 +318,13 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("oceanFoamCoverageGate", foamCoverageGate);
             shader.SetFloat("oceanFoamWindStretch", ocean.oceanFoamWindStretch);
             shader.SetFloat("oceanFoamBubbles", ocean.oceanFoamBubbles);
+            shader.SetFloat("oceanFoamResidual", ocean.oceanFoamResidual);
+            shader.SetFloat("oceanFoamCapScaleM", ocean.oceanFoamCapScaleM);
+            shader.SetFloat("oceanFoamMaxDistanceM", ocean.oceanFoamMaxDistanceM);
+            shader.SetInt("oceanFoamStateValid", foamStateValid ? 1 : 0);
+            shader.SetFloat("oceanFoamStateOriginX", oceanFoamOriginX);
+            shader.SetFloat("oceanFoamStateOriginZ", oceanFoamOriginZ);
+            shader.SetFloat("oceanFoamStateDomainM", oceanFoamDomainM);
             shader.SetFloat("oceanShoreFoam", ocean.oceanShoreFoam);
             shader.SetFloat("oceanFoamShoreDepthM", ocean.oceanFoamShoreDepthM);
             shader.SetInt("oceanSimEnabled", simEnabledForOcean ? 1 : 0);
@@ -387,6 +416,29 @@ namespace DivisionEngine.Rendering
                 cloudEnv.skyType == Components.Environment.SkyType.Procedural && clouds is not null &&
                 clouds.cloudsEnabled && clouds.cloudShadows && ocean.oceanSpectrumCloudShadow > 0f;
             shader.SetTexture2D("atmosphereCloudShadow", cloudShadowMap ?? oceanDepthBeforeTex!);
+            // Reflected-hit haze (SSR polish): the ocean pass reads the same 32^3 aerial
+            // perspective LUT SkyDetail applies at the water hit, so a screen-space reflection
+            // can be pre-compensated to the hit's own screen uv/depth. Under the procedural-sky
+            // ocean gate the LUT is built before this pass; the 1^3 dummy is a defensive fallback
+            // and oceanAerialEnabled == 0 keeps the shader's identity path exact.
+            bool aerialLutAvailable = atmosphereAerialPerspectiveLut is not null;
+            oceanAerialDummy ??= aerialLutAvailable ? null : Context.CreateRWTexture3D<float4>(1, 1, 1);
+            shader.SetTexture3D("oceanAerialPerspective",
+                aerialLutAvailable ? atmosphereAerialPerspectiveLut! : oceanAerialDummy!);
+            shader.SetInt("oceanAerialEnabled",
+                aerialLutAvailable && environment.atmosphereAerialPerspective ? 1 : 0);
+            shader.SetFloat("oceanAerialStrength", environment.atmosphereAerialStrength);
+            // Plan A state + runtime lace SRVs. When the state is off/invalid the 1x1
+            // zero dummy is bound and oceanFoamStateValid == 0 makes the surface ignore it.
+            Texture2D<float> foamDummy = EnsureOceanFoamDummy();
+            if (foamStateValid && OceanFoamStateCurrent is { } foamCurrent)
+                shader.SetTexture2D("oceanFoamState", foamCurrent);
+            else
+                shader.SetTexture2D("oceanFoamState", foamDummy);
+            if (OceanFoamLaceTexture is { } foamLace)
+                shader.SetTexture2D("oceanFoamLace", foamLace);
+            else
+                shader.SetTexture2D("oceanFoamLace", foamDummy);
             shader.SetInt("cloudShadowEnabled", cloudShadows ? 1 : 0);
             shader.SetFloat("cloudShadowStrength", (clouds?.cloudShadowStrength ?? 0.55f) * ocean.oceanSpectrumCloudShadow);
             if (combinedSimField is not null)

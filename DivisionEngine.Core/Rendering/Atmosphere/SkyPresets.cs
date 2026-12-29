@@ -25,7 +25,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             "blue-hour", "high-cirrus", "hazy-hills", "clear-sky",
             "fair-cumulus", "overcast-stratus", "alto-field", "cirrus-veil",
             "thunderhead",
-            "crest-golden", "crest-storm", "crest-shore",
+            "crest-golden", "crest-storm", "crest-shore", "crest-open",
         ];
 
         /// <summary>Applies a named look to the active world. Throws for unknown names.</summary>
@@ -237,6 +237,28 @@ namespace DivisionEngine.Rendering.Atmosphere
                     clouds.cloud1Density = 0.30f; clouds.cloud1Thickness = 0.55f;
                     clouds.cloud2Density = 0.030f; clouds.cloud2Thickness = 0.5f;
                     sunShaftStrength = 0.35f; cloudShadowStrength = 0.34f;
+                    break;
+                case "crest-open":
+                    // Opt-in open-sea look target (Crest 5.7 video frame 0:14, 2026-12-29): hazy
+                    // high-key low sun left of centre, warm cream/cyan sky, separated warm
+                    // cumulus top-centre/right and a bright horizon. Sun core ~(0.25, 0.35) for
+                    // the crest-open camera (FOV 75, horizon 0.444); the reference's much larger
+                    // upper-left glow is bloom + falloff. Bloom stays capture-only (--bloom ...);
+                    // these values were chosen by CLI A/B in artifacts/ocean-video-hero/calib/
+                    // sky-tune (w8_cyan_low) against the attached headless-video frame. Existing
+                    // presets are untouched; sun disc/falloff are only overridden in this case.
+                    elevationDeg = 7.5f; azimuthDeg = -146f; exposure = 20.0f;
+                    sunColor = new float4(1.0f, 0.88f, 0.68f, 1f); sunIntensity = 8f; lightIntensity = 1.20f;
+                    aerosol = 2.6f; ozone = 1.15f; multiScatter = 1.35f; groundAlbedo = 0.32f;
+                    env.sunDiscSize = 0.017f; env.sunFalloff = 0.07f;
+                    clouds.cloud0Coverage = 0.24f; clouds.cloud1Coverage = 0.06f; clouds.cloud2Coverage = 0.025f;
+                    clouds.cloud0Thickness = 2.4f; clouds.cloud0Scale = 18f; clouds.cloud0DetailScale = 2.4f;
+                    clouds.cloud0BaseAltitude = 2.6f; clouds.cloud0Density = 0.95f;
+                    clouds.cloud0Erosion = 0.55f; clouds.cloud0Warp = 0.25f; clouds.cloud0Lighting = 0.14f;
+                    clouds.cloud1Density = 0.30f; clouds.cloud1Thickness = 0.60f; clouds.cloud1Scale = 9f;
+                    clouds.cloud1Lighting = 0.30f;
+                    clouds.cloud2Density = 0.015f; clouds.cloud2Thickness = 0.45f;
+                    sunShaftStrength = 0.85f; cloudShadowStrength = 0.35f;
                     break;
                 default:
                     throw new ArgumentException(

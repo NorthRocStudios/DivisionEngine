@@ -355,14 +355,88 @@ namespace DivisionEngine.Editor
                 MathF.Abs(defaults.oceanWaterScattering.z - 0.018f) < 1e-5f &&
                 MathF.Abs(defaults.oceanWaterMaxPathM - 200f) < 1e-5f &&
                 MathF.Abs(defaults.oceanSssStrength - 0.10f) < 1e-5f &&
+                MathF.Abs(defaults.oceanSssTint.x - 0.08850684f) < 1e-5f &&
+                MathF.Abs(defaults.oceanSssTint.y - 0.497f) < 1e-5f &&
+                MathF.Abs(defaults.oceanSssTint.z - 0.45615074f) < 1e-5f &&
+                MathF.Abs(defaults.oceanSssBase - 0f) < 1e-5f &&
+                MathF.Abs(defaults.oceanSssSun - 1.7f) < 1e-5f &&
+                MathF.Abs(defaults.oceanSssSunFallOff - 5f) < 1e-5f &&
                 MathF.Abs(defaults.oceanFresnelCap - 0.70f) < 1e-5f &&
                 MathF.Abs(defaults.oceanReflectionRoughness - 0.35f) < 1e-5f &&
+                defaults.oceanSsrEnabled &&
+                MathF.Abs(defaults.oceanSsrStrength - 1f) < 1e-5f &&
+                MathF.Abs(defaults.oceanSsrMaxDistanceM - 1000f) < 1e-5f &&
+                MathF.Abs(defaults.oceanFoam - 0f) < 1e-5f &&
+                MathF.Abs(defaults.oceanFoamPatchScaleM - 16f) < 1e-5f &&
+                MathF.Abs(defaults.oceanFoamCapScaleM - 2.2f) < 1e-5f &&
+                MathF.Abs(defaults.oceanFoamMaxDistanceM - 140f) < 1e-5f &&
+                MathF.Abs(defaults.oceanFoamResidual - 0f) < 1e-5f &&
+                // Persistent foam state (Plan A) is opt-in and off by default.
+                !defaults.oceanFoamState &&
+                MathF.Abs(defaults.oceanFoamStateCoverage - 0.65f) < 1e-5f &&
+                MathF.Abs(defaults.oceanFoamStateFadePerS - 0.8f) < 1e-5f &&
+                MathF.Abs(defaults.oceanFoamStateStrength - 1.3f) < 1e-5f &&
+                MathF.Abs(defaults.oceanFoamStateFlow - 1f) < 1e-5f &&
                 defaults.oceanOpticsVersion == 1 &&
                 defaults.oceanSunGlitterEnabled &&
                 MathF.Abs(defaults.oceanSunGlitterStrength - 0.5714286f) < 1e-5f &&
                 MathF.Abs(defaults.oceanSunGlitterClamp - 46f) < 1e-5f;
             Check("OceanSettings defaults match WaterTest3 (enabled/High/Auto, Hs 1.1739/JONSWAP, swell 139.09/58.33, colours, sun glitter 0.571/46)", defaultsOk);
             ok &= defaultsOk;
+
+            // SDF-depth SSR controls: defaults + CLI parse/clamp/echo + --no-ocean-ssr alias.
+            WorldManager.CreateDefaultWorld(makeCurrent: true);
+            OceanSettings ssrSettings = FindOceanSettings(WorldManager.CurrentWorld!)!;
+            string ssrEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-ssr-strength", "0.6", "--ocean-ssr-max-distance", "320"]));
+            bool ssrParseOk = ssrSettings.oceanSsrEnabled &&
+                MathF.Abs(ssrSettings.oceanSsrStrength - 0.6f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanSsrMaxDistanceM - 320f) < 1e-5f &&
+                ssrEcho.Contains("ssr=on ssrStrength=0.60 ssrMaxDist=320", StringComparison.Ordinal);
+            Check("CLI --ocean-ssr-strength/--ocean-ssr-max-distance parse, clamp and echo; SSR on by default", ssrParseOk);
+            ok &= ssrParseOk;
+            string ssrOffEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(["--ocean", "on", "--no-ocean-ssr"]));
+            bool ssrOffOk = !ssrSettings.oceanSsrEnabled && ssrOffEcho.Contains("ssr=off", StringComparison.Ordinal);
+            Check("--no-ocean-ssr disables SSR and echoes ssr=off", ssrOffOk);
+            ok &= ssrOffOk;
+
+            // Persistent foam state (Plan A) CLI controls: new oceanFoamState* flags only.
+            string stateEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-foam-state", "on", "--ocean-foam-state-coverage", "0.45",
+                 "--ocean-foam-state-fade", "1.1", "--ocean-foam-state-strength", "1.5", "--ocean-foam-state-flow", "0.5"]));
+            bool stateParseOk = ssrSettings.oceanFoamState &&
+                MathF.Abs(ssrSettings.oceanFoamStateCoverage - 0.45f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanFoamStateFadePerS - 1.1f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanFoamStateStrength - 1.5f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanFoamStateFlow - 0.5f) < 1e-5f &&
+                stateEcho.Contains("foamState=on foamStateCoverage=0.45 foamStateFade=1.10 foamStateStrength=1.50 foamStateFlow=0.50", StringComparison.Ordinal);
+            Check("CLI --ocean-foam-state* parse, clamp and echo; persistent state opt-in", stateParseOk);
+            ok &= stateParseOk;
+            string stateOffEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(["--ocean", "on", "--no-ocean-foam-state"]));
+            bool stateOffOk = !ssrSettings.oceanFoamState && stateOffEcho.Contains("foamState=off", StringComparison.Ordinal);
+            Check("--no-ocean-foam-state disables the persistent state and echoes foamState=off", stateOffOk);
+            ok &= stateOffOk;
+
+            // SSS is the Crest ScatterColour approximation (base 0, Jacobian-pinch mask); the
+            // small-caps foam fields are CLI-authorable. Verify parse/clamp/echo for both.
+            string lookEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-sss-strength", "0.2", "--ocean-sss-tint", "0.1,0.5,0.45",
+                 "--ocean-sss-base", "0.1", "--ocean-sss-sun", "2.0", "--ocean-sss-sun-falloff", "6",
+                 "--ocean-foam", "0.7", "--ocean-foam-cap-scale", "4.5", "--ocean-foam-max-distance", "220"]));
+            bool lookParseOk = MathF.Abs(ssrSettings.oceanSssStrength - 0.2f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanSssTint.x - 0.1f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanSssTint.y - 0.5f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanSssTint.z - 0.45f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanSssBase - 0.1f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanSssSun - 2.0f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanSssSunFallOff - 6f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanFoam - 0.7f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanFoamCapScaleM - 4.5f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanFoamMaxDistanceM - 220f) < 1e-5f &&
+                lookEcho.Contains("sssTint=0.100,0.500,0.450 sssBase=0.10 sssSun=2.00 sssFalloff=6.00", StringComparison.Ordinal) &&
+                lookEcho.Contains("foamCap=4.5 foamMaxDist=220", StringComparison.Ordinal);
+            Check("CLI --ocean-sss-* and --ocean-foam-cap-scale/max-distance parse, clamp and echo", lookParseOk);
+            ok &= lookParseOk;
 
             FieldInfo? waveScaleField = typeof(OceanSettings).GetField(nameof(OceanSettings.oceanWaveScale));
             DisplayNameAttribute? waveScaleLabel = waveScaleField?.GetCustomAttribute<DisplayNameAttribute>();
@@ -416,9 +490,55 @@ namespace DivisionEngine.Editor
                 OceanCurves.IsIdentity(presetSettings.oceanSpectrumWavelengthCurve) &&
                 presetSettings.oceanWaveScale == 1f &&
                 MathF.Abs(presetSettings.oceanWaveHeight - 3.0f) < 1e-5f &&
+                MathF.Abs(presetSettings.oceanFoam - 0.80f) < 1e-5f &&
+                MathF.Abs(presetSettings.oceanFoamCoverage - 0.12f) < 1e-5f &&
+                MathF.Abs(presetSettings.oceanFoamResidual - 0f) < 1e-5f &&
+                MathF.Abs(presetSettings.oceanFoamCapScaleM - 2.2f) < 1e-5f &&
+                MathF.Abs(presetSettings.oceanFoamMaxDistanceM - 140f) < 1e-5f &&
                 presetSettings.oceanSpectrumModel == OceanSpectrumModel.PiersonMoskowitz;
             Check("OceanWavePresets.Apply sets tuned swell/storm scales, resets curves and keeps calibrated Hs", presetResetOk);
             ok &= presetResetOk;
+
+            // windsea: the opt-in screenshot-led open-sea preset carries its own look fields
+            // and keeps the previous presets' default look when switched back.
+            OceanSettings windseaSettings = new();
+            OceanWavePresets.Apply(windseaSettings, "windsea");
+            bool windseaPresetOk = MathF.Abs(windseaSettings.oceanWaveHeight - 1.6f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanSwellHeightM - 0.55f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanSwellPeriodS - 8.5f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanWindSpeed - 8.0f) < 1e-5f &&
+                windseaSettings.oceanSpectrumModel == OceanSpectrumModel.Jonswap &&
+                MathF.Abs(windseaSettings.oceanSpectrumAlignment - 0.65f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanSpectrumTurbulence - 0.22f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanSpectrumChop - 1.10f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanSpectrumGainDetail - 2.1f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanSpectrumNormalGain - 1.65f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanReflectionGain - 0.65f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanFresnelCap - 0.55f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanReflectionRoughness - 0.5f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanSunHighlightStrength - 0.18f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanSssStrength - 0.0f) < 1e-5f &&
+                !windseaSettings.oceanSunGlitterEnabled &&
+                MathF.Abs(windseaSettings.oceanFoam - 0f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanDeepColor.x - 0.045f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanDeepColor.y - 0.26f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanDeepColor.z - 1.65f) < 1e-5f;
+            Check("OceanWavePresets.Apply windsea sets screenshot-led sea state and look fields", windseaPresetOk);
+            ok &= windseaPresetOk;
+
+            OceanWavePresets.Apply(windseaSettings, "swell");
+            bool windseaResetOk = MathF.Abs(windseaSettings.oceanSpectrumNormalGain - 1.35f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanReflectionGain - 1.1f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanFresnelCap - 0.70f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanReflectionRoughness - 0.35f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanSunHighlightStrength - 1.5f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanSssStrength - 0.10f) < 1e-5f &&
+                windseaSettings.oceanSunGlitterEnabled &&
+                MathF.Abs(windseaSettings.oceanDeepColor.x - 0.12f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanDeepColor.y - 0.30f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanDeepColor.z - 0.55f) < 1e-5f;
+            Check("OceanWavePresets.Apply restores the default look when switching away from windsea", windseaResetOk);
+            ok &= windseaResetOk;
 
             // CPU setup: identity fast path, amplitude curve targets/seaAmp, wavelength curve +
             // anisotropic scale axes, effective lambda min and detail slope compensation.
@@ -640,7 +760,13 @@ namespace DivisionEngine.Editor
                 MathF.Abs(retiredLoaded.oceanDeepColor.x - 0.03f) < 1e-5f &&
                 MathF.Abs(retiredLoaded.oceanDeepColor.y - 0.07f) < 1e-5f &&
                 MathF.Abs(retiredLoaded.oceanDeepColor.z - 0.09f) < 1e-5f &&
-                retiredLoaded.oceanOpticsVersion == 1;
+                retiredLoaded.oceanOpticsVersion == 1 &&
+                MathF.Abs(retiredLoaded.oceanFoam - 0f) < 1e-5f &&
+                MathF.Abs(retiredLoaded.oceanSssBase - 0f) < 1e-5f &&
+                MathF.Abs(retiredLoaded.oceanSssStrength - 0.10f) < 1e-5f &&
+                // Retired foam-advection keys must never activate the new Plan A state.
+                !retiredLoaded.oceanFoamState &&
+                MathF.Abs(retiredLoaded.oceanFoamStateCoverage - 0.65f) < 1e-5f;
             Check("old saves with 53 retired keys load, keep kept fields and migrate the optics deep colour", retiredOk);
             ok &= retiredOk;
 

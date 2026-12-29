@@ -170,6 +170,12 @@ namespace DivisionEngine.Components
         [Range(0.1f, 1f)] public float oceanFresnelCap = 0.70f;
         [Tooltip("Distance/wind sky-reflection roughness 0..1: blurs the sky reflection with distance (0 = crisp mirror LUT).")]
         [Range(0f, 1f)] public float oceanReflectionRoughness = 0.35f;
+        [Tooltip("Trace screen-space reflections of terrain and SDF objects from the pre-water depth/colour snapshot; the sky LUT remains the fallback when a ray misses.")]
+        public bool oceanSsrEnabled = true;
+        [Tooltip("Strength of the screen-space reflection when a trace hits terrain/objects (0..1; 0 = sky LUT only).")]
+        [Range(0f, 1f)] public float oceanSsrStrength = 1f;
+        [Tooltip("Maximum screen-space reflection ray length in metres before falling back to the sky LUT.")]
+        [Range(10f, 2000f)] public float oceanSsrMaxDistanceM = 1000f;
         [Tooltip("Deep-water scatter color used by the Beer-Lambert body (linear RGB, multiplied by the light term; values above 1 are valid for bright/midday looks; alpha ignored).")]
         [Color(false)] public float4 oceanDeepColor = new float4(0.12f, 0.30f, 0.55f, 1f);
         [Tooltip("Scale on the GGX sun highlight; 0 removes the sun glint.")]
@@ -194,8 +200,16 @@ namespace DivisionEngine.Components
         public float3 oceanWaterScattering = new float3(0.010f, 0.014f, 0.018f);
         [Tooltip("Cap on the in-water ray path length in metres.")]
         [Range(1f, 400f)] public float oceanWaterMaxPathM = 200f;
-        [Tooltip("Crest subsurface-scattering strength (backlit wave-peak glow); 0.02 = old subtle, 0.06-0.15 = Crest-strength.")]
+        [Tooltip("Global art scale on the Crest subsurface-scattering term (0 disables SSS; 0.10 = calibrated default, 1.0 = raw Crest material scale).")]
         [Range(0f, 0.5f)] public float oceanSssStrength = 0.10f;
+        [Tooltip("Crest SSS tint (Crest _SubSurfaceColour; linear RGB).")]
+        [Color(false)] public float4 oceanSssTint = new float4(0.08850684f, 0.497f, 0.45615074f, 1f);
+        [Tooltip("Non-directional SSS base (Crest _SubSurfaceBase; 0 = off by default).")]
+        [Range(0f, 4f)] public float oceanSssBase = 0f;
+        [Tooltip("Directional/backlit SSS strength (Crest _SubSurfaceSun; default 1.7).")]
+        [Range(0f, 10f)] public float oceanSssSun = 1.7f;
+        [Tooltip("Backlight falloff power (Crest _SubSurfaceSunFallOff; default 5).")]
+        [Range(1f, 16f)] public float oceanSssSunFallOff = 5f;
         // Internal save-migration marker: 0 (or missing) = a pre-optics-unification world
         // whose oceanDeepColor/oceanWaterDeepColor were authored for the old body blend.
         // Set to 1 on save; Deserialize migrates old values to the single bright scatter
@@ -203,8 +217,8 @@ namespace DivisionEngine.Components
         [HideInEditor] [EndFoldout] public int oceanOpticsVersion = 1;
 
         [Foldout("Crest Foam")]
-        [Tooltip("Master foam strength; 0 skips the foam path.")]
-        [Range(0f, 1f)] public float oceanFoam = 1f;
+        [Tooltip("Master foam strength; 0 skips the foam path. Default 0 = clean open-sea water for new/default worlds; enable explicitly for whitecaps.")]
+        [Range(0f, 1f)] public float oceanFoam = 0f;
         [Tooltip("Optional threshold on the combined breaking source (c0/c1 fold, crest x steepness, c2 micro-froth) before coverage; 0 = off.")]
         [Range(0f, 1f)] public float oceanFoamThreshold = 0f;
         [Tooltip("Softness of the optional foam threshold; only used when the threshold is above 0.")]
@@ -218,7 +232,7 @@ namespace DivisionEngine.Components
         [Tooltip("Shaded normal-slope magnitude where the slope breaking source saturates (default .90).")]
         [Range(0.05f, 3f)] public float oceanFoamSlopeFull = 0.90f;
         [Tooltip("World-anchored patch/group noise scale in metres; larger = larger foam patches.")]
-        [Range(5f, 200f)] public float oceanFoamPatchScaleM = 35f;
+        [Range(5f, 200f)] public float oceanFoamPatchScaleM = 16f;
         [Tooltip("Base lace Worley cell size in metres; larger = broader lace (octaves scale from this).")]
         [Range(0.5f, 30f)] public float oceanFoamDetailScaleM = 1.4f;
         [Tooltip("Lace and erosion strength; 0 = smooth crest lobes, .9 = full lacy breakup.")]
@@ -226,11 +240,27 @@ namespace DivisionEngine.Components
         [Tooltip("Wind-aligned stretch of the lace pattern: 1 = round, 3 = 3x longer along the wind.")]
         [Range(1f, 8f)] public float oceanFoamWindStretch = 3f;
         [Tooltip("Near-field surface bubble and air-pocket layer strength; 0 = off. Visual only.")]
-        [Range(0f, 1f)] public float oceanFoamBubbles = 0.3f;
+        [Range(0f, 1f)] public float oceanFoamBubbles = 0.45f;
+        [Tooltip("Local cap-breakup cell size in metres for the small-caps foam model; caps are bounded to roughly this scale so broad sheets do not form.")]
+        [Range(1f, 20f)] public float oceanFoamCapScaleM = 2.2f;
+        [Tooltip("Foam fade-out distance in metres: foam disappears smoothly toward this range (0.45x..1x) so distant foam cannot collapse into low-res bands.")]
+        [Range(20f, 1000f)] public float oceanFoamMaxDistanceM = 140f;
+        [Tooltip("Legacy stateless residual source (older handoff-09 veil). Default 0 = off; the small-caps model no longer renders the broad translucent veil from this term.")]
+        [Range(0f, 1f)] public float oceanFoamResidual = 0f;
         [Tooltip("Terrain shoreline foam strength at the waterline; 0 = off. Terrain only, never SDF primitives.")]
         [Range(0f, 1f)] public float oceanShoreFoam = 0.5f;
         [Tooltip("Terrain shoreline foam band depth in metres of vertical water column (default 2).")]
-        [Range(0.2f, 10f)] [EndFoldout] public float oceanFoamShoreDepthM = 2f;
+        [Range(0.2f, 10f)] public float oceanFoamShoreDepthM = 2f;
+        [Tooltip("Opt-in bounded persistent foam state (Plan A): advects and fades a camera-following world-anchored foam field (High 1024^2/256 m, Medium 512^2/128 m) built from the raw FFT displacement Jacobian, composited with the sharp threshold/runtime lace/black-point feather. Off = the existing stateless foam path is used byte-exactly.")]
+        public bool oceanFoamState = false;
+        [Tooltip("Persistent foam raw-Jacobian threshold 0..1 (Crest _WaveFoamCoverage; foam is sourced where J < coverage - unresolvedVariance). Lower = more whitecaps.")]
+        [Range(0f, 1f)] public float oceanFoamStateCoverage = 0.65f;
+        [Tooltip("Persistent foam fade rate in 1/s (Crest _FoamFadeRate; 0.8 = reference).")]
+        [Range(0.05f, 4f)] public float oceanFoamStateFadePerS = 0.8f;
+        [Tooltip("Persistent foam source strength: the 5*dt whitecap injection is multiplied by this (Crest _WaveFoamStrength).")]
+        [Range(0f, 5f)] public float oceanFoamStateStrength = 1.3f;
+        [Tooltip("Persistent foam advection gain on the wind-drift flow (0 = stationary foam, 1 = default).")]
+        [Range(0f, 4f)] [EndFoldout] public float oceanFoamStateFlow = 1f;
 
         [Foldout("Sun Glitter")]
         [Tooltip("Enable Cox-Munk wind-slope sun glitter. On by default (WaterTest3); off uses the distance-widened GGX highlight.")]
@@ -323,6 +353,9 @@ namespace DivisionEngine.Components
             oceanReflectionGain = oceanReflectionGain,
             oceanFresnelCap = oceanFresnelCap,
             oceanReflectionRoughness = oceanReflectionRoughness,
+            oceanSsrEnabled = oceanSsrEnabled,
+            oceanSsrStrength = oceanSsrStrength,
+            oceanSsrMaxDistanceM = oceanSsrMaxDistanceM,
             oceanDeepColor = oceanDeepColor,
             oceanSunHighlightStrength = oceanSunHighlightStrength,
             oceanShoreDepth = oceanShoreDepth,
@@ -334,6 +367,10 @@ namespace DivisionEngine.Components
             oceanWaterScattering = oceanWaterScattering,
             oceanWaterMaxPathM = oceanWaterMaxPathM,
             oceanSssStrength = oceanSssStrength,
+            oceanSssTint = oceanSssTint,
+            oceanSssBase = oceanSssBase,
+            oceanSssSun = oceanSssSun,
+            oceanSssSunFallOff = oceanSssSunFallOff,
             oceanOpticsVersion = oceanOpticsVersion,
             oceanFoam = oceanFoam,
             oceanFoamThreshold = oceanFoamThreshold,
@@ -344,11 +381,19 @@ namespace DivisionEngine.Components
             oceanFoamSlopeFull = oceanFoamSlopeFull,
             oceanFoamPatchScaleM = oceanFoamPatchScaleM,
             oceanFoamDetailScaleM = oceanFoamDetailScaleM,
+            oceanFoamCapScaleM = oceanFoamCapScaleM,
+            oceanFoamMaxDistanceM = oceanFoamMaxDistanceM,
             oceanFoamDetailStrength = oceanFoamDetailStrength,
             oceanFoamWindStretch = oceanFoamWindStretch,
             oceanFoamBubbles = oceanFoamBubbles,
+            oceanFoamResidual = oceanFoamResidual,
             oceanShoreFoam = oceanShoreFoam,
             oceanFoamShoreDepthM = oceanFoamShoreDepthM,
+            oceanFoamState = oceanFoamState,
+            oceanFoamStateCoverage = oceanFoamStateCoverage,
+            oceanFoamStateFadePerS = oceanFoamStateFadePerS,
+            oceanFoamStateStrength = oceanFoamStateStrength,
+            oceanFoamStateFlow = oceanFoamStateFlow,
             oceanSunGlitterEnabled = oceanSunGlitterEnabled,
             oceanSunGlitterStrength = oceanSunGlitterStrength,
             oceanSunGlitterClamp = oceanSunGlitterClamp,

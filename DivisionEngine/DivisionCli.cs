@@ -1305,6 +1305,40 @@ namespace DivisionEngine.Editor
                     break;
                 }
             }
+
+            // Look-dev atmosphere/sun overrides. These set existing Environment fields after
+            // the sky preset so exposure/sun/glitter tuning can be A/B'd without rebuilding.
+            // Defaults and presets are untouched when the flags are absent.
+            if (env != null)
+            {
+                float? atmExposure = GetOptionalFloat(args, "--atmosphere-exposure");
+                if (atmExposure is not null) env.atmosphereExposure = System.Math.Clamp(atmExposure.Value, 0.5f, 64f);
+                float? atmAerosol = GetOptionalFloat(args, "--atmosphere-aerosol");
+                if (atmAerosol is not null) env.atmosphereAerosol = System.Math.Clamp(atmAerosol.Value, 0f, 5f);
+                float? atmOzone = GetOptionalFloat(args, "--atmosphere-ozone");
+                if (atmOzone is not null) env.atmosphereOzone = System.Math.Clamp(atmOzone.Value, 0f, 5f);
+                float? atmMulti = GetOptionalFloat(args, "--atmosphere-multiscatter");
+                if (atmMulti is not null) env.atmosphereMultiScatter = System.Math.Clamp(atmMulti.Value, 0f, 3f);
+                float? atmAlbedo = GetOptionalFloat(args, "--atmosphere-ground-albedo");
+                if (atmAlbedo is not null) env.atmosphereGroundAlbedo = System.Math.Clamp(atmAlbedo.Value, 0f, 1f);
+                float? sunIntensity = GetOptionalFloat(args, "--sun-intensity");
+                if (sunIntensity is not null) env.sunIntensity = System.Math.Clamp(sunIntensity.Value, 0f, 64f);
+                float? sunDisc = GetOptionalFloat(args, "--sun-disc-size");
+                if (sunDisc is not null) env.sunDiscSize = System.Math.Clamp(sunDisc.Value, 0.001f, 0.2f);
+                float? sunFalloff = GetOptionalFloat(args, "--sun-falloff");
+                if (sunFalloff is not null) env.sunFalloff = System.Math.Clamp(sunFalloff.Value, 0.001f, 0.2f);
+                string? sunColorText = GetOptionalString(args, "--sun-color");
+                if (sunColorText is not null)
+                {
+                    string[] parts = sunColorText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    if (parts.Length != 3 ||
+                        !float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float sr) ||
+                        !float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float sg) ||
+                        !float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float sb))
+                        throw new ArgumentException("--sun-color expects r,g,b.");
+                    env.sunColor = new float4(System.Math.Clamp(sr, 0f, 4f), System.Math.Clamp(sg, 0f, 4f), System.Math.Clamp(sb, 0f, 4f), 1f);
+                }
+            }
         }
 
         /// <summary>
@@ -1365,20 +1399,24 @@ namespace DivisionEngine.Editor
             "--ocean-wave-ao", "--ocean-cloud-shadow",
             "--ocean-reflection", "--no-ocean-reflection", "--ocean-reflection-gain",
             "--ocean-fresnel-cap", "--ocean-reflection-roughness",
+            "--ocean-ssr", "--no-ocean-ssr", "--ocean-ssr-strength", "--ocean-ssr-max-distance",
             "--ocean-deep-color", "--ocean-sun-highlight-strength", "--ocean-debug",
             "--ocean-scene", "--ocean-time",
             "--ocean-sea-state", "--ocean-gust-strength", "--ocean-gust-rate", "--ocean-foam-coverage",
             "--ocean-shore-depth", "--no-ocean-shore-depth", "--ocean-shallow-tint",
             "--ocean-shallow-depth", "--ocean-shallow-color", "--ocean-shore-fade",
             "--ocean-water-absorption", "--ocean-water-scattering", "--ocean-water-max-path",
-            "--ocean-sss-strength",
+            "--ocean-sss-strength", "--ocean-sss-tint", "--ocean-sss-base", "--ocean-sss-sun", "--ocean-sss-sun-falloff",
             "--ocean-depth-far",
             "--ocean-foam", "--no-ocean-foam", "--ocean-foam-threshold", "--ocean-foam-softness",
             "--ocean-foam-crest-start", "--ocean-foam-crest-span", "--ocean-foam-slope-start",
             "--ocean-foam-slope-full", "--ocean-foam-patch-scale", "--ocean-foam-detail-scale",
             "--ocean-foam-detail-strength",
-            "--ocean-foam-wind-stretch", "--ocean-foam-bubbles",
+            "--ocean-foam-wind-stretch", "--ocean-foam-bubbles", "--ocean-foam-residual",
+            "--ocean-foam-cap-scale", "--ocean-foam-max-distance",
             "--ocean-shore-foam", "--ocean-foam-shore-depth",
+            "--ocean-foam-state", "--no-ocean-foam-state", "--ocean-foam-state-coverage",
+            "--ocean-foam-state-fade", "--ocean-foam-state-strength", "--ocean-foam-state-flow",
             "--ocean-sun-glitter", "--ocean-glitter", "--no-ocean-sun-glitter", "--no-ocean-glitter",
             "--ocean-sun-glitter-strength", "--ocean-sun-glitter-clamp", "--ocean-wind-roughness",
         ];
@@ -1507,7 +1545,7 @@ namespace DivisionEngine.Editor
             if (presetText is not null)
             {
                 string normalizedPreset = OceanWavePresets.Normalize(presetText)
-                    ?? throw new ArgumentException($"--ocean-preset expects calm, breeze, swell or storm, got '{presetText}'.");
+                    ?? throw new ArgumentException($"--ocean-preset expects one of {string.Join(", ", OceanWavePresets.Names)}, got '{presetText}'.");
                 OceanWavePresets.Apply(ocean, normalizedPreset);
                 presetEcho = normalizedPreset;
             }
@@ -1708,6 +1746,17 @@ namespace DivisionEngine.Editor
             if (reflRoughText is not null)
                 ocean.oceanReflectionRoughness = ParseOceanFloat("--ocean-reflection-roughness", reflRoughText, 0f, 1f);
 
+            // SDF-depth screen-space reflection: on/off switch, hit strength and ray length.
+            string? ssrText = GetOceanOptionValue(args, "--ocean-ssr");
+            if (ssrText is not null) ocean.oceanSsrEnabled = ParseOceanToggle("--ocean-ssr", ssrText);
+            if (HasFlag(args, "--no-ocean-ssr")) ocean.oceanSsrEnabled = false;
+            string? ssrStrengthText = GetOceanOptionValue(args, "--ocean-ssr-strength");
+            if (ssrStrengthText is not null)
+                ocean.oceanSsrStrength = ParseOceanFloat("--ocean-ssr-strength", ssrStrengthText, 0f, 1f);
+            string? ssrMaxDistanceText = GetOceanOptionValue(args, "--ocean-ssr-max-distance");
+            if (ssrMaxDistanceText is not null)
+                ocean.oceanSsrMaxDistanceM = ParseOceanFloat("--ocean-ssr-max-distance", ssrMaxDistanceText, 10f, 2000f);
+
             string? deepColorText = GetOceanOptionValue(args, "--ocean-deep-color");
             if (deepColorText is not null)
             {
@@ -1737,8 +1786,8 @@ namespace DivisionEngine.Editor
             if (oceanDebugText is not null)
             {
                 if (!int.TryParse(oceanDebugText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int oceanDebugView))
-            throw new ArgumentException($"--ocean-debug expects an integer 0..7 for the rebuilt ocean, got '{oceanDebugText}'.");
-            RenderPipeline.OceanDebugView = System.Math.Clamp(oceanDebugView, 0, 7);
+            throw new ArgumentException($"--ocean-debug expects an integer 0..8 for the rebuilt ocean, got '{oceanDebugText}'.");
+            RenderPipeline.OceanDebugView = System.Math.Clamp(oceanDebugView, 0, 8);
             }
 
             // --ocean-time pins the ocean clock and the sea-state gust; the static is
@@ -1815,6 +1864,18 @@ namespace DivisionEngine.Editor
             string? sssStrengthText = GetOceanOptionValue(args, "--ocean-sss-strength");
             if (sssStrengthText is not null)
                 ocean.oceanSssStrength = ParseOceanFloat("--ocean-sss-strength", sssStrengthText, 0f, 0.5f);
+            string? sssTintText = GetOceanOptionValue(args, "--ocean-sss-tint");
+            if (sssTintText is not null)
+                ocean.oceanSssTint = new float4(ParseOceanVector3("--ocean-sss-tint", sssTintText, 0f, 4f), 1f);
+            string? sssBaseText = GetOceanOptionValue(args, "--ocean-sss-base");
+            if (sssBaseText is not null)
+                ocean.oceanSssBase = ParseOceanFloat("--ocean-sss-base", sssBaseText, 0f, 4f);
+            string? sssSunText = GetOceanOptionValue(args, "--ocean-sss-sun");
+            if (sssSunText is not null)
+                ocean.oceanSssSun = ParseOceanFloat("--ocean-sss-sun", sssSunText, 0f, 10f);
+            string? sssFalloffText = GetOceanOptionValue(args, "--ocean-sss-sun-falloff");
+            if (sssFalloffText is not null)
+                ocean.oceanSssSunFallOff = ParseOceanFloat("--ocean-sss-sun-falloff", sssFalloffText, 1f, 16f);
 
             // Validation-only measurement aid: --ocean-depth-far <m> sets the active
             // camera's far clip for a depth-band capture. debug2 stores depth as 8-bit
@@ -1870,12 +1931,40 @@ namespace DivisionEngine.Editor
             string? foamBubblesText = GetOceanOptionValue(args, "--ocean-foam-bubbles");
             if (foamBubblesText is not null)
                 ocean.oceanFoamBubbles = ParseOceanFloat("--ocean-foam-bubbles", foamBubblesText, 0f, 1f);
+            string? foamResidualText = GetOceanOptionValue(args, "--ocean-foam-residual");
+            if (foamResidualText is not null)
+                ocean.oceanFoamResidual = ParseOceanFloat("--ocean-foam-residual", foamResidualText, 0f, 1f);
+            string? foamCapScaleText = GetOceanOptionValue(args, "--ocean-foam-cap-scale");
+            if (foamCapScaleText is not null)
+                ocean.oceanFoamCapScaleM = ParseOceanFloat("--ocean-foam-cap-scale", foamCapScaleText, 1f, 20f);
+            string? foamMaxDistanceText = GetOceanOptionValue(args, "--ocean-foam-max-distance");
+            if (foamMaxDistanceText is not null)
+                ocean.oceanFoamMaxDistanceM = ParseOceanFloat("--ocean-foam-max-distance", foamMaxDistanceText, 20f, 1000f);
             string? shoreFoamText = GetOceanOptionValue(args, "--ocean-shore-foam");
             if (shoreFoamText is not null)
                 ocean.oceanShoreFoam = ParseOceanFloat("--ocean-shore-foam", shoreFoamText, 0f, 1f);
             string? foamShoreDepthText = GetOceanOptionValue(args, "--ocean-foam-shore-depth");
             if (foamShoreDepthText is not null)
                 ocean.oceanFoamShoreDepthM = ParseOceanFloat("--ocean-foam-shore-depth", foamShoreDepthText, 0.2f, 10f);
+            // Opt-in bounded persistent foam state (Plan A): new oceanFoamState* names only;
+            // the retired oceanFoamAdvect*/Decay/Diffusion/WindDrift/Orbital/Domain/Inject
+            // families above stay ignored so old saves cannot activate the state.
+            string? foamStateText = GetOceanOptionValue(args, "--ocean-foam-state");
+            if (foamStateText is not null)
+                ocean.oceanFoamState = ParseOceanToggle("--ocean-foam-state", foamStateText);
+            if (HasFlag(args, "--no-ocean-foam-state")) ocean.oceanFoamState = false;
+            string? foamStateCoverageText = GetOceanOptionValue(args, "--ocean-foam-state-coverage");
+            if (foamStateCoverageText is not null)
+                ocean.oceanFoamStateCoverage = ParseOceanFloat("--ocean-foam-state-coverage", foamStateCoverageText, 0f, 1f);
+            string? foamStateFadeText = GetOceanOptionValue(args, "--ocean-foam-state-fade");
+            if (foamStateFadeText is not null)
+                ocean.oceanFoamStateFadePerS = ParseOceanFloat("--ocean-foam-state-fade", foamStateFadeText, 0.05f, 4f);
+            string? foamStateStrengthText = GetOceanOptionValue(args, "--ocean-foam-state-strength");
+            if (foamStateStrengthText is not null)
+                ocean.oceanFoamStateStrength = ParseOceanFloat("--ocean-foam-state-strength", foamStateStrengthText, 0f, 5f);
+            string? foamStateFlowText = GetOceanOptionValue(args, "--ocean-foam-state-flow");
+            if (foamStateFlowText is not null)
+                ocean.oceanFoamStateFlow = ParseOceanFloat("--ocean-foam-state-flow", foamStateFlowText, 0f, 4f);
 
             // Sun glitter block: enabled switch (alias --ocean-glitter), strength and clamp.
             string? sunGlitterText = GetOceanOptionValue(args, "--ocean-sun-glitter");
@@ -1898,7 +1987,7 @@ namespace DivisionEngine.Editor
                 ? RenderPipeline.OceanTimeOverride.Value.ToString("F3", CultureInfo.InvariantCulture)
                 : "auto";
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "ocean: enabled={0} quality={1} level={2:F2} seed={3} timeScale={4:F3} waveScale={5:F3} waveHeight={6:F3} windDirectionDeg={7:F1} windSpeed={8:F1} reflection={9} reflectionGain={10:F3} deepColor={11:F3},{12:F3},{13:F3} sunHighlight={14:F3} scene={15} debug={16} time={17} shore={18} shallow={19:F2} shallowDepth={20:F1} shallowColor={21:F3},{22:F3},{23:F3} shoreFade={24:F2} abs={25:F3},{26:F3},{27:F3} scat={28:F3},{29:F3},{30:F3} maxPath={31:F0} foam={32:F2} thr={33:F2} soft={34:F2} crest={35:F2}..{36:F2} slope={37:F2}..{38:F2} patch={39:F0} detail={40:F1} detailStrength={41:F2} windStretch={42:F2} bubbles={43:F2} shoreFoam={44:F2} shoreDepth={45:F1} sunGlitter={46} strength={47:F2} clamp={48:F0} windRoughness={49:F2} fresnelCap={50:F2} reflRough={51:F2} sss={52:F2}",
+                "ocean: enabled={0} quality={1} level={2:F2} seed={3} timeScale={4:F3} waveScale={5:F3} waveHeight={6:F3} windDirectionDeg={7:F1} windSpeed={8:F1} reflection={9} reflectionGain={10:F3} deepColor={11:F3},{12:F3},{13:F3} sunHighlight={14:F3} scene={15} debug={16} time={17} shore={18} shallow={19:F2} shallowDepth={20:F1} shallowColor={21:F3},{22:F3},{23:F3} shoreFade={24:F2} abs={25:F3},{26:F3},{27:F3} scat={28:F3},{29:F3},{30:F3} maxPath={31:F0} foam={32:F2} thr={33:F2} soft={34:F2} crest={35:F2}..{36:F2} slope={37:F2}..{38:F2} patch={39:F0} detail={40:F1} detailStrength={41:F2} windStretch={42:F2} bubbles={43:F2} shoreFoam={44:F2} shoreDepth={45:F1} sunGlitter={46} strength={47:F2} clamp={48:F0} windRoughness={49:F2} fresnelCap={50:F2} reflRough={51:F2} sss={52:F2} ssr={53} ssrStrength={54:F2} ssrMaxDist={55:F0} foamResidual={56:F2} foamState={57} foamStateCoverage={58:F2} foamStateFade={59:F2} foamStateStrength={60:F2} foamStateFlow={61:F2} sssTint={62:F3},{63:F3},{64:F3} sssBase={65:F2} sssSun={66:F2} sssFalloff={67:F2} foamCap={68:F1} foamMaxDist={69:F0}",
                 ocean.oceanEnabled ? "true" : "false", ocean.oceanQuality, ocean.oceanLevel,
                 ocean.oceanSeed, ocean.oceanTimeScale, ocean.oceanWaveScale,
                 ocean.oceanWaveHeight, ocean.oceanWindDirectionDeg, ocean.oceanWindSpeed,
@@ -1917,7 +2006,14 @@ namespace DivisionEngine.Editor
                 ocean.oceanFoamPatchScaleM, ocean.oceanFoamDetailScaleM, ocean.oceanFoamDetailStrength,
                 ocean.oceanFoamWindStretch, ocean.oceanFoamBubbles, ocean.oceanShoreFoam, ocean.oceanFoamShoreDepthM,
                 ocean.oceanSunGlitterEnabled ? "on" : "off", ocean.oceanSunGlitterStrength, ocean.oceanSunGlitterClamp,
-                ocean.oceanWindRoughness, ocean.oceanFresnelCap, ocean.oceanReflectionRoughness, ocean.oceanSssStrength));
+                ocean.oceanWindRoughness, ocean.oceanFresnelCap, ocean.oceanReflectionRoughness, ocean.oceanSssStrength,
+                ocean.oceanSsrEnabled ? "on" : "off", ocean.oceanSsrStrength, ocean.oceanSsrMaxDistanceM,
+                ocean.oceanFoamResidual,
+                ocean.oceanFoamState ? "on" : "off", ocean.oceanFoamStateCoverage,
+                ocean.oceanFoamStateFadePerS, ocean.oceanFoamStateStrength, ocean.oceanFoamStateFlow,
+                ocean.oceanSssTint.x, ocean.oceanSssTint.y, ocean.oceanSssTint.z,
+                ocean.oceanSssBase, ocean.oceanSssSun, ocean.oceanSssSunFallOff,
+                ocean.oceanFoamCapScaleM, ocean.oceanFoamMaxDistanceM));
 
             // Evaluated sea-state block (at --ocean-time if pinned, otherwise t = 0), on its own
             // ocean: line. Auto prints the gusted U10 and amplitude scale; Off shows the manual wind.
@@ -2277,6 +2373,33 @@ namespace DivisionEngine.Editor
             {
                 foreach ((uint _, Refractions refractions) in WorldManager.CurrentWorld.QueryData<Refractions>())
                     refractions.hasRefractions = false;
+            }
+
+            // Standalone bloom override: --bloom (with optional intensity/threshold/knee/
+            // radius/passes) enables just bloom, without --effects' blur/vignette/CA/grade.
+            // It is per-run and opt-in, so deterministic fixed captures are untouched.
+            if (WorldManager.CurrentWorld is not null)
+            {
+                bool bloomOnly = HasFlag(args, "--bloom");
+                float? bloomIntensity = GetOptionalFloat(args, "--bloom-intensity");
+                float? bloomThreshold = GetOptionalFloat(args, "--bloom-threshold");
+                float? bloomKnee = GetOptionalFloat(args, "--bloom-knee");
+                float? bloomRadius = GetOptionalFloat(args, "--bloom-radius");
+                int? bloomPasses = GetOptionalInt(args, "--bloom-passes");
+                if (bloomOnly || bloomIntensity is not null || bloomThreshold is not null ||
+                    bloomKnee is not null || bloomRadius is not null || bloomPasses is not null)
+                {
+                    foreach ((uint _, PostProcessing postProcess) in WorldManager.CurrentWorld.QueryData<PostProcessing>())
+                    {
+                        if (bloomOnly) postProcess.enableBloom = true;
+                        if (bloomIntensity is not null) postProcess.bloomIntensity = System.Math.Clamp(bloomIntensity.Value, 0f, 10f);
+                        if (bloomThreshold is not null) postProcess.bloomThreshold = System.Math.Clamp(bloomThreshold.Value, 0f, 2f);
+                        if (bloomKnee is not null) postProcess.bloomKnee = System.Math.Clamp(bloomKnee.Value, 0f, 1f);
+                        if (bloomRadius is not null) postProcess.bloomRadius = System.Math.Clamp(bloomRadius.Value, 0f, 20f);
+                        if (bloomPasses is not null) postProcess.bloomPasses = System.Math.Clamp(bloomPasses.Value, 1, 8);
+                        break;
+                    }
+                }
             }
 
             if (!HasFlag(args, "--effects")) return;
