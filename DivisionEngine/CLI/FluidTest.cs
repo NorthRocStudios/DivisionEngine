@@ -10,7 +10,6 @@
 // solver diagnostics, analytic colliders, terrain floor sampling, debug AOVs and presets.
 
 using DivisionEngine.Components;
-using DivisionEngine.Components.Lights;
 using DivisionEngine.Components.SDFs;
 using DivisionEngine.Components.SDFs.Effects;
 using DivisionEngine.Components.SDFs.Primitives;
@@ -21,15 +20,12 @@ using DivisionEngine.Rendering.Fluid;
 using DivisionEngine.Serialization;
 using SkiaSharp;
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
-using EngineEnvironment = DivisionEngine.Components.Environment;
 using Environment = System.Environment;
 using Math = System.Math;
 

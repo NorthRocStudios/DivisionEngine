@@ -9,7 +9,6 @@ using DivisionEngine.Components;
 using DivisionEngine.Components.Lights;
 using Env = DivisionEngine.Components.Environment;
 using DivisionEngine.MathUtilities;
-using DivisionEngine.Rendering.Atmosphere;
 
 namespace DivisionEngine.Rendering.Atmosphere
 {
@@ -26,6 +25,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             "blue-hour", "high-cirrus", "hazy-hills", "clear-sky",
             "fair-cumulus", "overcast-stratus", "alto-field", "cirrus-veil",
             "thunderhead",
+            "crest-golden", "crest-storm", "crest-shore",
         ];
 
         /// <summary>Applies a named look to the active world. Throws for unknown names.</summary>
@@ -82,9 +82,10 @@ namespace DivisionEngine.Rendering.Atmosphere
             float aerosol = 1f, ozone = 1f, multiScatter = 1f, groundAlbedo = 0.30f;
             bool cloudsOn = true;
             // Screen-space sun shafts: on for every preset (the effect self-gates when the
-            // sun is out of view, so the default camera sees no change); golden-hour / pink-sunset
-            // are tuned slightly higher.
+            // sun is out of view, so the default camera sees no change); golden-hour / pink-sunset /
+            // crest-golden are tuned higher, crest-storm lower.
             float sunShaftStrength = 0.5f;
+            float cloudShadowStrength = 0.55f;
 
             switch (name)
             {
@@ -105,7 +106,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     sunShaftStrength = 0.60f;
                     break;
                 case "pink-sunset":
-                    elevationDeg = 2.4f; azimuthDeg = -76f; exposure = 20f;
+                    elevationDeg = 2.4f; azimuthDeg = -76f; exposure = 20f; cloudShadowStrength = 0.40f;
                     sunColor = new float4(1.0f, 0.62f, 0.52f, 1f); sunIntensity = 8f; lightIntensity = 0.9f;
                     aerosol = 1.9f; ozone = 1.45f; multiScatter = 1.15f;
                     clouds.cloud0Coverage = 0.385f; clouds.cloud1Coverage = 0.336f; clouds.cloud2Coverage = 0.42f;
@@ -114,7 +115,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     sunShaftStrength = 0.55f;
                     break;
                 case "superstorm":
-                    elevationDeg = 24f; azimuthDeg = -70f; exposure = 13.5f;
+                    elevationDeg = 24f; azimuthDeg = -70f; exposure = 13.5f; cloudShadowStrength = 0.28f;
                     sunColor = new float4(1.0f, 0.84f, 0.72f, 1f); sunIntensity = 8f; lightIntensity = 0.8f;
                     aerosol = 2.5f; ozone = 0.8f; multiScatter = 0.85f;
                     // An anvil cumulonimbus tower on slot 0 with a low stratocumulus
@@ -179,6 +180,64 @@ namespace DivisionEngine.Rendering.Atmosphere
                 case "thunderhead":
                     ApplySingleFamily(clouds, CloudLayerKind.Cumulonimbus);
                     break;
+                // Crest look targets (handoff 06). Opt-in only: existing presets, defaults and
+                // the accepted golden-hour/clear-midday/ref12 captures are untouched. Sun
+                // geometry is tuned for the fixed scoreboard cameras (FOV 75 vertical, 16:9):
+                // the hero camera looks toward -Z, so az -146 / elev 2.4 puts the low sun at
+                // screen (0.24, 0.30) like Crest waves.webp; the storm camera looks toward -Z
+                // from (0,7,14), so az +156 / elev 9 puts the hidden low sun ahead-right
+                // (x ~0.69) for the pale horizon gap right of centre like Crest foam.webp; the
+                // shoreline camera looks toward -X/+Z (az 150), so az -18 / elev 56 puts the
+                // high sun above the frame, lighting the turquoise shallows.
+                case "crest-golden":
+                    // Low warm sun in frame, warm horizon, deep blue zenith, scattered cumulus.
+                    elevationDeg = 3.4f; azimuthDeg = -146f; exposure = 13.6f;
+                    sunColor = new float4(1.0f, 0.89f, 0.74f, 1f); sunIntensity = 8f; lightIntensity = 1.20f;
+                    aerosol = 1.35f; ozone = 1.20f; multiScatter = 1.20f; groundAlbedo = 0.32f;
+                    clouds.cloud0Coverage = 0.18f; clouds.cloud1Coverage = 0.10f; clouds.cloud2Coverage = 0.20f;
+                    clouds.cloud0Thickness = 1.9f; clouds.cloud0Scale = 11.5f; clouds.cloud0DetailScale = 2.8f;
+                    clouds.cloud0BaseAltitude = 2.2f; clouds.cloud0Density = 0.80f;
+                    clouds.cloud0Erosion = 0.58f; clouds.cloud0Warp = 0.20f; clouds.cloud0Lighting = 0.30f;
+                    clouds.cloud1Density = 0.32f; clouds.cloud1Thickness = 0.55f; clouds.cloud1Scale = 6f;
+                    clouds.cloud2Density = 0.035f; clouds.cloud2Thickness = 0.5f;
+                    sunShaftStrength = 0.45f; cloudShadowStrength = 0.40f;
+                    break;
+                case "crest-storm":
+                    // Overcast pewter: a high-aerosol stratocumulus/stratus deck with soft,
+                    // low-contrast direct light and a pale warm gap at the horizon right of centre.
+                    elevationDeg = 13f; azimuthDeg = 156f; exposure = 13.1f;
+                    sunColor = new float4(0.72f, 0.85f, 1.0f, 1f); sunIntensity = 8f; lightIntensity = 0.62f;
+                    aerosol = 2.1f; ozone = 1.50f; multiScatter = 1.35f; groundAlbedo = 0.28f;
+                    clouds.cloud0Kind = CloudLayerKind.Stratocumulus;
+                    clouds.cloud1Kind = CloudLayerKind.Stratus;
+                    clouds.cloud2Kind = CloudLayerKind.Altocumulus;
+                    CloudKindProfiles.Apply(clouds, 0);
+                    CloudKindProfiles.Apply(clouds, 1);
+                    CloudKindProfiles.Apply(clouds, 2);
+                    clouds.cloud0Coverage = 1.0f; clouds.cloud0Density = 1.0f;
+                    clouds.cloud0Thickness = 1.6f; clouds.cloud0Scale = 14f; clouds.cloud0DetailScale = 2.2f;
+                    clouds.cloud0Erosion = 0.42f; clouds.cloud0Warp = 0.22f; clouds.cloud0Lighting = 0.50f;
+                    clouds.cloud1Coverage = 1.0f; clouds.cloud1Density = 0.80f;
+                    clouds.cloud1Thickness = 1.2f; clouds.cloud1Scale = 32f;
+                    clouds.cloud2Coverage = 0.16f; clouds.cloud2Density = 0.05f;
+                    clouds.cloud2Thickness = 0.6f;
+                    sunShaftStrength = 0.22f; cloudShadowStrength = 0.18f;
+                    break;
+                case "crest-shore":
+                    // Bright tropical light: high sun above the shoreline camera, hazy blue sky
+                    // with scattered fair cumulus; shallow turquoise is driven by the ocean
+                    // colour/optics flags in the capture command, not by this sky preset.
+                    elevationDeg = 56f; azimuthDeg = -18f; exposure = 12.8f;
+                    sunColor = new float4(1.0f, 0.97f, 0.90f, 1f); sunIntensity = 8f; lightIntensity = 1.15f;
+                    aerosol = 1.8f; ozone = 0.95f; multiScatter = 1.08f; groundAlbedo = 0.32f;
+                    clouds.cloud0Coverage = 0.12f; clouds.cloud1Coverage = 0.05f; clouds.cloud2Coverage = 0.16f;
+                    clouds.cloud0Thickness = 1.4f; clouds.cloud0Scale = 8f; clouds.cloud0DetailScale = 2.0f;
+                    clouds.cloud0BaseAltitude = 2.0f; clouds.cloud0Density = 0.45f;
+                    clouds.cloud0Erosion = 0.60f; clouds.cloud0Warp = 0.18f; clouds.cloud0Lighting = 0.05f;
+                    clouds.cloud1Density = 0.30f; clouds.cloud1Thickness = 0.55f;
+                    clouds.cloud2Density = 0.030f; clouds.cloud2Thickness = 0.5f;
+                    sunShaftStrength = 0.35f; cloudShadowStrength = 0.34f;
+                    break;
                 default:
                     throw new ArgumentException(
                         $"Unknown sky preset '{presetName}'. Known presets: {string.Join(", ", Names)}.");
@@ -191,7 +250,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             env.atmosphereGroundAlbedo = groundAlbedo;
             env.atmosphereExposure = exposure;
             env.sunShaftStrength = sunShaftStrength;
-            clouds.cloudShadowStrength = name == "superstorm" ? 0.28f : (name == "pink-sunset" ? 0.40f : 0.55f);
+            clouds.cloudShadowStrength = cloudShadowStrength;
 
             env.sunColor = sunColor;
             env.sunIntensity = sunIntensity;

@@ -23,7 +23,9 @@ namespace DivisionEngine.Editor
     /// A scene strips the project-less default world down to the entities its look needs,
     /// sets the scene's sea datum on the environment's <see cref="OceanSettings"/> and
     /// frames the default camera. It works whether <c>--ocean</c> is on or off, so the
-    /// same scene is a same-world off control.
+    /// same scene is a same-world off control. Scene names are camera framing + sea-datum
+    /// presets only; <c>seascape</c> is the hero framing, not a wave source (the wave source
+    /// is always the spectral FFT cascade field).
     /// </summary>
     public static class OceanScenes
     {
@@ -60,6 +62,7 @@ namespace DivisionEngine.Editor
             // The sea datum sits below the island summits; a higher datum floods the scene.
             new("island", -65f, new float3(0f, 20f, 7f), new float3(0f, -0.18f, -1f), keepsTerrain: true),
             // Hero framing: eye about 3 m above mean sea level, pitched 14 degrees down.
+            // The name is retained for camera framing only; it is not a wave source.
             new("seascape", 0f, new float3(0f, 3.0f, 6.5f), new float3(0f, -0.25f, -1f), keepsTerrain: false),
         ];
 

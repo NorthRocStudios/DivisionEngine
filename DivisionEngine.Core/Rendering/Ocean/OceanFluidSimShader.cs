@@ -148,7 +148,7 @@
 //   particleRadius. Init therefore caps centres at `surfaceY - particleRadius - 0.02`
 //   (bottom at boxMin.y + 0.02); side respawn caps centres at
 //   `surfaceY - particleRadius - 0.01` (bottom at boxMin.y, band placement otherwise
-//   unchanged). This aligns the rendered liquid surface with the Seascape outer
+//   unchanged). This aligns the rendered liquid surface with the ocean surface outer
 //   surface at rest and at the cage edge. (Feedback Drive adds +particleRadius
 //   separately when mapping particle centres to surface height.)
 //

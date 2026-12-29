@@ -5,15 +5,15 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
-// World-space Seascape ocean surface pass.
+// World-space spectral ocean surface pass (host name retained from the original
+// Seascape integration; the wave field is now GPU FFT only).
 //
-// Wave-field design after "Seascape" by Alexander Alekseev (TDM), Shadertoy Ms2SD1
-// (2014), Creative Commons Attribution-NonCommercial-ShareAlike 3.0 Unported
-// (https://www.shadertoy.com/view/Ms2SD1) - reimplemented at the project owner's
-// request from the published mathematics; not copied. Dispersive residual
-// composition follows Jeschke & Wojtan, "Generalizing Shallow Water Simulations
-// with Dispersive Surface Waves", ACM TOG 42(4), 2023, DOI 10.1145/3592098
-// (Airy eWave surface branch only; this is not the paper's split bulk-SWE model).
+// Wave field: OceanSpectrumFftShader generates world-space FFT cascades on the GPU
+// (c0-c2 geometric height/displacement/Jacobian/fold, c3-c5 normal-only micro detail)
+// sampled with direct periodic reads + per-cascade tile phases. The surface pass
+// ray-marches a signed heightfield, solves displacement at the hit, shades with
+// sky-LUT Fresnel/reflections, GGX or Cox-Munk sun glitter, crest SSS, fold foam,
+// shallow tint/waterline and a narrow horizon blend, and writes the SDF G-buffer.
 //
 // Architecture
 // ------------
@@ -23,8 +23,7 @@
 // The sea is an implicit heightfield in world metres:
 //
 //     F(p, t) = p.y - oceanLevel - H(p.xz, t)
-//     H(q, t) = SeascapeOctaves(q, t; 3 geometry octaves) - oceanSeaMean
-//               + optional bilinear Airy residual eta(q, t) [oceanSimField]
+//     H(q, t) = c0..c2 FFT heights (displacement-mapped) + FLIP feedback eta
 //
 // The pass:
 //   1. reconstructs the jittered camera ray exactly like the SDF shader;
@@ -41,12 +40,13 @@
 //      passes; shore geometry only with oceanShoreDepth == 1 and water in front);
 //      a CTSS partial-coverage pixel that mixes captured geometry with pre-water sky is
 //      not skipped: the sky share is replaced with water (see Execute);
-//   4. shows 5-octave (Low: 4) detail normals with a footprint-scaled epsilon,
-//      plus the simulation slope;
+//   4. solves the two-iteration c0..c2 displacement map at the hit and shades with FFT
+//      normals (c0..c5), fold foam, shallow depth attenuation and the FLIP feedback;
 //   5. shades with Schlick F0 = 0.0204, the cloud-inclusive engine sky-view LUT,
-//      a Seascape crest-tinted body, a distance-widened GGX sun highlight,
+//      a crest-tinted body, a distance-widened GGX sun highlight or Cox-Munk glitter,
 //      optional crest SSS, foam, shallow tint, a soft waterline and a narrow
-//      (0.02 rad) horizon blend;
+//      (0.02 rad) horizon blend; sun visibility combines the cloud-shadow map with
+//      a 2-tap up-sun crest shadow, and trough AO darkens body + sky reflection;
 //   6. writes the G-buffer data: linear HDR radiance (pre-AP, no pow(.65)),
 //      ray-length depth, unit world normal, cleared secondaries, no entity id.
 //      Underwater pixels write the same G-buffer data plus the underwater flag in
@@ -58,16 +58,21 @@
 // the denoisers. SkyDetail applies aerial perspective and cloud clipping exactly
 // once for the adopted water because the written normal is non-zero.
 //
+// Attribution: the retained shading calibration (Fresnel cap, deep/crest tint
+// constants) and value-noise foam breakup derive from Alexander Alekseev's Seascape
+// (TDM, Shadertoy Ms2SD1, CC BY-NC-SA 3.0); see THIRD_PARTY_NOTICES.md. The Seascape
+// wave generator and bridge have been removed.
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
 using DivisionEngine.Rendering.ShaderUtilities;
+using DivisionEngine.Rendering.Terrain;
 
 namespace DivisionEngine.Rendering.Ocean
 {
     /// <summary>
-    /// World-space Seascape ocean surface pass: jittered ray reconstruction, signed-heightfield
-    /// SDF sphere trace (and submerged exit tracing/underwater shading), footprint-LOD detail
-    /// normals, sky-LUT Fresnel shading and the SDF G-buffer write. See the file header.
+    /// World-space spectral ocean surface pass: jittered ray reconstruction, signed-heightfield
+    /// first-crossing trace (and submerged exit tracing/underwater shading), FFT cascade
+    /// normals/foam, sky-LUT Fresnel shading and the SDF G-buffer write. See the file header.
     /// </summary>
     [Shader]
     public struct OceanSeascapeShader
@@ -94,38 +99,19 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>World-Y datum of mean sea level, metres.</summary>
         public float oceanLevel;
 
-        /// <summary>Amplitude of Seascape octave 0 in metres (default 0.6).</summary>
+        /// <summary>Crest reference amplitude in metres (0.6 * waveScale * Hs/1.2 * autoScale), used by the foam/SSS/trough height gates.</summary>
         public float oceanSeaAmp0;
 
-        /// <summary>Mean of the (3-octave) Seascape height field to subtract, metres.</summary>
-        public float oceanSeaMean;
-
-        /// <summary>Base wavenumber in rad/m (default 0.16 -> 39.27 m octave-0 wavelength).</summary>
-        public float oceanSeaK0;
-
-        /// <summary>Initial crest choppiness of the Seascape octave ladder (default ~4).</summary>
-        public float oceanSeaChop;
-
-        /// <summary>Wind heading in degrees in XZ: 0 = +X, 90 = +Z.</summary>
-        public float oceanWindDirectionDeg;
-
-        /// <summary>Wave-field seed: a world-XZ domain offset in the wind frame.</summary>
+        /// <summary>Wave-field seed: world-XZ offset for the foam breakup noise.</summary>
         public int oceanSeed;
 
-        /// <summary>Quality tier: 0 = Low (4 normal octaves), 1 = Medium, 2 = High (5).</summary>
-        public int oceanQuality;
-
-        /// <summary>Detail-normal strength: 1 = rebuilt baseline, 0 = geometry normal only.</summary>
-        public float oceanDetailStrength;
-
-        /// <summary>Detail sampling coordinate scale multiplier; 1 = rebuilt baseline.</summary>
-        public float oceanDetailScale;
-
-        /// <summary>Detail octaves: 0 = auto by tier (Low 4, Medium/High 5), otherwise 1..8.</summary>
-        public int oceanDetailOctaves;
-
-        /// <summary>Debug view: 0 normal, 1 (Fresnel, foam, coverage), 2 (1, pre.r, t/(far-near)).</summary>
+        /// <summary>Debug view: 0 normal; 1 (Fresnel, foam, 1); 2 (1, pre.r, t/(far-near));
+        /// 3 (breaking, foldCore, envelope); 4 (lace, erosion, foamAlpha); 5 (shoreFoam, bubble, dense);
+        /// 6 (fresh, old, foamAlpha).</summary>
         public int oceanDebug;
+
+        /// <summary>Quality tier: 0 = Low (cheaper trace: c0+c1 only, lower step budget), 1 = Medium, 2 = High.</summary>
+        public int oceanTier;
 
         /// <summary>Conservative lower bound of H above oceanLevel, including the sim bound.</summary>
         public float oceanHeightMin;
@@ -184,7 +170,7 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Soft waterline width in metres of water column.</summary>
         public float oceanShoreFadeM;
 
-        /// <summary>0 = Seascape baseline body; &gt;0 = Beer-Lambert absorption/scattering body.</summary>
+        /// <summary>0 = base deep-colour body; 1 = Beer-Lambert optics body; blends between (clamped 0..1).</summary>
         public float oceanWaterOptics;
 
         /// <summary>Per-channel absorption coefficients (1/m).</summary>
@@ -208,92 +194,210 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Softness of the optional threshold gate.</summary>
         public float oceanFoamSoftness;
 
-        /// <summary>Crest start in Seascape A0 units (default .70).</summary>
+        /// <summary>Crest start in crest-reference units (0.6*waveScale*Hs/1.2*autoScale; default .50).</summary>
         public float oceanFoamCrestStart;
 
-        /// <summary>Crest span in Seascape A0 units (default .55).</summary>
+        /// <summary>Crest span in crest-reference units (default .45).</summary>
         public float oceanFoamCrestSpan;
 
-        /// <summary>Detail-slope start of the slope gate (default .65).</summary>
+        /// <summary>Shaded-slope start of the slope gate (default .35).</summary>
         public float oceanFoamSlopeStart;
 
-        /// <summary>Detail-slope full scale of the slope gate (default 1.25).</summary>
+        /// <summary>Shaded-slope full scale of the slope gate (default .90).</summary>
         public float oceanFoamSlopeFull;
 
-        /// <summary>World-anchored breakup/coverage noise scale (default 35 m).</summary>
+        /// <summary>World-anchored patch/group noise scale in metres (default 35 m).</summary>
         public float oceanFoamPatchScaleM;
 
-        /// <summary>Relative breakup detail scale (default 3.5).</summary>
+        /// <summary>Base lace Worley cell size in metres (default 1.8).</summary>
         public float oceanFoamDetailScaleM;
 
-        /// <summary>Breakup strength (default .9).</summary>
+        /// <summary>Lace/erosion strength (default .9; 0 = smooth lobes).</summary>
         public float oceanFoamDetailStrength;
 
-        /// <summary>Coverage gate in 0..1, or &lt;0 when no coverage source is active.</summary>
+        /// <summary>Coverage target 0..1 resolved on the CPU (Auto from resolved U10/gust or explicit override).</summary>
         public float oceanFoamCoverageGate;
 
-        /// <summary>1 when the world-space foam state is valid for this frame.</summary>
-        public int oceanFoamStateValid;
+        /// <summary>Wind-aligned lace stretch factor (1..8; default 3).</summary>
+        public float oceanFoamWindStretch;
 
-        /// <summary>Camera-following world-space foam domain origin (metres).</summary>
-        public float oceanFoamOriginX;
+        /// <summary>Near-field surface bubble/air-pocket strength (0..1; default .3); visual only.</summary>
+        public float oceanFoamBubbles;
 
-        /// <summary>Camera-following world-space foam domain origin Z (metres).</summary>
-        public float oceanFoamOriginZ;
+        /// <summary>Terrain shoreline foam strength (0..1; default .5); terrain only.</summary>
+        public float oceanShoreFoam;
 
-        /// <summary>Square foam-state domain side in metres.</summary>
-        public float oceanFoamDomainM;
+        /// <summary>Terrain shoreline foam band depth in metres of vertical water column (default 2).</summary>
+        public float oceanFoamShoreDepthM;
 
-        /// <summary>Horizon blend amount, 0..1 (0 = off).</summary>
-        public float oceanHorizonBlend;
-
-        /// <summary>Distance where the far-water horizon blend starts, metres.</summary>
-        public float oceanHorizonBlendStartM;
-
-        /// <summary>Distance where the far-water horizon blend saturates, metres.</summary>
-        public float oceanHorizonBlendEndM;
-
-        /// <summary>Crest subsurface-scattering master, 0..1 (0 skips the block).</summary>
-        public float oceanSss;
-
-        /// <summary>Calibration gain on the crest SSS term.</summary>
-        public float oceanSssGain;
-
-        /// <summary>Crest height where translucency starts, metres above mean.</summary>
-        public float oceanSssCrestStartM;
-
-        /// <summary>Crest height span for full thinness, metres.</summary>
-        public float oceanSssCrestSpanM;
-
-        /// <summary>Crest thickness reference, metres (.8 = neutral).</summary>
-        public float oceanSssThicknessM;
-
-        /// <summary>Exponent of saturate(dot(rayDir, sunDir)).</summary>
-        public float oceanSssViewPower;
-
-        /// <summary>1 when the dispersive residual field is active this frame.</summary>
+        /// <summary>1 when the FLIP feedback field is active this frame (the only remaining consumer of oceanSimField).</summary>
         public int oceanSimEnabled;
 
-        /// <summary>World-anchored periodic simulation tile size in metres (origin world XZ 0,0).</summary>
+        /// <summary>World-anchored periodic feedback tile size in metres (fixed at 128 m; origin world XZ 0,0).</summary>
         public float oceanSimDomainM;
 
-        /// <summary>Simulation grid resolution; power of two (64 / 128 / 256).</summary>
+        /// <summary>Feedback grid resolution; power of two (64 / 128 / 256 by quality).</summary>
         public int oceanSimResolution;
 
-        /// <summary>Conservative bound on |simulation residual| in metres (0 when off).</summary>
+        /// <summary>Conservative bound on |feedback eta| in metres (0 when off).</summary>
         public float oceanSimBound;
 
-        /// <summary>Per-frame sea-state amplitude gain applied to sampled eta/slopes/foam (1 in Off).</summary>
-        /// <summary>The field/bound stay at the reset amplitude; Auto's gust gain is applied at sample time so it tracks every frame without a reset.</summary>
+        /// <summary>Amplitude gain applied to sampled feedback eta/slopes/foam (1).</summary>
         public float oceanSimGain;
 
         /// <summary>
         /// Camera-origin offset inside the periodic sim tile: cameraOrigin mod oceanSimDomainM.
         /// The sim sample coordinate is rayDir.xz*t + this anchor, which is congruent to the
         /// world hit modulo the domain. It is a world-origin tile anchor, never camera-relative:
-        /// subtracting the bare camera would camera-lock a non-periodic field (the Seascape).
+        /// subtracting the bare camera would camera-lock a non-periodic feedback field.
         /// </summary>
         public float2 oceanSimAnchorXZ;
+
+        // ----------------------------------------------------------------------------
+        // Spectral cascade, shallow attenuation and shadow/AO uniforms
+        // (set by RenderPipeline.OceanRebuild.RunOceanSeascapeSurface).
+        // ----------------------------------------------------------------------------
+
+        /// <summary>Count of normal-only detail cascades generated/bound (0 = none, 1 = c3, 2 = c3-c4, 3 = c3-c5).</summary>
+        public int oceanSpectrumDetailEnabled;
+
+        /// <summary>1 = terrain height/chunk/metadata buffers hold real terrain for shallow attenuation.</summary>
+        public int oceanTerrainPresent;
+
+        /// <summary>Number of valid float4 entries in terrainHeightData (host guard).</summary>
+        public int oceanTerrainHeightCount;
+
+        /// <summary>Number of valid int4 entries in terrainChunkInfo (host guard).</summary>
+        public int oceanTerrainChunkCount;
+
+        /// <summary>0..1 fold-to-foam strength in spectrum modes.</summary>
+        public float oceanSpectrumFoldFoam;
+
+        /// <summary>Jacobian where spectral fold starts (J0, default 0.60).</summary>
+        public float oceanSpectrumFoldStart;
+
+        /// <summary>Softness of the fold ramp (default 0.18).</summary>
+        public float oceanSpectrumFoldSoftness;
+
+        /// <summary>Metres: upper clamp on the total c0..c2 horizontal displacement length.</summary>
+        public float oceanSpectrumDispBound;
+
+        /// <summary>Multiplier on the cascade distance fades (default 1).</summary>
+        public float oceanSpectrumLodBias;
+
+        /// <summary>Gain on FFT cascade normal slopes only (height, displacement, Jacobian and fold are unchanged).</summary>
+        public float oceanSpectrumNormalGain;
+
+        /// <summary>Per-cascade mean-square normal slope (c0) for the analytic roughness carry.</summary>
+        public float oceanSpectrumSlopeVar0;
+
+        /// <summary>Per-cascade mean-square normal slope (c1) for the analytic roughness carry.</summary>
+        public float oceanSpectrumSlopeVar1;
+
+        /// <summary>Per-cascade mean-square normal slope (c2) for the analytic roughness carry.</summary>
+        public float oceanSpectrumSlopeVar2;
+
+        /// <summary>Per-cascade mean-square normal slope (c3) for the analytic roughness carry.</summary>
+        public float oceanSpectrumSlopeVar3;
+
+        /// <summary>Per-cascade mean-square normal slope (c4) for the analytic roughness carry.</summary>
+        public float oceanSpectrumSlopeVar4;
+
+        /// <summary>Per-cascade mean-square normal slope (c5) for the analytic roughness carry.</summary>
+        public float oceanSpectrumSlopeVar5;
+
+        /// <summary>0..1 strength of the shallow-water attenuation applied to spectral waves.</summary>
+        public float oceanShallowWaveAttenuation;
+
+        /// <summary>Metres: cap on the shallow depth fade for every cascade (default 20).</summary>
+        public float oceanShallowsMaxDepthM;
+
+        /// <summary>World tile length of cascade 0 in metres (512 Medium / 1024 High).</summary>
+        public float oceanSpectrumTile0;
+
+        /// <summary>World tile length of cascade 1 in metres (64).</summary>
+        public float oceanSpectrumTile1;
+
+        /// <summary>World tile length of cascade 2 in metres (8).</summary>
+        public float oceanSpectrumTile2;
+
+        /// <summary>World tile length of cascade 3 in metres (2, High normal-only detail).</summary>
+        public float oceanSpectrumTile3;
+
+        /// <summary>World tile length of cascade 4 in metres (normal-only detail).</summary>
+        public float oceanSpectrumTile4;
+
+        /// <summary>World tile length of cascade 5 in metres (normal-only detail).</summary>
+        public float oceanSpectrumTile5;
+
+        /// <summary>Half texel in UV for cascade 0 (0.5 / resolution).</summary>
+        public float oceanSpectrumHalfTexel0;
+
+        /// <summary>Half texel in UV for cascade 1 (0.5 / resolution).</summary>
+        public float oceanSpectrumHalfTexel1;
+
+        /// <summary>Half texel in UV for cascade 2 (0.5 / resolution).</summary>
+        public float oceanSpectrumHalfTexel2;
+
+        /// <summary>Half texel in UV for cascade 3 (0.5 / 256).</summary>
+        public float oceanSpectrumHalfTexel3;
+
+        /// <summary>Half texel in UV for cascade 4 (0.5 / resolution).</summary>
+        public float oceanSpectrumHalfTexel4;
+
+        /// <summary>Half texel in UV for cascade 5 (0.5 / resolution).</summary>
+        public float oceanSpectrumHalfTexel5;
+
+        /// <summary>Cascade 0 sampling transform: (axisCos, axisSin, alongScale, widthScale).</summary>
+        public float4 oceanSpectrumXform0;
+
+        /// <summary>Cascade 1 sampling transform: (axisCos, axisSin, alongScale, widthScale).</summary>
+        public float4 oceanSpectrumXform1;
+
+        /// <summary>Cascade 2 sampling transform: (axisCos, axisSin, alongScale, widthScale).</summary>
+        public float4 oceanSpectrumXform2;
+
+        /// <summary>Cascade 3 sampling transform: (axisCos, axisSin, alongScale, widthScale).</summary>
+        public float4 oceanSpectrumXform3;
+
+        /// <summary>Cascade 4 sampling transform: (axisCos, axisSin, alongScale, widthScale).</summary>
+        public float4 oceanSpectrumXform4;
+
+        /// <summary>Cascade 5 sampling transform: (axisCos, axisSin, alongScale, widthScale).</summary>
+        public float4 oceanSpectrumXform5;
+
+        /// <summary>Cascade 0 effective shortest wavelength (base lambdaMin * min(along, width)), for LOD/shallow fades.</summary>
+        public float oceanSpectrumLambdaMin0;
+
+        /// <summary>Cascade 1 effective shortest wavelength.</summary>
+        public float oceanSpectrumLambdaMin1;
+
+        /// <summary>Cascade 2 effective shortest wavelength.</summary>
+        public float oceanSpectrumLambdaMin2;
+
+        /// <summary>Cascade 3 effective shortest wavelength.</summary>
+        public float oceanSpectrumLambdaMin3;
+
+        /// <summary>Cascade 4 effective shortest wavelength.</summary>
+        public float oceanSpectrumLambdaMin4;
+
+        /// <summary>Cascade 5 effective shortest wavelength.</summary>
+        public float oceanSpectrumLambdaMin5;
+
+        /// <summary>1 when the sun-projected cloud light-depth map (atmosphereCloudShadow) is valid this frame.</summary>
+        public int cloudShadowEnabled;
+
+        /// <summary>0..1 blend of the cloud-shadow transmittance applied to direct sunlight (spectrum modes).</summary>
+        public float cloudShadowStrength;
+
+        /// <summary>0..1 strength of the spectrum-mode sun-azimuth wave self-shadow.</summary>
+        public float oceanSpectrumWaveShadow;
+
+        /// <summary>0..1 strength of the spectrum-mode trough ambient occlusion.</summary>
+        public float oceanSpectrumWaveAo;
+
+        /// <summary>Far field (c0) height bound in metres, used to seed the downward slab past the c1 fade.</summary>
+        public float oceanSpectrumFarHeightBound;
 
         // ----------------------------------------------------------------------------
         // [ShaderResource] fields: bind names and declaration order are the host contract.
@@ -317,11 +421,8 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Pre-water linear HDR base shading snapshot (shore fade / sky horizon match).</summary>
         [ShaderResource] public Texture2D<float4> oceanColorBeforeTex;
 
-        /// <summary>Periodic Airy residual: index z*res+x, (eta m, d eta/dx, d eta/dz, foam).</summary>
+        /// <summary>FLIP feedback field: index z*res+x, (eta m, d eta/dx, d eta/dz, foam).</summary>
         [ShaderResource] public StructuredBuffer<float4> oceanSimField;
-
-        /// <summary>World-space foam state: r coverage (foamAmount units), g freshness, b source, a 1.</summary>
-        [ShaderResource] public Texture2D<float4> oceanFoamState;
 
         /// <summary>Radiance output (linear HDR, pre-AP; alpha 1).</summary>
         [ShaderResource] public RWTexture2D<float4> outputTexture;
@@ -348,21 +449,50 @@ namespace DivisionEngine.Rendering.Ocean
         /// the shallow tint / soft waterline shoreline look on terrain only.</summary>
         [ShaderResource] public StructuredBuffer<SDFObjectDTO> sdfObjects;
 
+        // ---- Handoff 02 spectral resources: appended after sdfObjects (binding order). ----
+
+        /// <summary>Cascade 0 displacement: (Dx m, Dz m, J, 0).</summary>
+        [ShaderResource] public Texture2D<float4> oceanSpectrumDisp0;
+
+        /// <summary>Cascade 0 surface: (height m, normalSlopeX, normalSlopeZ, fold).</summary>
+        [ShaderResource] public Texture2D<float4> oceanSpectrumSurf0;
+
+        /// <summary>Cascade 1 displacement: (Dx m, Dz m, J, 0).</summary>
+        [ShaderResource] public Texture2D<float4> oceanSpectrumDisp1;
+
+        /// <summary>Cascade 1 surface: (height m, normalSlopeX, normalSlopeZ, fold).</summary>
+        [ShaderResource] public Texture2D<float4> oceanSpectrumSurf1;
+
+        /// <summary>Cascade 2 displacement: (Dx m, Dz m, J, 0).</summary>
+        [ShaderResource] public Texture2D<float4> oceanSpectrumDisp2;
+
+        /// <summary>Cascade 2 surface: (height m, normalSlopeX, normalSlopeZ, fold).</summary>
+        [ShaderResource] public Texture2D<float4> oceanSpectrumSurf2;
+
+        /// <summary>Cascade 3 surface (normal-only detail: use only normalSlopeX/normalSlopeZ).</summary>
+        [ShaderResource] public Texture2D<float4> oceanSpectrumSurf3;
+
+        /// <summary>Cascade 4 surface (normal-only detail: use only normalSlopeX/normalSlopeZ).</summary>
+        [ShaderResource] public Texture2D<float4> oceanSpectrumSurf4;
+
+        /// <summary>Cascade 5 surface (normal-only detail: use only normalSlopeX/normalSlopeZ).</summary>
+        [ShaderResource] public Texture2D<float4> oceanSpectrumSurf5;
+
+        /// <summary>Terrain height texels (height, dHdX, dHdZ, ridge), same layout as SDFShader3D.</summary>
+        [ShaderResource] public Buffer<float4> terrainHeightData;
+
+        /// <summary>Per-chunk identity records (chunkX, chunkZ, ready, generation).</summary>
+        [ShaderResource] public Buffer<int4> terrainChunkInfo;
+
+        /// <summary>Terrain metadata table (same DTO as SDFShader3D).</summary>
+        [ShaderResource] public StructuredBuffer<TerrainDTO> terrainMetadata;
+
+        /// <summary>Sun-projected cloud light-depth map (R = sun transmittance), same map as SDFShader3D.</summary>
+        [ShaderResource] public Texture2D<float4> atmosphereCloudShadow;
+
         // ----------------------------------------------------------------------------
-        // Compile-time constants (Seascape ladder ratios and trace / shading calibration).
+        // Compile-time constants (trace / shading calibration).
         // ----------------------------------------------------------------------------
-
-        /// <summary>Seascape anisotropic stretch of the field x axis (original 0.75).</summary>
-        private const float SeaXStretch = 0.75f;
-
-        /// <summary>Per-octave wavenumber ratio (original 1.9).</summary>
-        private const float SeaFreqRatio = 1.9f;
-
-        /// <summary>Per-octave amplitude ratio (original 0.22).</summary>
-        private const float SeaAmpRatio = 0.22f;
-
-        /// <summary>Per-octave choppiness relaxation toward 1 (original 0.2).</summary>
-        private const float SeaChopBlend = 0.2f;
 
         /// <summary>Schlick F0 for water (n = 1.333 -> 0.0204).</summary>
         private const float SeaF0 = 0.0204f;
@@ -381,18 +511,6 @@ namespace DivisionEngine.Rendering.Ocean
 
         /// <summary>Relative trace tolerance (metres of height per metre of ray length).</summary>
         private const float SeaHitTolRel = 0.0002f;
-
-        /// <summary>Floor on the normal finite-difference epsilon in metres.</summary>
-        private const float SeaEpsMin = 0.001f;
-
-        /// <summary>
-        /// Pixel-angle to normal-epsilon coefficient. The source-literal 0.0563 has been
-        /// raised to 0.075 to low-pass the busy mid/far detail normal.
-        /// </summary>
-        private const float SeaEpsK = 0.075f;
-
-        /// <summary>Angular width, radians below the horizon, of the horizon softening band.</summary>
-        private const float SeaHorizonAngle = 0.025f;
 
         /// <summary>
         /// Minimum sine of the downward ray angle used by the soft-waterline fade. At
@@ -432,8 +550,38 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Distance-widened GGX highlight constant: Phong exponent s = 600 / t.</summary>
         private const float SeaGlintDistance = 600f;
 
+        /// <summary>
+        /// Fraction of the blocked direct sun that re-emerges from the blocking crest after
+        /// Beer-Lambert absorption/scattering, used for the 2D height-field shadow's
+        /// transmitted (not black) term. The geometric term is already the single-scatter
+        /// fraction b/(a+b) * (1 - exp(-(a+b)*path)); this factor is the rough upward-escape
+        /// share, scaled so cast shadows stay soft and subtly blue-green rather than black.
+        /// 0 = pure direct-sun occlusion only.
+        /// </summary>
+        private const float SeaShadowTransmit = 0.35f;
+
+        /// <summary>
+        /// Crest subsurface scattering (backlit wave-peak glow), following the classic
+        /// Sea of Thieves / Crest approximation: an additive primary-light term
+        /// (base + sun * towardsSun^falloff) * sssTint * shadow on thin wave peaks.
+        /// The peak mask uses crest height + FFT fold (choppiness): peaks are thinner, so
+        /// the light path through the water is shorter. Intensity is in linear radiance per
+        /// unit sun radiance; tuned for this engine's sunIntensity 8 / exposure scale.
+        /// </summary>
+        private const float SeaSssIntensity = 0.02f;
+        private const float SeaSssBase = 0.25f;
+        private const float SeaSssSun = 1.7f;
+        private const float SeaSssFalloff = 5f;
+
+        /// <summary>
+        /// Scatter/body colour multiplier in a cast shadow (Crest "Scatter Colour Shadow"):
+        /// the body is darkened toward this floor, tinted by the water's extinction over the
+        /// blocker path. 0 = body vanishes in shadow; 1 = no shadow colour change.
+        /// </summary>
+        private const float SeaShadowScatterFloor = 0.55f;
+
         // ----------------------------------------------------------------------------
-        // Seascape wave field (world metres; wind-rotated; seed-offset).
+        // Value-noise foam breakup (retained shading calibration).
         // ----------------------------------------------------------------------------
 
         /// <summary>Seed-derived world-XZ domain offset in the wind frame (metres).</summary>
@@ -441,19 +589,6 @@ namespace DivisionEngine.Rendering.Ocean
         {
             float s = (float)(oceanSeed & 1023);
             return new float2(s * 0.61803f, s * 0.38197f) * 9f;
-        }
-
-        /// <summary>
-        /// Rotate world XZ into the wind frame (the field's +y axis runs downwind) and add
-        /// the seed offset. The transform is a proper rotation: (x,z) -> (x*s - z*c, x*c + z*s).
-        /// </summary>
-        private float2 ToFieldXZ(float2 worldXZ)
-        {
-            float rad = oceanWindDirectionDeg * 0.017453292f;
-            float c = math.cos(rad);
-            float s = math.sin(rad);
-            float2 f = new float2(worldXZ.x * s - worldXZ.y * c, worldXZ.x * c + worldXZ.y * s);
-            return f + SeedOffset();
         }
 
         /// <summary>Seascape sin-hash lattice corner (fract(sin(dot(p,(127.1,311.7))) * 43758.5453)).</summary>
@@ -478,93 +613,85 @@ namespace DivisionEngine.Rendering.Ocean
             return -1f + 2f * math.lerp(x0, x1, u.y);
         }
 
-        /// <summary>
-        /// One Seascape sea octave: value-noise domain warp, ridge-product profile
-        /// 1 - (w.x*w.y)^0.65, sharpened by the octave's choppiness. Returns 0..1.
-        /// </summary>
-        private float SeaOctave(float2 uv, float choppy)
+        // ----------------------------------------------------------------------------
+        // Clean-room foam pattern helpers (noise, Worley F1/F2, FBM, micro sparkle).
+        // Deterministic from world coordinates + oceanSeed; no textures, frame index or RNG.
+        // ----------------------------------------------------------------------------
+
+        /// <summary>2-octave value-noise FBM, weights sum to 1, range [-1,1].</summary>
+        private float FoamFbm2(float2 p)
         {
-            float warp = ValueNoise(uv);
-            uv = uv + new float2(warp, warp);
-            float wvx = 1f - math.abs(math.sin(uv.x));
-            float wvy = 1f - math.abs(math.sin(uv.y));
-            float swx = math.abs(math.cos(uv.x));
-            float swy = math.abs(math.cos(uv.y));
-            wvx = math.lerp(wvx, swx, wvx);
-            wvy = math.lerp(wvy, swy, wvy);
-            float p = math.saturate(wvx * wvy);
-            float ridge = math.saturate(1f - math.pow(p, 0.65f));
-            return math.pow(ridge, math.max(choppy, 0.01f));
+            float a = ValueNoise(p);
+            float b = ValueNoise(p * 2.03f + new float2(13.7f, 7.3f));
+            return 0.62f * a + 0.38f * b;
         }
 
-        /// <summary>
-        /// Raw Seascape octave sum (before mean subtraction and before any simulation eta).
-        /// uv.x is stretched by 0.75; then each octave applies the orientation-preserving
-        /// 2*R(36.87 deg) sampling transform and the 1.9 freq / 0.22 amp / 0.8+0.2 chop ladder.
-        /// Two counter-travelling trains per octave: (uv +/- seaTime) * freq.
-        /// footprintM > 0 enables normal-only footprint LOD: octaves 2+ fade out when the
-        /// pixel footprint exceeds ~0.16..0.60 of their wavelength.
-        /// </summary>
-        private float SeascapeOctaves(float2 fieldXZ, float seaTime, int octaves, float footprintM)
+        /// <summary>3-octave value-noise FBM, weights sum to 1, range [-1,1].</summary>
+        private float FoamFbm3(float2 p)
         {
-            float2 uv = new float2(fieldXZ.x * SeaXStretch, fieldXZ.y);
-            float freq = oceanSeaK0;
-            float amp = oceanSeaAmp0;
-            float chop = oceanSeaChop;
-            float wavelength = 6.2831853f / math.max(oceanSeaK0, 1e-4f);
-            float h = 0f;
-            for (int i = 0; i < 8; i++)
+            float a = ValueNoise(p);
+            float b = ValueNoise(p * 2.03f + new float2(13.7f, 7.3f));
+            float c = ValueNoise(p * 4.11f + new float2(3.1f, 9.4f));
+            return 0.55f * a + 0.30f * b + 0.15f * c;
+        }
+
+        /// <summary>Stable per-cell jitter in [0,1)^2: integer cell coords plus a seed shade.</summary>
+        private float2 FoamCellPoint(float2 cell, float seed)
+        {
+            float2 p = cell + new float2(seed * 13.37f, seed * 7.91f);
+            float h1 = math.frac(math.sin(math.dot(p, new float2(127.1f, 311.7f))) * 43758.5453f);
+            float h2 = math.frac(math.sin(math.dot(p, new float2(269.5f, 183.3f))) * 43758.5453f);
+            return new float2(h1, h2);
+        }
+
+        /// <summary>Clean-room 2D Worley/Voronoi: F1 and F2 in cell units over a 3x3 neighbourhood.</summary>
+        private float2 FoamWorleyF1F2(float2 p, float seed)
+        {
+            float2 ip = math.floor(p);
+            float2 fp = p - ip;
+            float f1 = 8f;
+            float f2 = 8f;
+            for (int y = -1; y <= 1; y++)
             {
-                if (i >= octaves) break;
-                float2 phase = new float2(seaTime, seaTime);
-                float d = SeaOctave((uv + phase) * freq, chop)
-                        + SeaOctave((uv - phase) * freq, chop);
-                float octaveWeight = 1f;
-                if (footprintM > 0f && i >= 2)
-                    octaveWeight = 1f - math.smoothstep(0.16f, 0.60f,
-                        footprintM / math.max(wavelength, 1e-3f));
-                h += d * amp * octaveWeight;
-                uv = new float2(1.6f * uv.x - 1.2f * uv.y, 1.2f * uv.x + 1.6f * uv.y);
-                freq *= SeaFreqRatio;
-                amp *= SeaAmpRatio;
-                chop = math.lerp(chop, 1f, SeaChopBlend);
-                wavelength *= 0.2631579f; // 1 / 3.8 effective phase scale per octave
+                for (int x = -1; x <= 1; x++)
+                {
+                    float2 g = new float2((float)x, (float)y);
+                    float2 o = FoamCellPoint(ip + g, seed);
+                    float2 r = g + o - fp;
+                    float d = math.dot(r, r);
+                    // Branchless nearest + second-nearest update.
+                    f2 = math.min(f2, math.max(f1, d));
+                    f1 = math.min(f1, d);
+                }
             }
-            return h;
+            return new float2(math.sqrt(f1), math.sqrt(f2));
         }
 
-        /// <summary>Traced Seascape height (3 octaves, mean-zero) in metres above oceanLevel.</summary>
-        private float SeascapeGeometry(float2 worldXZ, float seaTime)
+        /// <summary>One lace octave: cell-border filaments (x) and cell-centre cores (y), footprint-faded.</summary>
+        private float2 FoamLaceTap(float2 wf, float cell, float seed, float footprintM)
         {
-            return SeascapeOctaves(ToFieldXZ(worldXZ), seaTime, 3, 0f) - oceanSeaMean;
+            float lod = 1f - math.smoothstep(0.40f * cell, 1.20f * cell, footprintM);
+            float2 p = wf / math.max(cell, 0.05f) + new float2(seed * 0.137f, seed * 0.219f);
+            float2 w = FoamWorleyF1F2(p, seed);
+            float edge = 1f - math.saturate((w.y - w.x) * 2.6f);   // 1 on Voronoi boundaries
+            float core = math.saturate(1f - w.x * 1.15f);           // 1 near feature points
+            return new float2(lod * edge, lod * core);
         }
 
-        /// <summary>
-        /// Detailed Seascape height for the normal. The rebuilt baseline is 5 octaves at
-        /// Medium/High and 4 at Low; oceanDetailOctaves = 0 keeps that auto-by-tier ladder,
-        /// 1..8 overrides it. oceanDetailScale changes the detail sample coordinate, and
-        /// oceanDetailStrength scales the detail departure from the mean (0 falls back to
-        /// the 3-octave geometry normal in OceanNormal). Never used for the trace.
-        /// </summary>
-        private float SeascapeDetail(float2 worldXZ, float seaTime, float footprintM)
+        /// <summary>Near-camera wet sparkle: high-frequency value noise, footprint-faded to 0 by ~0.35 m.</summary>
+        private float FoamMicroSparkle(float2 wf, float footprintM)
         {
-            // Neutral fast path: the default detail ladder and sample coordinate.
-            if (oceanDetailStrength == 1f && oceanDetailScale == 1f && oceanDetailOctaves <= 0)
-                return SeascapeOctaves(ToFieldXZ(worldXZ), seaTime, oceanQuality <= 0 ? 4 : 5, footprintM)
-                    - oceanSeaMean;
-            if (oceanDetailStrength <= 0f) return SeascapeGeometry(worldXZ, seaTime);
-            int octaves = oceanDetailOctaves;
-            if (octaves <= 0) octaves = oceanQuality <= 0 ? 4 : 5;
-            if (octaves > 8) octaves = 8;
-            float invScale = 1f / math.max(oceanDetailScale, 0.25f);
-            float detail = SeascapeOctaves(ToFieldXZ(worldXZ) * invScale, seaTime, octaves, footprintM)
-                - oceanSeaMean;
-            if (oceanDetailStrength == 1f) return detail;
-            return detail * oceanDetailStrength;
+            float lod = 1f - math.smoothstep(0.06f, 0.35f, footprintM);
+            if (lod <= 0f) return 0f;
+            float2 p = wf / 0.22f;
+            float n = 0.62f * ValueNoise(p + new float2(5.3f, 1.9f))
+                    + 0.38f * ValueNoise(p * 2.1f + new float2(2.7f, 8.1f));
+            float v = math.saturate(0.5f + 0.5f * n);
+            return math.pow(v, 6f) * lod;
         }
 
         // ----------------------------------------------------------------------------
-        // Dispersive Airy residual sampling (world-anchored periodic tile, cell-centred).
+        // FLIP feedback field sampling (world-anchored periodic tile, cell-centred).
         // ----------------------------------------------------------------------------
 
         /// <summary>
@@ -602,9 +729,7 @@ namespace DivisionEngine.Rendering.Ocean
             if (oceanSimBound > 0f) s.x = math.clamp(s.x, -oceanSimBound, oceanSimBound);
             if (oceanSimGain != 1f)
             {
-                // A gust changes the amplitude every frame. The spectral field and
-                // its bound remain at the Reset amplitude; scaling the sample makes the
-                // residual exactly as strong as the Seascape amplitude ladder at this time.
+                // Optional per-frame gain on sampled feedback eta/slopes/foam (host sends 1).
                 s.x *= oceanSimGain;
                 s.y *= oceanSimGain;
                 s.z *= oceanSimGain;
@@ -619,18 +744,709 @@ namespace DivisionEngine.Rendering.Ocean
             return new float2(dir.x * t + oceanSimAnchorXZ.x, dir.z * t + oceanSimAnchorXZ.y);
         }
 
-        /// <summary>Total traced height above oceanLevel: Seascape (mean-zero) + sim eta.</summary>
-        private float OceanHeight(float2 worldXZ, float2 simXZ, float seaTime)
+        // ----------------------------------------------------------------------------
+        // Spectral wave field: terrain bathymetry -> shallow weights, LOD-weighted
+        // cascade sampling and the two-step displacement mapping. See
+        // artifacts/ocean-fft/recon/shader-notes.md for the field math and assumptions.
+        // ----------------------------------------------------------------------------
+
+        /// <summary>Positive modulo used by the toroidal terrain chunk addressing.</summary>
+        private static int TerrainMod(int value, int modulus)
         {
-            return SeascapeGeometry(worldXZ, seaTime) + SampleSimField(simXZ).x;
+            int r = value % modulus;
+            return r < 0 ? r + modulus : r;
+        }
+
+        /// <summary>
+        /// Reconstructs one terrain chunk from its texel patch (bilinear or Hermite),
+        /// mirroring SDFShader3D.SampleTerrainInterp; every buffer index is guarded by
+        /// the host counts before it is read.
+        /// </summary>
+        private float4 SampleOceanTerrainInterp(TerrainDTO meta, float2 texel, int texelBase,
+            float texelWorldSize, float fade, int stride, int resolution, out int found)
+        {
+            found = 0;
+            if (texelBase < 0 || stride < 3 || oceanTerrainHeightCount <= 0) return new float4(0f);
+            if (meta.interpolation == 0)
+            {
+                int x0 = (int)math.floor(texel.x);
+                int z0 = (int)math.floor(texel.y);
+                if (x0 < 0) x0 = 0;
+                if (z0 < 0) z0 = 0;
+                if (x0 > stride - 2) x0 = stride - 2;
+                if (z0 > stride - 2) z0 = stride - 2;
+                float fx = texel.x - x0;
+                float fz = texel.y - z0;
+                int i00 = texelBase + z0 * stride + x0;
+                int i11 = texelBase + (z0 + 1) * stride + x0 + 1;
+                if (i00 < 0 || i11 >= oceanTerrainHeightCount) return new float4(0f);
+                float4 c00 = terrainHeightData[i00];
+                float4 c10 = terrainHeightData[i00 + 1];
+                float4 c01 = terrainHeightData[i00 + stride];
+                float4 c11 = terrainHeightData[i11];
+                float4 bilinear = TerrainRendering.BilinearTerrain4(c00, c10, c01, c11, fx, fz,
+                    texelWorldSize, texelWorldSize);
+                bilinear.x *= fade;
+                bilinear.y *= fade;
+                bilinear.z *= fade;
+                found = 1;
+                return bilinear;
+            }
+            int hx0 = (int)math.floor(texel.x);
+            int hz0 = (int)math.floor(texel.y);
+            if (hx0 < 0) hx0 = 0;
+            if (hz0 < 0) hz0 = 0;
+            if (hx0 > stride - 2) hx0 = stride - 2;
+            if (hz0 > stride - 2) hz0 = stride - 2;
+            float tx = texel.x - hx0;
+            float tz = texel.y - hz0;
+            int j00 = texelBase + hz0 * stride + hx0;
+            int j11 = texelBase + (hz0 + 1) * stride + hx0 + 1;
+            if (j00 < 0 || j11 >= oceanTerrainHeightCount) return new float4(0f);
+            float4 p00 = terrainHeightData[j00];
+            float4 p10 = terrainHeightData[j00 + 1];
+            float4 p01 = terrainHeightData[j00 + stride];
+            float4 p11 = terrainHeightData[j11];
+            float4 terrainSample = TerrainRendering.Hermite4(p00, p10, p01, p11, tx, tz,
+                texelWorldSize, texelWorldSize);
+            terrainSample.x *= fade;
+            terrainSample.y *= fade;
+            terrainSample.z *= fade;
+            found = 1;
+            return terrainSample;
+        }
+
+        /// <summary>
+        /// Samples the terrain heightfield at a position relative to the terrain origin.
+        /// Mirrors SDFShader3D.SampleTerrainData: fixed fast path, quadtree walk with
+        /// toroidal chunk slots, outer-ring fade and the infinite-terrain flat fallback.
+        /// Metadata is validated against the host counts before any buffer dereference;
+        /// the caller handles identity/yaw object placement.
+        /// </summary>
+        private float4 SampleOceanTerrainData(TerrainDTO meta, float2 localXZ, out int found)
+        {
+            found = 0;
+            if (oceanTerrainPresent == 0 || oceanTerrainHeightCount <= 0 || oceanTerrainChunkCount <= 0)
+                return new float4(0f);
+            int stride = meta.chunkStride;
+            int resolution = meta.resolution.x;
+            if (resolution < 2 || resolution > 256) return new float4(0f);
+            if (stride < 3 || stride > 258 || stride < resolution + 1) return new float4(0f);
+            if (meta.levels < 1 || meta.levels > 10) return new float4(0f);
+            if (meta.gridSize < 1 || meta.gridSize > 9) return new float4(0f);
+            if (!(meta.chunkSize > 0f) || !(meta.chunkSize < 1e7f)) return new float4(0f);
+            if (meta.chunkInfoOffset < 0 || meta.chunkInfoOffset >= oceanTerrainChunkCount)
+                return new float4(0f);
+            if (meta.bufferOffset < 0 || meta.bufferOffset >= oceanTerrainHeightCount)
+                return new float4(0f);
+
+            if (meta.worldSpace == 0 && meta.levels == 1 && meta.gridSize == 1)
+            {
+                float size = meta.size;
+                if (!(size > 0f) || localXZ.x < -size || localXZ.x >= size ||
+                    localXZ.y < -size || localXZ.y >= size)
+                    return new float4(0f);
+                int4 fixedInfo = terrainChunkInfo[meta.chunkInfoOffset];
+                if (fixedInfo.z == 0 || fixedInfo.x != 0 || fixedInfo.y != 0) return new float4(0f);
+                float2 fixedTexel = (localXZ + new float2(size, size)) / meta.chunkSize
+                    * (resolution - 1) + 1.0f;
+                float fixedTexelWorldSize = meta.chunkSize / math.max(resolution - 1, 1.0f);
+                int fixedBlock = stride * stride;
+                if (meta.bufferOffset + fixedBlock > oceanTerrainHeightCount) return new float4(0f);
+                return SampleOceanTerrainInterp(meta, fixedTexel, meta.bufferOffset,
+                    fixedTexelWorldSize, 1f, stride, resolution, out found);
+            }
+
+            int gridSize = meta.gridSize;
+            int gridArea = gridSize * gridSize;
+            int gridHalf = gridSize / 2;
+            float2 anchor = meta.worldSpace == 1 ? new float2(0f, 0f) : new float2(-meta.size, -meta.size);
+            if (meta.worldSpace == 0 && !(meta.size > 0f)) return new float4(0f);
+            float cameraDistance = math.length(localXZ - meta.lodCenter)
+                + math.max(meta.worldMin.x, 0f) * 0.7f;
+            int startLevel = meta.levels > 1
+                ? TerrainRendering.LodLevel(cameraDistance, meta.lodBaseRadius, meta.levels)
+                : 0;
+            int chunkBlock = stride * stride;
+            for (int level = startLevel; level < meta.levels; level++)
+            {
+                float levelSize = meta.chunkSize * (float)(1 << level);
+                if (!(levelSize > 1e-4f) || !(levelSize < 1e7f)) continue;
+                int chunkX = (int)math.floor((localXZ.x - anchor.x) / levelSize);
+                int chunkZ = (int)math.floor((localXZ.y - anchor.y) / levelSize);
+                int cameraChunkX = (int)math.floor((meta.lodCenter.x - anchor.x) / levelSize);
+                int cameraChunkZ = (int)math.floor((meta.lodCenter.y - anchor.y) / levelSize);
+                if (chunkX < cameraChunkX - gridHalf || chunkX > cameraChunkX + gridHalf) continue;
+                if (chunkZ < cameraChunkZ - gridHalf || chunkZ > cameraChunkZ + gridHalf) continue;
+                int slot = level * gridArea + TerrainMod(chunkZ, gridSize) * gridSize
+                    + TerrainMod(chunkX, gridSize);
+                int infoIndex = meta.chunkInfoOffset + slot;
+                if (infoIndex < 0 || infoIndex >= oceanTerrainChunkCount) continue;
+                int4 info = terrainChunkInfo[infoIndex];
+                if (info.z == 0 || info.x != chunkX || info.y != chunkZ) continue;
+                int avail = oceanTerrainHeightCount - meta.bufferOffset;
+                if (chunkBlock <= 0 || avail < chunkBlock) continue;
+                if (slot < 0 || slot > (avail - chunkBlock) / chunkBlock) continue;
+                float2 chunkOrigin = anchor + new float2(chunkX, chunkZ) * levelSize;
+                float2 texel = (localXZ - chunkOrigin) / levelSize * (resolution - 1) + 1.0f;
+                int texelBase = meta.bufferOffset + slot * chunkBlock;
+                float texelWorldSize = levelSize / math.max(resolution - 1, 1.0f);
+                float fade = 1.0f;
+                if (meta.worldSpace == 1 && meta.smoothStartDistance > 0f)
+                {
+                    float maxRadius = meta.lodBaseRadius * (float)(1 << (meta.levels - 1));
+                    float fadeStart = math.min(meta.smoothStartDistance, maxRadius);
+                    fade = math.saturate((maxRadius - cameraDistance)
+                        / math.max(maxRadius - fadeStart, 1e-3f));
+                }
+                return SampleOceanTerrainInterp(meta, texel, texelBase, texelWorldSize,
+                    fade, stride, resolution, out found);
+            }
+            if (meta.worldSpace == 0)
+            {
+                found = 0;
+                return new float4(0f);
+            }
+            found = 1;
+            return new float4(0f, 0f, 0f, 0.5f);
+        }
+
+        /// <summary>
+        /// Highest valid seabed world Y under a world XZ column, from enabled SDF terrain
+        /// objects (type 9). Identity/yaw placement only: a tilted heightfield is not a
+        /// graph over world XZ, so it is skipped rather than sampled wrongly.
+        /// </summary>
+        private float SampleSeabedWorldY(float2 worldXZ, out int found)
+        {
+            found = 0;
+            float best = -1e30f;
+            for (int i = 0; i < sdfObjects.Length; i++)
+            {
+                SDFObjectDTO obj = sdfObjects[i];
+                if (obj.type != 9) continue;
+                int terrainIndex = obj.terrainDataIndex;
+                if (terrainIndex < 0 || terrainIndex >= terrainMetadata.Length) continue;
+                if (math.abs(obj.rotation.x) > 1e-4f || math.abs(obj.rotation.z) > 1e-4f) continue;
+                TerrainDTO meta = terrainMetadata[terrainIndex];
+                float3 delta = new float3(worldXZ.x - obj.position.x, 0f, worldXZ.y - obj.position.z);
+                float3 local = ShaderMath.InverseRotateVector(delta, obj.rotation);
+                local *= obj.scaling;
+                int tfound = 0;
+                float4 seabedSample = SampleOceanTerrainData(meta, local.xz, out tfound);
+                if (tfound == 0) continue;
+                if (!(math.abs(seabedSample.x) < 1e29f)) continue;
+                float worldY = obj.position.y + seabedSample.x / math.max(obj.scaling.y, 1e-6f);
+                if (!(math.abs(worldY) < 1e29f)) continue;
+                if (worldY > best) best = worldY;
+            }
+            if (best > -1e29f)
+            {
+                found = 1;
+                return best;
+            }
+            return 0f;
+        }
+
+        /// <summary>
+        /// Water-column depth in metres at a world XZ (0 at/above the seabed, a large
+        /// sentinel when no terrain lies under the column or attenuation is disabled).
+        /// </summary>
+        private float SampleShallowDepth(float2 worldXZ)
+        {
+            if (oceanTerrainPresent == 0 || oceanShallowWaveAttenuation <= 0f ||
+                oceanShallowsMaxDepthM <= 0f)
+                return 1e30f;
+            int found = 0;
+            float seabedY = SampleSeabedWorldY(worldXZ, out found);
+            if (found == 0) return 1e30f;
+            return math.max(oceanLevel - seabedY, 0f);
+        }
+
+        /// <summary>Shallow depth fade for a cascade: end = min(0.5*lambdaMin, cap), start = 0.1*end.</summary>
+        private float CascadeShallowWeight(float lambdaMin, float depth)
+        {
+            if (oceanShallowWaveAttenuation <= 0f || oceanShallowsMaxDepthM <= 0f) return 1f;
+            float endD = math.max(math.min(0.5f * lambdaMin, oceanShallowsMaxDepthM), 1e-4f);
+            float startD = 0.1f * endD;
+            return 1f - oceanShallowWaveAttenuation * (1f - math.smoothstep(startD, endD, depth));
+        }
+
+        /// <summary>Effective shortest physical wavelength per cascade after horizontal scaling; bound by the host.</summary>
+        private float SpectrumLambdaMin(int cascade)
+        {
+            if (cascade == 0) return oceanSpectrumLambdaMin0;
+            if (cascade == 1) return oceanSpectrumLambdaMin1;
+            if (cascade == 2) return oceanSpectrumLambdaMin2;
+            if (cascade == 3) return oceanSpectrumLambdaMin3;
+            if (cascade == 4) return oceanSpectrumLambdaMin4;
+            return oceanSpectrumLambdaMin5;
+        }
+
+        /// <summary>Cascade sampling transform: (axisCos, axisSin, alongScale, widthScale).</summary>
+        private float4 SpectrumXform(int cascade)
+        {
+            if (cascade == 0) return oceanSpectrumXform0;
+            if (cascade == 1) return oceanSpectrumXform1;
+            if (cascade == 2) return oceanSpectrumXform2;
+            if (cascade == 3) return oceanSpectrumXform3;
+            if (cascade == 4) return oceanSpectrumXform4;
+            return oceanSpectrumXform5;
+        }
+
+        /// <summary>
+        /// World XZ to cascade texture space before the base-tile origin offset: rotate into the
+        /// wave frame and divide by the along/width scales. An identity transform returns the
+        /// input exactly, preserving the default world-aligned path.
+        /// </summary>
+        private static float2 SpectrumLocalXZ(float2 worldXZ, float4 xform)
+        {
+            float par = worldXZ.x * xform.x + worldXZ.y * xform.y;
+            float perp = -worldXZ.x * xform.y + worldXZ.y * xform.x;
+            return new float2(par / math.max(xform.z, 1e-4f), perp / math.max(xform.w, 1e-4f));
+        }
+
+        /// <summary>
+        /// Geometry LOD weight (c0..c2 only: height, displacement, J, fold, and the
+        /// sun-azimuth wave shadow). Footprint fade 0.5..1.5 lambdaMin; distance fade
+        /// times lodBias: c0 400..10000, c1 400..2500, c2 150..1500; shallow weight.
+        /// </summary>
+        private float SpectrumGeometryWeightFor(int cascade, float footprintM, float distanceM, float depth)
+        {
+            float lambdaMin = SpectrumLambdaMin(cascade);
+            float fadeStart = 400f;
+            float fadeEnd = 10000f;
+            if (cascade == 1)
+            {
+                fadeStart = 400f;
+                fadeEnd = 2500f;
+            }
+            else if (cascade == 2)
+            {
+                fadeStart = 150f;
+                fadeEnd = 1500f;
+            }
+            float footprintFade = 1f - math.smoothstep(0.5f * lambdaMin, 1.5f * lambdaMin, footprintM);
+            float lodBias = math.max(oceanSpectrumLodBias, 0.01f);
+            float distanceFade = 1f - math.smoothstep(fadeStart * lodBias, fadeEnd * lodBias, distanceM);
+            return footprintFade * distanceFade * CascadeShallowWeight(lambdaMin, depth);
+        }
+
+        /// <summary>
+        /// Normal LOD weight (c0..c5: normals only). c0-c2 use a rich 1.5..3.0 lambdaMin
+        /// footprint fade; c3-c5 use 1.0..3.5 lambdaMin so micro detail reaches much
+        /// farther before the analytic SlopeVariance roughness carry takes over.
+        /// Distance fade times lodBias: c0 400..15000, c1 400..5000, c2 200..3000,
+        /// c3 120..2500, c4 80..1500, c5 40..800; shallow weight.
+        /// </summary>
+        private float SpectrumNormalWeightFor(int cascade, float footprintM, float distanceM, float depth)
+        {
+            float lambdaMin = SpectrumLambdaMin(cascade);
+            float fadeStart = 400f;
+            float fadeEnd = 15000f;
+            if (cascade == 1)
+            {
+                fadeStart = 400f;
+                fadeEnd = 5000f;
+            }
+            else if (cascade == 2)
+            {
+                fadeStart = 200f;
+                fadeEnd = 3000f;
+            }
+            else if (cascade == 3)
+            {
+                fadeStart = 120f;
+                fadeEnd = 2500f;
+            }
+            else if (cascade == 4)
+            {
+                fadeStart = 80f;
+                fadeEnd = 1500f;
+            }
+            else if (cascade == 5)
+            {
+                fadeStart = 40f;
+                fadeEnd = 800f;
+            }
+            // c0-c2 carry the visible wind/ripple faceting and use a rich 1.5..3.0 lambdaMin fade.
+            // c3-c5 are sub-centimetre micro normals (only ~5-10 texels per lambdaMin) and at the
+            // rich fade they alias into a coherent moire/dash band; they use a 0.25..0.5 lambdaMin
+            // cutoff. Their lost slope energy still reaches the roughness carry (SlopeVariance).
+            float footprintStart = cascade >= 3 ? 1.0f * lambdaMin : 1.5f * lambdaMin;
+            float footprintEnd = cascade >= 3 ? 3.5f * lambdaMin : 3.0f * lambdaMin;
+            float footprintFade = 1f - math.smoothstep(footprintStart, footprintEnd, footprintM);
+            float lodBias = math.max(oceanSpectrumLodBias, 0.01f);
+            float distanceFade = 1f - math.smoothstep(fadeStart * lodBias, fadeEnd * lodBias, distanceM);
+            return footprintFade * distanceFade * CascadeShallowWeight(lambdaMin, depth);
+        }
+
+        /// <summary>Periodic world-anchored cascade UV with a half-texel centre offset.</summary>
+        private static float2 SpectrumUv(float2 worldXZ, float tile, float halfTexel)
+        {
+            float invTile = 1f / math.max(tile, 1e-3f);
+            return new float2(math.frac(worldXZ.x * invTile + halfTexel),
+                math.frac(worldXZ.y * invTile + halfTexel));
+        }
+
+        /// <summary>
+        /// World-space tile origin offset per cascade (metres), mirroring
+        /// OceanSpectrumCascades.TileOriginFraction. Removes the c0/c1 clamp-sampler wrap
+        /// seam near the camera by moving it to half a tile out and decorrelates the tile
+        /// phases; no extra taps on the hot path.
+        /// </summary>
+        private static float2 SpectrumOriginXZ(int cascade, float tile)
+        {
+            float2 f = new float2(0.283f, 0.711f);
+            if (cascade == 0) f = new float2(0.500f, 0.500f);
+            else if (cascade == 1) f = new float2(0.371f, 0.643f);
+            else if (cascade == 2) f = new float2(0.719f, 0.183f);
+            else if (cascade == 3) f = new float2(0.127f, 0.437f);
+            else if (cascade == 4) f = new float2(0.593f, 0.829f);
+            return f * math.max(tile, 1e-3f);
+        }
+
+        /// <summary>Cascade displacement sample at rest coordinate x0: (Dx, Dz, J, 0); c0..c2 only (details are normal-only).</summary>
+        private float4 SampleSpectrumDisp(int cascade, float2 x0)
+        {
+            float2 specPos;
+            if (cascade == 1)
+            {
+                specPos = SpectrumLocalXZ(x0, SpectrumXform(1)) - SpectrumOriginXZ(1, oceanSpectrumTile1);
+                return oceanSpectrumDisp1.SampleLevel(SpectrumUv(specPos, oceanSpectrumTile1, oceanSpectrumHalfTexel1), 0f);
+            }
+            if (cascade == 2)
+            {
+                specPos = SpectrumLocalXZ(x0, SpectrumXform(2)) - SpectrumOriginXZ(2, oceanSpectrumTile2);
+                return oceanSpectrumDisp2.SampleLevel(SpectrumUv(specPos, oceanSpectrumTile2, oceanSpectrumHalfTexel2), 0f);
+            }
+            specPos = SpectrumLocalXZ(x0, SpectrumXform(0)) - SpectrumOriginXZ(0, oceanSpectrumTile0);
+            return oceanSpectrumDisp0.SampleLevel(SpectrumUv(specPos, oceanSpectrumTile0, oceanSpectrumHalfTexel0), 0f);
+        }
+
+        /// <summary>Cascade surface sample at rest coordinate x0: (h, nsx, nsz, fold).</summary>
+        private float4 SampleSpectrumSurf(int cascade, float2 x0)
+        {
+            float2 specPos;
+            if (cascade == 1)
+            {
+                specPos = SpectrumLocalXZ(x0, SpectrumXform(1)) - SpectrumOriginXZ(1, oceanSpectrumTile1);
+                return oceanSpectrumSurf1.SampleLevel(SpectrumUv(specPos, oceanSpectrumTile1, oceanSpectrumHalfTexel1), 0f);
+            }
+            if (cascade == 2)
+            {
+                specPos = SpectrumLocalXZ(x0, SpectrumXform(2)) - SpectrumOriginXZ(2, oceanSpectrumTile2);
+                return oceanSpectrumSurf2.SampleLevel(SpectrumUv(specPos, oceanSpectrumTile2, oceanSpectrumHalfTexel2), 0f);
+            }
+            if (cascade == 3)
+            {
+                specPos = SpectrumLocalXZ(x0, SpectrumXform(3)) - SpectrumOriginXZ(3, oceanSpectrumTile3);
+                return oceanSpectrumSurf3.SampleLevel(SpectrumUv(specPos, oceanSpectrumTile3, oceanSpectrumHalfTexel3), 0f);
+            }
+            if (cascade == 4)
+            {
+                specPos = SpectrumLocalXZ(x0, SpectrumXform(4)) - SpectrumOriginXZ(4, oceanSpectrumTile4);
+                return oceanSpectrumSurf4.SampleLevel(SpectrumUv(specPos, oceanSpectrumTile4, oceanSpectrumHalfTexel4), 0f);
+            }
+            if (cascade == 5)
+            {
+                specPos = SpectrumLocalXZ(x0, SpectrumXform(5)) - SpectrumOriginXZ(5, oceanSpectrumTile5);
+                return oceanSpectrumSurf5.SampleLevel(SpectrumUv(specPos, oceanSpectrumTile5, oceanSpectrumHalfTexel5), 0f);
+            }
+            specPos = SpectrumLocalXZ(x0, SpectrumXform(0)) - SpectrumOriginXZ(0, oceanSpectrumTile0);
+            return oceanSpectrumSurf0.SampleLevel(SpectrumUv(specPos, oceanSpectrumTile0, oceanSpectrumHalfTexel0), 0f);
+        }
+
+        /// <summary>
+        /// Two-step fixed-point displacement solve x0 = worldXZ - D(x0), using the
+        /// attenuation weights at the ray's world XZ. D = sum_c w_c*Disp_c(x0);
+        /// Jprod = product_c lerp(1, J_c, w_c); D *= smoothstep(-0.15, 0.20, Jprod);
+        /// |D| is clamped to oceanSpectrumDispBound. Exactly two iterations, used at the hit.
+        /// </summary>
+        private float2 SolveSpectrumX0(float2 worldXZ, float footprintM, float distanceM, float depth)
+        {
+            float w0 = SpectrumGeometryWeightFor(0, footprintM, distanceM, depth);
+            float w1 = SpectrumGeometryWeightFor(1, footprintM, distanceM, depth);
+            float w2 = SpectrumGeometryWeightFor(2, footprintM, distanceM, depth);
+            float bound = math.max(oceanSpectrumDispBound, 0f);
+            float2 x0 = worldXZ;
+            for (int iter = 0; iter < 2; iter++)
+            {
+                float2 disp = new float2(0f);
+                float jp = 1f;
+                if (w0 > 0f)
+                {
+                    float4 d0 = SampleSpectrumDisp(0, x0);
+                    disp += w0 * d0.xy;
+                    jp *= math.lerp(1f, d0.z, w0);
+                }
+                if (w1 > 0f)
+                {
+                    float4 d1 = SampleSpectrumDisp(1, x0);
+                    disp += w1 * d1.xy;
+                    jp *= math.lerp(1f, d1.z, w1);
+                }
+                if (w2 > 0f)
+                {
+                    float4 d2 = SampleSpectrumDisp(2, x0);
+                    disp += w2 * d2.xy;
+                    jp *= math.lerp(1f, d2.z, w2);
+                }
+                float dispFade = math.smoothstep(-0.15f, 0.20f, jp);
+                disp *= dispFade;
+                float len = math.length(disp);
+                if (len > bound && len > 1e-8f) disp *= bound / len;
+                x0 = worldXZ - disp;
+            }
+            return x0;
+        }
+
+        /// <summary>
+        /// Trace-only height field for spectrum modes. Geometry cascades c0..c2 (all three
+        /// geometric bands: c2 is restored to the trace so 0.5-5 m ripples displace the
+        /// silhouette and crests), one fixed-point displacement iteration shared with the
+        /// height solve. The hit uses the full two-iteration c0..c2 solve in
+        /// SpectrumShadeField; this cheap path is only for the march. Includes FLIP feedback
+        /// eta and the LOD/shallow weights.
+        /// </summary>
+        private float SpectrumTraceHeightAt(float2 worldXZ, float2 simXZ, float seaTime,
+            float footprintM, float distanceM)
+        {
+            float depth = SampleShallowDepth(worldXZ);
+            float g0 = SpectrumGeometryWeightFor(0, footprintM, distanceM, depth);
+            float g1 = SpectrumGeometryWeightFor(1, footprintM, distanceM, depth);
+            // Low tier drops c2 from the trace (0.5-5 m ripples stay in hit normals/foam);
+            // Medium/High trace all three geometric cascades so ripples displace the crests.
+            float g2 = oceanTier >= 1 ? SpectrumGeometryWeightFor(2, footprintM, distanceM, depth) : 0f;
+            float2 x0 = worldXZ;
+            if (g0 > 0f || g1 > 0f || g2 > 0f)
+            {
+                float2 disp = new float2(0f);
+                float jp = 1f;
+                if (g0 > 0f)
+                {
+                    float4 d0 = SampleSpectrumDisp(0, x0);
+                    disp += g0 * d0.xy;
+                    jp *= math.lerp(1f, d0.z, g0);
+                }
+                if (g1 > 0f)
+                {
+                    float4 d1 = SampleSpectrumDisp(1, x0);
+                    disp += g1 * d1.xy;
+                    jp *= math.lerp(1f, d1.z, g1);
+                }
+                if (g2 > 0f)
+                {
+                    float4 d2 = SampleSpectrumDisp(2, x0);
+                    disp += g2 * d2.xy;
+                    jp *= math.lerp(1f, d2.z, g2);
+                }
+                float dispFade = math.smoothstep(-0.15f, 0.20f, jp);
+                disp *= dispFade;
+                float bound = math.max(oceanSpectrumDispBound, 0f);
+                float len = math.length(disp);
+                if (len > bound && len > 1e-8f) disp *= bound / len;
+                x0 = worldXZ - disp;
+            }
+            float h = 0f;
+            if (g0 > 0f) h += g0 * SampleSpectrumSurf(0, x0).x;
+            if (g1 > 0f) h += g1 * SampleSpectrumSurf(1, x0).x;
+            if (g2 > 0f) h += g2 * SampleSpectrumSurf(2, x0).x;
+            h += SampleSimField(simXZ).x;
+            return h;
+        }
+
+        /// <summary>
+        /// Merged spectrum hit field: one two-iteration c0..c2 displacement solve and one
+        /// set of surf samples feed height, displaced normal, fold, slope and analytic
+        /// roughness carry. Normal cascades are sampled only when their LOD weight is
+        /// non-zero, so distant pixels skip the micro-detail fetches entirely. Includes
+        /// FLIP feedback height/slopes and shallow depth output.
+        /// </summary>
+        private float SpectrumShadeField(float2 worldXZ, float seaTime, float tHit,
+            float pixelAngle, float footprintM, float distanceM, float4 simSample, out float3 normal,
+            out float2 slopeOut, out float foldOut, out float foldCoreOut, out float foldMicroOut,
+            out float detailVar, out float depthOut)
+        {
+            float depth = SampleShallowDepth(worldXZ);
+            depthOut = depth;
+            float2 x0 = SolveSpectrumX0(worldXZ, footprintM, distanceM, depth);
+            float g0 = SpectrumGeometryWeightFor(0, footprintM, distanceM, depth);
+            float g1 = SpectrumGeometryWeightFor(1, footprintM, distanceM, depth);
+            float g2 = SpectrumGeometryWeightFor(2, footprintM, distanceM, depth);
+            float w0 = SpectrumNormalWeightFor(0, footprintM, distanceM, depth);
+            float w1 = SpectrumNormalWeightFor(1, footprintM, distanceM, depth);
+            float w2 = SpectrumNormalWeightFor(2, footprintM, distanceM, depth);
+            float ng = math.max(oceanSpectrumNormalGain, 0f);
+            float ng2 = ng * ng;
+            float d0 = 1f - w0;
+            float d1 = 1f - w1;
+            float d2 = 1f - w2;
+            detailVar = ng2 * (d0 * d0 * math.max(oceanSpectrumSlopeVar0, 0f)
+                + d1 * d1 * math.max(oceanSpectrumSlopeVar1, 0f)
+                + d2 * d2 * math.max(oceanSpectrumSlopeVar2, 0f));
+            float h = 0f;
+            float nsx = 0f;
+            float nsz = 0f;
+            float foldCore = 0f;
+            float foldMicro = 0f;
+            if (w0 > 0f || g0 > 0f)
+            {
+                float4 s0 = SampleSpectrumSurf(0, x0);
+                h += g0 * s0.x;
+                nsx += w0 * s0.y * ng;
+                nsz += w0 * s0.z * ng;
+                foldCore = math.max(foldCore, s0.w * g0);
+            }
+            if (w1 > 0f || g1 > 0f)
+            {
+                float4 s1 = SampleSpectrumSurf(1, x0);
+                h += g1 * s1.x;
+                nsx += w1 * s1.y * ng;
+                nsz += w1 * s1.z * ng;
+                foldCore = math.max(foldCore, s1.w * g1);
+            }
+            if (w2 > 0f || g2 > 0f)
+            {
+                float4 s2 = SampleSpectrumSurf(2, x0);
+                h += g2 * s2.x;
+                nsx += w2 * s2.y * ng;
+                nsz += w2 * s2.z * ng;
+                foldMicro = s2.w * g2;
+            }
+            // c3-c5 are normal-only: use Surf.yz only, and only fetch when the LOD weight is
+            // non-zero (the analytic roughness carry below still accounts for faded detail).
+            // The host sends oceanSpectrumDetailEnabled as a count (0, 1, 2, 3).
+            if (oceanSpectrumDetailEnabled >= 1)
+            {
+                float wn3 = SpectrumNormalWeightFor(3, footprintM, distanceM, depth);
+                if (wn3 > 0f)
+                {
+                    float4 s3 = SampleSpectrumSurf(3, x0);
+                    nsx += wn3 * s3.y * ng;
+                    nsz += wn3 * s3.z * ng;
+                }
+                float d3 = 1f - wn3;
+                detailVar += ng2 * d3 * d3 * math.max(oceanSpectrumSlopeVar3, 0f);
+            }
+            if (oceanSpectrumDetailEnabled >= 2)
+            {
+                float wn4 = SpectrumNormalWeightFor(4, footprintM, distanceM, depth);
+                if (wn4 > 0f)
+                {
+                    float4 s4 = SampleSpectrumSurf(4, x0);
+                    nsx += wn4 * s4.y * ng;
+                    nsz += wn4 * s4.z * ng;
+                }
+                float d4 = 1f - wn4;
+                detailVar += ng2 * d4 * d4 * math.max(oceanSpectrumSlopeVar4, 0f);
+            }
+            if (oceanSpectrumDetailEnabled >= 3)
+            {
+                float wn5 = SpectrumNormalWeightFor(5, footprintM, distanceM, depth);
+                if (wn5 > 0f)
+                {
+                    float4 s5 = SampleSpectrumSurf(5, x0);
+                    nsx += wn5 * s5.y * ng;
+                    nsz += wn5 * s5.z * ng;
+                }
+                float d5 = 1f - wn5;
+                detailVar += ng2 * d5 * d5 * math.max(oceanSpectrumSlopeVar5, 0f);
+            }
+            // Feedback height/slopes (spectrum modes use oceanSimField as feedback only).
+            h += simSample.x;
+            nsx -= simSample.y;
+            nsz -= simSample.z;
+            slopeOut = new float2(-nsx, -nsz);
+            foldOut = math.saturate(math.max(foldCore, foldMicro));
+            foldCoreOut = math.saturate(foldCore);
+            foldMicroOut = math.saturate(foldMicro);
+            normal = math.normalize(new float3(nsx, 1f, nsz));
+            return h;
+        }
+
+
+        /// <summary>
+        /// Height of c0+c1 at a direct (unmapped) world XZ for the wave-shadow march. c2
+        /// ripples are excluded: their heights are centimetre-scale and only add noisy
+        /// micro-blockers (the normal-based shading already reads their slopes).
+        /// </summary>
+        private float SpectrumShadowHeightTap(float2 xz, float w0, float w1)
+        {
+            float h = 0f;
+            if (w0 > 0f) h += w0 * SampleSpectrumSurf(0, xz).x;
+            if (w1 > 0f) h += w1 * SampleSpectrumSurf(1, xz).x;
+            return h;
+        }
+
+        /// <summary>
+        /// 2-D height-field sun visibility: a 10-tap horizon march over the c0+c1 surface
+        /// height field along the sun's XZ azimuth. A point at height h is occluded by a
+        /// blocker at distance d when the blocker rises above the sun ray
+        /// h + d*tan(elevation); the march tracks the largest excess over all taps. The
+        /// march is deliberately local: taps grow geometrically from 1 m to
+        /// 1.6*seaAmp/tan(elev) (clamped 3..45 m), i.e. only crests within their own shadow
+        /// length can block the sun (~15 m for the low-sun hero, ~10 m for the storm), so
+        /// shadows stay attached to crests instead of darkening long swells. The heights
+        /// use the same weighted c0+c1 geometry levels as the trace (direct world XZ, not
+        /// displaced), so the shadow fades with the cascade LOD and shallow attenuation.
+        ///
+        /// Returns (x = visibility 0..1 with 1 = direct sun fully blocked, already scaled by
+        /// oceanSpectrumWaveShadow; y = along-ray water path in metres that the blocked
+        /// sunlight crosses through the up-sun crest, for Beer-Lambert transmission). The
+        /// caller only removes direct sun; the sky reflection and normal-based trough AO are
+        /// deliberately untouched (a height-field crest does not block the sky dome or the
+        /// mirror lobe). This is a 2-D height-field horizon march; on a height field the
+        /// occluder is 2-D, and the 3-D light transport is handled by the transmission path.
+        /// </summary>
+        private float2 SpectrumWaveShadow(float2 worldXZ, float h, float3 sunDir,
+            float footprintM, float distanceM, float depth, float seaAmp)
+        {
+            if (oceanSpectrumWaveShadow <= 0f) return new float2(0f, 0f);
+            float sunXZLen = math.length(new float2(sunDir.x, sunDir.z));
+            if (!(sunDir.y > 0.005f) || !(sunXZLen > 1e-4f)) return new float2(0f, 0f);
+            float2 sunXZ = new float2(sunDir.x, sunDir.z) / sunXZLen;
+            float tanElev = sunDir.y / sunXZLen;
+            float w0 = SpectrumGeometryWeightFor(0, footprintM, distanceM, depth);
+            float w1 = SpectrumGeometryWeightFor(1, footprintM, distanceM, depth);
+            float presence = math.saturate(math.max(w0, w1));
+            if (presence <= 0f) return new float2(0f, 0f);
+            float maxDist = math.clamp(1.6f * math.max(seaAmp, 0.25f) / math.max(tanElev, 0.02f), 3f, 45f);
+            float d = 1.0f;
+            float grow = math.pow(maxDist / d, 1f / 9f);
+            float maxExcess = 0f;
+            for (int i = 0; i < 10; i++)
+            {
+                float2 xz = worldXZ + sunXZ * d;
+                float hTap = SpectrumShadowHeightTap(xz, w0, w1);
+                maxExcess = math.max(maxExcess, hTap - h - d * tanElev);
+                d *= grow;
+            }
+            float softness = math.max(0.05f, 0.25f * math.max(seaAmp, 0.25f));
+            float shadow = math.smoothstep(0f, softness, maxExcess);
+            // Light reaching a point behind a crest enters the up-sun water body. Refraction
+            // bends even a grazing sun ray steeply into the water (Snell; ~48 deg from the
+            // normal near the critical angle), so the water path is roughly 1.5x the vertical
+            // blocker excess, not excess/sin(elevation). Cap it so transmission stays local.
+            float thickness = math.min(maxExcess * 1.5f, 16f);
+            return new float2(math.saturate(shadow * presence * oceanSpectrumWaveShadow), thickness);
+        }
+
+        /// <summary>Traced-height field used for the camera-inside test and field-at helper.</summary>
+        private float OceanHeight(float2 worldXZ, float2 simXZ, float seaTime,
+            float footprintM, float distanceM)
+        {
+            return SpectrumTraceHeightAt(worldXZ, simXZ, seaTime, footprintM, distanceM);
         }
 
         /// <summary>F(p) = p.y - oceanLevel - H(p.xz) along the ray at parameter t (height residual, not a distance).</summary>
-        private float OceanFieldAt(float3 origin, float3 dir, float t, float s0, float seaTime)
+        private float OceanFieldAt(float3 origin, float3 dir, float t, float s0, float seaTime,
+            float pixelAngle)
         {
             float2 q = new float2(origin.x + dir.x * t, origin.z + dir.z * t);
             float2 qSim = SimAnchoredXZ(origin, dir, t);
-            return s0 + dir.y * t - OceanHeight(q, qSim, seaTime);
+            float footprintM = t * pixelAngle / math.max(0.15f, math.abs(dir.y));
+            float distanceM = t * math.max(math.length(new float2(dir.x, dir.z)), 0.01f);
+            return s0 + dir.y * t - SpectrumTraceHeightAt(q, qSim, seaTime, footprintM, distanceM);
         }
 
         /// <summary>
@@ -638,8 +1454,9 @@ namespace DivisionEngine.Rendering.Ocean
         /// a metric SDF: |F| alone oversteps on steep faces, and a conservative 0.35*|F|
         /// step stalls at grazing incidence until the budget is gone. The march therefore
         /// uses a relaxed base step, a bounded secant step only while the ray has
-        /// clearance (&gt; 0.8 m), a small 0.02 m isolation scan when a sample crosses,
-        /// and strict sign crossings. Budgets are per branch; all are bounded.
+        /// clearance (&gt; 0.8 m), a 0.08 m isolation scan when a wide step crosses (the
+        /// refiner closes the sub-bracket), and strict sign crossings. Budgets are per
+        /// branch; all are bounded.
         /// </summary>
         private const float SeaSdfStepScale = 1.0f;
         private const float SeaSdfMinStep = 0.001f;
@@ -647,15 +1464,14 @@ namespace DivisionEngine.Rendering.Ocean
         private const float SeaSdfSecantGamma = 0.75f;
         private const float SeaSdfSecMaxStep = 1.0f;
         private const float SeaSdfAccelClear = 0.8f;
-        private const float SeaSdfIsolateDt = 0.02f;
+        private const float SeaSdfIsolateDt = 0.08f;
         private const float SeaSdfStepCapUp = 16f;
-        private const int SeaSdfBudgetDown = 576;
         private const int SeaSdfBudgetUp = 384;
         private const int SeaSdfBudgetInside = 384;
 
         /// <summary>Final regula falsi with bisection guard for a sign-changing bracket.</summary>
         private bool RefineOceanHit(float3 origin, float3 dir, float s0, float seaTime,
-            float ta, float fa, float tb, float fb, float tMax, out float tHit)
+            float pixelAngle, float ta, float fa, float tb, float fb, float tMax, out float tHit)
         {
             tHit = 0f;
             // Callers pass the bracket in either order: air->water has fa > 0 / fb < 0,
@@ -672,7 +1488,7 @@ namespace DivisionEngine.Rendering.Ocean
                 fa = fb;
                 fb = swapF;
             }
-            for (int i = 0; i < 32; i++)
+            for (int i = 0; i < 12; i++)
             {
                 float den = fa - fb;
                 float t;
@@ -681,7 +1497,7 @@ namespace DivisionEngine.Rendering.Ocean
                 else
                     t = ta + (tb - ta) * fa / den;
                 if (!(t > ta) || !(t < tb)) t = 0.5f * (ta + tb);
-                float f = OceanFieldAt(origin, dir, t, s0, seaTime);
+                float f = OceanFieldAt(origin, dir, t, s0, seaTime, pixelAngle);
                 if (f < 0f)
                 {
                     tb = t;
@@ -710,8 +1526,8 @@ namespace DivisionEngine.Rendering.Ocean
         /// sub-bracket before refining. Step budget is bounded per caller.
         /// </summary>
         private bool MarchOceanFirstCrossing(float3 origin, float3 dir, float s0, float seaTime,
-            float tStart, float fStart, float tBound, bool isInside, int budget, float stepCap,
-            float tMax, out float tHit)
+            float pixelAngle, float tStart, float fStart, float tBound, bool isInside,
+            int budget, float stepCap, float tMax, out float tHit)
         {
             tHit = 0f;
             float t = tStart;
@@ -733,7 +1549,7 @@ namespace DivisionEngine.Rendering.Ocean
 
                 float tNew = math.min(t + step, tBound);
                 if (!(tNew > t)) return false;
-                float fNew = OceanFieldAt(origin, dir, tNew, s0, seaTime);
+                float fNew = OceanFieldAt(origin, dir, tNew, s0, seaTime, pixelAngle);
                 bool crossed = isInside ? (fNew >= 0f) : (fNew <= 0f);
                 if (crossed)
                 {
@@ -751,7 +1567,7 @@ namespace DivisionEngine.Rendering.Ocean
                         for (int k = 1; k <= n; k++)
                         {
                             float qT = math.min(t + k * SeaSdfIsolateDt, tNew);
-                            float qF = OceanFieldAt(origin, dir, qT, s0, seaTime);
+                            float qF = OceanFieldAt(origin, dir, qT, s0, seaTime, pixelAngle);
                             bool qCross = isInside ? (qF >= 0f) : (qF <= 0f);
                             if (qCross)
                             {
@@ -765,7 +1581,7 @@ namespace DivisionEngine.Rendering.Ocean
                             pF = qF;
                         }
                     }
-                    return RefineOceanHit(origin, dir, s0, seaTime, aT, aF, bT, bF, tMax,
+                    return RefineOceanHit(origin, dir, s0, seaTime, pixelAngle, aT, aF, bT, bF, tMax,
                         out tHit);
                 }
                 if (tNew >= tBound - 1e-9f) return false;
@@ -784,10 +1600,10 @@ namespace DivisionEngine.Rendering.Ocean
         /// shaded as a water volume by Execute.
         /// </summary>
         private bool TraceOceanFromInside(float3 origin, float3 dir, float s0, float seaTime,
-            float tMax, out float tHit)
+            float pixelAngle, float f0, float tMax, out float tHit)
         {
             tHit = 0f;
-            float f = OceanFieldAt(origin, dir, 0f, s0, seaTime);
+            float f = f0;
             if (f >= 0f) return false;
             float tBound;
             if (dir.y > 1e-5f)
@@ -806,7 +1622,7 @@ namespace DivisionEngine.Rendering.Ocean
                 tBound = tMax;
             }
             if (!(tBound > 0f)) return false;
-            return MarchOceanFirstCrossing(origin, dir, s0, seaTime, 0f, f, tBound, true,
+            return MarchOceanFirstCrossing(origin, dir, s0, seaTime, pixelAngle, 0f, f, tBound, true,
                 SeaSdfBudgetInside, SeaSdfStepCapUp, tMax, out tHit);
         }
 
@@ -815,10 +1631,10 @@ namespace DivisionEngine.Rendering.Ocean
         /// When the camera starts above the global height bound, no upward hit is possible.
         /// </summary>
         private bool TraceOceanFromAir(float3 origin, float3 dir, float s0, float seaTime,
-            float tMax, out float tHit)
+            float pixelAngle, float f0, float tMax, out float tHit)
         {
             tHit = 0f;
-            float f = OceanFieldAt(origin, dir, 0f, s0, seaTime);
+            float f = f0;
             if (f <= SeaHitTolAbs) { tHit = 0f; return true; }
             float tBound = tMax;
             if (dir.y > 1e-5f)
@@ -827,7 +1643,7 @@ namespace DivisionEngine.Rendering.Ocean
                 if (!(tAbove > 0f)) return false;
                 tBound = math.min(tMax, tAbove);
             }
-            return MarchOceanFirstCrossing(origin, dir, s0, seaTime, 0f, f, tBound, false,
+            return MarchOceanFirstCrossing(origin, dir, s0, seaTime, pixelAngle, 0f, f, tBound, false,
                 SeaSdfBudgetUp, SeaSdfStepCapUp, tMax, out tHit);
         }
 
@@ -838,58 +1654,50 @@ namespace DivisionEngine.Rendering.Ocean
         /// out of budget returns miss rather than a later root. Convergence:
         /// |F| &lt;= 0.002 + 2e-4 t. No camera-below-surface rejection.
         /// </summary>
-        private bool TraceOcean(float3 origin, float3 dir, float seaTime, float tMax, out float tHit)
+        private bool TraceOcean(float3 origin, float3 dir, float seaTime, float pixelAngle,
+            float f0, float tMax, out float tHit)
         {
             tHit = 0f;
             float s0 = origin.y - oceanLevel;
-            float f0 = OceanFieldAt(origin, dir, 0f, s0, seaTime);
             if (f0 < 0f)
-                return TraceOceanFromInside(origin, dir, s0, seaTime, tMax, out tHit);
+                return TraceOceanFromInside(origin, dir, s0, seaTime, pixelAngle, f0, tMax, out tHit);
             if (dir.y >= -1e-5f)
             {
                 // An upward/level ray can hit a crest only if the eye is not above the
                 // global height bound. Otherwise this is the fast no-hit case.
                 if (s0 > oceanHeightMax + 0.001f) return false;
-                return TraceOceanFromAir(origin, dir, s0, seaTime, tMax, out tHit);
+                return TraceOceanFromAir(origin, dir, s0, seaTime, pixelAngle, f0, tMax, out tHit);
             }
             float invDown = 1f / -dir.y;
-            float ta = math.max(0f, (s0 - oceanHeightMax) * invDown);
+            // Far horizon rays: past the c1 geometry fade (2500 m * lodBias) only c0
+            // (+ feedback) remains. Seed the slab at that smaller local max instead of the
+            // full c1/c2 envelope so the empty upper slab does not burn the downward budget
+            // (which left horizon miss bars).
+            float topBound = oceanHeightMax;
+            // Low tier gets a shorter downward march budget; Medium/High keep the 320-step
+            // budget that removed the horizon miss bars (176 left sky-coloured horizon dashes;
+            // 256 is clean).
+            int downBudget = oceanTier <= 0 ? 256 : 320;
+            float tMean = s0 * invDown;
+            float farStart = 3000f * math.max(oceanSpectrumLodBias, 1f);
+            if (tMean > farStart)
+            {
+                float localMax = oceanSpectrumFarHeightBound;
+                if (oceanSimEnabled == 1) localMax += oceanSimBound;
+                topBound = math.min(oceanHeightMax, localMax + 0.01f);
+            }
+            float ta = math.max(0f, (s0 - topBound) * invDown);
             float tb = math.min(tMax, (s0 - oceanHeightMin) * invDown);
             if (tb <= ta) return false;
 
-            float fa = OceanFieldAt(origin, dir, ta, s0, seaTime);
+            float fa = OceanFieldAt(origin, dir, ta, s0, seaTime, pixelAngle);
             if (fa < 0f)
             {
-                return TraceOceanFromInside(origin, dir, s0, seaTime, tMax, out tHit);
+                return TraceOceanFromInside(origin, dir, s0, seaTime, pixelAngle, fa, tMax, out tHit);
             }
-            return MarchOceanFirstCrossing(origin, dir, s0, seaTime, ta, fa, tb, false,
-                SeaSdfBudgetDown, 1e30f, tMax, out tHit);
+            return MarchOceanFirstCrossing(origin, dir, s0, seaTime, pixelAngle, ta, fa, tb, false,
+                downBudget, 1e30f, tMax, out tHit);
         }
-
-        /// <summary>
-        /// Detail normal from central differences on the Seascape detail height with the
-        /// Seascape footprint epsilon e = max(0.001, 0.0563 t^2 pixelAngle); the simulation
-        /// slope (field.y, field.z) is added to the Seascape height gradient. Slope out is
-        /// in world metres per metre (dH/dx, dH/dz).
-        /// </summary>
-        private float3 OceanNormal(float2 worldXZ, float seaTime, float t, float pixelAngle,
-            float footprintM, float2 simSlope, out float2 slopeOut)
-        {
-            float e = math.max(SeaEpsMin, SeaEpsK * t * t * pixelAngle);
-            float hL = SeascapeDetail(new float2(worldXZ.x - e, worldXZ.y), seaTime, footprintM);
-            float hR = SeascapeDetail(new float2(worldXZ.x + e, worldXZ.y), seaTime, footprintM);
-            float hD = SeascapeDetail(new float2(worldXZ.x, worldXZ.y - e), seaTime, footprintM);
-            float hU = SeascapeDetail(new float2(worldXZ.x, worldXZ.y + e), seaTime, footprintM);
-            float inv2e = 1f / math.max(2f * e, 1e-6f);
-            // The simulation's shortest nominal wavelength is ~6 m; fade its normal slope
-            // with the same footprint rule so it cannot shimmer at the horizon.
-            float simFade = 1f - math.smoothstep(0.16f, 0.60f, footprintM / 6.1f);
-            float dhdx = (hR - hL) * inv2e + simSlope.x * simFade;
-            float dhdz = (hU - hD) * inv2e + simSlope.y * simFade;
-            slopeOut = new float2(dhdx, dhdz);
-            return math.normalize(new float3(-dhdx, 1f, -dhdz));
-        }
-
 
         // ----------------------------------------------------------------------------
         // Underwater and inside-a-crest shading.
@@ -1040,6 +1848,26 @@ namespace DivisionEngine.Rendering.Ocean
                 (world.sunIntensity * world.atmosphereExposure * SeaSkyCalibration));
         }
 
+        /// <summary>
+        /// Samples the sun-projected cloud light-depth map at a world-space surface point.
+        /// Mirrors SDFShader3D.SampleAtmosphereCloudShadow: the map is built for the
+        /// reference plane world y=0 and centred on the camera XZ, so the hit is projected
+        /// along the sun direction onto that plane. Returns 1 when disabled, off-map or the
+        /// sun is at/below the horizon.
+        /// </summary>
+        private float SampleOceanCloudShadow(float3 worldPos, float3 lightDir)
+        {
+            if (cloudShadowEnabled == 0) return 1f;
+            SDFWorldDTO world = worldData[0];
+            if (lightDir.y <= 0.005f) return 1f;
+            float3 projected = worldPos + lightDir * ((0f - worldPos.y) / lightDir.y);
+            float2 center = new float2(world.cameraOrigin.x, world.cameraOrigin.z);
+            float2 uv = (new float2(projected.x, projected.z) - center) / 16000f + new float2(0.5f);
+            if (uv.x < 0f || uv.x > 1f || uv.y < 0f || uv.y > 1f) return 1f;
+            float transmittance = atmosphereCloudShadow.SampleLevel(uv, 0f).r;
+            return math.lerp(1f, transmittance, math.saturate(cloudShadowStrength));
+        }
+
         /// <summary>Equirectangular sky-view lookup coordinates for a world direction.</summary>
         private float2 SkyViewUv(float3 direction)
         {
@@ -1102,7 +1930,7 @@ namespace DivisionEngine.Rendering.Ocean
         /// exponent s = 600 / t; we use the equivalent GGX alpha = sqrt(2 / (s + 2)) so a
         /// near glint is a crisp sparkle and far glints are broad. sunDir points TOWARD the sun.
         /// </summary>
-        private float3 SunHighlight(float3 normal, float3 viewDir, float3 sunDir, float3 sunRadiance, float t, float strength)
+        private float3 SunHighlight(float3 normal, float3 viewDir, float3 sunDir, float3 sunRadiance, float t, float strength, float detailVar)
         {
             if (strength <= 0f) return new float3(0f);
             float noL = math.saturate(math.dot(normal, sunDir));
@@ -1122,6 +1950,10 @@ namespace DivisionEngine.Rendering.Ocean
                 alpha = math.clamp(math.sqrt(alpha * alpha +
                     oceanWindRoughness * (su2 + sc2)), 0.02f, 0.6f);
             }
+            // Roughness carry from faded cascade detail: widens the GGX lobe as the fine
+            // normals fade out; skipped when 0.
+            if (detailVar > 0f)
+                alpha = math.clamp(math.sqrt(alpha * alpha + detailVar), 0.02f, 0.6f);
             float a2 = alpha * alpha;
             float dn = noH * noH * (a2 - 1f) + 1f;
             float d = a2 / (3.14159265f * dn * dn);
@@ -1162,7 +1994,8 @@ namespace DivisionEngine.Rendering.Ocean
         /// non-finite values.
         /// </summary>
         private float3 SunGlitterCoxMunk(float3 normal, float3 viewDir, float3 sunDir,
-            float3 sunRadiance, float2 windDir2, float seaStateSlopeVariance, float clampRel)
+            float3 sunRadiance, float2 windDir2, float seaStateSlopeVariance, float clampRel,
+            float detailVar)
         {
             float3 L = math.normalize(sunDir);
             float3 V = math.normalize(viewDir);
@@ -1175,12 +2008,16 @@ namespace DivisionEngine.Rendering.Ocean
 
             float seaVar = seaStateSlopeVariance;
             if (!(seaVar >= 0f) || !(seaVar < 1e30f)) seaVar = 0f;
-            // No unresolved-detail variance source on the rebuilt field yet; detail is
-            // already in the resolved normal. Keep the field's variance contribution at 0.
-            float detailVar = 0f;
+            // detailVar is the faded cascade slope variance (0 on the legacy path; added
+            // below only when > 0 so the legacy Cox-Munk arithmetic is unchanged).
             float windVar = math.max(seaVar - 0.003f, 0f);
-            float su2 = 0.003f + 0.375f * windVar + detailVar + 0.5f * 0.05f * 0.05f;
-            float sc2 = 0.625f * windVar + detailVar + 0.5f * 0.05f * 0.05f;
+            float su2 = 0.003f + 0.375f * windVar + 0.5f * 0.05f * 0.05f;
+            float sc2 = 0.625f * windVar + 0.5f * 0.05f * 0.05f;
+            if (detailVar > 0f)
+            {
+                su2 += detailVar;
+                sc2 += detailVar;
+            }
             su2 = math.max(su2, 1e-4f);
             sc2 = math.max(sc2, 1e-4f);
 
@@ -1259,8 +2096,8 @@ namespace DivisionEngine.Rendering.Ocean
             float3 origin = world.cameraOrigin;
             float3 skyBase = partial ? SkyBase(rayDir) : new float3(0f);
 
-            // Phase transport in metres: the original Seascape speed 0.8 at k0 = 0.16.
-            float seaTime = oceanTime * (0.8f * 0.16f / math.max(oceanSeaK0, 1e-4f));
+            // Retained for the trace/shade helper signatures; the spectral field reads oceanTime.
+            float seaTime = oceanTime;
             float tMax = math.min(world.farPlane, SeaMaxTraceDistance);
 
             // A camera below the LOCAL heightfield is inside water (a wave crest can be
@@ -1268,11 +2105,14 @@ namespace DivisionEngine.Rendering.Ocean
             // Use exactly the same criterion as TraceOcean (f0 < 0): a 0.01 m deadband
             // here left cameras a few millimetres under a crest on the above-water path,
             // where looking down exposed the captured SDF background instead of water.
-            float cameraH = OceanHeight(origin.xz, oceanSimAnchorXZ, seaTime);
+            // Pixel angle is shared by the camera-height LOD (footprint 0, distance 0)
+            // and the trace's per-sample footprint/distance fades.
+            float pixelAngle = 2f * world.camScreenDist / math.max(height, 1f);
+            float cameraH = OceanHeight(origin.xz, oceanSimAnchorXZ, seaTime, 0f, 0f);
             bool cameraUnderwater = oceanDebug == 0 && origin.y < oceanLevel + cameraH;
-
+            float f0 = origin.y - oceanLevel - cameraH;
             float tHit;
-            bool hit = TraceOcean(origin, rayDir, seaTime, tMax, out tHit);
+            bool hit = TraceOcean(origin, rayDir, seaTime, pixelAngle, f0, tMax, out tHit);
             if (!hit)
             {
                 if (!cameraUnderwater)
@@ -1348,16 +2188,22 @@ namespace DivisionEngine.Rendering.Ocean
 
             float2 q = new float2(origin.x + rayDir.x * tHit, origin.z + rayDir.z * tHit);
             float2 qSim = SimAnchoredXZ(origin, rayDir, tHit);
-            float h = OceanHeight(q, qSim, seaTime);
-            float3 pos = new float3(q.x, oceanLevel + h, q.y);
-
-            float4 simSample = SampleSimField(qSim);
-            float pixelAngle = 2f * world.camScreenDist / math.max(height, 1f);
             // Pixel footprint on the surface in metres; grazing rays see a longer patch.
             float footprintM = tHit * pixelAngle / math.max(0.15f, math.abs(rayDir.y));
+            float distanceM = tHit * math.max(math.length(new float2(rayDir.x, rayDir.z)), 0.01f);
+            float4 simSample = SampleSimField(qSim);
+            float h;
             float2 slopeAtHit;
-            float3 normal = OceanNormal(q, seaTime, tHit, pixelAngle, footprintM,
-                simSample.yz, out slopeAtHit);
+            float3 normal;
+            float foldAtHit = 0f;
+            float foldCoreAtHit = 0f;
+            float foldMicroAtHit = 0f;
+            float detailVar = 0f;
+            float hitDepth = 0f;
+            h = SpectrumShadeField(q, seaTime, tHit, pixelAngle, footprintM, distanceM,
+                simSample, out normal, out slopeAtHit, out foldAtHit, out foldCoreAtHit,
+                out foldMicroAtHit, out detailVar, out hitDepth);
+            float3 pos = new float3(q.x, oceanLevel + h, q.y);
 
             if (cameraUnderwater)
             {
@@ -1417,49 +2263,80 @@ namespace DivisionEngine.Rendering.Ocean
             float3 seaBase = new float3(0f, 0.09f, 0.18f);
             float3 seaWater = new float3(0.48f, 0.54f, 0.36f);
 
-            // Body: the settings deep colour plus a Seascape teal base lift so the deep water
-            // is neither black nor a plain sky mirror, then the Seascape wrap-lit crest glow
-            // and crest tint, recalibrated for linear HDR (no pow(.65) post).
-            float3 body = oceanDeepColor.rgb + seaBase * 0.50f;
+            // Direct-sun visibility and a cheap, visible 2D shading mask. The mask comes
+            // straight from the hit height/normal/sun direction: sun-facing facets brighten,
+            // lee faces and troughs darken, and a 2-tap c0+c1 height test adds crest
+            // self-shadow. Cloud transmittance comes from the SDF cloud shadow map when
+            // enabled.
+            float cloudT = cloudShadowEnabled != 0 ? SampleOceanCloudShadow(pos, sunDir) : 1f;
+            float waveShadow = 0f;
+            float shadowThicknessM = 0f;
+            if (oceanSpectrumWaveShadow > 0f)
+            {
+                float2 shadowInfo = SpectrumWaveShadow(q, h, sunDir, footprintM, distanceM, hitDepth, seaAmp);
+                waveShadow = shadowInfo.x;
+                shadowThicknessM = shadowInfo.y;
+            }
+            float ndl = math.dot(normal, sunDir);
+            float sunFacing = math.saturate(ndl * 1.35f + 0.35f);
+            float lee = 1f - sunFacing;
+            float trough = math.saturate(-h / math.max(0.85f * seaAmp, 1e-3f));
+            float shadeMask = math.saturate(0.62f * lee + 0.55f * trough);
+            float aoStrength = math.saturate(oceanSpectrumWaveAo);
+            float ao = 1f - aoStrength * 0.72f * shadeMask;
+            // The height-field crest shadow only removes direct sunlight. Sky reflection and
+            // the normal-based trough/lee AO are not sun shadows and stay untouched.
+            float sunVis = cloudT * (1f - waveShadow);
+            sunRadiance *= sunVis * (1f - 0.22f * shadeMask);
+            skyReflection *= ao;
+
+            // Sunlight blocked by an up-sun crest enters that crest and is absorbed and
+            // scattered through the water before it leaves again. Use the water's own
+            // absorption/scattering for the water path returned by the shadow march: the
+            // single-scatter fraction is b/(a+b) * (1 - exp(-(a+b)*path)); its albedo tints
+            // the leak blue-green and its small magnitude (a few percent of the blocked sun)
+            // keeps cast shadows soft and tinted instead of black bands or blue patches.
+            float3 shadowExtinction = OceanGenera.OceanWaterExtinction(
+                oceanWaterAbsorption, oceanWaterScattering);
+            float3 shadowScatterAlbedo = oceanWaterScattering / math.max(shadowExtinction, new float3(1e-4f));
+            float3 shadowTransmitT = math.exp(-shadowExtinction * shadowThicknessM);
+            float3 shadowTransmit = world.sunColor.rgb * (world.sunIntensity * cloudT * waveShadow) *
+                (shadowScatterAlbedo * (new float3(1f) - shadowTransmitT) * SeaShadowTransmit);
+
+            // Body: the settings deep colour plus a teal base lift so the deep water is
+            // neither black nor a plain sky mirror, then the wrap-lit crest glow and crest
+            // tint, recalibrated for linear HDR (no pow(.65) post). oceanWaterOptics blends
+            // from this base body (0) to the Beer-Lambert optics body (1).
+            float3 baseBody = oceanDeepColor.rgb + seaBase * 0.50f;
+            float3 body = baseBody;
             if (oceanWaterOptics > 0f)
             {
                 // Beer-Lambert body: extinction c = a + b, transmittance exp(-c*path), body
                 // (1-T)*deep*light + T*bottom, with the ray-path depth capped by
-                // oceanWaterMaxPathM. The Seascape crest, wrap and SSS terms stay additive
-                // after this body.
+                // oceanWaterMaxPathM. The crest and wrap terms stay additive after this body.
                 float3 extinction = OceanGenera.OceanWaterExtinction(
                     oceanWaterAbsorption, oceanWaterScattering);
-                float3 lightTerm = OceanGenera.OceanWaterLightTerm(world.sunColor.rgb,
-                    world.sunIntensity, sunDir, skyUp);
+                // Same light term as OceanGenera.OceanWaterLightTerm, but the direct-sun part
+                // respects cloud transmittance and the 2D cast shadow (sky part untouched).
+                float3 lightTerm = world.sunColor.rgb * (math.saturate(sunDir.y) * sunVis)
+                    + skyUp / math.max(world.sunIntensity, 1e-3f);
                 float3 bottom = oceanShallowColor.rgb * oceanShallowTint;
                 float pathM = math.min(depthRay, oceanWaterMaxPathM);
-                body = OceanGenera.OceanWaterBody(extinction, oceanWaterDeepColor.rgb,
+                float3 opticsBody = OceanGenera.OceanWaterBody(extinction, oceanWaterDeepColor.rgb,
                     lightTerm, bottom, pathM);
+                body = math.lerp(baseBody, opticsBody, math.saturate(oceanWaterOptics));
             }
             float nDotL = math.dot(normal, sunDir);
             float wrapGlow = math.pow(math.saturate(nDotL * 0.4f + 0.6f), 80f);
+            wrapGlow *= sunVis;
             body += seaWater * (0.16f * wrapGlow);
             float crestTint = math.saturate((h - 0.3f * seaAmp) / (0.8f * seaAmp));
             float crestAtten = math.saturate(1f - 0.001f * tHit * tHit);
             body += seaWater * (0.22f * crestTint * crestAtten);
 
-            // Optional crest translucency: thin, back-lit, crest-facing water transmits a
-            // little sun through the wave (a Seascape-style SSS read, kept low amplitude).
-            if (oceanSss > 0f)
-            {
-                float sssCrest = math.saturate((h - oceanSssCrestStartM) /
-                    math.max(oceanSssCrestSpanM, 0.01f));
-                float towardSun = math.saturate(math.dot(rayDir, sunDir));
-                float sssView = math.pow(towardSun, math.max(oceanSssViewPower, 0.01f));
-                float sssBack = math.saturate(-math.dot(normal, sunDir));
-                // oceanSssThicknessM is a neutral-reference thickness proxy: at the default
-                // .8 m the factor is exactly 1; thicker crests attenuate the term, thinner
-                // crests transmit more.
-                float sssThin = 1f - 0.75f * sssCrest;
-                float sssThickness = math.exp(-(oceanSssThicknessM - 0.80f) * sssThin * 0.5f);
-                float sssWeight = sssCrest * sssView * sssBack * oceanSss * oceanSssGain * sssThickness;
-                body += seaWater * sunRadiance * (0.02f * sssWeight);
-            }
+            // Trough AO darkens the body (and the sky reflection above) gently; the
+            // Fresnel split and the direct sun terms keep their own shadow handling.
+            body *= ao;
 
             // Shallow tint: exponential in the vertical water column, only when geometry is
             // behind the water (a sky pixel has no bottom and stays deep).
@@ -1468,133 +2345,263 @@ namespace DivisionEngine.Rendering.Ocean
             {
                 float shallow = math.exp(-depthColumn / math.max(oceanShallowDepthM, 0.01f));
                 shallowK = math.saturate(shallow * oceanShallowTint) * shoreLook;
-                // The Beer-Lambert body replaces the shallow tint; keep shallowK for
-                // the Fresnel/foam damping below either way.
-                if (oceanWaterOptics <= 0f) body = math.lerp(body, oceanShallowColor.rgb, shallowK);
+                // The optics body already applies the shallow bottom; blend the shallow
+                // tint out as oceanWaterOptics approaches 1. Keep shallowK for the
+                // Fresnel/foam damping below either way.
+                float tintK = 1f - math.saturate(oceanWaterOptics);
+                if (tintK > 0f) body = math.lerp(body, oceanShallowColor.rgb, shallowK * tintK);
             }
             // Shallow water should read as water, not a white sky sheet: damp the grazing
             // reflection (and below, the crest foam) by the same shallow-column weight.
             if (shallowK > 0f) fresnel *= 1f - 0.55f * shallowK;
+
+            // Cast shadow changes the scatter/body colour only (Crest OceanEmission.hlsl
+            // "Scatter Colour Shadow" / `lerp(_DiffuseShadow, col, shadow)`, MIT, see THIRD_PARTY_NOTICES);
+            // never the sky reflection. The floor is tinted by Beer-Lambert extinction over the
+            // blocker path, so red absorbed through a crest makes the shadow scatter bluer.
+            float3 shadowBodyMul = math.lerp(new float3(1f),
+                SeaShadowScatterFloor + (1f - SeaShadowScatterFloor) * shadowTransmitT,
+                waveShadow);
+            body *= shadowBodyMul;
+
+            // Sunlight transmitted through the blocking crest (zero when the sun is visible);
+            // part of the body so the sky reflection still sits on top of it.
+            body += shadowTransmit;
+
+            // Crest/Sea of Thieves subsurface scattering (OceanEmission.hlsl ScatterColour; Ang et al.,
+            // SIGGRAPH 2018): sun light passing through thin wave peaks toward
+            // the camera (camera looking toward the sun), masked by crest height / FFT fold.
+            // ("towardsSun" is the Sea of Thieves / Crest backlighting term; thin peaks have a
+            // shorter light path, so they glow teal while troughs stay deep.) Shadowed sun does
+            // not glow; the base term keeps a little scatter in every crest.
+            float towardsSun = math.pow(math.saturate(math.dot(sunDir, rayDir)), SeaSssFalloff);
+            float sssMask = math.saturate(math.max(crestTint, foldCoreAtHit * 0.7f));
+            float3 sssTint = new float3(0.10f, 0.50f, 0.44f);
+            float3 sss = (SeaSssBase + SeaSssSun * towardsSun) * sssTint *
+                (world.sunColor.rgb * (world.sunIntensity * cloudT)) *
+                ((1f - waveShadow) * sssMask * SeaSssIntensity);
+            body += sss;
 
             float3 water;
             if (oceanReflectionEnabled == 1)
                 water = math.lerp(body, skyReflection * oceanReflectionGain, fresnel);
             else
                 water = body;
+            // Keep the shading readable even where the body dominates: a light facet lift
+            // and lee/trough attenuation on the combined water before the sun highlight.
+            water *= math.lerp(1.06f, 0.88f, shadeMask);
             float3 sunTerm;
             if (oceanSunGlitterEnabled == 1 && oceanSunGlitterStrength > 0f)
             {
                 // Replace (never add to) the GGX lobe. Enabling with strength 0 keeps the
                 // GGX fallback.
                 sunTerm = SunGlitterCoxMunk(normal, viewDir, sunDir, sunRadiance,
-                    oceanGlitterWindDir, oceanSeaStateSlopeVariance, oceanSunGlitterClamp) *
+                    oceanGlitterWindDir, oceanSeaStateSlopeVariance, oceanSunGlitterClamp, detailVar) *
                     oceanSunGlitterStrength;
             }
             else
             {
                 sunTerm = SunHighlight(normal, viewDir, sunDir, sunRadiance, tHit,
-                    oceanSunHighlightStrength);
+                    oceanSunHighlightStrength, detailVar);
             }
             water += sunTerm;
 
-            // Modest crest foam: crest height gate x detail-slope gate x world-anchored noise
-            // breakup, plus the simulation's foam proxy when the residual layer is active.
+            // Stateless Crest-style foam: calibrated c0/c1 breaking source (c2 micro-froth
+            // only) x a target-coverage patch envelope x clean-room Worley lace, shaded as
+            // dense cores plus a thin translucent veil; terrain shoreline foam overlays after
+            // the soft waterline. No state pass and no persistence fields.
             float foamAmount = 0f;
+            float foamBreakingDbg = 0f;
+            float foamFoldCoreDbg = 0f;
+            float foamEnvelopeDbg = 0f;
+            float foamLaceDbg = 0f;
+            float foamErosionDbg = 0f;
+            float foamDenseDbg = 0f;
+            float foamBubbleDbg = 0f;
+            float foamFreshDbg = 0f;
+            float foamAlphaDbg = 0f;
+            float shoreFoamAmount = 0f;
+            float3 shoreFoamColor = new float3(0f);
+            float3 foamColor = new float3(0f);
             if (oceanFoam > 0f)
             {
-                float slopeLen = math.length(slopeAtHit);
-                float crestFoam = math.saturate((h - oceanFoamCrestStart * seaAmp) /
+                // ---- wind-aligned world frame (wind heading is the resolved Sea State heading) ----
+                float2 windDirF = oceanGlitterWindDir;
+                float windLen = math.length(windDirF);
+                if (windLen > 1e-4f) windDirF = windDirF / windLen;
+                else windDirF = new float2(0.70710677f, 0.70710677f);
+                float stretch = math.clamp(oceanFoamWindStretch, 1f, 8f);
+                float2 wp = new float2(math.dot(q, windDirF), math.dot(q, new float2(-windDirF.y, windDirF.x)));
+                float2 wf = new float2(wp.x / stretch, wp.y);
+                float foamSeed = (float)(oceanSeed & 1023);
+                float2 seedOff = SeedOffset();
+
+                // ---- source: c0/c1 fold + crest/steepness primary; c2 micro-froth only ----
+                float crestT = math.saturate((h - oceanFoamCrestStart * seaAmp) /
                     math.max(oceanFoamCrestSpan * seaAmp, 1e-3f));
-                float slopeSpanFoam = math.max(oceanFoamSlopeFull - oceanFoamSlopeStart, 0.01f);
-                float slopeFoam = math.saturate((slopeLen - oceanFoamSlopeStart) / slopeSpanFoam);
-                // Both scale fields normalize the one world-anchored breakup noise around the
-                // defaults (35 m / 3.5 relative); the detailStrength == .9 branch reproduces
-                // the 0.55 + 0.45 * noise mask.
-                float patchScaleK = 35f / math.max(oceanFoamPatchScaleM, 5f);
-                float detailScaleK = 3.5f / math.max(oceanFoamDetailScaleM, 0.5f);
-                float2 foamQ = q * (0.35f * patchScaleK * detailScaleK) + SeedOffset();
-                float foamNoise = ValueNoise(foamQ);
-                float detail01 = 0.5f + 0.5f * foamNoise;
-                float breakup;
-                if (oceanFoamDetailStrength == 0.9f) breakup = 0.55f + 0.45f * foamNoise;
-                else breakup = 1f - oceanFoamDetailStrength * (1f - detail01);
-                float foamMask = crestFoam * crestFoam * slopeFoam * breakup;
-                // Optional core threshold; default 0 keeps the baseline mask.
+                float steepT = math.saturate((math.length(slopeAtHit) - oceanFoamSlopeStart) /
+                    math.max(oceanFoamSlopeFull - oceanFoamSlopeStart, 0.01f));
+                float foldTerm = math.saturate(foldCoreAtHit * oceanSpectrumFoldFoam);
+                float foamBreakCore = math.saturate(math.max(foldTerm, crestT * steepT));
+                float foamBreaking = math.saturate(foamBreakCore + 0.18f * foldMicroAtHit * foamBreakCore);
                 if (oceanFoamThreshold > 0f)
-                    foamMask *= math.smoothstep(oceanFoamThreshold,
-                        oceanFoamThreshold + oceanFoamSoftness, foamMask);
+                    foamBreaking *= math.smoothstep(oceanFoamThreshold, oceanFoamThreshold + oceanFoamSoftness, foamBreaking);
                 if (oceanSimEnabled == 1)
-                    foamMask = math.max(foamMask,
-                        simSample.w * 0.20f * math.saturate(0.25f + 0.75f * crestFoam));
-                // Coverage anchor (or explicit oceanFoamCoverage override): the patch-scale
-                // noise gates the complete foam mask, including the sim foam proxy. -1 = no
-                // coverage source (default manual mode) = baseline mask.
-                if (oceanFoamCoverageGate >= 0f)
+                    foamBreaking = math.max(foamBreaking, simSample.w * 0.20f * math.saturate(0.25f + 0.75f * crestT));
+                foamBreakingDbg = foamBreaking;
+                foamFoldCoreDbg = foldCoreAtHit;
+
+                // ---- coverage: select the strongest breaking x patch regions, not open water ----
+                // The old independent patch mask gated flat water as often as crests and barely
+                // overlapped the breaking source. The coverage target now sets how high a
+                // breaking x patch-field threshold is: C >= 0.30 includes all breaking, lower C
+                // selects only the strongest crests. Troughs/low-breaking water stays clean.
+                float coverageTarget = math.saturate(oceanFoamCoverageGate);
+                float2 patchCoord = wf / math.max(oceanFoamPatchScaleM, 5f) + seedOff * 0.03f;
+                float patchN = FoamFbm2(patchCoord);
+                float patch01 = math.saturate(0.5f + 0.5f * patchN);
+                float patchCdf = math.smoothstep(0.22f, 0.78f, patch01);
+                float patchWeight = 0.65f + 0.35f * patchCdf;   // 0.65..1; patch holes/edges inside crests
+                float coverField = math.saturate(foamBreaking * patchWeight);
+                float gate = math.saturate(1f - coverageTarget / 0.35f);
+                float tGate = gate * 0.50f;
+                float foamEnvelope = 0f;
+                if (coverageTarget > 0f)
                 {
-                    float patch01 = 0.5f + 0.5f * ValueNoise(
-                        q / math.max(oceanFoamPatchScaleM, 5f) + SeedOffset() * 1.7f);
-                    float coverGate = math.saturate(oceanFoamCoverageGate * 64f);
-                    float coverageMask = 0f;
-                    if (coverGate > 0f)
-                        coverageMask = math.smoothstep(1f - coverGate, 1f, patch01);
-                    foamMask *= coverageMask;
+                    if (coverageTarget >= 0.995f) foamEnvelope = 1f;
+                    else foamEnvelope = math.smoothstep(tGate, tGate + 0.14f, coverField);
                 }
-                foamAmount = math.saturate(foamMask * oceanFoam * 0.55f);
-                // State replaces the stateless mask inside the world-anchored domain (no add or
-                // double-count).
-                // State r is in foamAmount units; the 15% domain edge fades back to stateless.
-                if (oceanFoamStateValid == 1)
+                foamEnvelopeDbg = foamEnvelope;
+
+                // ---- shared foam lighting terms (macro normal; sun already cloud/shadow-attenuated) ----
+                float foamNdl = math.saturate(math.dot(normal, sunDir));
+                float foamBack = math.pow(math.saturate(math.dot(viewDir, sunDir)), 3f);
+                float3 foamLight = sunRadiance * (0.26f * foamNdl + 0.08f) + skyUp * 0.42f + skyReflection * 0.06f;
+                float3 foamOldAlb = new float3(0.74f, 0.80f, 0.80f);
+                float3 foamFreshAlb = new float3(0.96f, 0.97f, 0.95f);
+
+                float foamSource = math.saturate(foamBreaking * foamEnvelope);
+                if (foamSource > 0.002f)
                 {
-                    float2 fuv = (q - new float2(oceanFoamOriginX, oceanFoamOriginZ)) /
-                        math.max(oceanFoamDomainM, 1f);
-                    float edge = math.min(math.min(fuv.x, 1f - fuv.x),
-                        math.min(fuv.y, 1f - fuv.y));
-                    float edgeFade = math.smoothstep(0f, 0.15f, edge);
-                    float4 foamState = oceanFoamState.SampleLevel(math.saturate(fuv), 0f);
-                    foamAmount = math.lerp(foamAmount, math.saturate(foamState.r), edgeFade);
+                    // ---- lace: 1/2/3 octaves by tier (Low coarse only; High adds fine) ----
+                    float foamCell = math.max(oceanFoamDetailScaleM, 0.5f);
+                    float2 o0 = FoamLaceTap(wf, foamCell * 1.9f, foamSeed + 1f, footprintM);
+                    float2 o1 = new float2(0f);
+                    if (oceanTier >= 1) o1 = FoamLaceTap(wf, foamCell, foamSeed + 2f, footprintM);
+                    float2 o2 = new float2(0f);
+                    if (oceanTier >= 2) o2 = FoamLaceTap(wf, foamCell * 0.45f, foamSeed + 3f, footprintM);
+                    float lace = math.saturate((o0.x * 0.45f + o1.x * 0.35f + o2.x * 0.20f) * 1.9f);
+                    float core = math.saturate(math.max(o0.y * 0.55f, o1.y * 1.15f));
+                    core = math.saturate(math.max(core, o2.y * 0.90f));
+
+                    // Far field: broad soft foam takes over before the fine lace footprint fade dies
+                    // (hero footprint fades base lace by ~20-40 m); remains readable at 100-300 m.
+                    float farK = math.smoothstep(15f, 80f, distanceM);
+                    float farN = 0.5f + 0.5f * FoamFbm2(wf / math.max(foamCell * 6f, 8f) + seedOff * 0.01f);
+                    float farLace = math.saturate(0.35f + 0.65f * farN);
+                    lace = math.lerp(lace, farLace, farK);
+                    core = math.lerp(core, farLace, farK);
+
+                    // ---- erosion (breaks edges into ragged holes/froth) ----
+                    float2 ep = wf / 1.8f + seedOff * 0.05f + new float2(3.1f, 1.7f);
+                    float erN = ValueNoise(ep);
+                    if (oceanTier >= 1) erN = FoamFbm3(ep);
+                    float erosion = math.saturate(0.5f + 0.5f * erN);
+
+                    // ---- dense core vs thin veil; oceanFoamDetailStrength=0 gives smooth lobes ----
+                    float pm = math.saturate(oceanFoamDetailStrength);
+                    float denseP = math.saturate(math.lerp(0.65f, 0.18f + 0.72f * core + 0.22f * lace, pm)
+                        - 0.45f * (erosion - 0.5f) * pm);
+                    float veilP = math.saturate(math.lerp(0.45f, 0.12f + 0.50f * lace, pm)
+                        - 0.20f * (erosion - 0.5f) * pm);
+                    float dense = math.saturate(foamSource * denseP * 2.60f);
+                    float veil = math.saturate(foamSource * veilP * 0.85f);
+                    // Stateless fresh/old proxy: fresh = breaking core/high fold; old = eroded/thin.
+                    float fresh = math.saturate(0.20f + 0.65f * foamBreakCore + 0.30f * core - 0.35f * erosion * pm);
+
+                    // ---- bubbles: near-field cellular rims + dark air pockets, dense foam only ----
+                    float foamBubble = 0f;
+                    float foamBubblePocket = 0f;
+                    if (oceanFoamBubbles > 0f && oceanTier >= 1 && dense > 0.03f)
+                    {
+                        float bLod = 1f - math.smoothstep(0.04f, 0.18f, footprintM);
+                        if (bLod > 0f)
+                        {
+                            float2 bp = wf / 0.10f + new float2(7.1f, 3.3f);
+                            float2 bw = FoamWorleyF1F2(bp, foamSeed + 11f);
+                            float rim = 1f - math.saturate((bw.y - bw.x) * 3.0f);
+                            float pocket = math.saturate(1f - bw.x * 1.35f);
+                            foamBubble = math.saturate(rim * 0.85f + pocket * 0.25f) * bLod * dense
+                                * math.saturate(0.45f + 0.55f * foamBreaking) * oceanFoamBubbles;
+                            foamBubblePocket = pocket;
+                        }
+                        if (oceanTier >= 2)
+                        {
+                            // High: second, wider air-pocket layer for mid-field bubbles.
+                            float2 bp2 = wf / 0.42f + new float2(2.3f, 9.7f);
+                            float2 bw2 = FoamWorleyF1F2(bp2, foamSeed + 17f);
+                            float rim2 = 1f - math.saturate((bw2.y - bw2.x) * 3.2f);
+                            float lod2 = 1f - math.smoothstep(0.12f, 0.55f, footprintM);
+                            foamBubble = math.saturate(foamBubble + rim2 * lod2 * dense * oceanFoamBubbles * 0.55f);
+                            foamBubblePocket = math.max(foamBubblePocket, math.saturate(1f - bw2.x * 1.3f) * 0.5f);
+                        }
+                    }
+
+                    // ---- layered lighting: sun Lambert + sky ambient + thin-veil backlight + subtle sparkle ----
+                    float microLod = 1f - math.smoothstep(0.06f, 0.35f, footprintM);
+                    float micro = 0f;
+                    if (microLod > 0f) micro = FoamMicroSparkle(wf, footprintM);
+                    float3 foamAlbedo = math.lerp(foamOldAlb, foamFreshAlb, fresh);
+                    float3 foamLit = foamAlbedo * foamLight;
+                    foamLit += shadowTransmit * 0.8f + sss * 0.5f;                 // backlit crest transmission / SSS
+                    foamLit += sunRadiance * (foamBack * 0.22f * (1f - dense));   // thin foam forward scatter
+                    foamLit += sunRadiance * (0.12f * micro * dense);              // near-camera wet sparkle
+                    if (foamBubble > 0f)
+                    {
+                        foamLit = math.lerp(foamLit, foamLit * new float3(0.78f, 0.83f, 0.86f),
+                            foamBubble * 0.50f * foamBubblePocket);
+                        foamLit += new float3(0.88f, 0.90f, 0.88f) * (sunRadiance * 0.10f + skyUp * 0.20f)
+                            * (foamBubble * (1f - foamBubblePocket) * 0.55f);
+                    }
+
+                    // ---- compose dense vs thin alpha; thin veil transmits water/sky ----
+                    float foamDenseAlpha = math.saturate(dense * 1.25f);
+                    float foamVeilAlpha = math.saturate(veil);
+                    float foamAlpha = math.saturate(foamDenseAlpha + foamVeilAlpha * (1f - foamDenseAlpha));
+                    float3 foamVeilColor = math.lerp(water, foamLit, 0.55f);
+                    foamColor = math.lerp(foamVeilColor, foamLit, math.saturate(dense * 1.65f));
+                    foamAmount = math.saturate(foamAlpha * oceanFoam * 0.9f) * (1f - 0.6f * shallowK);
+
+                    foamLaceDbg = lace;
+                    foamErosionDbg = erosion;
+                    foamDenseDbg = dense;
+                    foamBubbleDbg = foamBubble;
+                    foamFreshDbg = fresh;
+                    foamAlphaDbg = foamAmount;
                 }
-                foamAmount *= 1f - 0.6f * shallowK;
+
+                // ---- terrain shoreline foam: separate band, no shallowK damping; applied after waterline ----
+                if (oceanShoreFoam > 0f && oceanShoreDepth == 1 && shoreLook > 0f &&
+                    !preIsSky && !partial && rayDir.y < 0f)
+                {
+                    float shoreDepth = math.max(oceanFoamShoreDepthM, 0.05f);
+                    float shoreBand = 1f - math.smoothstep(0f, shoreDepth, depthColumn);
+                    float shoreBreath = 0.70f + 0.30f * math.sin(seaTime * 0.9f + q.x * 0.13f + q.y * 0.17f);
+                    float2 sp = wf / math.max(oceanFoamDetailScaleM * 3f, 2f) + seedOff * 0.02f;
+                    float shoreLace = math.saturate(0.50f + 0.50f * FoamFbm2(sp + new float2(1.7f, 4.3f)));
+                    float shoreEdge = math.saturate(1f - depthColumn / math.max(0.35f * shoreDepth, 0.08f));
+                    float shoreAlpha = shoreBand * shoreBreath * (0.45f + 0.55f * shoreLace)
+                        * (0.75f + 0.25f * shoreEdge);
+                    shoreFoamAmount = math.saturate(shoreAlpha * oceanShoreFoam * 0.95f);
+                    float3 shoreAlb = new float3(0.90f, 0.92f, 0.90f);
+                    shoreFoamColor = shoreAlb * foamLight + sunRadiance * (0.05f * foamBack);
+                }
+
+                foamAlphaDbg = math.saturate(foamAmount + shoreFoamAmount);
+                foamFreshDbg = math.max(foamFreshDbg, 0.65f * shoreFoamAmount);
             }
             if (foamAmount > 0f)
-            {
-                float foamNdl = math.saturate(math.dot(normal, sunDir));
-                float3 foamLight = sunRadiance * (0.18f * foamNdl) + skyUp * 0.25f;
-                float3 foamColor = new float3(0.68f, 0.74f, 0.74f) * foamLight;
                 water = math.lerp(water, foamColor, foamAmount);
-            }
-
-            // Horizon softening: the 0.025 rad band below the horizon is only for the distant
-            // horizon seam, never for near crests. Gating it by distance (full blend within
-            // 25% of the start..end span) and ignoring upward rays keeps a 3D crest above the
-            // eye intact while still fading the far water into the sky. A sky pixel matches
-            // the pre-water sky colour (a partial pixel matches its sky share); geometry
-            // pixels match the sky LUT at the flattened direction.
-            if (oceanHorizonBlend > 0f)
-            {
-                float spanM = math.max(oceanHorizonBlendEndM - oceanHorizonBlendStartM, 1f);
-                float distT = math.saturate((tHit - oceanHorizonBlendStartM) / spanM);
-                distT = distT * distT;
-                float farGate = math.saturate((tHit - oceanHorizonBlendStartM) /
-                    math.max(spanM * 0.25f, 1f));
-                float angX = math.saturate(1f + rayDir.y / SeaHorizonAngle);
-                float angT = rayDir.y < 0f ? angX * angX * (3f - 2f * angX) : 0f;
-                float hb = math.saturate(math.max(distT, angT * farGate) * oceanHorizonBlend);
-                if (hb > 0f)
-                {
-                    if (shadeAsSky)
-                    {
-                        // Full sky pixels match the pre-water sky. A partial pixel's snapshot
-                        // is a terrain/sky average, so match the actual sky sample instead.
-                        float3 skyMatch = partial ? skyBase : oceanColorBeforeTex[pixel].rgb;
-                        water = math.lerp(water, skyMatch, hb);
-                    }
-                    else
-                    {
-                        float3 flatDir = math.normalize(new float3(rayDir.x, math.max(rayDir.y, 0.001f), rayDir.z));
-                        water = math.lerp(water, SampleOceanSkyView(flatDir), hb);
-                    }
-                }
-            }
 
             // Soft waterline last: within oceanShoreFadeM of water column, blend back toward
             // the pre-water SDF shading (base only; the secondary channels are cleared below).
@@ -1616,6 +2623,11 @@ namespace DivisionEngine.Rendering.Ocean
                 water = math.lerp(oceanColorBeforeTex[pixel].rgb, water, fade);
             }
 
+            // Terrain shoreline foam overlay: terrain-only full pixels, applied after the soft
+            // waterline so the waterline blend cannot erase it. No shallow damping, no primitives.
+            if (shoreFoamAmount > 0f)
+                water = math.lerp(water, shoreFoamColor, shoreFoamAmount);
+
             if (partial)
             {
                 // Above water only the sky share turns into water; the captured geometry
@@ -1632,6 +2644,10 @@ namespace DivisionEngine.Rendering.Ocean
             float3 outColor = water;
             if (oceanDebug == 1) outColor = new float3(fresnel, foamAmount, 1f);
             else if (oceanDebug == 2) outColor = new float3(1f, pre.r, tHit / depthSpan);
+            else if (oceanDebug == 3) outColor = new float3(foamBreakingDbg, foamFoldCoreDbg, foamEnvelopeDbg);
+            else if (oceanDebug == 4) outColor = new float3(foamLaceDbg, foamErosionDbg, foamAlphaDbg);
+            else if (oceanDebug == 5) outColor = new float3(shoreFoamAmount, foamBubbleDbg, foamDenseDbg);
+            else if (oceanDebug == 6) outColor = new float3(foamFreshDbg, 1f - foamFreshDbg, foamAlphaDbg);
             else if (oceanDebug != 0) outColor = new float3(0f);
 
             outputTexture[pixel] = new float4(outColor, 1f);

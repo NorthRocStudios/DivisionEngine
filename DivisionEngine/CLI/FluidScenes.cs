@@ -7,7 +7,6 @@
 //
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using DivisionEngine.Components;
 using DivisionEngine.Components.Lights;
 using DivisionEngine.Components.SDFs;

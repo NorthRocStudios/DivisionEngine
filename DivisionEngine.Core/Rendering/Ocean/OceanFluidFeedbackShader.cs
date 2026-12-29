@@ -22,7 +22,7 @@
 //   Wave     -> advance a damped 2D wave equation for eta and a diffusing/decaying foam
 //               field driven by the target; ping-pong state A -> B
 //   Surface  -> central-difference slopes of the new eta and write the feedback texture
-//               the Seascape ocean shader samples
+//               the ocean surface shader samples
 //
 // Physics intent: the FLIP surface elevation really drives the ocean eta inside the cage
 // footprint (target = particle column height - outer surface, clamped), the 2D wave
@@ -138,7 +138,7 @@
 //   foamSource = saturate(foamAccum / fixedScale) * window
 // With no particles, or when the rendered FLIP surface is at/below the outer surface:
 // targetEta = 0, weight = 0. Negative differences are ignored on purpose: forcing them
-// would flatten the real Seascape/Airy waves inside the cage; the depth-tested ocean
+// would flatten the real ocean/Airy waves inside the cage; the depth-tested ocean
 // naturally covers the flatter liquid there. couplingGain (0.6) leaves the detailed 3D
 // FLIP surface visible above the smoother, wider ocean response.
 //
@@ -153,7 +153,7 @@
 // smoothstep(0, feedbackSpongeM, distance to the feedback domain edge). eta' is clamped
 // to +/-feedbackMaxEta and etaVel to +/-12 m/s defensively, and eta', etaVel' and foam
 // are multiplied by edgeWindow, so the outermost texels are exactly zero (a clean zero
-// border for the Seascape bilinear read and for the sponge). dt is clamped to [0, 0.05];
+// border for the ocean surface bilinear read and for the sponge). dt is clamped to [0, 0.05];
 // the explicit scheme is stable for the fixed 1/60 s step (c = 2.2 m/s, dx = 0.375 m:
 // CFL^2 ~= 0.01; sponge + local damping * dt ~= 0.45 < 1).
 // Foam: foam' = saturate(foam + dt * (3 * foamSource + 0.6 * foamLap - 0.55 * foam)) *
@@ -161,11 +161,11 @@
 //
 // Surface: dEta/dx = (eta(x+1) - eta(x-1)) / (2 dx), dEta/dz analogously, with zero
 // outside the domain (the border is already zero), and writes (eta, dEta/dx, dEta/dz,
-// saturate(foam)). The Seascape seam adds (dEta/dx, dEta/dz) to the traced gradient and
+// saturate(foam)). The ocean surface seam adds (dEta/dx, dEta/dz) to the traced gradient and
 // the ocean height; the liquid pass may sample the same texture for foam.
 //
 // Off state: when feedback is not dispatched the host does not bind/read these buffers
-// and the Seascape shader's oceanFluidEnabled == 0 path is unchanged.
+// and the ocean surface shader's oceanFluidEnabled == 0 path is unchanged.
 //
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
@@ -532,7 +532,7 @@ namespace DivisionEngine.Rendering.Ocean
                 float outerY = feedbackAux[idx].x;
                 // Stage-1 interim forcing: only POSITIVE FLIP elevation above the outer
                 // surface drives the ocean. Negative values mean the local FLIP slab is
-                // below the Seascape/Airy waves; forcing those would flatten real ocean
+                // below the ocean/Airy waves; forcing those would flatten real ocean
                 // waves inside the cage, so they are ignored (the depth-tested ocean
                 // naturally covers the flat liquid there). The gain deliberately leaves
                 // the detailed 3D liquid above the smooth ocean response. Stage 2 replaces
@@ -695,7 +695,7 @@ namespace DivisionEngine.Rendering.Ocean
     /// <summary>
     /// Stage-1 feedback surface writer: central-difference slopes of the new eta and the
     /// foam coverage, written to the 128 x 128 <c>feedbackSurface</c> texture that the
-    /// Seascape ocean shader bilinearly samples. Reads feedbackStateB, writes
+    /// ocean surface shader bilinearly samples. Reads feedbackStateB, writes
     /// feedbackSurface; one 64x1x1 dispatch over <c>feedbackRes^2</c>.
     /// </summary>
     [Shader]

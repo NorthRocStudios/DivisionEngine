@@ -16,7 +16,7 @@
 // With ocean off the pass allocates nothing and writes nothing. The gate:
 // ocean off / no active OceanSettings; CurrentDebugMode != None; CTSS debug view;
 // non-Procedural sky; orbital view; missing/inactive camera; null or wrong-size
-// G-buffer targets. Checkerboard is not a gate: the Seascape pass follows the SDF
+// G-buffer targets. Checkerboard is not a gate: the ocean surface pass follows the SDF
 // parity at half dispatch width (see RunOceanSeascapeSurface).
 //
 // G-BUFFER WRITE CONTRACT
@@ -57,7 +57,7 @@
 // 7. CTSS: the default camera has enableCtss = true, and silhouette pixels carry
 //    materialBuffer.w < 1 with their sky share packed in materialBuffer.z bits 8..23.
 //    Read materialBuffer.w/z as an SRV (never as a UAV in that dispatch). The
-//    Seascape shader blends the sky share of a partial pixel into water and leaves a
+//    Ocean surface shader blends the sky share of a partial pixel into water and leaves a
 //    partial pixel with no sky share to the SDF pass; never silently overwrite a
 //    partial pixel's G-buffer.
 // 8. Jitter: uv = ((pixel + 0.5 + jitter) / new float2(width, height)) * 2 - 1;
@@ -75,8 +75,6 @@
 //
 using DivisionEngine.Components;
 using DivisionEngine.Graphics;
-using DivisionEngine.MathLib;
-using DivisionEngine.Systems;
 
 namespace DivisionEngine.Rendering
 {
@@ -87,9 +85,11 @@ namespace DivisionEngine.Rendering
     public partial class RenderPipeline
     {
         /// <summary>
-        /// Per-invocation '--ocean-debug 0..2' override. 1 = linear (Fresnel, foam, 1),
-        /// 2 = (1, pre-water depth, water depth). Debug views are written for fully
-        /// adopted pixels only; skipped and partial pixels keep the SDF shading.
+        /// Per-invocation '--ocean-debug 0..6' override. 1 = linear (Fresnel, foam, 1),
+        /// 2 = (1, pre-water depth, water depth); 3 = (breaking, foldCore, envelope);
+        /// 4 = (lace, erosion, foamAlpha); 5 = (shoreFoam, bubble, dense); 6 = (fresh, old, foamAlpha).
+        /// Debug views are written for fully adopted pixels only; skipped and partial pixels
+        /// keep the SDF shading.
         /// </summary>
         public static int OceanDebugView { get; set; }
 
@@ -120,24 +120,6 @@ namespace DivisionEngine.Rendering
         /// read the material state.
         /// </summary>
         private RWTexture2D<float4>? oceanMaterialBeforeTex;
-
-        // -----------------------------------------------------------------------------
-        // World-space foam state (two RGBA32F ping-pong targets plus camera-following
-        // origin, signature and time state). Allocated only when advection is active.
-        // -----------------------------------------------------------------------------
-        private RWTexture2D<float4>? oceanFoamStateA;
-        private RWTexture2D<float4>? oceanFoamStateB;
-        private int oceanFoamStateResolution;
-        private int oceanFoamFlip;
-        private bool oceanFoamHasPrev;
-        private int oceanFoamLastFrameIndex = int.MinValue;
-        private float oceanFoamLastWorldTime = float.NaN;
-        private int oceanFoamSignature;
-        private bool oceanFoamSignatureSet;
-        private float oceanFoamPrevOriginX;
-        private float oceanFoamPrevOriginZ;
-        private float3 oceanFoamPrevCamPos;
-        private float3 oceanFoamPrevCamForward;
 
         /// <summary>The enabled OceanSettings whose values the active world renders with.</summary>
         private Components.OceanSettings? GetActiveOceanSettings()
@@ -199,43 +181,9 @@ namespace DivisionEngine.Rendering
             return false;
         }
 
-        // =============================================================================
-        // World-space foam advection state, signature and reset.
-        // =============================================================================
-
-        private void ReleaseOceanFoamState()
-        {
-            oceanFoamStateA?.Dispose(); oceanFoamStateA = null;
-            oceanFoamStateB?.Dispose(); oceanFoamStateB = null;
-            oceanFoamStateResolution = 0;
-            oceanFoamFlip = 0;
-            oceanFoamHasPrev = false;
-            oceanFoamLastFrameIndex = int.MinValue;
-            oceanFoamLastWorldTime = float.NaN;
-            oceanFoamSignature = 0;
-            oceanFoamSignatureSet = false;
-            oceanFoamPrevOriginX = 0f;
-            oceanFoamPrevOriginZ = 0f;
-            oceanFoamPrevCamPos = new float3(0f);
-            oceanFoamPrevCamForward = new float3(0f, 0f, 1f);
-        }
-
-        private bool EnsureOceanFoamState(int resolution)
-        {
-            if (Context is null) return false;
-            if (oceanFoamStateA is null || oceanFoamStateB is null || oceanFoamStateResolution != resolution)
-            {
-                ReleaseOceanFoamState();
-                oceanFoamStateA = Context.CreateRWTexture2D<float4>(resolution, resolution);
-                oceanFoamStateB = Context.CreateRWTexture2D<float4>(resolution, resolution);
-                oceanFoamStateResolution = resolution;
-            }
-            return oceanFoamStateA is not null && oceanFoamStateB is not null;
-        }
-
         /// <summary>
-        /// Releases ocean-owned targets: the pre-water snapshots, FFT targets, foam state
-        /// and the Seascape simulation resources. Deliberately not part of the denoise block.
+        /// Releases ocean-owned targets: the pre-water snapshots, FFT targets, feedback
+        /// transport buffers and terrain stand-ins. Deliberately not part of the denoise block.
         /// </summary>
         private void DisposeOceanResources()
         {
@@ -245,7 +193,6 @@ namespace DivisionEngine.Rendering
             oceanColorBeforeTex = null;
             oceanMaterialBeforeTex?.Dispose();
             oceanMaterialBeforeTex = null;
-            ReleaseOceanFoamState();
             DisposeOceanSeascapeResources();
         }
 

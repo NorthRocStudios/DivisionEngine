@@ -1,0 +1,149 @@
+//
+// Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
+//
+// This file is part of Division Engine and is subject to the terms
+// of the MIT License. See the LICENSE file in the project root
+// for full license terms.
+//
+using DivisionEngine.Components;
+
+namespace DivisionEngine.Rendering.Ocean
+{
+    /// <summary>
+    /// Calm / breeze / swell / storm spectral wave authoring presets. The values are
+    /// calibrated for the empirical JONSWAP/PM wind-sea + swell cascade model and the
+    /// Jacobian fold thresholds (sigmas, Hs, chop and raw fold area); they only touch
+    /// wave-authoring fields and never enable/disable the ocean, quality, level or camera.
+    /// <see cref="Apply"/> leaves the wind heading untouched and derives the swell
+    /// headings from it by the per-preset offsets.
+    /// 2026-12-29 (handoff 06 follow-up): swell/storm carry the tuned spectrum shape (low PM
+    /// wind sea + moderate swell, broad alignment, higher chop, 0.75-0.80x horizontal/c0
+    /// width); calm/breeze rows are unchanged. OceanSettings defaults were later synced from
+    /// WaterTest3 (JONSWAP, Hs 1.1739, swell 139.09 deg / 58.33 deg spread, etc.).
+    /// </summary>
+    public static class OceanWavePresets
+    {
+        /// <summary>Preset names accepted by the CLI, in table order.</summary>
+        public static readonly string[] Names = ["calm", "breeze", "swell", "storm"];
+
+        private readonly record struct Preset(
+            float WindSpeed,
+            float FetchM,
+            float WaveHeightM,
+            float SwellHeightM,
+            float SwellPeriodS,
+            float SwellDirectionOffsetDeg,
+            float SwellSpreadDeg,
+            float Chop,
+            float FoldStart,
+            float FoldSoftness,
+            float Foam,
+            float Alignment,
+            float Turbulence,
+            OceanSpectrumModel Model,
+            float HorizontalScale,
+            float WidthScale0,
+            float GainSwell,
+            float GainWind,
+            float GainRipple,
+            float GainDetail);
+
+        private static readonly Preset[] Table =
+        [
+            // calm: Hs 0.43 m, glassy long swell, tiny short chop, no foam (Auto coverage ~0.13% x master 0).
+            new(3.0f, 30000f, 0.43f, 0.20f, 10f, 25f, 32f, 0.65f, 0.78f, 0.18f, 0.00f, 0.85f, 0.15f, OceanSpectrumModel.Jonswap, 1f, 1f, 1f, 1f, 1f, 2f),
+            // breeze: Hs 1.60 m, crisp wind-sea, rare whitecaps.
+            new(7.0f, 100000f, 1.60f, 0.35f, 9f, 20f, 32f, 0.95f, 0.685f, 0.18f, 0.55f, 0.75f, 0.25f, OceanSpectrumModel.Jonswap, 1f, 1f, 1f, 1f, 1f, 2f),
+            // swell: golden-hour hero. Tuned wave shape (2026-12-29 TestWater3 defaults): a
+            // low 1.07 m Pierson-Moskowitz wind sea + 1.5 m / 7.2 s swell, broad alignment,
+            // higher chop and 0.77x horizontal / 0.75x c0 width. This replaces the old
+            // Hs 2.09 m JONSWAP / 12 s / alignment .85 row, whose short steep chop read as
+            // faceted spikes rather than rolling swell. Foam stays sparse (Auto ~1.4%).
+            new(6.0f, 100000f, 1.0714285f, 1.5f, 7.2f, 0f, 20f, 1.55f, 0.632653f, 0.2575f, 0.40f, 0.0625f, 0.12f, OceanSpectrumModel.PiersonMoskowitz, 0.769802f, 0.75f, 0.9f, 1.25f, 0.594382f, 1.25f),
+            // storm: Hs 3.0 m, long wind sea + moderate swell with broken whitecaps; raised
+            // camera. Same tuned spectrum character as swell (PM, lower steepness, 0.80x
+            // horizontal/c0 width) so the storm reads as big rolling waves instead of the
+            // old Hs 4.6 m JONSWAP / alignment .62 spike field.
+            new(13.0f, 220000f, 3.0f, 0.9f, 11f, 0f, 26f, 1.45f, 0.68f, 0.22f, 0.68f, 0.10f, 0.18f, OceanSpectrumModel.PiersonMoskowitz, 0.80f, 0.80f, 0.9f, 1.25f, 0.60f, 1.0f),
+        ];
+
+        /// <summary>Returns the lower-case preset name, or null when the value is not a preset.</summary>
+        public static string? Normalize(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return null;
+            string name = value.Trim().ToLowerInvariant();
+            return Array.IndexOf(Names, name) >= 0 ? name : null;
+        }
+
+        /// <summary>Applies the named spectral preset to <paramref name="settings"/>; throws for an unknown name.</summary>
+        public static void Apply(OceanSettings settings, string name)
+        {
+            if (settings is null) throw new ArgumentNullException(nameof(settings));
+            string normalized = Normalize(name)
+                ?? throw new ArgumentException($"Unknown ocean wave preset '{name}'. Valid: {string.Join(", ", Names)}");
+            int index = Array.IndexOf(Names, normalized);
+            Preset p = Table[index];
+
+            float windDir = float.IsFinite(settings.oceanWindDirectionDeg) ? settings.oceanWindDirectionDeg : 45f;
+            windDir = WrapDegrees(windDir);
+
+            // Manual (Off) sea state so the preset Hs and spectral chop are exact and
+            // repeatable; Auto remains available for Environment-wind/gust coupling.
+            settings.oceanSeaState = OceanSeaStateMode.Off;
+            settings.oceanSpectrumModel = p.Model;
+            settings.oceanWaveScale = 1f;
+            settings.oceanWaveHeight = p.WaveHeightM;
+            settings.oceanWindSpeed = p.WindSpeed;
+            settings.oceanFetchM = p.FetchM;
+            settings.oceanSwellHeightM = p.SwellHeightM;
+            settings.oceanSwellPeriodS = p.SwellPeriodS;
+            settings.oceanSwellDirectionDeg = WrapDegrees(windDir + p.SwellDirectionOffsetDeg);
+            settings.oceanSwellSpreadDeg = p.SwellSpreadDeg;
+            settings.oceanSpectrumAlignment = p.Alignment;
+            settings.oceanSpectrumTurbulence = p.Turbulence;
+            settings.oceanSpectrumChop = p.Chop;
+            settings.oceanSpectrumFoldStart = p.FoldStart;
+            settings.oceanSpectrumFoldSoftness = p.FoldSoftness;
+            settings.oceanSpectrumFoldFoam = 1f;
+            settings.oceanFoam = p.Foam;
+            settings.oceanFoamCoverage = -1f;
+
+            // Spectral look calibration: brighter low-sun sky reflection, slightly stronger
+            // specular glints and a deeper teal body. Matches the accepted look-c capture
+            // (meanLum 0.226 vs 0.202 baseline).
+            settings.oceanReflectionGain = 1.1f;
+            settings.oceanSunHighlightStrength = 1.5f;
+            settings.oceanDeepColor = new float4(0.012f, 0.045f, 0.065f, 1f);
+            settings.oceanSpectrumGainSwell = p.GainSwell;
+            settings.oceanSpectrumGainWind = p.GainWind;
+            settings.oceanSpectrumGainRipple = p.GainRipple;
+            settings.oceanSpectrumGainDetail = p.GainDetail;
+            settings.oceanSpectrumHorizontalScale = p.HorizontalScale;
+            settings.oceanSpectrumWavelengthScale0 = 1f;
+            settings.oceanSpectrumWavelengthScale1 = 1f;
+            settings.oceanSpectrumWavelengthScale2 = 1f;
+            settings.oceanSpectrumWavelengthScale3 = 1f;
+            settings.oceanSpectrumWavelengthScale4 = 1f;
+            settings.oceanSpectrumWavelengthScale5 = 1f;
+            settings.oceanSpectrumWidthScale0 = p.WidthScale0;
+            settings.oceanSpectrumWidthScale1 = 1f;
+            settings.oceanSpectrumWidthScale2 = 1f;
+            settings.oceanSpectrumWidthScale3 = 1f;
+            settings.oceanSpectrumWidthScale4 = 1f;
+            settings.oceanSpectrumWidthScale5 = 1f;
+            settings.oceanSpectrumAmplitudeCurve = OceanCurves.DefaultMultiplierCurve();
+            settings.oceanSpectrumWavelengthCurve = OceanCurves.DefaultMultiplierCurve();
+
+            settings.oceanShallowWaveAttenuation = 1f;
+            settings.oceanShallowsMaxDepthM = 20f;
+            settings.oceanSpectrumLodBias = 1f;
+        }
+
+        private static float WrapDegrees(float degrees)
+        {
+            if (!float.IsFinite(degrees)) return 0f;
+            float wrapped = degrees % 360f;
+            return wrapped < 0f ? wrapped + 360f : wrapped;
+        }
+    }
+}

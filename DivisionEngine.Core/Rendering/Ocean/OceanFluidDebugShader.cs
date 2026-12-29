@@ -7,7 +7,7 @@
 //
 // Ocean Fluid debug overlay (Feedback and Pressure AOVs).
 //
-// The normal Seascape shader is untouched for the off state, so the feedback/pressure
+// The normal ocean surface shader is untouched for the off state, so the feedback/pressure
 // debug overlays are their own light full-screen pass: intersect the camera ray with the
 // sea-level plane and paint the world-space feedback field or the cage-footprint
 // pressure/divergence/density slice over the ocean. Only those pixels are overwritten;

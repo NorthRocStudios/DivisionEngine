@@ -3292,7 +3292,7 @@ namespace DivisionEngine.Rendering
                     }
                     // Ocean surface pass: the only hook, immediately after the SDF
                     // dispatch block and before sky detail. The rebuilt world-space
-                    // Seascape pass owns the gate; the legacy ocean pipeline is no longer called.
+                    // spectral ocean pass owns the gate; the legacy ocean pipeline is no longer called.
                     RunOceanSeascapeSurface(worldDTO, texWidth, texHeight, cameraJitter, frameIndex, timedCapture);
                     // Ocean Fluid liquid surface: a bounded sphere-traced particle SDF
                     // written into the same G-buffer after the ocean and before SkyDetail,
@@ -4888,7 +4888,7 @@ namespace DivisionEngine.Rendering
         public const int SlotOceanReflectionTrace = 26;
         /// <summary>Reserved slot for an SDF-traced ocean refraction kernel.</summary>
         public const int SlotOceanRefractionTrace = 27;
-        /// <summary>Query slot for the multiple ocean foam-state dispatches.</summary>
+        /// <summary>Reserved slot (foam advection retired; no dispatches emit this row).</summary>
         public const int SlotOceanFoam = 28;
         /// <summary>Reserved slot for ocean spectrum generation.</summary>
         public const int SlotOceanSpectrum = 29;
@@ -4900,7 +4900,7 @@ namespace DivisionEngine.Rendering
         public const int SlotOceanUnderwater = 32;
         /// <summary>Query slot for the three full-resolution pre-water snapshot copies.</summary>
         public const int SlotOceanSnapshots = 33;
-        /// <summary>Query slot for the dispersive residual field buffer upload.</summary>
+        /// <summary>Reserved slot (Airy residual upload retired; feedback is GPU-injected).</summary>
         public const int SlotOceanSimUpload = 34;
         // Fire/smoke block (append only; slots 0-34 above are fixed ids).
         /// <summary>Query slot for the whole fixed-dt gas simulation step block.</summary>

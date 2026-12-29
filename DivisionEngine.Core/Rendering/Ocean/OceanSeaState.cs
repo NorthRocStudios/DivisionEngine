@@ -6,14 +6,13 @@
 // for full license terms.
 //
 using DivisionEngine.Components;
-using DivisionEngine.MathLib;
 using EngineEnvironment = DivisionEngine.Components.Environment;
 
 namespace DivisionEngine.Rendering.Ocean
 {
     /// <summary>
-    /// Sea-state mode: Auto couples wind and gust to the wave inputs; Off is the complete
-    /// bypass back to the manual fields.
+    /// Sea-state mode: Auto couples the wind base (and deterministic gust) to the spectral
+    /// wave inputs and heading; Off is the complete bypass back to the manual wind fields.
     /// </summary>
     public enum OceanSeaStateMode
     {
@@ -22,49 +21,74 @@ namespace DivisionEngine.Rendering.Ocean
     }
 
     /// <summary>
-    /// The one per-frame sea-state block: U10, wind direction, chop, foam coverage, gust,
-    /// storm, amplitude scale and Cox-Munk slope variance. <see cref="Evaluate"/> is the
-    /// only place the coupled values are derived.
+    /// The one per-frame sea-state block: U10, wind direction, foam coverage override, gust,
+    /// storm, amplitude scale and Cox-Munk slope variance. <see cref="Evaluate"/> is the only
+    /// place the coupled values are derived.
     /// </summary>
     /// <remarks>
     /// Plain CPU C# (not shader-translatable, not in <see cref="OceanGenera"/>).
     /// <see cref="WindDirDeg"/> is atan2(WindDir.y, WindDir.x) in degrees normalised to
-    /// 0..360 (0 = +X, 90 = +Z); <see cref="Chop"/> is the oceanChop crest-shape blend
-    /// directly; <see cref="AmplitudeScale"/> is the wave-height multiplier (1 at U10 = 10); and
-    /// <see cref="Storm"/> is a 0..1 hint that alters no term by itself.
+    /// 0..360 (0 = +X, 90 = +Z); <see cref="AmplitudeScale"/> is the wave-height multiplier
+    /// (1 at U10 = 10); <see cref="FoamCoverage"/> is the raw oceanFoamCoverage override
+    /// (0..1) or -1 when Auto is requested; <see cref="EffectiveFoamCoverage"/> resolves that
+    /// override (explicit target, else Auto from the resolved U10/gust). <see cref="Gust"/> is the deterministic Auto
+    /// wind multiplier (1 in Off); Auto's <see cref="U10"/> is base wind times gust and
+    /// <see cref="SlopeVariance"/> is 0.003 + 0.00512 * U10.
+    /// <para>
+    /// Off uses the manual fields: U10 = oceanWindSpeed (or 10 when -1), heading =
+    /// oceanWindDirectionDeg, no gust, amplitude scale 1. Auto derives the base wind speed from
+    /// oceanWindSpeed when >= 0, otherwise from Environment.windStrength (4 + 20*windStrength),
+    /// heading from Environment.windDirection, and modulates U10 with a deterministic gust
+    /// seeded from oceanSeed and shaped by oceanGustStrength/oceanGustRate.
+    /// </para>
     /// <para>
     /// NaN and non-finite inputs are repaired before use: time, wind angle, chop, gust
-    /// strength and gust rate fall back to zero; NaN windStrength, spread, windSpeed and
-    /// foamOverride take the clamp floor or the auto path; a zero or non-finite wind
-    /// vector falls back to normalize(0.8, 0.2).
+    /// strength and gust rate fall back to zero; NaN windStrength, windSpeed and
+    /// foamOverride take the safe path; a zero or non-finite wind vector falls back to
+    /// normalize(0.8, 0.2).
     /// </para>
     /// </remarks>
     public readonly record struct OceanSeaState(
         float U10,
         float WindDirDeg,
         float2 WindDir,
-        float Chop,
         float FoamCoverage,
         float Gust,
-        float Storm,
         float AmplitudeScale,
         float SlopeVariance)
     {
         /// <summary>
-        /// The neutral block: the default manual fields at U10 = 10, with gust 1, storm 0
-        /// and amplitude scale 1. It equals Off at the default settings and Evaluate at the
-        /// default Environment wind with gust strength 0.
+        /// The neutral block: the default manual fields at U10 = 10, with gust 1,
+        /// foam coverage off and amplitude scale 1. It equals Off at the default settings.
         /// </summary>
         public static OceanSeaState Neutral { get; } = new OceanSeaState(
             U10: 10f,
             WindDirDeg: 45f,
             WindDir: new float2(0.70710677f, 0.70710677f), // normalize(0.5, 0.5)
-            Chop: 0.65f,
-            FoamCoverage: FoamPrior(10f),
+            FoamCoverage: -1f,
             Gust: 1f,
-            Storm: 0f,
             AmplitudeScale: 1f,
-            SlopeVariance: 0.003f + 0.00512f * 10f);
+            SlopeVariance: SlopeVarianceFor(10f));
+
+        /// <summary>Monahan and O Muircheartaigh (1980) whitecap fraction prior W = 3.84e-6 * U10^3.41.</summary>
+        public static float WhitecapPrior(float u10)
+        {
+            float u = ClampFinite(u10, 0f, 40f);
+            return Math.Clamp(3.84e-6f * MathF.Pow(u, 3.41f), 0f, 1f);
+        }
+
+        /// <summary>
+        /// Auto foam envelope coverage target: the whitecap prior x 8, capped at 0.60. The raw
+        /// prior is the fraction of whitecap-covered sea surface; the shader envelope is a
+        /// broader open-patch mask whose visible dense/veil lace is only part of it, and the
+        /// current storm preset resolves to U10 = 14 (raw prior 3.1%, too sparse for Crest-heavy).
+        /// x8 maps storm to ~25% envelope while calm stays ~0.13%.
+        /// </summary>
+        public static float AutoFoamCoverageFor(float u10) =>
+            Math.Clamp(WhitecapPrior(u10) * 8f, 0f, 0.60f);
+
+        /// <summary>Explicit oceanFoamCoverage target when >= 0, else Auto from resolved U10 (incl. gust).</summary>
+        public float EffectiveFoamCoverage => FoamCoverage >= 0f ? FoamCoverage : AutoFoamCoverageFor(U10);
 
         /// <summary>
         /// Evaluates the sea-state ladder from the shared wind and the deterministic seed
@@ -77,34 +101,37 @@ namespace DivisionEngine.Rendering.Ocean
             if (env is null) throw new ArgumentNullException(nameof(env));
 
             float foamOverride = s.oceanFoamCoverage;
-            bool hasFoamOverride = foamOverride >= 0f; // NaN takes the derived prior
+            bool hasFoamOverride = foamOverride >= 0f; // NaN takes the disabled path
+            float foamCoverage = hasFoamOverride ? ClampFinite(foamOverride, 0f, 1f) : -1f;
 
-            // Complete Off bypass from the manual fields.
+            // Complete Off bypass from the manual fields: the manual wind speed/heading
+            // also drive U10-dependent roughness and glitter, and there is no gust.
             if (s.oceanSeaState == OceanSeaStateMode.Off)
             {
+                float manualSpeed = s.oceanWindSpeed;
+                float offU10 = ClampFinite(manualSpeed >= 0f ? manualSpeed : 10f, 0f, 40f);
                 float offDirectionDeg = Sanitize(s.oceanWindDirectionDeg);
-                float offChop = ClampFinite(s.oceanChop, 0f, 1f);
-                float offFoam = hasFoamOverride ? ClampFinite(foamOverride, 0f, 1f) : FoamPrior(10f);
                 return new OceanSeaState(
-                    U10: 10f,
+                    U10: offU10,
                     WindDirDeg: offDirectionDeg,
                     WindDir: OceanGenera.WindDirFromDegrees(offDirectionDeg),
-                    Chop: offChop,
-                    FoamCoverage: offFoam,
+                    FoamCoverage: foamCoverage,
                     Gust: 1f,
-                    Storm: 0f,
                     AmplitudeScale: 1f,
-                    SlopeVariance: 0.003f + 0.00512f * 10f);
+                    SlopeVariance: SlopeVarianceFor(offU10));
             }
 
-            // Wind map (saturate windStrength; the atmosphere's (0.8, 0.2) fallback).
+            // Auto: wind map (saturate windStrength; the atmosphere's (0.8, 0.2) fallback).
             float windStrength = ClampFinite(env.windStrength, 0f, 1f);
             float2 wind2 = NormalizeWind(env.windDirection);
 
+            // Base wind speed (un-gusted): explicit oceanWindSpeed, otherwise Environment
+            // wind strength. The spectral wind shape uses this base so the static signature
+            // only changes with the wind base, not with the per-frame gust.
             float windSpeed = s.oceanWindSpeed;
-            float u10Base = windSpeed >= 0f // NaN takes the auto path
+            float baseU10 = windSpeed >= 0f // NaN takes the auto path
                 ? ClampFinite(windSpeed, 0f, 40f)
-                : 4f + 20f * windStrength;
+                : ClampFinite(4f + 20f * windStrength, 0f, 40f);
 
             // Deterministic gust phases from the integer seed (no RNG, no time hash).
             double seed = s.oceanSeed;
@@ -116,17 +143,9 @@ namespace DivisionEngine.Rendering.Ocean
             float omega = 2f * MathF.PI * gustRate;
             float gust = 1f + gustStrength * (0.6f * MathF.Sin(omega * t + (float)phi1) + 0.4f * MathF.Sin(2.17f * omega * t + (float)phi2));
 
-            float u10 = Math.Clamp(u10Base * gust, 0f, 40f);
-
-            // Guard the 1.5 power at U10 = 0 with a small epsilon (pow(0, 3.41) is fine below).
-            float chopRatio = MathF.Max(u10, 1e-6f) / 10f;
-            float chop = ClampFinite(Sanitize(s.oceanChop) * (0.15f + 0.85f * MathF.Pow(chopRatio, 1.5f)), 0f, 1f);
-
-            float u10Over10 = u10 / 10f;
-            float amplitudeScale = ClampFinite(u10Over10 * u10Over10, 0f, 8f);
-            float storm = ClampFinite((u10 - 12f) / 14f, 0f, 1f);
-            float foamCoverage = hasFoamOverride ? ClampFinite(foamOverride, 0f, 1f) : FoamPrior(u10);
-            float slopeVariance = ClampFinite(0.003f + 0.00512f * u10, 0f, 1f);
+            float u10 = Math.Clamp(baseU10 * gust, 0f, 40f);
+            float amplitudeScale = ClampFinite((u10 / 10f) * (u10 / 10f), 0f, 8f);
+            float slopeVariance = SlopeVarianceFor(u10);
 
             // Double atan2 so +X -> exactly 0 and +Z -> exactly 90 in float.
             float windDirDeg = (float)(Math.Atan2(wind2.y, wind2.x) * (180.0 / Math.PI));
@@ -134,16 +153,15 @@ namespace DivisionEngine.Rendering.Ocean
             if (windDirDeg >= 360f) windDirDeg -= 360f;
 
             return new OceanSeaState(
-                u10, windDirDeg, wind2, chop, foamCoverage, gust, storm,
-                amplitudeScale, slopeVariance);
+                u10, windDirDeg, wind2, foamCoverage, gust, amplitudeScale, slopeVariance);
         }
 
-        // Whitecap coverage prior: 3.84e-6 * U10^3.41, clamped 0..1.
-        private static float FoamPrior(float u10) =>
-            ClampFinite(3.84e-6f * MathF.Pow(u10, 3.41f), 0f, 1f);
+        // Cox-Munk slope variance from wind speed; shared by Off and Auto.
+        private static float SlopeVarianceFor(float u10) =>
+            ClampFinite(0.003f + 0.00512f * u10, 0f, 1f);
 
         // Math.Clamp does not repair NaN; map NaN to the lower bound (the safe end) so a
-        // NaN windStrength / spread / wind speed reads as calm (windStrength 0, spread 0).
+        // NaN windStrength / wind speed reads as calm.
         private static float ClampFinite(float value, float min, float max) =>
             float.IsNaN(value) ? min : Math.Clamp(value, min, max);
 

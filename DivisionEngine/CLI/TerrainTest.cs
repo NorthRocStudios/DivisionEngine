@@ -22,9 +22,7 @@ using DivisionEngine.MathUtilities;
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
 using DivisionEngine.Projects.Assets;
-using DivisionEngine.Projects;
 using DivisionEngine.Rendering;
-using DivisionEngine.Rendering.ShaderUtilities;
 using DivisionEngine.Rendering.Terrain;
 using DivisionEngine.Systems;
 using SkiaSharp;
@@ -600,6 +598,102 @@ namespace DivisionEngine.Editor
                     && math.abs(math.length(tiltedNm) - 1f) < 1e-4f && tiltedNm.x > 0.5f
                     && math.abs(math.length(degenerate) - 1f) < 1e-4f
                     && float.IsFinite(degenerate.x) && float.IsFinite(degenerate.y) && float.IsFinite(degenerate.z);
+            });
+
+            run.Check("Cliff projection weights and dual UVs keep the slope gradient", () =>
+            {
+                // +X wall -> X projection, +Z wall -> Z projection, 45 degree face -> both.
+                float2 wX = TerrainRendering.TerrainCliffWeights(new float3(1f, 0f, 0f));
+                float2 wZ = TerrainRendering.TerrainCliffWeights(new float3(0f, 0f, 1f));
+                float3 diagonal = math.normalize(new float3(1f, 0f, 1f));
+                float2 wDiag = TerrainRendering.TerrainCliffWeights(diagonal);
+                float2 wFlat = TerrainRendering.TerrainCliffWeights(new float3(0f, 1f, 0f));
+                float2 wZero = TerrainRendering.TerrainCliffWeights(new float3(0f));
+                if (math.abs(wX.x - 1f) > 1e-5f || math.abs(wX.y) > 1e-5f
+                    || math.abs(wZ.x) > 1e-5f || math.abs(wZ.y - 1f) > 1e-5f
+                    || math.abs(wDiag.x - 0.5f) > 1e-5f || math.abs(wDiag.y - 0.5f) > 1e-5f
+                    || math.abs(wFlat.x - 0.5f) > 1e-5f || math.abs(wFlat.y - 0.5f) > 1e-5f
+                    || math.abs(wZero.x - 0.5f) > 1e-5f || math.abs(wZero.y - 0.5f) > 1e-5f) return false;
+
+                // U runs along +Z for the facing-X projection and +X for the facing-Z one;
+                // V is world height scaled by scale * max(strataScale, 1e-3).
+                float3 p = new(3f, 5f, 7f);
+                float2 uvX = TerrainRendering.TerrainCliffUvX(p, 0.1f, 1f);
+                float2 uvZ = TerrainRendering.TerrainCliffUvZ(p, 0.1f, 1f);
+                if (math.abs(uvX.x - 0.7f) > 1e-5f || math.abs(uvX.y - 0.5f) > 1e-5f
+                    || math.abs(uvZ.x - 0.3f) > 1e-5f || math.abs(uvZ.y - 0.5f) > 1e-5f
+                    || math.abs(TerrainRendering.TerrainCliffUvX(p, 0.1f, 0f).y - 5e-4f) > 1e-7f) return false;
+
+                // Move along the 45 degree face in the horizontal direction where the old
+                // lerp(x, z) U gradient was zero: the averaged U collapses, but both new
+                // projections advance and the dominant-axis legacy UV follows X.
+                float3 inFace = math.normalize(new float3(1f, 0f, -1f));
+                float3 p2 = p + inFace * 0.01f;
+                float2 dUvX = TerrainRendering.TerrainCliffUvX(p2, 0.1f, 1f) - uvX;
+                float2 dUvZ = TerrainRendering.TerrainCliffUvZ(p2, 0.1f, 1f) - uvZ;
+                float oldDelta = math.lerp(p2.x, p2.z, 0.5f) - math.lerp(p.x, p.z, 0.5f);
+                float2 legacyDelta = TerrainRendering.TerrainCliffUv(p2, diagonal, 0.1f, 1f)
+                    - TerrainRendering.TerrainCliffUv(p, diagonal, 0.1f, 1f);
+                return math.abs(dUvX.x) > 1e-4f && math.abs(dUvZ.x) > 1e-4f
+                    && math.abs(dUvX.x + dUvZ.x) < 1e-5f
+                    && math.abs(dUvX.y) < 1e-6f && math.abs(dUvZ.y) < 1e-6f
+                    && math.abs(oldDelta) < 1e-6f
+                    && math.abs(legacyDelta.x) > 1e-4f;
+            });
+
+            run.Check("Cliff normal maps follow each projection's +U and +V axes", () =>
+            {
+                float3 up = new(0f, 1f, 0f), diagonal = math.normalize(new float3(1f, 0f, 1f));
+                float3 wallPX = new(1f, 0f, 0f), wallNX = new(-1f, 0f, 0f);
+                float3 wallPZ = new(0f, 0f, 1f), wallNZ = new(0f, 0f, -1f);
+                float4 neutral = new(0.5f, 0.5f, 1f, 1f);
+                float4 uTilt = new(1f, 0.5f, 1f, 1f);
+                float4 vTilt = new(0.5f, 1f, 1f, 1f);
+                float3[] normals = [wallPX, wallNX, wallPZ, wallNZ, diagonal, up,
+                    math.normalize(new float3(1f, 0f, -1f)), math.normalize(new float3(0f, 1f, 1f)),
+                    math.normalize(new float3(1f, 1f, 0f))];
+                bool unitFinite(float3 v) => float.IsFinite(v.x) && float.IsFinite(v.y) && float.IsFinite(v.z)
+                    && math.abs(math.length(v) - 1f) < 1e-4f;
+
+                // A neutral map must leave the normal unchanged, including for flat normals and
+                // for projections whose U or V axis is parallel to the surface normal.
+                foreach (float3 n in normals)
+                    if (math.length(TerrainRendering.TerrainCliffNormalX(n, neutral, 1f) - n) > 1e-4f
+                        || math.length(TerrainRendering.TerrainCliffNormalZ(n, neutral, 1f) - n) > 1e-4f) return false;
+                if (math.length(TerrainRendering.TerrainCliffNormal(wallPX, neutral, 1f) - wallPX) > 1e-4f
+                    || math.length(TerrainRendering.TerrainCliffNormal(wallPZ, neutral, 1f) - wallPZ) > 1e-4f
+                    || math.length(TerrainRendering.TerrainCliffNormal(diagonal, neutral, 1f) - diagonal) > 1e-4f) return false;
+
+                // Tilted maps stay unit length and finite on every normal, including the
+                // degenerate/parallel projection cases above and a zero normal.
+                foreach (float3 n in normals)
+                    foreach (float4 map in new[] { uTilt, vTilt, new float4(1f, 1f, 1f, 1f) })
+                        if (!unitFinite(TerrainRendering.TerrainCliffNormalX(n, map, 1.5f))
+                            || !unitFinite(TerrainRendering.TerrainCliffNormalZ(n, map, 1.5f))) return false;
+                if (!unitFinite(TerrainRendering.TerrainCliffNormalX(new float3(0f), uTilt, 1.5f))
+                    || !unitFinite(TerrainRendering.TerrainCliffNormalZ(new float3(0f), uTilt, 1.5f))) return false;
+
+                // Positive U (red) and V (green) tilt along +Z/+Y for the facing-X projection
+                // and +X/+Y for the facing-Z projection. The +Z and -X walls are where the old
+                // cross(tangent, normal) bitangent pointed down.
+                if (TerrainRendering.TerrainCliffNormalX(wallPX, uTilt, 1f).z < 0.5f
+                    || TerrainRendering.TerrainCliffNormalX(wallPX, vTilt, 1f).y < 0.5f
+                    || TerrainRendering.TerrainCliffNormalZ(wallPZ, uTilt, 1f).x < 0.5f
+                    || TerrainRendering.TerrainCliffNormalZ(wallPZ, vTilt, 1f).y < 0.5f
+                    || TerrainRendering.TerrainCliffNormalX(wallNX, vTilt, 1f).y < 0.5f
+                    || TerrainRendering.TerrainCliffNormalZ(wallNZ, vTilt, 1f).y < 0.5f) return false;
+
+                // On the 45 degree face the U tilts still resolve to +Z and +X respectively,
+                // while V tilts towards +Y on both projections.
+                float3 diagUx = TerrainRendering.TerrainCliffNormalX(diagonal, uTilt, 1f);
+                float3 diagUz = TerrainRendering.TerrainCliffNormalZ(diagonal, uTilt, 1f);
+                if (diagUx.z < 0.9f || math.abs(diagUx.x) > 0.1f
+                    || diagUz.x < 0.9f || math.abs(diagUz.z) > 0.1f
+                    || TerrainRendering.TerrainCliffNormalX(diagonal, vTilt, 1f).y < 0.5f
+                    || TerrainRendering.TerrainCliffNormalZ(diagonal, vTilt, 1f).y < 0.5f) return false;
+
+                return TerrainRendering.TerrainCliffNormal(wallPZ, vTilt, 1f).y > 0.5f
+                    && TerrainRendering.TerrainCliffNormal(wallPX, vTilt, 1f).y > 0.5f;
             });
 
             run.Check("Terrain material converts to GPU metadata and keeps the legacy palette", () =>

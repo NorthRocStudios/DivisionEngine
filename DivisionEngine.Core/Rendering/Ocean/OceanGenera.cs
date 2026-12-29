@@ -10,10 +10,11 @@ using DivisionEngine.MathLib;
 namespace DivisionEngine.Rendering.Ocean
 {
     /// <summary>
-    /// One shared, texture-free implementation of the wind-driven Gerstner swell field
-    /// used by the ocean wave probe and its CPU/GPU parity check, plus the water-optics
-    /// helpers the Seascape shader shares. The probe and the CPU reference call this same
-    /// source, so the analytic height, slope and vertical velocity cannot drift apart.
+    /// One shared, texture-free implementation of the wind-driven wave field used by the
+    /// ocean wave probe and its CPU/GPU parity check (test-only; it is NOT the live ocean
+    /// field), plus the water-optics helpers shared by the ocean surface and Ocean Fluid
+    /// shaders. The probe and the CPU reference call this same source, so the analytic
+    /// height, slope and vertical velocity cannot drift apart.
     /// </summary>
     /// <remarks>
     /// <para>

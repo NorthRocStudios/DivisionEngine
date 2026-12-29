@@ -9,18 +9,18 @@
 //
 // Full-screen 8x8 compute that reconstructs the same jittered camera ray and checkerboard
 // pixel mapping as OceanSeascapeShader, sphere-traces the particle SDF over the 12 m cage,
-// depth-tests against the pre-liquid G-buffer snapshot, shades with the matched Seascape
+// depth-tests against the pre-liquid G-buffer snapshot, shades with the matched ocean surface
 // Fresnel / sky-LUT / GGX / deep-body / optics / foam look and writes the SDF G-buffer
-// records. The pass runs after RunOceanSeascapeSurface and before SkyDetail. The host only
+// records. The pass runs after RunOceanocean surfaceSurface and before SkyDetail. The host only
 // dispatches it for debug views None (0), Mask (3) and Particles (6): OceanOnly (1),
 // Feedback (4) and Pressure (5) skip the liquid pass, and FlipOnly (2) is this same pass
-// with the Seascape shader's writes suppressed.
+// with the ocean surface shader's writes suppressed.
 //
 // Behaviour
 // ---------
 // 1. Pixel/parity: pixel.x = local.x*2 + ((frameIndex&1) ^ (local.y&1)) when
 //    enableCheckerboard == 1; out-of-frame threads return. The host dispatches half width
-//    under checkerboard, exactly like the Seascape pass.
+//    under checkerboard, exactly like the ocean surface pass.
 // 2. Snapshot: pre = oceanFluidDepthBefore[pixel], preMat = oceanFluidMaterialBefore[pixel],
 //    preColor = oceanFluidColorBefore[pixel]. Partial-coverage pixels (preMat.w < 0.999)
 //    are left untouched for CTSS. preDist = pre.r*(far-near); preIsSky = |pre.gba|^2 <= 0.01.
@@ -41,16 +41,16 @@
 // 6. Normal: central differences of SampleSdf with eps = max(0.015, 0.6*sdfDx), normalized
 //    and flipped to face the camera.
 // 7. Shading (matched to OceanSeascapeShader): Schlick F0 0.0204 capped at 0.55, cloud
-//    sky-view LUT reflection with gain, Seascape deep body + seaBase lift + wrap glow +
+//    sky-view LUT reflection with gain, ocean surface deep body + seaBase lift + wrap glow +
 //    crest tint (h = pos.y - oceanLevel, default seaAmp 0.6), optional Beer-Lambert body
 //    via OceanGenera when oceanWaterOptics > 0, shallow tint from depthRay/depthColumn
 //    (OceanSettings defaults: tint 1, 4 m, colour 0.055/0.22/0.20) when optics <= 0,
-//    distance-widened GGX sun highlight, and foam mixed with the Seascape foam colour.
+//    distance-widened GGX sun highlight, and foam mixed with the ocean surface foam colour.
 //    Foam amount = saturate(max(feedbackFoam*0.8, speedFoam*0.65)) with
 //    speedFoam = saturate((sampleSpeed - 2)/8); oceanFoam is the master gate (<= 0 = no
 //    foam) and oceanFluidFoamEnabled must be > 0. oceanFluidFeedback is sampled bilinearly
 //    at (pos.xz - (feedbackOriginX, feedbackOriginZ)) / feedbackExtentM with clamped UVs
-//    and the Seascape 24x edge window; oceanFluidSpeed is trilinearly sampled on the SDF
+//    and the ocean surface 24x edge window; oceanFluidSpeed is trilinearly sampled on the SDF
 //    grid. Edge blend: color = lerp(preColor.rgb, water, fade).
 // 8. Debug: oceanFluidDebug == 3 (Mask) replaces the colour with
 //    lerp(preColor.rgb, (0.1,1.0,0.2), fade); == 6 (Particles) tints by speed foam
@@ -126,11 +126,11 @@
 //   (Scatter only stamps each particle's voxel AABB). The 0.4 m step cap and the
 //   first-crossing refinement are what keep the tracer from stepping 0.7*4 m through the
 //   surface; the refinement adds at most 18 samples after a hit.
-// * SunHighlight uses the Seascape baseline GGX alpha formula without the optional
+// * SunHighlight uses the ocean surface baseline GGX alpha formula without the optional
 //   oceanWindRoughness add (those uniforms are not part of this pass's set).
 // * SampleOceanClearSkyView is carried over for parity with OceanSeascapeShader and
 //   atmosphereClearSkyView is bound, while the above-water liquid shading uses the
-//   cloud-inclusive sky-view LUT exactly like the Seascape surface.
+//   cloud-inclusive sky-view LUT exactly like the ocean surface.
 //
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
@@ -140,7 +140,7 @@ namespace DivisionEngine.Rendering.Ocean
 {
     /// <summary>
     /// Full-screen sphere-traced liquid surface pass: SDF trace against the particle field,
-    /// Seascape-matched shading and the SDF G-buffer write. See the file header for the exact
+    /// ocean-surface-matched shading and the SDF G-buffer write. See the file header for the exact
     /// uniform/resource contract and trace behaviour.
     /// </summary>
     [Shader]
@@ -197,13 +197,13 @@ namespace DivisionEngine.Rendering.Ocean
         public float traceStepScale;
 
         // ----------------------------------------------------------------------------
-        // Seascape-matched shading uniforms.
+        // ocean-surface-matched shading uniforms.
         // ----------------------------------------------------------------------------
 
         /// <summary>World-Y datum of mean sea level, metres.</summary>
         public float oceanLevel;
 
-        /// <summary>1 when oceanShoreDepth is enabled; non-sky pre pixels adopt the liquid only then (matches the Seascape depth rule).</summary>
+        /// <summary>1 when oceanShoreDepth is enabled; non-sky pre pixels adopt the liquid only then (matches the ocean surface depth rule).</summary>
         public int oceanShoreDepth;
 
         /// <summary>Linear deep-water body colour (rgb); alpha ignored.</summary>
@@ -218,7 +218,7 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Scale on the GGX sun highlight; 0 removes the glint.</summary>
         public float oceanSunHighlightStrength;
 
-        /// <summary>0 = Seascape baseline body; &gt;0 = Beer-Lambert absorption/scattering body.</summary>
+        /// <summary>0 = ocean surface baseline body; &gt;0 = Beer-Lambert absorption/scattering body.</summary>
         public float oceanWaterOptics;
 
         /// <summary>Per-channel absorption coefficients (1/m).</summary>
@@ -261,7 +261,7 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Cloud-inclusive equirect sky-view LUT (same mapping/calibration as the SDF sky).</summary>
         [ShaderResource] public Texture2D<float4> atmosphereSkyView;
 
-        /// <summary>Clear-sky equirect sky-view LUT (bound for parity with the Seascape pass).</summary>
+        /// <summary>Clear-sky equirect sky-view LUT (bound for parity with the ocean surface pass).</summary>
         [ShaderResource] public Texture2D<float4> atmosphereClearSkyView;
 
         /// <summary>Particle SDF, signed metres, negative inside; idx = z*res*res + y*res + x, cell-centred.</summary>
@@ -309,13 +309,13 @@ namespace DivisionEngine.Rendering.Ocean
         [ShaderResource] public RWBuffer<uint2> entityIdBuffer;
 
         // ----------------------------------------------------------------------------
-        // Compile-time constants (Seascape shading calibration + SDF trace refinement).
+        // Compile-time constants (ocean surface shading calibration + SDF trace refinement).
         // ----------------------------------------------------------------------------
 
         /// <summary>Schlick F0 for water (n = 1.333 -> 0.0204).</summary>
         private const float SeaF0 = 0.0204f;
 
-        /// <summary>Seascape grazing Fresnel cap (keeps the teal body readable).</summary>
+        /// <summary>ocean surface grazing Fresnel cap (keeps the teal body readable).</summary>
         private const float SeaFresnelCap = 0.55f;
 
         /// <summary>Same sky-view calibration the SDF uses (AtmosphereSkyCalibration = 0.12).</summary>
@@ -327,8 +327,8 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Water roughness written to materialBuffer.x (flags zero: denoisers skip).</summary>
         private const float SeaWaterRoughness = 0.08f;
 
-        /// <summary>Seascape baseline octave-0 amplitude for the crest-tint ramp, metres (oceanSeaAmp0 default 0.6).</summary>
-        private const float SeaAmpDefault = 0.6f;
+        /// <summary>Liquid crest-tint reference amplitude, metres (calibrated at 0.6 m).</summary>
+        private const float CrestTintAmpM = 0.6f;
 
         /// <summary>OceanSettings default shallow tint strength (no shallow uniforms in this pass).</summary>
         private const float ShallowTintDefault = 1f;
@@ -588,13 +588,13 @@ namespace DivisionEngine.Rendering.Ocean
 
         // ----------------------------------------------------------------------------
         // Feedback foam sampling, sky, Fresnel and GGX helpers (copied from
-        // OceanSeascapeShader so the liquid matches the Seascape surface).
+        // OceanSeascapeShader so the liquid matches the ocean surface).
         // ----------------------------------------------------------------------------
 
         /// <summary>
         /// Local feedback foam at the hit XZ: bilinear oceanFluidFeedback sample at
         /// (pos.xz - (feedbackOriginX, feedbackOriginZ)) / feedbackExtentM with clamped UVs
-        /// and the same 24x edge window the Seascape shader uses, so a texel edge cannot
+        /// and the same 24x edge window the ocean surface shader uses, so a texel edge cannot
         /// flash foam. Returns the foam channel in 0..1 (0 outside the field).
         /// </summary>
         private float SampleFluidFoam(float3 pos)
@@ -620,7 +620,7 @@ namespace DivisionEngine.Rendering.Ocean
         }
 
         /// <summary>
-        /// Cloud-inclusive procedural-sky lookup: the exact SDF/Seascape equirect mapping and
+        /// Cloud-inclusive procedural-sky lookup: the exact SDF/ocean surface equirect mapping and
         /// 0.12 calibration, with no analytic sun disc (GGX is the only sun in the water).
         /// </summary>
         private float3 SampleOceanSkyView(float3 direction)
@@ -635,7 +635,7 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>
         /// Clear-sky lookup with the same mapping and calibration as SampleOceanSkyView;
         /// carried over for parity with OceanSeascapeShader (the above-water liquid path
-        /// reflects the cloud-inclusive LUT exactly like the Seascape surface).
+        /// reflects the cloud-inclusive LUT exactly like the ocean surface).
         /// </summary>
         private float3 SampleOceanClearSkyView(float3 direction)
         {
@@ -648,7 +648,7 @@ namespace DivisionEngine.Rendering.Ocean
 
         /// <summary>
         /// Schlick Fresnel for water: F0 + (1 - F0)(1 - cos)^5, capped at 0.55 so grazing
-        /// facets keep their body rather than becoming full sky mirrors (Seascape cap).
+        /// facets keep their body rather than becoming full sky mirrors (ocean surface cap).
         /// </summary>
         private float FresnelWater(float cosTheta)
         {
@@ -668,9 +668,9 @@ namespace DivisionEngine.Rendering.Ocean
 
         /// <summary>
         /// Distance-widened GGX sun highlight (Trowbridge-Reitz NDF, height-correlated Smith
-        /// visibility, Fresnel at V.H); sunDir points toward the sun. The Seascape glint
+        /// visibility, Fresnel at V.H); sunDir points toward the sun. The ocean surface glint
         /// widens with distance as Phong exponent s = 600/t, mapped to GGX alpha =
-        /// sqrt(2/(s+2)). Uses the Seascape baseline alpha (no optional wind-roughness add,
+        /// sqrt(2/(s+2)). Uses the ocean surface baseline alpha (no optional wind-roughness add,
         /// which is not part of this pass's uniform set).
         /// </summary>
         private float3 SunHighlight(float3 normal, float3 viewDir, float3 sunDir, float3 sunRadiance,
@@ -750,10 +750,10 @@ namespace DivisionEngine.Rendering.Ocean
             if (!TraceSdf(origin, rayDir, tEnter, tExit, out tHit)) return;
 
             // Depth test against the pre-liquid snapshot: a sky snapshot adopts; geometry or
-            // Seascape water only when the liquid is in front (same bias as the ocean pass).
+            // ocean surface water only when the liquid is in front (same bias as the ocean pass).
             if (!preIsSky)
             {
-                // Same shore-depth rule as the Seascape pass: captured geometry is only
+                // Same shore-depth rule as the ocean surface pass: captured geometry is only
                 // adopted when oceanShoreDepth is enabled.
                 if (oceanShoreDepth != 1) return;
                 if (!(tHit < preDist - math.max(0.01f, tHit * 1e-4f))) return;
@@ -762,7 +762,7 @@ namespace DivisionEngine.Rendering.Ocean
             float3 pos = origin + rayDir * tHit;
 
             // Soft edge fade toward the cage side faces and the bottom so the liquid blends
-            // into the Seascape/background instead of ending on the cage walls.
+            // into the ocean surface/background instead of ending on the cage walls.
             float3 boxMax = boxMin + boxSize;
             float sideX = math.min(pos.x - boxMin.x, boxMax.x - pos.x);
             float sideZ = math.min(pos.z - boxMin.z, boxMax.z - pos.z);
@@ -806,7 +806,7 @@ namespace DivisionEngine.Rendering.Ocean
                 float3 skyReflection = SampleOceanSkyView(reflectionDir);
 
                 // Water depth behind the liquid: ray path and vertical column from the
-                // pre-liquid snapshot; sky pixels keep the Seascape sentinel path/column.
+                // pre-liquid snapshot; sky pixels keep the ocean surface sentinel path/column.
                 float depthRay = 400f;
                 float depthColumn = 100f;
                 if (!preIsSky)
@@ -821,7 +821,7 @@ namespace DivisionEngine.Rendering.Ocean
                 float3 body = oceanDeepColor.rgb + seaBase * 0.5f;
 
                 // Optional Beer-Lambert body: extinction c = a + b, body (1-T)*deep*light +
-                // T*bottom over the capped ray-path depth. The Seascape crest/wrap terms stay
+                // T*bottom over the capped ray-path depth. The ocean surface crest/wrap terms stay
                 // additive afterwards, exactly as in OceanSeascapeShader.
                 if (oceanWaterOptics > 0f)
                 {
@@ -838,8 +838,8 @@ namespace DivisionEngine.Rendering.Ocean
                 float nDotL = math.dot(normal, sunDir);
                 float wrapGlow = math.pow(math.saturate(nDotL * 0.4f + 0.6f), 80f);
                 body += seaWater * (0.16f * wrapGlow);
-                float crestTint = math.saturate((h - 0.3f * SeaAmpDefault) /
-                    (0.8f * SeaAmpDefault));
+                float crestTint = math.saturate((h - 0.3f * CrestTintAmpM) /
+                    (0.8f * CrestTintAmpM));
                 float crestAtten = math.saturate(1f - 0.001f * tHit * tHit);
                 body += seaWater * (0.22f * crestTint * crestAtten);
 
@@ -847,7 +847,7 @@ namespace DivisionEngine.Rendering.Ocean
                 // in this pass (no object-id table), and tinting splash surfaces in front of
                 // the ocean/boat reintroduces the tinted-silhouette bug class fixed by
                 // ocean-underwater-above. The deep body/optics above and the sky reflection
-                // still match the Seascape surface.
+                // still match the ocean surface.
 
                 float3 water;
                 if (oceanReflectionEnabled == 1)
@@ -858,9 +858,9 @@ namespace DivisionEngine.Rendering.Ocean
                     oceanSunHighlightStrength);
 
                 // Foam: local feedback foam at the hit XZ (bilinear/clamped oceanFluidFeedback
-                // with the Seascape edge window) plus fast-particle speed foam from
+                // with the ocean surface edge window) plus fast-particle speed foam from
                 // oceanFluidSpeed. oceanFoam is the master gate; the amount formula is the
-                // contract formula. The Seascape foam colour is reused verbatim.
+                // contract formula. The ocean surface foam colour is reused verbatim.
                 float feedbackFoam = SampleFluidFoam(pos);
                 float foamAmount = 0f;
                 if (oceanFoam > 0f && oceanFluidFoamEnabled > 0f)

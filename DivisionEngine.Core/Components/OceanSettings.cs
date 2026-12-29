@@ -7,14 +7,16 @@
 //
 using DivisionEngine.Components.FieldAttributes;
 using DivisionEngine.Rendering.Ocean;
+using DivisionEngine.MathUtilities;
 
 namespace DivisionEngine.Components
 {
     /// <summary>
     /// Ocean surface settings, kept separate from <see cref="Environment"/> so water is a
     /// feature worlds opt into. A world with no <see cref="OceanSettings"/> component has
-    /// no ocean; WorldTemplates attaches one to the Environment entity with the master
-    /// switch off by default. The ocean pass reads these fields each frame.
+    /// no ocean; WorldTemplates attaches one to the Environment entity. The field defaults
+    /// mirror the WaterTest3 project saved 2026-12-29 06:12 ET (ocean enabled, High,
+    /// Auto, JONSWAP, sun glitter on, etc.); the ocean pass reads these fields each frame.
     /// </summary>
     public class OceanSettings : IComponent
     {
@@ -25,46 +27,141 @@ namespace DivisionEngine.Components
         }
 
         [Foldout("Ocean", true)]
-        [Tooltip("Master switch for the ocean surface pass. Off by default; the clear sky and terrain remain unchanged when off.")]
-        public bool oceanEnabled = false;
-        [Tooltip("Quality tier for the ocean surface pass: Low, Medium, or High.")]
-        public OceanQuality oceanQuality = OceanQuality.Medium;
+        [Tooltip("Master switch for the ocean surface pass. On by default (WaterTest3 defaults); the clear sky and terrain remain unchanged when off.")]
+        public bool oceanEnabled = true;
+        [Tooltip("Quality tier for the ocean surface pass: Low, Medium, or High (default High).")]
+        public OceanQuality oceanQuality = OceanQuality.High;
         [Tooltip("World Y sea level in metres.")]
         [Range(-1000f, 1000f)] public float oceanLevel = 0f;
         [Tooltip("Wave field seed; independent of MathUtilities.Random and --seed.")]
         [Range(0, 1000000)] public int oceanSeed = 1;
         [Tooltip("Multiplier on world time in seconds.")]
         [Range(0f, 4f)] public float oceanTimeScale = 1f;
-        [Tooltip("Global wave amplitude multiplier; 0 = mirror-calm water.")]
+        [DisplayName("Wave Amplitude Scale")]
+        [Tooltip("Amplitude (height) multiplier on the spectral wave field; 0 = flat geometry (micro-detail normals remain unless gain detail is also 0). Horizontal wavelength/width are controlled per cascade under Spectral Cascades.")]
         [Range(0f, 4f)] [EndFoldout] public float oceanWaveScale = 1f;
 
+        // Defaults synced from the WaterTest3 project (saved 2026-12-29 06:12 ET, user
+        // request): all OceanSettings values in that world are the engine defaults. Waves:
+        // 1.1739 m Hs, 100 km fetch, 1.5 m / 7.2 s swell at 139.09 deg / 58.33 deg spread,
+        // .0625 alignment, .12 turbulence, 1.55 chop, gains .9/1.25/.5944/1.25, horizontal
+        // .7698, c0 width .75, JONSWAP; fold .6327/.2575; foam master 1. Also enabled=true,
+        // High, Auto sea state, deep colour (0.02745,0.09020,0.12157), water deep colour
+        // (0.02745,0.07059,0.09412), sun glitter on (.5714, clamp 46). Presets keep their own
+        // calm/breeze/swell/storm weather progression; large anisotropic scales stay a known
+        // risk on steep waves (see artifacts/ocean-foam-redesign/wave-scale-report.md).
         [Foldout("Wind Waves")]
-        [Tooltip("Wave-height control; 0 = flat water.")]
-        [Range(0f, 6f)] public float oceanWaveHeight = 1.2f;
-        [Tooltip("Wind heading in degrees in XZ: 0 = +X, 90 = +Z.")]
-        [Range(0f, 360f)] public float oceanWindDirectionDeg = 45f;
-        [Tooltip("Crest choppiness: 0 = plain cosine, 1 = sharpened crest shape.")]
-        [Range(0f, 1f)] public float oceanChop = 0.65f;
+        [Tooltip("Target total significant wave height in metres (4 sigma) for the combined wind-sea + swell field; 0 = flat geometry.")]
+        [Range(0f, 6f)] public float oceanWaveHeight = 1.173913f;
+        [Tooltip("Wind speed in m/s (0..40) driving the wind-sea shape and roughness; -1 = Environment wind strength in Auto (4 + 20*windStrength), or 10 m/s fallback in Off.")]
+        [Range(-1f, 40f)] public float oceanWindSpeed = -1f;
+        [Tooltip("Manual wind heading in degrees in XZ: 0 = +X, 90 = +Z. Off uses this heading; Auto follows Environment.windDirection.")]
+        [Range(0f, 360f)] [EndFoldout] public float oceanWindDirectionDeg = 45f;
 
-        [Foldout("Detail Normals")]
-        [Tooltip("Strength of the detail-normal band; 1 = full detail, 0 = geometry normal only (--no-ocean-detail).")]
-        [Range(0f, 1f)] public float oceanDetailStrength = 1f;
-        [Tooltip("Scale multiplier on the detail sampling coordinate; larger = larger detail waves.")]
-        [Range(0.25f, 4f)] public float oceanDetailScale = 1f;
-        [Tooltip("Detail-normal octaves: 0 = automatic by quality tier; 1..8 = explicit.")]
-        [Range(0, 8)] public int oceanDetailOctaves = 0;
+        [Foldout("Wave Spectrum")]
+        [Tooltip("Wind-sea spectrum shape: JONSWAP (fetch-limited), Pierson-Moskowitz (fully developed), or Phillips.")]
+        public OceanSpectrumModel oceanSpectrumModel = OceanSpectrumModel.Jonswap;
+        [Tooltip("Wind fetch in metres; sets the wind-sea peak period for JONSWAP/PM with the wind speed.")]
+        [Range(1000f, 500000f)] public float oceanFetchM = 100000f;
+        [Tooltip("Swell significant wave height in metres (4 sigma); part of the total target wave height.")]
+        [Range(0f, 6f)] public float oceanSwellHeightM = 1.5f;
+        [Tooltip("Swell peak period in seconds.")]
+        [Range(2f, 30f)] public float oceanSwellPeriodS = 7.2f;
+        [Tooltip("Swell heading in degrees in XZ: 0 = +X, 90 = +Z.")]
+        [Range(0f, 360f)] public float oceanSwellDirectionDeg = 139.09091f;
+        [Tooltip("Swell directional spread (full width at half maximum, degrees; note the shader exponent gives 2x this as FWHM).")]
+        [Range(5f, 90f)] public float oceanSwellSpreadDeg = 58.333332f;
+        [Tooltip("Wind-sea directional alignment 0..1; larger = narrower, more aligned wind sea.")]
+        [Range(0f, 1f)] public float oceanSpectrumAlignment = 0.0625f;
+        [Tooltip("Directional turbulence 0..1; broadens the wind sea and boosts the high-frequency detail bands.")]
+        [Range(0f, 1f)] public float oceanSpectrumTurbulence = 0.12f;
+        [Tooltip("Spectral choppiness master 0..2; scales the per-band displacement chop (0 = no horizontal displacement).")]
+        [Range(0f, 2f)] [EndFoldout] public float oceanSpectrumChop = 1.55f;
+
+        [Foldout("Spectral Cascades")]
+        [Tooltip("Long-swell cascade gain (0 disables the band).")]
+        [Range(0f, 4f)] public float oceanSpectrumGainSwell = 0.9f;
+        [Tooltip("Wind-sea cascade gain (0 disables the band).")]
+        [Range(0f, 4f)] public float oceanSpectrumGainWind = 1.25f;
+        [Tooltip("Ripple cascade gain (0 disables the band).")]
+        [Range(0f, 4f)] public float oceanSpectrumGainRipple = 0.594382f;
+        [Tooltip("Normal-only micro-detail slope gain for the detail cascades; scales their slope strength; 0 disables them.")]
+        [Range(0f, 4f)] public float oceanSpectrumGainDetail = 1.25f;
+        [DisplayName("Spectrum Horizontal Scale")]
+        [Tooltip("Master along-travel wavelength multiplier for every cascade (1 = current; 2 = twice as long). Multiplies the per-cascade wavelength scale and the wavelength curve. Height targets are unchanged; slopes, fold and dispersion follow physical wavelength.")]
+        [Range(0.25f, 4f)] public float oceanSpectrumHorizontalScale = 0.769802f;
+        [DisplayName("Cascade 0 Wavelength Scale")]
+        [Tooltip("Long-swell c0 along-travel wavelength multiplier (1 = current; 2 = twice as long along the swell axis). Falls back to the swell heading for its width axis when anisotropic.")]
+        [Range(0.25f, 4f)] public float oceanSpectrumWavelengthScale0 = 1f;
+        [DisplayName("Cascade 0 Width Scale")]
+        [Tooltip("Long-swell c0 widthwise (across-travel, perpendicular to the swell axis) multiplier (1 = current; 2 = twice as wide). Stretches crests across the wave direction.")]
+        [Range(0.25f, 4f)] public float oceanSpectrumWidthScale0 = 0.75f;
+        [DisplayName("Cascade 1 Wavelength Scale")]
+        [Tooltip("Wind-sea c1 along-travel wavelength multiplier (1 = current; 2 = twice as long along the wind axis). Falls back to the wind heading for its width axis when anisotropic.")]
+        [Range(0.25f, 4f)] public float oceanSpectrumWavelengthScale1 = 1f;
+        [DisplayName("Cascade 1 Width Scale")]
+        [Tooltip("Wind-sea c1 widthwise (across-travel, perpendicular to the wind axis) multiplier.")]
+        [Range(0.25f, 4f)] public float oceanSpectrumWidthScale1 = 1f;
+        [DisplayName("Cascade 2 Wavelength Scale")]
+        [Tooltip("Ripple c2 along-travel wavelength multiplier (1 = current; 2 = twice as long along the wind axis).")]
+        [Range(0.25f, 4f)] public float oceanSpectrumWavelengthScale2 = 1f;
+        [DisplayName("Cascade 2 Width Scale")]
+        [Tooltip("Ripple c2 widthwise (across-travel, perpendicular to the wind axis) multiplier.")]
+        [Range(0.25f, 4f)] public float oceanSpectrumWidthScale2 = 1f;
+        [DisplayName("Cascade 3 Wavelength Scale")]
+        [Tooltip("Detail c3 along-travel wavelength multiplier (normal-only band; slopes stay normalized to the base target).")]
+        [Range(0.25f, 4f)] public float oceanSpectrumWavelengthScale3 = 1f;
+        [DisplayName("Cascade 3 Width Scale")]
+        [Tooltip("Detail c3 widthwise (across-travel) multiplier; normal-only band.")]
+        [Range(0.25f, 4f)] public float oceanSpectrumWidthScale3 = 1f;
+        [DisplayName("Cascade 4 Wavelength Scale")]
+        [Tooltip("Detail c4 along-travel wavelength multiplier (normal-only band; slopes stay normalized to the base target).")]
+        [Range(0.25f, 4f)] public float oceanSpectrumWavelengthScale4 = 1f;
+        [DisplayName("Cascade 4 Width Scale")]
+        [Tooltip("Detail c4 widthwise (across-travel) multiplier; normal-only band.")]
+        [Range(0.25f, 4f)] public float oceanSpectrumWidthScale4 = 1f;
+        [DisplayName("Cascade 5 Wavelength Scale")]
+        [Tooltip("Detail c5 along-travel wavelength multiplier (normal-only band; slopes stay normalized to the base target).")]
+        [Range(0.25f, 4f)] public float oceanSpectrumWavelengthScale5 = 1f;
+        [DisplayName("Cascade 5 Width Scale")]
+        [Tooltip("Detail c5 widthwise (across-travel) multiplier; normal-only band.")]
+        [Range(0.25f, 4f)] public float oceanSpectrumWidthScale5 = 1f;
+        [DisplayName("Amplitude Curve")]
+        [Tooltip("Cascade amplitude envelope: x = normalized cascade index (0 = c0 long swell ... 1 = c5 detail), y = amplitude multiplier 0..4. Variance scales by y^2 for c0..c5 and seaAmp follows the geometric total. Empty/cleared = identity 1.0.")]
+        public Curve oceanSpectrumAmplitudeCurve = Curve.Constant(0f, 1f, 1f);
+        [DisplayName("Wavelength Curve")]
+        [Tooltip("Cascade wavelength envelope: x = normalized cascade index (0 = c0 long swell ... 1 = c5 detail), y = along-travel wavelength multiplier. Multiplies each cascade's wavelength scale after oceanSpectrumHorizontalScale; effective along scale is clamped to 0.25..4. Empty/cleared = identity 1.0.")]
+        public Curve oceanSpectrumWavelengthCurve = Curve.Constant(0f, 1f, 1f);
+        [Tooltip("Jacobian threshold where spectral fold/foam starts (J0; larger = more fold area).")]
+        [Range(-1f, 1f)] public float oceanSpectrumFoldStart = 0.632653f;
+        [Tooltip("Softness of the spectral fold ramp (J0 - softness reaches full fold).")]
+        [Range(0.01f, 1f)] public float oceanSpectrumFoldSoftness = 0.2575f;
+        [Tooltip("Strength of the spectral Jacobian/fold contribution to foam; 0 = fold does not drive foam.")]
+        [Range(0f, 1f)] public float oceanSpectrumFoldFoam = 1f;
+        [Tooltip("Multiplier on cascade distance/footprint LOD fade distances; larger = keep detail farther.")]
+        [Range(0.25f, 4f)] public float oceanSpectrumLodBias = 1f;
+        [Tooltip("Gain on FFT cascade normal slopes only (height, displacement and fold are unchanged); lifts mid-distance faceting without raising wave height.")]
+        [Range(0f, 3f)] public float oceanSpectrumNormalGain = 1.35f;
+        [Tooltip("Shallow-water attenuation strength for spectral waves; 0 = off.")]
+        [Range(0f, 1f)] public float oceanShallowWaveAttenuation = 1f;
+        [Tooltip("Maximum water depth for shallow wave attenuation in metres; waves are full strength beyond this depth.")]
+        [Range(1f, 100f)] public float oceanShallowsMaxDepthM = 20f;
+        [Tooltip("2D height-field wave shadow strength for direct sunlight: 0 = off, 1 = full. Marches the c0+c1 height field toward the sun; blocked sun is replaced by Beer-Lambert transmitted light (oceanWaterAbsorption/Scattering). Sky reflection and trough AO are untouched.")]
+        [Range(0f, 1f)] public float oceanSpectrumWaveShadow = 1f;
+        [Tooltip("Normal-based trough/lee ambient-occlusion strength; 0 = none. Adds to the 2D cast wave shadow (darkens troughs and lee faces).")]
+        [Range(0f, 1f)] public float oceanSpectrumWaveAo = 0.6f;
+        [Tooltip("Cloud-shadow strength on the water (uses the existing cloud shadow map); 1 = use the cloud settings' shadow strength, 0 = off.")]
+        [Range(0f, 1f)] [EndFoldout] public float oceanSpectrumCloudShadow = 1f;
 
         [Foldout("Sea State")]
-        [Tooltip("Sea-state coupling: Off keeps the manual wave settings; Auto reads the Environment wind and deterministic gust to drive amplitude, chop, foam, and roughness.")]
-        public OceanSeaStateMode oceanSeaState = OceanSeaStateMode.Off;
-        [Tooltip("Explicit wind speed in m/s; -1 = automatic from Environment wind strength. Clamped 0..40 when set.")]
-        [Range(-1f, 40f)] public float oceanWindSpeed = -1f;
-        [Tooltip("Deterministic gust strength 0..1; default .25 gives .75..1.25 on wind speed.")]
+        [Tooltip("Sea-state coupling: Off uses the manual wind speed and heading; Auto derives the wind base from oceanWindSpeed (or Environment wind strength when -1), adds a deterministic gust from oceanSeed, and drives spectral Hs, heading and roughness.")]
+        public OceanSeaStateMode oceanSeaState = OceanSeaStateMode.Auto;
+        [Tooltip("Deterministic gust strength 0..1; Auto only. Default .25 gives .75..1.25 on wind speed.")]
         [Range(0f, 1f)] public float oceanGustStrength = 0.25f;
-        [Tooltip("Gust rate in Hz; default .07 Hz (about 14.3 s period).")]
+        [Tooltip("Gust rate in Hz; Auto only. Default .07 Hz (about 14.3 s period).")]
         [Range(0.01f, 0.5f)] public float oceanGustRate = 0.07f;
-        [Tooltip("Whitecap coverage target 0..1; -1 = automatic from wind speed.")]
-        [Range(-1f, 1f)] public float oceanFoamCoverage = -1f;
+        [Tooltip("Foam coverage target 0..1 (fraction of water with open foam patches); 0 = no foam, -1 = Auto from sea state (resolved U10 incl. gust).")]
+        [Range(-1f, 1f)] [EndFoldout] public float oceanFoamCoverage = -1f;
 
         [Foldout("Reflection")]
         [Tooltip("Enable Fresnel sky reflection. Off keeps the deep-water body and the sun highlight only.")]
@@ -72,9 +169,9 @@ namespace DivisionEngine.Components
         [Tooltip("Gain on the sampled sky reflection.")]
         [Range(0f, 2f)] public float oceanReflectionGain = 0.7f;
         [Tooltip("Linear deep-water body color (RGB; alpha ignored).")]
-        [Color(false)] public float4 oceanDeepColor = new float4(0.010f, 0.030f, 0.042f, 1f);
+        [Color(false)] public float4 oceanDeepColor = new float4(0.02745098f, 0.09019608f, 0.12156863f, 1f);
         [Tooltip("Scale on the GGX sun highlight; 0 removes the sun glint.")]
-        [Range(0f, 4f)] public float oceanSunHighlightStrength = 1f;
+        [Range(0f, 4f)] [EndFoldout] public float oceanSunHighlightStrength = 1f;
 
         [Foldout("Shoreline")]
         [Tooltip("Adopt depth-tested geometry behind the water (shoreline depth, shallow tint, and soft waterline). Off limits the ocean to sky pixels.")]
@@ -86,99 +183,59 @@ namespace DivisionEngine.Components
         [Tooltip("Linear shallow-water color (RGB; alpha ignored).")]
         [Color(false)] public float4 oceanShallowColor = new float4(0.055f, 0.220f, 0.200f, 1f);
         [Tooltip("Soft waterline width in metres of water column; 0 = hard waterline.")]
-        [Range(0f, 5f)] public float oceanShoreFadeM = 1.2f;
+        [Range(0f, 5f)] [EndFoldout] public float oceanShoreFadeM = 1.2f;
 
         [Foldout("Water Optics")]
-        [Tooltip("Per-channel Beer-Lambert absorption and scattering body. 0 = baseline water body; above 0 enables the optics body.")]
+        [Tooltip("Beer-Lambert water optics blend weight 0..1: 0 = baseline water body, 1 = full optics body (absorption/scattering + deep-water color).")]
         [Range(0f, 1f)] public float oceanWaterOptics = 0f;
         [Tooltip("Per-channel absorption coefficients (1/m), red first.")]
         public float3 oceanWaterAbsorption = new float3(0.30f, 0.070f, 0.020f);
         [Tooltip("Per-channel scattering coefficients (1/m); extinction c = a + b.")]
         public float3 oceanWaterScattering = new float3(0.010f, 0.014f, 0.018f);
         [Tooltip("Asymptotic scatter color (linear, multiplied by the light term).")]
-        [Color(false)] public float4 oceanWaterDeepColor = new float4(0.010f, 0.060f, 0.095f, 1f);
+        [Color(false)] public float4 oceanWaterDeepColor = new float4(0.02745098f, 0.07058824f, 0.09411765f, 1f);
         [Tooltip("Cap on the in-water ray path length in metres.")]
-        [Range(1f, 400f)] public float oceanWaterMaxPathM = 200f;
-
-        [Foldout("Horizon Blend")]
-        [Tooltip("Far-water horizon blend amount; 0 = no horizon blend, 1 = full.")]
-        [Range(0f, 1f)] public float oceanHorizonBlend = 1f;
-        [Tooltip("Start of the far-water blend in metres of camera-to-water-hit distance.")]
-        [Range(0f, 20000f)] public float oceanHorizonBlendStartM = 4000f;
-        [Tooltip("End of the far-water blend in metres of camera-to-water-hit distance.")]
-        [Range(1f, 40000f)] public float oceanHorizonBlendEndM = 9000f;
+        [Range(1f, 400f)] [EndFoldout] public float oceanWaterMaxPathM = 200f;
 
         [Foldout("Crest Foam")]
         [Tooltip("Master foam strength; 0 skips the foam path.")]
-        [Range(0f, 1f)] public float oceanFoam = 0.6f;
-        [Tooltip("Optional threshold on the crest, slope, and breakup foam core; 0 = off.")]
+        [Range(0f, 1f)] public float oceanFoam = 1f;
+        [Tooltip("Optional threshold on the combined breaking source (c0/c1 fold, crest x steepness, c2 micro-froth) before coverage; 0 = off.")]
         [Range(0f, 1f)] public float oceanFoamThreshold = 0f;
-        [Tooltip("Softness of the optional foam threshold.")]
+        [Tooltip("Softness of the optional foam threshold; only used when the threshold is above 0.")]
         [Range(0.01f, 1f)] public float oceanFoamSoftness = 0.18f;
-        [Tooltip("Crest height where foam starts, in wave-height units (default .70).")]
-        [Range(0f, 2f)] public float oceanFoamCrestStart = 0.70f;
-        [Tooltip("Crest height span for full foam, in wave-height units (default .55).")]
-        [Range(0.05f, 3f)] public float oceanFoamCrestSpan = 0.55f;
-        [Tooltip("Detail-slope magnitude where the slope foam gate starts (default .65).")]
-        [Range(0f, 2f)] public float oceanFoamSlopeStart = 0.65f;
-        [Tooltip("Detail-slope magnitude where the slope foam gate saturates (default 1.25).")]
-        [Range(0.05f, 3f)] public float oceanFoamSlopeFull = 1.25f;
-        [Tooltip("World-anchored breakup and coverage noise scale in metres; larger = larger patches.")]
+        [Tooltip("Crest height where the crest x steepness breaking source starts, in crest-reference units (default .50).")]
+        [Range(0f, 2f)] public float oceanFoamCrestStart = 0.50f;
+        [Tooltip("Crest height span for the crest x steepness breaking source (default .45).")]
+        [Range(0.05f, 3f)] public float oceanFoamCrestSpan = 0.45f;
+        [Tooltip("Shaded normal-slope magnitude where the slope breaking source starts (default .35).")]
+        [Range(0f, 2f)] public float oceanFoamSlopeStart = 0.35f;
+        [Tooltip("Shaded normal-slope magnitude where the slope breaking source saturates (default .90).")]
+        [Range(0.05f, 3f)] public float oceanFoamSlopeFull = 0.90f;
+        [Tooltip("World-anchored patch/group noise scale in metres; larger = larger foam patches.")]
         [Range(5f, 200f)] public float oceanFoamPatchScaleM = 35f;
-        [Tooltip("Relative breakup noise scale; larger = lower frequency.")]
-        [Range(0.5f, 30f)] public float oceanFoamDetailScaleM = 3.5f;
-        [Tooltip("Breakup strength; 0 = smooth crest lobes, .9 = default breakup.")]
+        [Tooltip("Base lace Worley cell size in metres; larger = broader lace (octaves scale from this).")]
+        [Range(0.5f, 30f)] public float oceanFoamDetailScaleM = 1.4f;
+        [Tooltip("Lace and erosion strength; 0 = smooth crest lobes, .9 = full lacy breakup.")]
         [Range(0f, 1f)] public float oceanFoamDetailStrength = 0.9f;
+        [Tooltip("Wind-aligned stretch of the lace pattern: 1 = round, 3 = 3x longer along the wind.")]
+        [Range(1f, 8f)] public float oceanFoamWindStretch = 3f;
+        [Tooltip("Near-field surface bubble and air-pocket layer strength; 0 = off. Visual only.")]
+        [Range(0f, 1f)] public float oceanFoamBubbles = 0.3f;
+        [Tooltip("Terrain shoreline foam strength at the waterline; 0 = off. Terrain only, never SDF primitives.")]
+        [Range(0f, 1f)] public float oceanShoreFoam = 0.5f;
+        [Tooltip("Terrain shoreline foam band depth in metres of vertical water column (default 2).")]
+        [Range(0.2f, 10f)] [EndFoldout] public float oceanFoamShoreDepthM = 2f;
 
         [Foldout("Sun Glitter")]
-        [Tooltip("Enable Cox-Munk wind-slope sun glitter. Off uses the distance-widened GGX highlight.")]
-        public bool oceanSunGlitterEnabled = false;
-        [Tooltip("Multiplier on wind-slope sun glitter when enabled.")]
-        [Range(0f, 4f)] public float oceanSunGlitterStrength = 1f;
-        [Tooltip("Component-wise glitter clamp relative to sun color times sun intensity.")]
-        [Range(1f, 256f)] public float oceanSunGlitterClamp = 32f;
-        [Tooltip("Wind roughness applied to the GGX alpha from sea-state slope variance; 0 = sharp GGX. Ignored when sun glitter is enabled.")]
-        [Range(0f, 1f)] public float oceanWindRoughness = 0f;
-
-        [Foldout("Subsurface Scattering")]
-        [Tooltip("Master subsurface-scattering strength; 0 skips the block.")]
-        [Range(0f, 1f)] public float oceanSss = 1f;
-        [Tooltip("Crest height where translucency starts, metres above mean (default .21).")]
-        [Range(0f, 2f)] public float oceanSssCrestStartM = 0.21000001f;
-        [Tooltip("Crest height span for full thinness, metres (default .33).")]
-        [Range(0.05f, 3f)] public float oceanSssCrestSpanM = 0.33f;
-        [Tooltip("Crest thickness reference in metres; thicker crests attenuate the transmitted crest term.")]
-        [Range(0.02f, 4f)] public float oceanSssThicknessM = 0.80f;
-        [Tooltip("Exponent of saturate(dot(rayDir, sunDir)) (default 4).")]
-        [Range(0.5f, 8f)] public float oceanSssViewPower = 4f;
-        [Tooltip("Gain on the crest-transmitted sun term (default 3).")]
-        [Range(0f, 4f)] public float oceanSssGain = 3f;
-
-        [Foldout("Foam Advection")]
-        [Tooltip("Enable world-anchored foam advection and decay from the crest mask. Off = stateless foam.")]
-        public bool oceanFoamAdvectEnabled = false;
-        [Tooltip("Foam coverage decay time constant in seconds.")]
-        [Range(0.5f, 20f)] public float oceanFoamDecaySeconds = 3f;
-        [Tooltip("Diffusion coefficient in m^2/s.")]
-        [Range(0f, 2f)] public float oceanFoamDiffusion = 0.25f;
-        [Tooltip("Wind drift as a fraction of wind speed (0.03 = 3%).")]
-        [Range(0f, 0.1f)] public float oceanFoamWindDrift = 0.03f;
-        [Tooltip("Orbital slope advection scale; 0 = wind drift only.")]
-        [Range(0f, 2f)] public float oceanFoamOrbital = 0.5f;
-        [Tooltip("Square world-space domain side in metres, centred on the camera XZ.")]
-        [Range(32f, 512f)] public float oceanFoamDomainM = 96f;
-        [Tooltip("Injection multiplier on the foam source.")]
-        [Range(0f, 4f)] public float oceanFoamInject = 1f;
-
-        [Foldout("Dispersive Wave Layer")]
-        [Tooltip("World-space periodic Airy/eWave residual layer. Off = pure Seascape heightfield.")]
-        public bool oceanSimEnabled = true;
-        [Tooltip("World-anchored periodic simulation tile size in metres.")]
-        [Range(32f, 512f)] public float oceanSimDomainM = 128f;
-        [Tooltip("Static water depth in metres for the finite-depth Airy dispersion relation.")]
-        [Range(1f, 64f)] public float oceanSimDepthM = 8f;
-        [Tooltip("Target RMS elevation of the dispersive residual in metres; 0 = flat residual.")]
-        [Range(0f, 1.5f)] public float oceanSimAmplitudeM = 0.22f;
+        [Tooltip("Enable Cox-Munk wind-slope sun glitter. On by default (WaterTest3); off uses the distance-widened GGX highlight.")]
+        public bool oceanSunGlitterEnabled = true;
+        [Tooltip("Multiplier on wind-slope sun glitter when enabled (default 0.5714).")]
+        [Range(0f, 4f)] public float oceanSunGlitterStrength = 0.5714286f;
+        [Tooltip("Component-wise glitter clamp relative to sun color times sun intensity (default 46).")]
+        [Range(1f, 256f)] public float oceanSunGlitterClamp = 46f;
+        [Tooltip("Wind roughness applied to the GGX alpha from the wind U10 slope variance; 0 = sharp GGX. Ignored when sun glitter is enabled.")]
+        [Range(0f, 1f)] [EndFoldout] public float oceanWindRoughness = 0f;
 
         // Ocean Fluid: a bounded FLIP/APIC cage that follows an OceanFluidTarget entity
         // (or falls back to oceanFluidAnchor). Off by default; the ocean surface pass and
@@ -189,7 +246,7 @@ namespace DivisionEngine.Components
         public bool oceanFluidEnabled = false;
         [Tooltip("Ocean Fluid quality tier: Low = 40^3 / 80k particles, Medium = 48^3 / 140k particles, High = 64^3 / 300k particles.")]
         public OceanFluidQuality oceanFluidQuality = OceanFluidQuality.Medium;
-        [Tooltip("FLIP -> ocean local height/foam feedback. Off still simulates and renders the local liquid but does not perturb the Seascape ocean.")]
+        [Tooltip("FLIP -> ocean local height/foam feedback. Off still simulates and renders the local liquid but does not perturb the ocean surface.")]
         public bool oceanFluidCoupling = true;
         [Tooltip("Add FLIP-driven foam and splash whitewater to the local ocean and liquid surface.")]
         public bool oceanFluidFoam = true;
@@ -214,13 +271,47 @@ namespace DivisionEngine.Components
             oceanTimeScale = oceanTimeScale,
             oceanWaveScale = oceanWaveScale,
             oceanWaveHeight = oceanWaveHeight,
-            oceanWindDirectionDeg = oceanWindDirectionDeg,
-            oceanChop = oceanChop,
-            oceanDetailStrength = oceanDetailStrength,
-            oceanDetailScale = oceanDetailScale,
-            oceanDetailOctaves = oceanDetailOctaves,
-            oceanSeaState = oceanSeaState,
             oceanWindSpeed = oceanWindSpeed,
+            oceanWindDirectionDeg = oceanWindDirectionDeg,
+            oceanSpectrumModel = oceanSpectrumModel,
+            oceanFetchM = oceanFetchM,
+            oceanSwellHeightM = oceanSwellHeightM,
+            oceanSwellPeriodS = oceanSwellPeriodS,
+            oceanSwellDirectionDeg = oceanSwellDirectionDeg,
+            oceanSwellSpreadDeg = oceanSwellSpreadDeg,
+            oceanSpectrumAlignment = oceanSpectrumAlignment,
+            oceanSpectrumTurbulence = oceanSpectrumTurbulence,
+            oceanSpectrumChop = oceanSpectrumChop,
+            oceanSpectrumGainSwell = oceanSpectrumGainSwell,
+            oceanSpectrumGainWind = oceanSpectrumGainWind,
+            oceanSpectrumGainRipple = oceanSpectrumGainRipple,
+            oceanSpectrumGainDetail = oceanSpectrumGainDetail,
+            oceanSpectrumHorizontalScale = oceanSpectrumHorizontalScale,
+            oceanSpectrumWavelengthScale0 = oceanSpectrumWavelengthScale0,
+            oceanSpectrumWidthScale0 = oceanSpectrumWidthScale0,
+            oceanSpectrumWavelengthScale1 = oceanSpectrumWavelengthScale1,
+            oceanSpectrumWidthScale1 = oceanSpectrumWidthScale1,
+            oceanSpectrumWavelengthScale2 = oceanSpectrumWavelengthScale2,
+            oceanSpectrumWidthScale2 = oceanSpectrumWidthScale2,
+            oceanSpectrumWavelengthScale3 = oceanSpectrumWavelengthScale3,
+            oceanSpectrumWidthScale3 = oceanSpectrumWidthScale3,
+            oceanSpectrumWavelengthScale4 = oceanSpectrumWavelengthScale4,
+            oceanSpectrumWidthScale4 = oceanSpectrumWidthScale4,
+            oceanSpectrumWavelengthScale5 = oceanSpectrumWavelengthScale5,
+            oceanSpectrumWidthScale5 = oceanSpectrumWidthScale5,
+            oceanSpectrumAmplitudeCurve = new Curve(oceanSpectrumAmplitudeCurve),
+            oceanSpectrumWavelengthCurve = new Curve(oceanSpectrumWavelengthCurve),
+            oceanSpectrumFoldStart = oceanSpectrumFoldStart,
+            oceanSpectrumFoldSoftness = oceanSpectrumFoldSoftness,
+            oceanSpectrumFoldFoam = oceanSpectrumFoldFoam,
+            oceanSpectrumLodBias = oceanSpectrumLodBias,
+            oceanSpectrumNormalGain = oceanSpectrumNormalGain,
+            oceanShallowWaveAttenuation = oceanShallowWaveAttenuation,
+            oceanShallowsMaxDepthM = oceanShallowsMaxDepthM,
+            oceanSpectrumWaveShadow = oceanSpectrumWaveShadow,
+            oceanSpectrumWaveAo = oceanSpectrumWaveAo,
+            oceanSpectrumCloudShadow = oceanSpectrumCloudShadow,
+            oceanSeaState = oceanSeaState,
             oceanGustStrength = oceanGustStrength,
             oceanGustRate = oceanGustRate,
             oceanFoamCoverage = oceanFoamCoverage,
@@ -238,9 +329,6 @@ namespace DivisionEngine.Components
             oceanWaterScattering = oceanWaterScattering,
             oceanWaterDeepColor = oceanWaterDeepColor,
             oceanWaterMaxPathM = oceanWaterMaxPathM,
-            oceanHorizonBlend = oceanHorizonBlend,
-            oceanHorizonBlendStartM = oceanHorizonBlendStartM,
-            oceanHorizonBlendEndM = oceanHorizonBlendEndM,
             oceanFoam = oceanFoam,
             oceanFoamThreshold = oceanFoamThreshold,
             oceanFoamSoftness = oceanFoamSoftness,
@@ -251,27 +339,14 @@ namespace DivisionEngine.Components
             oceanFoamPatchScaleM = oceanFoamPatchScaleM,
             oceanFoamDetailScaleM = oceanFoamDetailScaleM,
             oceanFoamDetailStrength = oceanFoamDetailStrength,
+            oceanFoamWindStretch = oceanFoamWindStretch,
+            oceanFoamBubbles = oceanFoamBubbles,
+            oceanShoreFoam = oceanShoreFoam,
+            oceanFoamShoreDepthM = oceanFoamShoreDepthM,
             oceanSunGlitterEnabled = oceanSunGlitterEnabled,
             oceanSunGlitterStrength = oceanSunGlitterStrength,
             oceanSunGlitterClamp = oceanSunGlitterClamp,
             oceanWindRoughness = oceanWindRoughness,
-            oceanSss = oceanSss,
-            oceanSssCrestStartM = oceanSssCrestStartM,
-            oceanSssCrestSpanM = oceanSssCrestSpanM,
-            oceanSssThicknessM = oceanSssThicknessM,
-            oceanSssViewPower = oceanSssViewPower,
-            oceanSssGain = oceanSssGain,
-            oceanFoamAdvectEnabled = oceanFoamAdvectEnabled,
-            oceanFoamDecaySeconds = oceanFoamDecaySeconds,
-            oceanFoamDiffusion = oceanFoamDiffusion,
-            oceanFoamWindDrift = oceanFoamWindDrift,
-            oceanFoamOrbital = oceanFoamOrbital,
-            oceanFoamDomainM = oceanFoamDomainM,
-            oceanFoamInject = oceanFoamInject,
-            oceanSimEnabled = oceanSimEnabled,
-            oceanSimDomainM = oceanSimDomainM,
-            oceanSimDepthM = oceanSimDepthM,
-            oceanSimAmplitudeM = oceanSimAmplitudeM,
             oceanFluidEnabled = oceanFluidEnabled,
             oceanFluidQuality = oceanFluidQuality,
             oceanFluidCoupling = oceanFluidCoupling,

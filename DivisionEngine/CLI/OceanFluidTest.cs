@@ -11,9 +11,9 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using DivisionEngine.Components;
+using DivisionEngine.Components.FieldAttributes;
 using DivisionEngine.Components.Lights;
 using DivisionEngine.Components.SDFs;
-using DivisionEngine.Components.SDFs.Effects;
 using DivisionEngine.Components.SDFs.Primitives;
 using DivisionEngine.MathUtilities;
 using DivisionEngine.Rendering;
@@ -52,6 +52,8 @@ namespace DivisionEngine.Editor
             try
             {
                 ok &= AuthoringDefaultsCloneAndSerialization();
+                ok &= WaveScaleCurvesChecks();
+                ok &= RetiredFieldsAndSeaStateChecks();
                 ok &= SceneWakeChecks();
                 ok &= CliStrictParsingAndEcho();
                 if (HasFlag(args, "--pipeline"))
@@ -296,6 +298,468 @@ namespace DivisionEngine.Editor
             ok &= legacyOk;
 
             File.WriteAllText(Path.Combine(_outDir, "oceanfluid-serialization.txt"), serialized);
+            return ok;
+        }
+
+        // ---------------------------------------------------------------- retired fields + sea state
+
+        // ---------------------------------------------------------------- wave horizontal scales + curves
+
+        private static bool WaveScaleCurvesChecks()
+        {
+            Console.WriteLine("== authoring: wave horizontal scales / curves ==");
+            bool ok = true;
+
+            Curve emptyCurve = new();
+            Curve clearedCurve = Curve.Constant(0f, 1f, 2f);
+            clearedCurve.ClearKeys();
+            Curve ampRamp = Curve.Linear(0f, 1.5f, 1f, 0.5f);
+            Curve wlRamp = Curve.Linear(0f, 1f, 1f, 0.5f);
+            bool helperOk = OceanCurves.EvaluateFactor(emptyCurve, 0.5f) == 1f &&
+                OceanCurves.EvaluateFactor(null, 0.5f) == 1f &&
+                OceanCurves.EvaluateFactor(clearedCurve, 0.5f) == 1f &&
+                OceanCurves.IsIdentity(emptyCurve) &&
+                OceanCurves.IsIdentity(null) &&
+                OceanCurves.IsIdentity(clearedCurve) &&
+                OceanCurves.IsIdentity(OceanCurves.DefaultMultiplierCurve()) &&
+                !OceanCurves.IsIdentity(ampRamp) &&
+                MathF.Abs(OceanCurves.EvaluateFactor(ampRamp, 0f) - 1.5f) < 1e-5f &&
+                MathF.Abs(OceanCurves.EvaluateFactor(ampRamp, 1f) - 0.5f) < 1e-5f;
+            Check("OceanCurves: null/empty/cleared = 1.0; ramps evaluate and are non-identity", helperOk);
+            ok &= helperOk;
+
+            OceanSettings defaults = new();
+            bool defaultsOk = MathF.Abs(defaults.oceanSpectrumHorizontalScale - 0.769802f) < 1e-4f &&
+                MathF.Abs(defaults.oceanSpectrumWidthScale0 - 0.75f) < 1e-4f &&
+                defaults.oceanSpectrumWavelengthScale0 == 1f &&
+                defaults.oceanSpectrumWavelengthScale5 == 1f &&
+                defaults.oceanSpectrumWidthScale5 == 1f &&
+                MathF.Abs(defaults.oceanWaveHeight - 1.173913f) < 1e-4f &&
+                defaults.oceanSpectrumModel == OceanSpectrumModel.Jonswap &&
+                MathF.Abs(defaults.oceanSwellDirectionDeg - 139.09091f) < 1e-3f &&
+                MathF.Abs(defaults.oceanSwellSpreadDeg - 58.333332f) < 1e-3f &&
+                OceanCurves.IsIdentity(defaults.oceanSpectrumAmplitudeCurve) &&
+                OceanCurves.IsIdentity(defaults.oceanSpectrumWavelengthCurve) &&
+                // WaterTest3 defaults (synced 2026-12-29 06:14 ET): enabled, High, Auto,
+                // deep/water-deep colours and sun glitter on.
+                defaults.oceanEnabled && defaults.oceanQuality == OceanSettings.OceanQuality.High &&
+                defaults.oceanSeaState == OceanSeaStateMode.Auto &&
+                MathF.Abs(defaults.oceanDeepColor.x - 0.02745098f) < 1e-5f &&
+                MathF.Abs(defaults.oceanDeepColor.y - 0.09019608f) < 1e-5f &&
+                MathF.Abs(defaults.oceanDeepColor.z - 0.12156863f) < 1e-5f &&
+                MathF.Abs(defaults.oceanWaterDeepColor.x - 0.02745098f) < 1e-5f &&
+                MathF.Abs(defaults.oceanWaterDeepColor.y - 0.07058824f) < 1e-5f &&
+                MathF.Abs(defaults.oceanWaterDeepColor.z - 0.09411765f) < 1e-5f &&
+                defaults.oceanSunGlitterEnabled &&
+                MathF.Abs(defaults.oceanSunGlitterStrength - 0.5714286f) < 1e-5f &&
+                MathF.Abs(defaults.oceanSunGlitterClamp - 46f) < 1e-5f;
+            Check("OceanSettings defaults match WaterTest3 (enabled/High/Auto, Hs 1.1739/JONSWAP, swell 139.09/58.33, colours, sun glitter 0.571/46)", defaultsOk);
+            ok &= defaultsOk;
+
+            FieldInfo? waveScaleField = typeof(OceanSettings).GetField(nameof(OceanSettings.oceanWaveScale));
+            DisplayNameAttribute? waveScaleLabel = waveScaleField?.GetCustomAttribute<DisplayNameAttribute>();
+            Check("oceanWaveScale is labelled Wave Amplitude Scale (serialized semantics unchanged)",
+                waveScaleLabel?.Name == "Wave Amplitude Scale");
+            ok &= waveScaleLabel?.Name == "Wave Amplitude Scale";
+
+            OceanSettings curveSettings = new()
+            {
+                oceanSpectrumHorizontalScale = 2f,
+                oceanSpectrumWavelengthScale0 = 1.5f,
+                oceanSpectrumWidthScale2 = 0.75f,
+                oceanSpectrumAmplitudeCurve = new Curve(ampRamp),
+                oceanSpectrumWavelengthCurve = new Curve(wlRamp),
+            };
+            OceanSettings curveClone = (OceanSettings)curveSettings.Clone();
+            bool cloneOk = PublicFieldsEqual(curveSettings, curveClone) &&
+                !ReferenceEquals(curveSettings.oceanSpectrumAmplitudeCurve, curveClone.oceanSpectrumAmplitudeCurve) &&
+                !ReferenceEquals(curveSettings.oceanSpectrumWavelengthCurve, curveClone.oceanSpectrumWavelengthCurve) &&
+                curveClone.oceanSpectrumHorizontalScale == 2f &&
+                curveClone.oceanSpectrumWavelengthScale0 == 1.5f &&
+                curveClone.oceanSpectrumWidthScale2 == 0.75f;
+            Check("OceanSettings.Clone deep-copies both curves and copies all scale fields", cloneOk);
+            ok &= cloneOk;
+
+            curveClone.oceanSpectrumAmplitudeCurve.AddKey(0.5f, 9f);
+            curveClone.oceanSpectrumWavelengthCurve.AddKey(0.25f, 7f);
+            bool curveIndependent = MathF.Abs(curveSettings.oceanSpectrumAmplitudeCurve.Evaluate(0.5f) - 1f) < 1e-5f &&
+                MathF.Abs(curveSettings.oceanSpectrumWavelengthCurve.Evaluate(0.25f) - 0.875f) < 1e-5f;
+            Check("OceanSettings.Clone curve edits do not leak into the source", curveIndependent);
+            ok &= curveIndependent;
+
+            // Preset apply resets the new authoring fields and curves.
+            OceanSettings presetSettings = new()
+            {
+                oceanSpectrumHorizontalScale = 3f,
+                oceanSpectrumWavelengthScale0 = 2f,
+                oceanSpectrumWavelengthScale5 = 2f,
+                oceanSpectrumWidthScale0 = 2f,
+                oceanSpectrumWidthScale5 = 2f,
+                oceanSpectrumAmplitudeCurve = new Curve(ampRamp),
+                oceanSpectrumWavelengthCurve = new Curve(wlRamp),
+            };
+            OceanWavePresets.Apply(presetSettings, "storm");
+            bool presetResetOk = MathF.Abs(presetSettings.oceanSpectrumHorizontalScale - 0.80f) < 1e-5f &&
+                presetSettings.oceanSpectrumWavelengthScale0 == 1f &&
+                presetSettings.oceanSpectrumWavelengthScale5 == 1f &&
+                MathF.Abs(presetSettings.oceanSpectrumWidthScale0 - 0.80f) < 1e-5f &&
+                presetSettings.oceanSpectrumWidthScale5 == 1f &&
+                OceanCurves.IsIdentity(presetSettings.oceanSpectrumAmplitudeCurve) &&
+                OceanCurves.IsIdentity(presetSettings.oceanSpectrumWavelengthCurve) &&
+                presetSettings.oceanWaveScale == 1f &&
+                MathF.Abs(presetSettings.oceanWaveHeight - 3.0f) < 1e-5f &&
+                presetSettings.oceanSpectrumModel == OceanSpectrumModel.PiersonMoskowitz;
+            Check("OceanWavePresets.Apply sets tuned swell/storm scales, resets curves and keeps calibrated Hs", presetResetOk);
+            ok &= presetResetOk;
+
+            // CPU setup: identity fast path, amplitude curve targets/seaAmp, wavelength curve +
+            // anisotropic scale axes, effective lambda min and detail slope compensation.
+            // breeze keeps the neutral 1.0 horizontal/c0-width scales this block measures;
+            // swell/storm intentionally set the tuned 0.77/0.75 and 0.80/0.80 scales.
+            OceanSettings baseSettings = new();
+            OceanWavePresets.Apply(baseSettings, "breeze");
+            Environment env = new();
+            OceanSeaState baseState = OceanSeaState.Evaluate(baseSettings, env, 0f);
+            OceanSpectrumSetup baseSetup = OceanSpectrumSetup.Build(baseSettings, baseState, env, 512);
+            bool identitySetupOk = baseSetup.AmplitudeCurveScale == 1f;
+            for (int c = 0; c < OceanSpectrumCascades.Count; c++)
+            {
+                identitySetupOk &= baseSetup.AlongScale[c] == 1f && baseSetup.WidthScale[c] == 1f &&
+                    baseSetup.AxisCos[c] == 1f && baseSetup.AxisSin[c] == 0f &&
+                    MathF.Abs(baseSetup.EffectiveLambdaMinM(c) - OceanSpectrumCascades.LambdaMinM(c)) < 1e-6f;
+            }
+            Check("Identity setup: scales 1, world axes, base lambdaMin, amplitude curve factor 1", identitySetupOk);
+            ok &= identitySetupOk;
+
+            OceanSettings ampSettings = (OceanSettings)baseSettings.Clone();
+            ampSettings.oceanSpectrumAmplitudeCurve = new Curve(ampRamp);
+            OceanSeaState ampState = OceanSeaState.Evaluate(ampSettings, env, 0f);
+            OceanSpectrumSetup ampSetup = OceanSpectrumSetup.Build(ampSettings, ampState, env, 512);
+            float y0 = 1.5f, y3 = 0.9f, y5 = 0.5f;
+            float y1 = ampRamp.Evaluate(0.2f), y2 = ampRamp.Evaluate(0.4f);
+            bool ampTargetsOk = MathF.Abs(ampSetup.TargetVariance[0] - baseSetup.TargetVariance[0] * y0 * y0) <= 1e-4f * MathF.Max(baseSetup.TargetVariance[0], 1e-6f) &&
+                MathF.Abs(ampSetup.TargetVariance[1] - baseSetup.TargetVariance[1] * y1 * y1) <= 1e-4f * MathF.Max(baseSetup.TargetVariance[1], 1e-6f) &&
+                MathF.Abs(ampSetup.TargetVariance[3] - baseSetup.TargetVariance[3] * y3 * y3) <= 1e-4f * MathF.Max(baseSetup.TargetVariance[3], 1e-6f) &&
+                MathF.Abs(ampSetup.TargetVariance[5] - baseSetup.TargetVariance[5] * y5 * y5) <= 1e-4f * MathF.Max(baseSetup.TargetVariance[5], 1e-6f);
+            float geom0 = baseSetup.TargetVariance[0], geom1 = baseSetup.TargetVariance[1], geom2 = baseSetup.TargetVariance[2];
+            float expectedAmpScale = MathF.Sqrt((geom0 * y0 * y0 + geom1 * y1 * y1 + geom2 * y2 * y2) / MathF.Max(geom0 + geom1 + geom2, 1e-12f));
+            bool ampFactorOk = MathF.Abs(ampSetup.AmplitudeCurveScale - expectedAmpScale) <= 1e-4f;
+            Check("Amplitude curve scales cascade targets by y^2 and seaAmp factor by the geometric RMS", ampTargetsOk && ampFactorOk);
+            ok &= ampTargetsOk && ampFactorOk;
+
+            OceanSettings scaleSettings = (OceanSettings)baseSettings.Clone();
+            scaleSettings.oceanSpectrumHorizontalScale = 1.5f;
+            scaleSettings.oceanSpectrumWavelengthScale0 = 1.2f;
+            scaleSettings.oceanSpectrumWidthScale0 = 2f;
+            scaleSettings.oceanSpectrumWavelengthScale2 = 0.8f;
+            scaleSettings.oceanSpectrumWidthScale2 = 0.5f;
+            scaleSettings.oceanSpectrumWavelengthScale3 = 1.4f;
+            scaleSettings.oceanSpectrumWidthScale3 = 0.75f;
+            scaleSettings.oceanSpectrumWavelengthCurve = new Curve(wlRamp);
+            OceanSeaState scaleState = OceanSeaState.Evaluate(scaleSettings, env, 0f);
+            OceanSpectrumSetup scaleSetup = OceanSpectrumSetup.Build(scaleSettings, scaleState, env, 512);
+            float s0 = 1.5f * 1.2f * 1f, w0 = 2f;
+            float s2 = 1.5f * 0.8f * 0.8f, w2 = 0.5f;
+            float s3 = 1.5f * 1.4f * 0.7f, w3 = 0.75f;
+            bool scaleFieldOk = MathF.Abs(scaleSetup.AlongScale[0] - s0) < 1e-5f &&
+                MathF.Abs(scaleSetup.WidthScale[0] - w0) < 1e-5f &&
+                MathF.Abs(scaleSetup.AlongScale[2] - s2) < 1e-5f &&
+                MathF.Abs(scaleSetup.WidthScale[2] - w2) < 1e-5f &&
+                MathF.Abs(scaleSetup.AlongScale[3] - s3) < 1e-5f &&
+                MathF.Abs(scaleSetup.WidthScale[3] - w3) < 1e-5f;
+            bool axisOk = MathF.Abs(scaleSetup.AxisCos[0] - baseSetup.SwellDir.x) < 1e-5f &&
+                MathF.Abs(scaleSetup.AxisSin[0] - baseSetup.SwellDir.y) < 1e-5f &&
+                MathF.Abs(scaleSetup.AxisCos[1] - baseSetup.WindDir.x) < 1e-5f &&
+                MathF.Abs(scaleSetup.AxisSin[1] - baseSetup.WindDir.y) < 1e-5f &&
+                MathF.Abs(scaleSetup.AxisCos[3] - baseSetup.WindDir.x) < 1e-5f &&
+                MathF.Abs(scaleSetup.AxisSin[3] - baseSetup.WindDir.y) < 1e-5f;
+            bool lambdaOk = MathF.Abs(scaleSetup.EffectiveLambdaMinM(0) - 45f) < 1e-4f &&
+                MathF.Abs(scaleSetup.EffectiveLambdaMinM(2) - 0.25f) < 1e-4f &&
+                MathF.Abs(scaleSetup.EffectiveLambdaMinM(3) - 0.1125f) < 1e-4f;
+            float slopeComp3 = 2f * s3 * s3 * w3 * w3 / (s3 * s3 + w3 * w3);
+            bool detailCompOk = MathF.Abs(scaleSetup.TargetVariance[3] - baseSetup.TargetVariance[3] * slopeComp3) <=
+                1e-4f * MathF.Max(baseSetup.TargetVariance[3], 1e-8f);
+            bool sigOk = scaleSetup.Signature != baseSetup.Signature;
+            Check("Horizontal scales resolve with master x cascade x wavelength curve; axes/lambdaMin follow",
+                scaleFieldOk && axisOk && lambdaOk && sigOk);
+            Check("Detail cascades compensate target variance for anisotropic slope scaling", detailCompOk);
+            ok &= scaleFieldOk && axisOk && lambdaOk && sigOk && detailCompOk;
+
+            // Single-mode derivative/sampling probe: c1 Low tile 128, mode ix=2, scaleAlong=2
+            // gives physical k = (2*2pi/128)/2 = pi/64 (wavelength 128 m). Sampling world X at
+            // 0/32/64 m must show the stretched cosine and the world-space normal slope at the
+            // quarter point must be +k (using base k would be 2x too large).
+            OceanSpectrumCascadeData single = OceanSpectrumCpuReference.GenerateSingleMode(
+                128, 1, 0f, 0.6f, 0.18f, 2, 0, 1f, 0f, 0f, 2f, 1f, 1f, 0f);
+            // Sample through the data's periodic mapper: c1 Low tile 128 and origin fraction
+            // (0.371, 0.643) shift texture coordinates; texture x_l = worldX / 2 - originM.x.
+            // Base mode kx = 2*2pi/128 = pi/32, so scaled physical k = pi/64 and a quarter
+            // physical wavelength is 16 texels -> 32 world metres.
+            float2 origin = OceanSpectrumCascades.TileOriginM(1, 128f);
+            OceanSpectrumCascadeSample probe0 = single.Sample(2f * origin.x, origin.y);
+            OceanSpectrumCascadeSample probeQuarter = single.Sample(2f * (origin.x + 16f), origin.y);
+            OceanSpectrumCascadeSample probeHalf = single.Sample(2f * (origin.x + 32f), origin.y);
+            float probeK = 2f * MathF.PI * 2f / (128f * 2f);
+            bool singleModeOk = MathF.Abs(probe0.Height - 1f) < 2e-3f &&
+                MathF.Abs(probeQuarter.Height) < 2e-3f &&
+                MathF.Abs(probeHalf.Height + 1f) < 2e-3f &&
+                MathF.Abs(probeQuarter.NormalSlopeX - probeK) < 2e-3f &&
+                MathF.Abs(probeQuarter.NormalSlopeZ) < 2e-3f;
+            Check("Single-mode scaled probe: physical k (not base k) drives height, sampling and normal slope", singleModeOk);
+            ok &= singleModeOk;
+
+            // Save/load round-trip of the new fields and curves, plus old-save defaults.
+            World world = new("wave-scale-serialization");
+            WorldTemplates.AddStarterScene(world);
+            OceanSettings? savedSettings = FindOceanSettings(world);
+            if (savedSettings != null)
+            {
+                savedSettings.oceanSpectrumHorizontalScale = 2.5f;
+                savedSettings.oceanSpectrumWavelengthScale2 = 1.75f;
+                savedSettings.oceanSpectrumWidthScale4 = 0.5f;
+                savedSettings.oceanSpectrumAmplitudeCurve = new Curve(ampRamp);
+                savedSettings.oceanSpectrumWavelengthCurve = new Curve(wlRamp);
+            }
+            WorldData worldData = new(world);
+            string serialized = Serialize.Default(worldData);
+            bool tokens = savedSettings != null &&
+                serialized.Contains("oceanSpectrumHorizontalScale", StringComparison.Ordinal) &&
+                serialized.Contains("oceanSpectrumWavelengthScale2", StringComparison.Ordinal) &&
+                serialized.Contains("oceanSpectrumWidthScale4", StringComparison.Ordinal) &&
+                serialized.Contains("oceanSpectrumAmplitudeCurve", StringComparison.Ordinal) &&
+                serialized.Contains("oceanSpectrumWavelengthCurve", StringComparison.Ordinal) &&
+                serialized.Contains("(Curve:", StringComparison.Ordinal);
+            WorldData? roundTrip = Deserialize.Default<WorldData>(serialized);
+            ComponentData? savedComponent = FindComponent(roundTrip, typeof(OceanSettings));
+            OceanSettings loaded = new();
+            if (savedComponent != null) Deserialize.SetComponentProperties(loaded, savedComponent.Properties);
+            bool roundTripOk = tokens && savedSettings != null &&
+                loaded.oceanSpectrumHorizontalScale == 2.5f &&
+                loaded.oceanSpectrumWavelengthScale2 == 1.75f &&
+                loaded.oceanSpectrumWidthScale4 == 0.5f &&
+                loaded.oceanSpectrumAmplitudeCurve.Equals(ampRamp) &&
+                loaded.oceanSpectrumWavelengthCurve.Equals(wlRamp);
+            Check("Wave scales and curves survive serialize -> deserialize", roundTripOk);
+            ok &= roundTripOk;
+
+            OceanSettings oldSave = new();
+            if (savedComponent != null)
+            {
+                Dictionary<string, string> legacy = new(savedComponent.Properties);
+                foreach (string key in new List<string>(legacy.Keys))
+                {
+                    if (key.StartsWith("oceanSpectrumHorizontalScale", StringComparison.Ordinal) ||
+                        key.StartsWith("oceanSpectrumWavelengthScale", StringComparison.Ordinal) ||
+                        key.StartsWith("oceanSpectrumWidthScale", StringComparison.Ordinal) ||
+                        key.StartsWith("oceanSpectrumAmplitudeCurve", StringComparison.Ordinal) ||
+                        key.StartsWith("oceanSpectrumWavelengthCurve", StringComparison.Ordinal))
+                        legacy.Remove(key);
+                }
+                Deserialize.SetComponentProperties(oldSave, legacy);
+            }
+            bool oldSaveOk = MathF.Abs(oldSave.oceanSpectrumHorizontalScale - 0.769802f) < 1e-4f &&
+                MathF.Abs(oldSave.oceanSpectrumWidthScale0 - 0.75f) < 1e-4f &&
+                oldSave.oceanSpectrumWavelengthScale2 == 1f &&
+                oldSave.oceanSpectrumWidthScale4 == 1f &&
+                OceanCurves.IsIdentity(oldSave.oceanSpectrumAmplitudeCurve) &&
+                OceanCurves.IsIdentity(oldSave.oceanSpectrumWavelengthCurve);
+            Check("Old saves without new scale/curve keys load the tuned defaults", oldSaveOk);
+            ok &= oldSaveOk;
+
+            return ok;
+        }
+
+        private static bool RetiredFieldsAndSeaStateChecks()
+        {
+            Console.WriteLine("== authoring: retired fields / Sea State Auto ==");
+            bool ok = true;
+
+            // Old worlds contain every retired field. They must load without throwing and keep
+            // the kept fields' values; the removed keys are ignored by the Deserialize allowlist.
+            Dictionary<string, string> legacy = new()
+            {
+                ["oceanWaveSource"] = "Seascape",
+                ["oceanChop"] = "0.65",
+                ["oceanDetailStrength"] = "0", ["oceanDetailScale"] = "1.1551725", ["oceanDetailOctaves"] = "5",
+                ["oceanGerstnerEnabled"] = "False",
+                ["oceanGerstner0Amplitude"] = "3.030303", ["oceanGerstner0WavelengthM"] = "50.410957",
+                ["oceanGerstner0DirectionDeg"] = "52.8", ["oceanGerstner0Steepness"] = "0.65",
+                ["oceanGerstner0CenterX"] = "0", ["oceanGerstner0CenterZ"] = "0",
+                ["oceanGerstner0RadiusM"] = "0", ["oceanGerstner0FeatherM"] = "0",
+                ["oceanGerstner1Amplitude"] = "0.55", ["oceanGerstner1WavelengthM"] = "38",
+                ["oceanGerstner1DirectionDeg"] = "37", ["oceanGerstner1Steepness"] = "0.85",
+                ["oceanGerstner1CenterX"] = "-140", ["oceanGerstner1CenterZ"] = "-90",
+                ["oceanGerstner1RadiusM"] = "80", ["oceanGerstner1FeatherM"] = "50",
+                ["oceanGerstner2Amplitude"] = "0", ["oceanGerstner2WavelengthM"] = "170",
+                ["oceanGerstner2DirectionDeg"] = "67", ["oceanGerstner2Steepness"] = "0.6",
+                ["oceanGerstner2CenterX"] = "0", ["oceanGerstner2CenterZ"] = "0",
+                ["oceanGerstner2RadiusM"] = "1200", ["oceanGerstner2FeatherM"] = "500",
+                ["oceanFoamAdvectEnabled"] = "True", ["oceanFoamDecaySeconds"] = "3",
+                ["oceanFoamDiffusion"] = "0.25", ["oceanFoamWindDrift"] = "0.03",
+                ["oceanFoamOrbital"] = "0.5", ["oceanFoamDomainM"] = "96", ["oceanFoamInject"] = "1",
+                ["oceanSimEnabled"] = "True", ["oceanSimDomainM"] = "128",
+                ["oceanSimDepthM"] = "8", ["oceanSimAmplitudeM"] = "0.22",
+                ["oceanSss"] = "1", ["oceanSssCrestStartM"] = "0.21", ["oceanSssCrestSpanM"] = "0.33",
+                ["oceanSssThicknessM"] = "0.8", ["oceanSssViewPower"] = "4", ["oceanSssGain"] = "3",
+                ["oceanHorizonBlend"] = "1", ["oceanHorizonBlendStartM"] = "4000", ["oceanHorizonBlendEndM"] = "9000",
+                // Kept fields from the same old save must still apply.
+                ["oceanEnabled"] = "True", ["oceanLevel"] = "0", ["oceanWaveHeight"] = "1.2",
+                ["oceanWindSpeed"] = "-1", ["oceanWindDirectionDeg"] = "45",
+                ["oceanSeaState"] = "Off", ["oceanFoamCoverage"] = "-1",
+                ["oceanWaterOptics"] = "0.76811594", ["oceanSpectrumGainSwell"] = "0.55813956",
+            };
+            OceanSettings retiredLoaded = new();
+            Exception? retiredError = null;
+            try
+            {
+                Deserialize.SetComponentProperties(retiredLoaded, legacy);
+            }
+            catch (Exception ex)
+            {
+                retiredError = ex;
+            }
+            bool retiredOk = retiredError == null &&
+                retiredLoaded.oceanEnabled &&
+                retiredLoaded.oceanLevel == 0f &&
+                retiredLoaded.oceanWaveHeight == 1.2f &&
+                retiredLoaded.oceanWindSpeed == -1f &&
+                retiredLoaded.oceanWindDirectionDeg == 45f &&
+                retiredLoaded.oceanSeaState == OceanSeaStateMode.Off &&
+                retiredLoaded.oceanFoamCoverage == -1f &&
+                MathF.Abs(retiredLoaded.oceanWaterOptics - 0.76811594f) < 1e-6f &&
+                MathF.Abs(retiredLoaded.oceanSpectrumGainSwell - 0.55813956f) < 1e-6f;
+            Check("old saves with 50 retired keys (Seascape/Gerstner/detail/SSS/Horizon) load and keep kept fields", retiredOk);
+            ok &= retiredOk;
+
+            // Off: manual wind speed/heading, no gust, amplitude scale 1, U10 slope variance follows
+            // the manual wind, explicit foam coverage only (-1 = no gate).
+            Environment env = new() { windStrength = 0.3f, windDirection = new float2(0.5f, 0.5f) };
+            // OceanSettings now defaults to Auto (WaterTest3); this case is explicitly Off.
+            OceanSettings offManual = new() { oceanSeaState = OceanSeaStateMode.Off };
+            OceanSeaState offState = OceanSeaState.Evaluate(offManual, env, 0f);
+            bool offOk = offState.U10 == 10f && offState.WindDirDeg == 45f &&
+                offState.AmplitudeScale == 1f && offState.Gust == 1f &&
+                offState.FoamCoverage == -1f &&
+                MathF.Abs(offState.SlopeVariance - 0.0542f) < 1e-4f;
+            Check("Sea State Off: windSpeed -1 -> U10 10, heading 45, amp 1, no gust, foam -1, slope 0.0542", offOk);
+            ok &= offOk;
+
+            OceanSettings offExplicit = new()
+            {
+                oceanSeaState = OceanSeaStateMode.Off,
+                oceanWindSpeed = 20f,
+                oceanWindDirectionDeg = 90f,
+                oceanFoamCoverage = 0.75f,
+            };
+            OceanSeaState offState2 = OceanSeaState.Evaluate(offExplicit, env, 0f);
+            bool offExplicitOk = offState2.U10 == 20f && offState2.WindDirDeg == 90f &&
+                offState2.AmplitudeScale == 1f && offState2.Gust == 1f &&
+                offState2.FoamCoverage == 0.75f &&
+                MathF.Abs(offState2.SlopeVariance - 0.1054f) < 1e-4f;
+            Check("Sea State Off honors manual windSpeed 20 / heading 90 / foam coverage 0.75 and slope variance", offExplicitOk);
+            ok &= offExplicitOk;
+
+            // Auto: base U10 from Environment.windStrength when windSpeed is -1; heading from
+            // Environment.windDirection; no FoamPrior (foam -1 unless explicitly set).
+            Environment autoEnv = new() { windStrength = 0.5f, windDirection = new float2(0f, 1f) };
+            OceanSettings autoFromEnv = new()
+            {
+                oceanSeaState = OceanSeaStateMode.Auto,
+                oceanWindSpeed = -1f,
+                oceanGustStrength = 0f,
+            };
+            OceanSeaState autoState = OceanSeaState.Evaluate(autoFromEnv, autoEnv, 0f);
+            bool autoEnvOk = autoState.U10 == 14f && autoState.WindDirDeg == 90f &&
+                autoState.Gust == 1f && MathF.Abs(autoState.AmplitudeScale - 1.96f) < 1e-4f &&
+                autoState.FoamCoverage == -1f &&
+                MathF.Abs(autoState.SlopeVariance - 0.07468f) < 1e-4f;
+            Check("Sea State Auto: env windStrength .5 -> U10 14 (4+20*.5), env heading 90, amp 1.96, foam -1", autoEnvOk);
+            ok &= autoEnvOk;
+
+            OceanSettings autoExplicit = new()
+            {
+                oceanSeaState = OceanSeaStateMode.Auto,
+                oceanWindSpeed = 6f,
+                oceanGustStrength = 0f,
+                oceanFoamCoverage = 0.4f,
+            };
+            OceanSeaState autoState2 = OceanSeaState.Evaluate(autoExplicit, autoEnv, 0f);
+            bool autoExplicitOk = autoState2.U10 == 6f && autoState2.WindDirDeg == 90f &&
+                MathF.Abs(autoState2.AmplitudeScale - 0.36f) < 1e-4f &&
+                autoState2.FoamCoverage == 0.4f &&
+                MathF.Abs(autoState2.SlopeVariance - 0.03372f) < 1e-4f;
+            Check("Sea State Auto: explicit oceanWindSpeed 6 overrides env wind, explicit foam coverage 0.4", autoExplicitOk);
+            ok &= autoExplicitOk;
+
+            // Gust: deterministic from seed/gustRate/gustStrength; U10 = base * gust, amplitude
+            // and slope variance derive from the gusted U10; time 0 vs later differs.
+            OceanSettings gusty = new()
+            {
+                oceanSeaState = OceanSeaStateMode.Auto,
+                oceanWindSpeed = 10f,
+                oceanGustStrength = 0.5f,
+                oceanGustRate = 0.1f,
+                oceanSeed = 7,
+            };
+            OceanSeaState gusted = OceanSeaState.Evaluate(gusty, autoEnv, 3f);
+            OceanSeaState gustedAgain = OceanSeaState.Evaluate(gusty, autoEnv, 3f);
+            OceanSeaState gustOtherTime = OceanSeaState.Evaluate(gusty, autoEnv, 5f);
+            bool gustOk = MathF.Abs(gusted.U10 - 10f * gusted.Gust) < 1e-3f &&
+                gusted.Gust >= 0.5f && gusted.Gust <= 1.5f &&
+                MathF.Abs(gusted.AmplitudeScale - MathF.Pow(gusted.U10 / 10f, 2f)) < 1e-4f &&
+                MathF.Abs(gusted.SlopeVariance - (0.003f + 0.00512f * gusted.U10)) < 1e-4f &&
+                gusted == gustedAgain && gusted.U10 != gustOtherTime.U10;
+            Check("Sea State Auto gust: deterministic, u10 = base*gust, amp/slope derive from u10, varies with time", gustOk);
+            ok &= gustOk;
+
+            // CLI: --ocean-wind-speed -1 must arrive as -1 (auto) rather than clamp to 0; Auto
+            // with default env windStrength .3 then resolves U10 = 10 with gust 0.
+            WorldManager.CreateDefaultWorld(makeCurrent: true);
+            OceanSettings cliSettings = FindOceanSettings(WorldManager.CurrentWorld!)!;
+            string windEcho = string.Empty;
+            string? windError = null;
+            try
+            {
+                windEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                    ["--ocean", "on", "--ocean-sea-state", "auto", "--ocean-wind-speed", "-1", "--ocean-gust-strength", "0"]));
+            }
+            catch (Exception ex)
+            {
+                windError = ex.Message;
+            }
+            bool windParseOk = windError == null && cliSettings.oceanWindSpeed == -1f &&
+                windEcho.Contains("windSpeed=-1.0", StringComparison.Ordinal) &&
+                windEcho.Contains("ocean: seastate=auto u10=10.00", StringComparison.Ordinal);
+            Check("CLI --ocean-wind-speed -1 is preserved (auto) and Auto resolves env windStrength .3 -> U10 10", windParseOk);
+            ok &= windParseOk;
+
+            // Retired CLI flags give a targeted retirement error instead of silently running.
+            (string[] Args, string Fragment)[] retiredCases =
+            [
+                (["--ocean-wave-source", "spectrum"], "wave source"),
+                (["--ocean-chop", "0.5"], "Seascape chop"),
+                (["--no-ocean-detail"], "detail normals"),
+                (["--ocean-gerstner0-amplitude", "0.5"], "Gerstner"),
+                (["--ocean-sim", "off"], "Airy"),
+                (["--ocean-foam-advect", "on"], "foam advection"),
+                (["--ocean-sss", "0"], "Subsurface Scattering"),
+                (["--ocean-horizon-blend", "0"], "Horizon Blend"),
+            ];
+            bool retiredFlagsOk = true;
+            foreach ((string[] retiredArgs, string fragment) in retiredCases)
+            {
+                string? message = ArgumentError(() => DivisionCLI.ApplyTestRenderOptions(retiredArgs));
+                if (message is null ||
+                    !message.Contains("was retired", StringComparison.Ordinal) ||
+                    !message.Contains(fragment, StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.WriteLine($"        retired flag {string.Join(' ', retiredArgs)}: got {(message is null ? "<no exception>" : "'" + message + "'")}");
+                    retiredFlagsOk = false;
+                }
+            }
+            Check("retired ocean flags throw targeted retirement errors (wave source, chop, detail, Gerstner, sim, advection, SSS, horizon)", retiredFlagsOk);
+            ok &= retiredFlagsOk;
+
             return ok;
         }
 
@@ -731,7 +1195,9 @@ namespace DivisionEngine.Editor
             OceanSettings? created = envOnly.GetComponent<OceanSettings>(envEntity);
             bool createdOk = created != null && created.oceanFluidEnabled &&
                 created.oceanFluidQuality == OceanFluidQuality.Low &&
-                envEcho.Contains("enabled=on ocean=off active=off quality=low grid=40 particles=80000", StringComparison.Ordinal);
+                // New OceanSettings carry the WaterTest3 defaults (ocean enabled), so the
+                // created component reports ocean=on active=on.
+                envEcho.Contains("enabled=on ocean=on active=on quality=low grid=40 particles=80000", StringComparison.Ordinal);
             Check("missing OceanSettings is created on the active Environment and receives the flags", createdOk);
             ok &= createdOk;
 
@@ -904,7 +1370,9 @@ namespace DivisionEngine.Editor
         {
             World world = NewStarterWorld("oceanfluid-cli");
             OceanSettings settings = FindOceanSettings(world)!;
-            if (oceanOn) settings.oceanEnabled = true;
+            // OceanSettings now defaults to enabled (WaterTest3); these fluid-gating tests
+            // set the ocean state explicitly so the expected echoes stay deterministic.
+            settings.oceanEnabled = oceanOn;
             if (OceanFluidScenes.ActiveName(args) != "none") OceanFluidScenes.Apply(world, args);
             string echo = CaptureStdout(() => OceanFluidCli.Apply(world, args));
             return (world, settings, echo);

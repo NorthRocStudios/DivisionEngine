@@ -6,26 +6,24 @@
 // for full license terms.
 //
 // Ocean Fluid — Stage 1: real local FLIP/APIC water inside a bounded moving cage,
-// coupled two-way to the Seascape outer surface through a local feedback height/foam
+// coupled two-way to the spectral ocean outer surface through a local feedback height/foam
 // field, with a particle→SDF sphere-traced render integrated into the ocean G-buffer.
 //
 // This is deliberately NOT a global FLIP ocean and NOT the Wang 2026 Hamiltonian outer
-// solver. The outer surface is the existing Seascape + linear Airy residual; the
+// solver. The outer surface is the unperturbed spectral c0..c2 field (no Gerstner); the
 // FLIP→ocean response is the interim damped 2D wave field in
 // RenderPipeline.OceanFluid.cs / OceanFluidFeedbackShader. Stage 2 replaces the outer
 // provider and the feedback contract (see artifacts/ocean-fluid/DESIGN.md).
 //
 // Everything here allocates and dispatches only while the Ocean Settings checkbox is
-// on and the ocean pass is enabled; the off state touches no resource and the Seascape
+// on and the ocean pass is enabled; the off state touches no resource and the ocean
 // shader early-outs before sampling the feedback texture.
 //
-using System.Diagnostics;
 using DivisionEngine.Components;
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
 using DivisionEngine.MathUtilities;
 using DivisionEngine.Rendering.Ocean;
-using DivisionEngine.Systems;
 
 namespace DivisionEngine.Rendering
 {
@@ -99,14 +97,11 @@ namespace DivisionEngine.Rendering
         private float3 oceanFluidPrevHullCenter;
         private bool oceanFluidHasPrevHull;
         private int oceanFluidLastFrameIndex = int.MinValue;
-        private int oceanFluidLastTargetEntity = -1;
         private int oceanFluidLastResetToken;
         private int oceanFluidLastSeed;
         private int oceanFluidSignature;
         private bool oceanFluidSignatureSet;
         private World? oceanFluidLastWorld;
-        private int oceanFluidSubstepSerial;
-        private int oceanFluidSeedCounter;
         private int oceanFluidParticleFlip;
         private int oceanFluidFeedbackFlip;
         private bool oceanFluidFeedbackOriginSet;
@@ -302,6 +297,28 @@ namespace DivisionEngine.Rendering
             h.Add(ocean.oceanFluidAnchor.x);
             h.Add(ocean.oceanFluidAnchor.z);
             h.Add(ocean.oceanLevel);
+            // The outer surface (init/respawn/feedback target) changes with the spectral
+            // authoring; reset the cage when it changes so particles are not seeded against a
+            // stale surface.
+            h.Add(ocean.oceanSeed);
+            h.Add(ocean.oceanWaveScale);
+            h.Add(ocean.oceanWaveHeight);
+            h.Add(ocean.oceanWindDirectionDeg);
+            h.Add(ocean.oceanWindSpeed);
+            h.Add((int)ocean.oceanSeaState);
+            h.Add(ocean.oceanSpectrumChop);
+            h.Add(ocean.oceanFetchM);
+            h.Add(ocean.oceanSwellHeightM);
+            h.Add(ocean.oceanSwellPeriodS);
+            h.Add(ocean.oceanSwellDirectionDeg);
+            h.Add(ocean.oceanSpectrumHorizontalScale);
+            for (int c = 0; c < OceanSpectrumCascades.Count; c++)
+            {
+                h.Add(OceanSpectrumCascades.RequestedWavelengthScale(ocean, c));
+                h.Add(OceanSpectrumCascades.RequestedWidthScale(ocean, c));
+            }
+            h.Add(OceanCurves.Signature(ocean.oceanSpectrumAmplitudeCurve));
+            h.Add(OceanCurves.Signature(ocean.oceanSpectrumWavelengthCurve));
             return h.ToHashCode();
         }
 
@@ -395,7 +412,6 @@ namespace DivisionEngine.Rendering
             oceanFluidCouplingWasOn = false;
             oceanFluidHasPrevHull = false;
             oceanFluidLastFrameIndex = int.MinValue;
-            oceanFluidLastTargetEntity = -1;
             oceanFluidSignatureSet = false;
             oceanFluidLastWorld = null;
             oceanFluidLastResidual = 0f;
@@ -416,39 +432,53 @@ namespace DivisionEngine.Rendering
         // ---------------------------------------------------------------------------
 
         /// <summary>
-        /// Evaluates the unperturbed Seascape + Airy outer surface over the 24 m field
-        /// centred on the cage. The shader mirrors OceanSeascapeShader's 3-octave height
-        /// and Airy sampling; its output is the outer-surface contract the FLIP side reads
-        /// for particle respawn and feedback targets. Stage 2 swaps this provider for the
-        /// Hamiltonian patch without changing the particle solver.
+        /// Evaluates the unperturbed spectral outer surface over the 24 m field centred on the
+        /// cage: the two-iteration displacement-mapped c0..c2 height (no LOD fades, no shallow
+        /// attenuation, no Gerstner, no feedback) with outerField.w = 0. Runs after
+        /// RunOceanSpectrumGeneration so the cascade targets can be sampled as SRVs here.
+        /// Output is the outer-surface contract the FLIP side reads for init, particle respawn
+        /// and feedback targets; Stage 2 swaps this provider for the Hamiltonian patch without
+        /// changing the solver. Returns immediately when the c0..c2 targets are not available
+        /// this frame (the ocean pass has already disabled itself in that case; no Seascape
+        /// fallback).
         /// </summary>
-        private void DispatchOceanFluidOuterField(OceanSettings ocean, float seaTime,
-            float seaAmp0, float seaMean, float seaK0, float seaChop, float windDirDeg,
-            bool simReady, int simResolution, float simBaseBound, float simGain,
-            float simAnchorX, float simAnchorZ)
+        private void DispatchOceanFluidOuterField(OceanSettings ocean, float oceanTime)
         {
             if (oceanFluidOuterField is null) return;
+            if (oceanSpectrumResolutions.Length < 3 ||
+                oceanSpectrumResolutions[0] <= 0 || oceanSpectrumResolutions[1] <= 0 ||
+                oceanSpectrumResolutions[2] <= 0 ||
+                oceanSpectrumDisp.Length < 3 || oceanSpectrumSurf.Length < 3 ||
+                oceanSpectrumDisp[0] is null || oceanSpectrumSurf[0] is null ||
+                oceanSpectrumDisp[1] is null || oceanSpectrumSurf[1] is null ||
+                oceanSpectrumDisp[2] is null || oceanSpectrumSurf[2] is null)
+                return;
             DivisionShader shader = GetShader(typeof(OceanFluidOuterShader));
+
             shader.SetInt("outerRes", OceanFluidConstants.OuterFieldResolution);
             shader.SetFloat("outerOriginX", oceanFluidOuterOriginX);
             shader.SetFloat("outerOriginZ", oceanFluidOuterOriginZ);
             shader.SetFloat("outerExtentM", OceanFluidConstants.OuterFieldExtentM);
-            shader.SetFloat("seaTime", seaTime);
+            shader.SetFloat("oceanTime", oceanTime);
             shader.SetFloat("oceanLevel", ocean.oceanLevel);
-            shader.SetFloat("oceanSeaAmp0", seaAmp0);
-            shader.SetFloat("oceanSeaMean", seaMean);
-            shader.SetFloat("oceanSeaK0", seaK0);
-            shader.SetFloat("oceanSeaChop", seaChop);
-            shader.SetFloat("oceanWindDirectionDeg", windDirDeg);
-            shader.SetInt("oceanSeed", ocean.oceanSeed);
-            shader.SetInt("oceanSimEnabled", simReady ? 1 : 0);
-            shader.SetInt("oceanSimResolution", simResolution);
-            shader.SetFloat("oceanSimDomainM", ocean.oceanSimDomainM);
-            shader.SetFloat("oceanSimBound", simBaseBound);
-            shader.SetFloat("oceanSimGain", simGain);
-            shader.SetVector("oceanSimAnchorXZ", new float2(simAnchorX, simAnchorZ));
-            shader.SetStructuredBuffer("oceanSimField",
-                oceanSeascapeSimBuffer ?? oceanSeascapeDummySimBuffer!);
+            shader.SetFloat("oceanSpectrumDispBound",
+                MathF.Max(oceanSpectrumSetup?.TotalDispBound ?? 0.05f, 0.05f));
+            for (int c = 0; c < 3; c++)
+            {
+                int cascadeResolution = oceanSpectrumResolutions[c];
+                shader.SetFloat($"oceanSpectrumTile{c}", OceanSpectrumCascades.TileM(c, ocean.oceanQuality));
+                shader.SetFloat($"oceanSpectrumHalfTexel{c}", 0.5f / MathF.Max(cascadeResolution, 1));
+                OceanSpectrumSetup? setup = oceanSpectrumSetup;
+                float4 xform = setup is not null
+                    ? new float4(setup.AxisCos[c], setup.AxisSin[c], setup.AlongScale[c], setup.WidthScale[c])
+                    : new float4(1f, 0f, 1f, 1f);
+                shader.SetVector($"oceanSpectrumXform{c}", xform);
+            }
+            for (int c = 0; c < 3; c++)
+            {
+                shader.SetTexture2D($"oceanSpectrumDisp{c}", oceanSpectrumDisp[c]!);
+                shader.SetTexture2D($"oceanSpectrumSurf{c}", oceanSpectrumSurf[c]!);
+            }
             shader.SetRWStructuredBuffer("outerField", oceanFluidOuterField);
             int count = OceanFluidConstants.OuterFieldResolution * OceanFluidConstants.OuterFieldResolution;
             shader.Dispatch(shader.FindKernel("Execute"), (uint)((count + 63) / 64), 1, 1);
@@ -588,15 +618,13 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
-        /// Entry point called from the Seascape pass after the Airy residual was uploaded
-        /// and before the ocean dispatch. Runs the Ocean Fluid update (or releases/parks
-        /// while off) and returns the feedback bounds/origin the ocean shader needs.
+        /// Entry point called from the ocean surface pass after the spectral field was
+        /// generated and before the ocean dispatch. Runs the Ocean Fluid update (or
+        /// releases/parks while off) and returns the feedback bounds/origin the ocean shader
+        /// and the liquid pass need.
         /// </summary>
         private OceanFluidFrameInfo PrepareOceanFluid(SDFWorldDTO worldData, OceanSettings ocean,
-            float oceanTime, float seaTime, float seaAmp0, float seaMean, float seaK0,
-            float seaChop, float windDirDeg, bool simReady, int simResolution,
-            float simBaseBound, float simGain, float simAnchorX, float simAnchorZ,
-            int frameIndex, GpuTimingCapture? timedCapture)
+            float oceanTime, int frameIndex, GpuTimingCapture? timedCapture)
         {
             if (!ocean.oceanEnabled || !ocean.oceanFluidEnabled || Context is null)
             {
@@ -688,9 +716,7 @@ namespace DivisionEngine.Rendering
             // Outer surface field this frame (needed for init and particle respawn).
             if (reset || !paused)
             {
-                DispatchOceanFluidOuterField(ocean, seaTime, seaAmp0, seaMean, seaK0, seaChop,
-                    windDirDeg, simReady, simResolution, simBaseBound, simGain, simAnchorX,
-                    simAnchorZ);
+                DispatchOceanFluidOuterField(ocean, oceanTime);
             }
             if (oceanFluidFeedbackClearPending) ClearOceanFluidFeedbackBuffers();
             if (reset)
@@ -1109,14 +1135,14 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
-        /// Builds the combined residual field the untouched Seascape shader samples:
-        /// uploads this frame's Airy field, then a GPU kernel adds the world-anchored FLIP
-        /// feedback (eta, slope, foam) at the periodic tile positions. Returns null when
-        /// feedback is off, in which case the Seascape pass binds the original Airy buffer
-        /// and the off state stays byte-identical.
+        /// Builds the periodic feedback transport field the ocean surface shader samples as
+        /// oceanSimField: zero-fills the buffer, then a GPU kernel adds the world-anchored
+        /// FLIP feedback (eta, slope, foam) at the periodic tile positions over the fixed
+        /// 128 m feedback domain. Returns null when feedback is off, in which case the ocean
+        /// pass binds the one-element park buffer and oceanSimEnabled == 0.
         /// </summary>
         private RWStructuredBuffer<float4>? InjectOceanFluidFeedbackIntoSimField(
-            OceanSettings ocean, OceanFluidFrameInfo info, int simResolution, bool simActive)
+            OceanFluidFrameInfo info, int simResolution)
         {
             if (!info.FeedbackActive || Context is null || oceanFluidFeedbackSurface is null)
                 return null;
@@ -1127,16 +1153,12 @@ namespace DivisionEngine.Rendering
                 SafeDispose(oceanFluidCombinedSimBuffer, nameof(oceanFluidCombinedSimBuffer));
                 oceanFluidCombinedSimBuffer = Context.CreateRWStructuredBuffer<float4>(count);
             }
-            float4[]? source = simActive && oceanSeascapeSim is not null ? oceanSeascapeSim.Field : null;
-            if (source is { Length: > 0 } && source.Length == count)
-                oceanFluidCombinedSimBuffer.SetData(source);
-            else
-                oceanFluidCombinedSimBuffer.SetData(new float4[count]);
+            oceanFluidCombinedSimBuffer.SetData(new float4[count]);
             oceanFluidCombinedSimBytes = (long)count * 16L;
 
             DivisionShader inject = GetShader(typeof(OceanFluidInjectShader));
             inject.SetInt("simResolution", res);
-            inject.SetFloat("simDomainM", ocean.oceanSimDomainM);
+            inject.SetFloat("simDomainM", OceanFluidConstants.FeedbackFieldDomainM);
             inject.SetFloat("feedbackOriginX", info.OriginX);
             inject.SetFloat("feedbackOriginZ", info.OriginZ);
             inject.SetFloat("feedbackExtentM", OceanFluidConstants.FeedbackExtentM);

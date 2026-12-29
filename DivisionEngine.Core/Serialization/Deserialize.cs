@@ -39,6 +39,30 @@ namespace DivisionEngine.Serialization
         public static T? Default<T>(string text) => JsonSerializer.Deserialize<T>(text, DefaultDeserializationSettings);
 
         /// <summary>
+        /// OceanSettings fields that were removed when the Seascape generator, Gerstner sets,
+        /// Detail Normals, foam advection, dispersive/Airy layer, Subsurface Scattering and
+        /// Horizon Blend were retired. Old worlds still contain these keys; ignore them
+        /// silently instead of warning that the field is missing.
+        /// </summary>
+        private static readonly HashSet<string> RetiredOceanSettingsFields = new(StringComparer.Ordinal)
+        {
+            "oceanChop", "oceanWaveSource",
+            "oceanGerstnerEnabled",
+            "oceanGerstner0Amplitude", "oceanGerstner0WavelengthM", "oceanGerstner0DirectionDeg", "oceanGerstner0Steepness",
+            "oceanGerstner0CenterX", "oceanGerstner0CenterZ", "oceanGerstner0RadiusM", "oceanGerstner0FeatherM",
+            "oceanGerstner1Amplitude", "oceanGerstner1WavelengthM", "oceanGerstner1DirectionDeg", "oceanGerstner1Steepness",
+            "oceanGerstner1CenterX", "oceanGerstner1CenterZ", "oceanGerstner1RadiusM", "oceanGerstner1FeatherM",
+            "oceanGerstner2Amplitude", "oceanGerstner2WavelengthM", "oceanGerstner2DirectionDeg", "oceanGerstner2Steepness",
+            "oceanGerstner2CenterX", "oceanGerstner2CenterZ", "oceanGerstner2RadiusM", "oceanGerstner2FeatherM",
+            "oceanDetailStrength", "oceanDetailScale", "oceanDetailOctaves",
+            "oceanFoamAdvectEnabled", "oceanFoamDecaySeconds", "oceanFoamDiffusion", "oceanFoamWindDrift",
+            "oceanFoamOrbital", "oceanFoamDomainM", "oceanFoamInject",
+            "oceanSimEnabled", "oceanSimDomainM", "oceanSimDepthM", "oceanSimAmplitudeM",
+            "oceanSss", "oceanSssCrestStartM", "oceanSssCrestSpanM", "oceanSssThicknessM", "oceanSssViewPower", "oceanSssGain",
+            "oceanHorizonBlend", "oceanHorizonBlendStartM", "oceanHorizonBlendEndM",
+        };
+
+        /// <summary>
         /// Deserializes component properties into an IComponent object.
         /// </summary>
         /// <param name="component">Deserialized component</param>
@@ -46,6 +70,8 @@ namespace DivisionEngine.Serialization
         public static void SetComponentProperties(IComponent component, Dictionary<string, string> properties)
         {
             Type componentType = component.GetType();
+            bool isOceanSettings = component is OceanSettings;
+            int retiredOceanFields = 0;
 
             // Worlds saved before anti-aliasing became three independent toggles store a
             // single Camera.AntiAliasingMode under "antiAliasing". Map it onto the
@@ -57,6 +83,12 @@ namespace DivisionEngine.Serialization
 
             foreach (var kvp in properties)
             {
+                if (isOceanSettings && RetiredOceanSettingsFields.Contains(kvp.Key))
+                {
+                    retiredOceanFields++;
+                    continue;
+                }
+
                 if (!hasPerSystemAa && component is Camera camera && kvp.Key == "antiAliasing")
                 {
                     if (Enum.TryParse(kvp.Value, out Camera.AntiAliasingMode mode))
@@ -87,6 +119,9 @@ namespace DivisionEngine.Serialization
                     Debug.Error($"Failed to set field {kvp.Key}", ex);
                 }
             }
+
+            if (retiredOceanFields > 0)
+                Debug.Info($"OceanSettings: ignored {retiredOceanFields} retired field(s) from an older world");
         }
 
         /// <summary>

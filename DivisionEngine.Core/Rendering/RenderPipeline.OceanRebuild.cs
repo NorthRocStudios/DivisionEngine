@@ -5,13 +5,14 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
-// World-space Seascape ocean surface pass and dispersive residual layer.
+// World-space spectral ocean surface pass and FLIP feedback transport.
 //
 // The sea is treated as a deformed implicit plane in world space:
 //     F(p, t) = p.y - oceanLevel - H(p.xz, t) = 0
-// where H is the Seascape octave field (TDM Ms2SD1, CC BY-NC-SA 3.0, adapted at
-// the project owner's request) plus an optional additive residual from the
-// dispersive Airy/eWave layer (Jeschke & Wojtan 2023, surface branch only).
+// where H is the spectral field: GPU FFT cascades c0..c2 (long swell, wind sea,
+// ripple; c3..c5 are normal-only detail) plus the FLIP feedback transport when
+// Ocean Fluid coupling is active. The legacy Seascape generator, the Seascape +
+// spectrum bridge and the dispersive Airy/eWave residual layer are retired.
 //
 // One full-screen pass after the SDF G-buffer block enters this world:
 //   * reconstruct the jittered camera ray exactly like the SDF shader;
@@ -24,85 +25,56 @@
 //
 using DivisionEngine.Components;
 using DivisionEngine.Graphics;
-using DivisionEngine.MathLib;
 using DivisionEngine.Rendering.Ocean;
 using DivisionEngine.Systems;
 
 namespace DivisionEngine.Rendering
 {
     /// <summary>
-    /// Seascape ocean orchestration: surface dispatch plus the world-space dispersive
-    /// residual simulation.
+    /// Spectral ocean orchestration: spectrum generation, feedback transport and the
+    /// ocean surface dispatch.
     /// </summary>
     public partial class RenderPipeline
     {
-        private OceanDispersiveSimulation? oceanSeascapeSim;
-        private StructuredBuffer<float4>? oceanSeascapeSimBuffer;
-        private StructuredBuffer<float4>? oceanSeascapeDummySimBuffer;
-        private int oceanSeascapeSimSignature;
-        private bool oceanSeascapeSimSignatureSet;
-        private float oceanSeascapeSimLastTime;
-        private bool oceanSeascapeSimReady;
-        private bool oceanSeascapeSimLogged;
+        private StructuredBuffer<float4>? oceanFluidFeedbackDummyBuffer;
         private bool oceanSeascapePassLogged;
+        private OceanSpectrumSetup? oceanSpectrumSetup;
+        private int oceanSpectrumSetupSignature;
+        private bool oceanSpectrumSetupReady;
+        private bool oceanSpectrumFallbackLogged;
+        private Buffer<float4>? oceanTerrainDummyHeight;
+        private Buffer<int4>? oceanTerrainDummyChunk;
+        private StructuredBuffer<TerrainDTO>? oceanTerrainDummyMetadata;
 
-        /// <summary>Simulation resolution by quality tier; always a power of two.</summary>
-        private static int OceanSeascapeSimResolution(OceanSettings.OceanQuality quality) => quality switch
+        /// <summary>Feedback transport field resolution by quality tier; always a power of two.</summary>
+        private static int OceanFeedbackFieldResolution(OceanSettings.OceanQuality quality) => quality switch
         {
             OceanSettings.OceanQuality.Low => 64,
             OceanSettings.OceanQuality.High => 256,
             _ => 128,
         };
 
-        /// <summary>State reset signature. Camera/time must never enter this.</summary>
-        private static int OceanSeascapeSimSignatureFor(OceanSettings o, int resolution,
-            Components.Environment env)
-        {
-            HashCode h = new HashCode();
-            h.Add(resolution);
-            h.Add(o.oceanSeed);
-            h.Add(o.oceanSimDomainM);
-            h.Add(o.oceanSimDepthM);
-            h.Add(o.oceanSimAmplitudeM);
-            h.Add(o.oceanWaveScale);
-            h.Add(o.oceanWaveHeight);
-            h.Add(o.oceanChop);
-            h.Add(o.oceanTimeScale);
-            h.Add(o.oceanWindDirectionDeg);
-            // Sea-state config (never its derived per-frame U10/gust/chop: those would reset
-            // the sim every frame). Off-mode manual values above also remain in the hash.
-            h.Add((int)o.oceanSeaState);
-            h.Add(o.oceanWindSpeed);
-            h.Add(o.oceanGustStrength);
-            h.Add(o.oceanGustRate);
-            h.Add(o.oceanFoamCoverage);
-            // Auto derives heading/U10 from Environment wind; include its static inputs.
-            h.Add(env.windDirection.x); h.Add(env.windDirection.y); h.Add(env.windStrength);
-            return h.ToHashCode();
-        }
-
-        private void ReleaseOceanSeascapeSimulation()
-        {
-            SafeDispose(oceanSeascapeSimBuffer, nameof(oceanSeascapeSimBuffer));
-            oceanSeascapeSimBuffer = null;
-            oceanSeascapeSim = null;
-            oceanSeascapeSimReady = false;
-            oceanSeascapeSimSignatureSet = false;
-            oceanSeascapeSimLastTime = 0f;
-        }
-
         /// <summary>Releases targets owned only by the rebuilt ocean path.</summary>
         private void DisposeOceanSeascapeResources()
         {
-            ReleaseOceanSeascapeSimulation();
-            SafeDispose(oceanSeascapeDummySimBuffer, nameof(oceanSeascapeDummySimBuffer));
-            oceanSeascapeDummySimBuffer = null;
+            SafeDispose(oceanFluidFeedbackDummyBuffer, nameof(oceanFluidFeedbackDummyBuffer));
+            oceanFluidFeedbackDummyBuffer = null;
+            DisposeOceanSpectrumResources();
+            SafeDispose(oceanTerrainDummyHeight, nameof(oceanTerrainDummyHeight));
+            oceanTerrainDummyHeight = null;
+            SafeDispose(oceanTerrainDummyChunk, nameof(oceanTerrainDummyChunk));
+            oceanTerrainDummyChunk = null;
+            SafeDispose(oceanTerrainDummyMetadata, nameof(oceanTerrainDummyMetadata));
+            oceanTerrainDummyMetadata = null;
+            oceanSpectrumSetup = null;
+            oceanSpectrumSetupReady = false;
+            oceanSpectrumSetupSignature = 0;
+            oceanSpectrumFallbackLogged = false;
             oceanSeascapePassLogged = false;
-            oceanSeascapeSimLogged = false;
         }
 
         /// <summary>
-        /// Runs the rebuilt world-space Seascape ocean surface pass. Called once per
+        /// Runs the world-space spectral ocean surface pass. Called once per
         /// frame from RenderFrame immediately after the SDF dispatch block and before
         /// SkyDetail, i.e. at the existing ocean hook.
         /// </summary>
@@ -131,26 +103,22 @@ namespace DivisionEngine.Rendering
             int dispatchWidth = checkerboard ? (texWidth + 1) / 2 : texWidth;
 
             float oceanTime = OceanTimeOverride ?? worldData.time * ocean.oceanTimeScale;
-            // Phase transport in metres, matching the Seascape shader: speed 0.8 at k0=.16.
-            float seaTime = oceanTime * 0.8f;
             // One sea-state block per frame. Off returns the manual wave fields
-            // (amplitude scale 1, chop/wind direction exactly the pre-09 values); Auto
-            // adds Environment wind + the deterministic seeded gust. The derived values
-            // drive amplitude (Seascape + sim), chop, heading, foam coverage and roughness.
+            // (amplitude scale 1, heading from oceanWindDirectionDeg); Auto adds the
+            // Environment wind / deterministic gust. The derived values drive spectral
+            // amplitude, wind heading and Cox-Munk roughness.
             Components.Environment environment = GetActiveAtmosphereEnvironment()
                 ?? new Components.Environment();
             OceanSeaState seaState = OceanSeaState.Evaluate(ocean, environment, oceanTime);
-            bool seaStateAuto = ocean.oceanSeaState == OceanSeaStateMode.Auto;
             float seaStateAmpScale = seaState.AmplitudeScale;
-            float effectiveWindDirDeg = seaState.WindDirDeg;
-            float effectiveChop = seaState.Chop;
-            float foamCoverageGate = -1f;
-            if (seaStateAuto) foamCoverageGate = seaState.FoamCoverage;
-            if (ocean.oceanFoamCoverage >= 0f) foamCoverageGate = ocean.oceanFoamCoverage;
-            // C1 world-origin sim anchor: cameraOrigin mod the periodic domain, in double.
-            // qSim = rayDir.xz*t + anchor is congruent to the world hit modulo D, so the
-            // tile stays world-anchored while avoiding large-|worldXZ| fraction loss.
-            double simDomainD = ocean.oceanSimDomainM > 1e-3f ? ocean.oceanSimDomainM : 1.0;
+            // Foam coverage target: explicit oceanFoamCoverage >= 0, else Auto from the
+            // resolved U10 (Off = manual wind, Auto = env wind x deterministic gust).
+            float foamCoverageGate = seaState.EffectiveFoamCoverage;
+            // FLIP feedback transport anchor: cameraOrigin mod the 128 m periodic field, in
+            // double. qSim = rayDir.xz*t + anchor is congruent to the world hit modulo the
+            // domain, so the field stays world-anchored while avoiding large-|worldXZ|
+            // fraction loss.
+            double simDomainD = OceanFluidConstants.FeedbackFieldDomainM;
             float simAnchorX = (float)(worldData.cameraOrigin.x -
                 System.Math.Floor(worldData.cameraOrigin.x / simDomainD) * simDomainD);
             float simAnchorZ = (float)(worldData.cameraOrigin.z -
@@ -173,148 +141,99 @@ namespace DivisionEngine.Rendering
             if (timedCapture is not null)
                 TimedSectionEnd(timedCapture, GpuTimingCapture.SlotOceanSnapshots);
 
-            // ---- world-space dispersive Airy/eWave residual layer ----
-            int simResolution = OceanSeascapeSimResolution(ocean.oceanQuality);
-            // --ocean-wave-scale 0 is the mirror-calm path: the residual is part of the wave
-            // field, so it scales with the same amplitude knob (the Seascape field scales too).
-            float simAmplitude = ocean.oceanSimAmplitudeM * MathF.Max(ocean.oceanWaveScale, 0f);
-            bool simWanted = ocean.oceanSimEnabled && simAmplitude > 1e-5f;
-            // The gust gain is applied at sample time (oceanSimGain), never baked into
-            // Reset: the derived U10/gust changes every frame and must not reset/desync the
-            // closed-form phase. Off has gain 1.0, so the baseline sample arithmetic is exact.
-            float simGain = seaStateAmpScale;
-            float simBaseBound = 0f;
-            float simBound = 0f;
-
-            if (simWanted)
+            // ---- spectral wave source: mandatory when the ocean pass is enabled ----
+            // c0..c2 are geometric (long swell, wind sea, ripple); c3..c5 are normal-only
+            // detail cascades. Generation is a separate pass before the surface dispatch
+            // because the surface pass consumes all of its SRVs/UAVs. There is no Seascape
+            // fallback: a generation failure disables the ocean for that frame.
+            int geometricSpectrumResolution = OceanSpectrumCascades.ResolutionFor(ocean.oceanQuality);
+            int simResolution = OceanFeedbackFieldResolution(ocean.oceanQuality);
+            bool spectrumActive;
+            try
             {
-                int signature = OceanSeascapeSimSignatureFor(ocean, simResolution, environment);
-                // The linear Airy state is closed-form in oceanTime. Reset only on an
-                // initial frame / config change; a frame-index gap or a frozen FrameCount
-                // must not invalidate an exact phase state. Time jumps are set exactly below.
-                bool reset = !oceanSeascapeSimReady || !oceanSeascapeSimSignatureSet ||
-                    oceanSeascapeSimSignature != signature;
-                if (reset)
+                int spectrumSignature = OceanSpectrumSetup.StaticSignature(ocean, seaState, environment, geometricSpectrumResolution);
+                if (!oceanSpectrumSetupReady || oceanSpectrumSetup is null || oceanSpectrumSetupSignature != spectrumSignature)
                 {
-                    oceanSeascapeSim ??= new OceanDispersiveSimulation();
-                    oceanSeascapeSim.Reset(simResolution, ocean.oceanSimDomainM, ocean.oceanSimDepthM,
-                        simAmplitude, ocean.oceanSeed, effectiveWindDirDeg);
-                    oceanSeascapeSimReady = oceanSeascapeSim.Initialized;
-                    oceanSeascapeSimSignature = signature;
-                    oceanSeascapeSimSignatureSet = true;
-                    oceanSeascapeSimLastTime = oceanTime;
-                    // Exact phase seek to the Seascape clock (--ocean-time N included):
-                    // closed-form, no capped pre-roll and no dependence on prior frame gaps.
-                    if (oceanSeascapeSimReady && oceanTime > 0f)
-                        oceanSeascapeSim.SetElapsedSeconds(oceanTime);
+                    oceanSpectrumSetup = OceanSpectrumSetup.Build(ocean, seaState, environment, geometricSpectrumResolution);
+                    oceanSpectrumSetupSignature = spectrumSignature;
+                    oceanSpectrumSetupReady = true;
                 }
-
-                if (oceanSeascapeSimReady)
+                else
                 {
-                    float dt = oceanTime - oceanSeascapeSimLastTime;
-                    // Continuous small steps use Advance; a time jump or a backwards pin
-                    // seeks the exact phase directly instead of clamping and desynchronising.
-                    if (dt > 0.1f || dt < 0f)
-                        oceanSeascapeSim.SetElapsedSeconds(oceanTime);
-                    else if (dt > 0f)
-                        oceanSeascapeSim.Advance(dt);
-                    oceanSeascapeSimLastTime = oceanTime;
-
-                    simBaseBound = oceanSeascapeSim.HeightBound;
-                    simBound = simBaseBound * simGain;
-                    float4[] field = oceanSeascapeSim.Field;
-                    if (field.Length > 0)
-                    {
-                        if (timedCapture is not null)
-                            TimedSectionBegin(timedCapture, GpuTimingCapture.SlotOceanSimUpload);
-                        if (oceanSeascapeSimBuffer is null || oceanSeascapeSimBuffer.Length != field.Length)
-                        {
-                            SafeDispose(oceanSeascapeSimBuffer, nameof(oceanSeascapeSimBuffer));
-                            oceanSeascapeSimBuffer = Context.CreateStructuredBuffer(field);
-                        }
-                        else
-                        {
-                            oceanSeascapeSimBuffer.SetData(field);
-                        }
-                        if (timedCapture is not null)
-                            TimedSectionEnd(timedCapture, GpuTimingCapture.SlotOceanSimUpload);
-                    }
-
-                    if (!oceanSeascapeSimLogged)
-                    {
-                        oceanSeascapeSimLogged = true;
-                        Debug.Info($"Renderer: ocean dispersive layer N={simResolution} " +
-                            $"domain={ocean.oceanSimDomainM:F0}m depth={ocean.oceanSimDepthM:F1}m " +
-                            $"amplitude={simAmplitude:F2}m bound={simBound:F2}m " +
-                            "(linear Airy eWave branch; not the split bulk-SWE model)");
-                    }
+                    oceanSpectrumSetup = oceanSpectrumSetup.WithLevels(ocean, seaState, geometricSpectrumResolution);
+                }
+                spectrumActive = RunOceanSpectrumGeneration(oceanSpectrumSetup, oceanTime, timedCapture);
+            }
+            catch (Exception ex)
+            {
+                spectrumActive = false;
+                if (!oceanSpectrumFailureLogged)
+                {
+                    oceanSpectrumFailureLogged = true;
+                    Debug.Error("Renderer: ocean spectrum setup failed", ex);
                 }
             }
-            else
+            if (!spectrumActive || oceanSpectrumSetup is null)
             {
-                ReleaseOceanSeascapeSimulation();
+                if (!oceanSpectrumFallbackLogged)
+                {
+                    oceanSpectrumFallbackLogged = true;
+                    Debug.Error("Renderer: ocean spectrum generation failed; ocean disabled (no Seascape fallback).");
+                }
+                ReleaseOceanFluidIfIdle();
+                return false;
             }
+            OceanSpectrumSetup setup = oceanSpectrumSetup;
 
-            if (oceanSeascapeSimBuffer is null)
+            if (oceanFluidFeedbackDummyBuffer is null)
             {
-                // The shader always declares the sim SRV. Bind a one-element park buffer;
+                // The shader always declares the feedback SRV. Bind a one-element park buffer;
                 // oceanSimEnabled == 0 makes every sample return exactly zero.
-                oceanSeascapeDummySimBuffer ??= Context.CreateStructuredBuffer(new float4[1]);
+                oceanFluidFeedbackDummyBuffer = Context.CreateStructuredBuffer(new float4[1]);
             }
 
-            // ---- Seascape parameters ----
-            // A0 = 0.6 * (Hs / 1.2) * waveScale, so the default 1.2 m / 1.0 scale is the
-            // original TDM amplitude ladder. hMean = 0.6875 * scale is its mean.
-            float ampScale = ocean.oceanWaveScale * (ocean.oceanWaveHeight / 1.2f) * seaStateAmpScale;
+            // ---- crest/trough/foam height reference ----
+            // A0 = 0.6 * (Hs / 1.2) * waveScale * seaStateAmplitudeScale * amplitudeCurveScale:
+            // the 1.2 m / 1.0 default is the calibrated crest reference used by
+            // foam/trough/crest tint. The curve factor is exactly 1 at the identity curve, so the
+            // old formula is unchanged for existing worlds; non-identity curves scale it by the
+            // geometric target-amplitude ratio.
+            float ampScale = ocean.oceanWaveScale * (ocean.oceanWaveHeight / 1.2f) * seaStateAmpScale
+                * setup.AmplitudeCurveScale;
             if (!float.IsFinite(ampScale) || ampScale < 0f) ampScale = 0f;
             float seaAmp0 = 0.6f * ampScale;
-            float seaMean = 0.6875f * ampScale;
-            float seaHeightMin = -seaMean;
-            float seaHeightMax = 1.5221f * ampScale - seaMean;
             // A tiny slab pad keeps the bracket non-degenerate for the flat mirror-calm path
             // (waveScale 0 -> H is identically 0) and absorbs float/calibration rounding.
             const float boundPad = 0.01f;
-            float totalHeightMin = seaHeightMin - simBound - boundPad;
-            float totalHeightMax = seaHeightMax + simBound + boundPad;
+            float spectrumDispBound = MathF.Max(setup.TotalDispBound, 0.05f);
+            float spectrumHeightBound = MathF.Max(setup.TotalHeightBound, 0f);
+            float spectrumFarHeightBound = MathF.Max(setup.HeightBound[0], 0.05f);
+            float totalHeightMin = -spectrumHeightBound - boundPad;
+            float totalHeightMax = spectrumHeightBound + boundPad;
 
-            // Foam state: the Seascape foam mask feeds a world-space ping-pong
-            // field. Off (default) allocates/dispatches nothing; the surface keeps its
-            // stateless mask exactly. Call after the sim upload so source and orbital slope
-            // see this frame's Airy field.
-            float foamOriginX = worldData.cameraOrigin.x - 0.5f * ocean.oceanFoamDomainM;
-            float foamOriginZ = worldData.cameraOrigin.z - 0.5f * ocean.oceanFoamDomainM;
-            bool foamStateValid = PrepareOceanSeascapeFoamState(worldData, ocean, seaState,
-                environment, oceanTime, seaAmp0, seaMean, 2.2f + 2.8f * effectiveChop, foamCoverageGate,
-                frameIndex, simWanted && oceanSeascapeSimReady, simBaseBound, simGain,
-                simAnchorX, simAnchorZ, timedCapture);
-
-            // Ocean Fluid runs here, after the Airy residual is uploaded this frame and
-            // before the Seascape surface dispatch. It returns the local feedback field's
-            // bounds/origin for the ocean shader and the liquid pass. Off = no allocation
-            // and no dispatch, and FeedbackActive stays false so the ocean arithmetic is
-            // unchanged.
-            OceanFluidFrameInfo fluidInfo = PrepareOceanFluid(worldData, ocean, oceanTime, seaTime,
-                seaAmp0, seaMean, 0.16f, 2.2f + 2.8f * effectiveChop, effectiveWindDirDeg,
-                simWanted && oceanSeascapeSimReady, simResolution, simBaseBound, simGain,
-                simAnchorX, simAnchorZ, frameIndex, timedCapture);
+            // Ocean Fluid runs here, after the spectrum field is generated and before the
+            // ocean surface dispatch. It returns the local feedback field's bounds/origin for
+            // the ocean shader and the liquid pass. Off = no allocation and no dispatch, and
+            // FeedbackActive stays false so the ocean arithmetic is unchanged.
+            OceanFluidFrameInfo fluidInfo = PrepareOceanFluid(worldData, ocean, oceanTime,
+                frameIndex, timedCapture);
             if (fluidInfo.FeedbackActive)
             {
                 totalHeightMin -= fluidInfo.Bound;
                 totalHeightMax += fluidInfo.Bound;
             }
-            // Combine the local FLIP feedback into a copy of the Airy residual field so the
-            // untouched Seascape shader picks up eta/slope/foam through its existing
-            // oceanSimField sampling. Null when feedback is off (the original Airy buffer is
-            // bound and the off frame stays byte-identical).
+            // Build the periodic feedback transport field the ocean shader samples as
+            // oceanSimField (feedback only; no Airy residual). Null when feedback is off, in
+            // which case the one-element park buffer is bound and oceanSimEnabled == 0.
             RWStructuredBuffer<float4>? combinedSimField = InjectOceanFluidFeedbackIntoSimField(
-                ocean, fluidInfo, simResolution, simWanted && oceanSeascapeSimReady);
+                fluidInfo, simResolution);
             // FlipOnly debug: the simulation/coupling ran, but leave the SDF pixels untouched
-            // so the liquid pass is judged without Seascape water underneath.
+            // so the liquid pass is judged without ocean water underneath.
             if (fluidInfo.FeedbackActive && ocean.oceanFluidDebug == OceanFluidDebugView.FlipOnly)
                 return false;
-            bool simEnabledForOcean = (simWanted && oceanSeascapeSimReady) || combinedSimField is not null;
-            float simBoundForOcean = simBaseBound +
-                (combinedSimField is not null ? OceanFluidConstants.FeedbackMaxEtaM : 0f);
+            bool simEnabledForOcean = combinedSimField is not null;
+            float simBoundForOcean = combinedSimField is not null ? OceanFluidConstants.FeedbackMaxEtaM : 0f;
+            const float simGain = 1f;
 
             DivisionShader shader = GetShader(typeof(OceanSeascapeShader));
             shader.SetFloat("width", texWidth);
@@ -324,17 +243,9 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("oceanTime", oceanTime);
             shader.SetFloat("oceanLevel", ocean.oceanLevel);
             shader.SetFloat("oceanSeaAmp0", seaAmp0);
-            shader.SetFloat("oceanSeaMean", seaMean);
-            shader.SetFloat("oceanSeaK0", 0.16f);
-            // Default oceanChop .65 maps to the source Seascape chop 4.0; 0..1 spans 2.2..5.0.
-            shader.SetFloat("oceanSeaChop", 2.2f + 2.8f * effectiveChop);
-            shader.SetFloat("oceanWindDirectionDeg", effectiveWindDirDeg);
             shader.SetInt("oceanSeed", ocean.oceanSeed);
-            shader.SetInt("oceanQuality", (int)ocean.oceanQuality);
             shader.SetInt("oceanDebug", OceanDebugView);
-            shader.SetFloat("oceanDetailStrength", ocean.oceanDetailStrength);
-            shader.SetFloat("oceanDetailScale", ocean.oceanDetailScale);
-            shader.SetInt("oceanDetailOctaves", ocean.oceanDetailOctaves);
+            shader.SetInt("oceanTier", (int)ocean.oceanQuality);
             shader.SetFloat("oceanHeightMin", totalHeightMin);
             shader.SetFloat("oceanHeightMax", totalHeightMax);
             shader.SetInt("oceanReflectionEnabled", ocean.oceanReflectionEnabled ? 1 : 0);
@@ -370,26 +281,61 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("oceanFoamDetailScaleM", ocean.oceanFoamDetailScaleM);
             shader.SetFloat("oceanFoamDetailStrength", ocean.oceanFoamDetailStrength);
             shader.SetFloat("oceanFoamCoverageGate", foamCoverageGate);
-            shader.SetInt("oceanFoamStateValid", foamStateValid ? 1 : 0);
-            shader.SetFloat("oceanFoamOriginX", foamOriginX);
-            shader.SetFloat("oceanFoamOriginZ", foamOriginZ);
-            shader.SetFloat("oceanFoamDomainM", ocean.oceanFoamDomainM);
-            shader.SetFloat("oceanHorizonBlend", ocean.oceanHorizonBlend);
-            shader.SetFloat("oceanHorizonBlendStartM", ocean.oceanHorizonBlendStartM);
-            shader.SetFloat("oceanHorizonBlendEndM", ocean.oceanHorizonBlendEndM);
-            shader.SetFloat("oceanSss", ocean.oceanSss);
-            shader.SetFloat("oceanSssGain", ocean.oceanSssGain);
-            shader.SetFloat("oceanSssCrestStartM", ocean.oceanSssCrestStartM);
-            shader.SetFloat("oceanSssCrestSpanM", ocean.oceanSssCrestSpanM);
-            shader.SetFloat("oceanSssThicknessM", ocean.oceanSssThicknessM);
-            shader.SetFloat("oceanSssViewPower", ocean.oceanSssViewPower);
+            shader.SetFloat("oceanFoamWindStretch", ocean.oceanFoamWindStretch);
+            shader.SetFloat("oceanFoamBubbles", ocean.oceanFoamBubbles);
+            shader.SetFloat("oceanShoreFoam", ocean.oceanShoreFoam);
+            shader.SetFloat("oceanFoamShoreDepthM", ocean.oceanFoamShoreDepthM);
             shader.SetInt("oceanSimEnabled", simEnabledForOcean ? 1 : 0);
-            shader.SetFloat("oceanSimDomainM", ocean.oceanSimDomainM);
+            shader.SetFloat("oceanSimDomainM", OceanFluidConstants.FeedbackFieldDomainM);
             shader.SetInt("oceanSimResolution", simResolution);
             shader.SetFloat("oceanSimBound", simBoundForOcean);
             shader.SetFloat("oceanSimGain", simGain);
             shader.SetVector("oceanSimAnchorXZ", new float2(simAnchorX, simAnchorZ));
 
+            // Spectral uniforms. The resources and terrain buffers are bound below; disabled
+            // detail cascades get safe stand-ins so every declared SRV is valid.
+            int spectrumDetailCount = 0;
+            for (int c = 3; c < 6 && c < oceanSpectrumDisp.Length; c++)
+            {
+                if (oceanSpectrumDisp[c] is not null && oceanSpectrumSurf[c] is not null &&
+                    c < oceanSpectrumResolutions.Length && oceanSpectrumResolutions[c] > 0)
+                    spectrumDetailCount++;
+            }
+            int terrainHeightCount = terrainHeightBuffer?.Length ?? 0;
+            int terrainChunkCount = terrainChunkInfoBuffer?.Length ?? 0;
+            bool terrainPresent = ocean.oceanShallowWaveAttenuation > 0f &&
+                terrainHeightCount > 1 && terrainChunkCount > 0 &&
+                terrainMetadataBuffer is { Length: > 0 };
+            shader.SetInt("oceanSpectrumDetailEnabled", spectrumDetailCount);
+            shader.SetInt("oceanTerrainPresent", terrainPresent ? 1 : 0);
+            shader.SetInt("oceanTerrainHeightCount", terrainHeightCount);
+            shader.SetInt("oceanTerrainChunkCount", terrainChunkCount);
+            shader.SetFloat("oceanSpectrumFoldFoam", ocean.oceanSpectrumFoldFoam);
+            shader.SetFloat("oceanSpectrumFoldStart", ocean.oceanSpectrumFoldStart);
+            shader.SetFloat("oceanSpectrumFoldSoftness", ocean.oceanSpectrumFoldSoftness);
+            shader.SetFloat("oceanSpectrumDispBound", spectrumDispBound);
+            shader.SetFloat("oceanSpectrumFarHeightBound", spectrumFarHeightBound);
+            shader.SetFloat("oceanSpectrumLodBias", ocean.oceanSpectrumLodBias);
+            shader.SetFloat("oceanSpectrumNormalGain", ocean.oceanSpectrumNormalGain);
+            for (int c = 0; c < 6; c++)
+            {
+                float slopeVar = c < setup.SlopeVariance.Length ? setup.SlopeVariance[c] : 0f;
+                shader.SetFloat($"oceanSpectrumSlopeVar{c}", MathF.Max(slopeVar, 0f));
+            }
+            shader.SetFloat("oceanShallowWaveAttenuation", ocean.oceanShallowWaveAttenuation);
+            shader.SetFloat("oceanShallowsMaxDepthM", ocean.oceanShallowsMaxDepthM);
+            shader.SetFloat("oceanSpectrumWaveShadow", ocean.oceanSpectrumWaveShadow);
+            shader.SetFloat("oceanSpectrumWaveAo", ocean.oceanSpectrumWaveAo);
+            for (int c = 0; c < 6; c++)
+            {
+                int cascadeResolution = c < oceanSpectrumResolutions.Length && oceanSpectrumResolutions[c] > 0
+                    ? oceanSpectrumResolutions[c] : geometricSpectrumResolution;
+                shader.SetFloat($"oceanSpectrumTile{c}", OceanSpectrumCascades.TileM(c, ocean.oceanQuality));
+                shader.SetFloat($"oceanSpectrumHalfTexel{c}", 0.5f / MathF.Max(cascadeResolution, 1));
+                shader.SetVector($"oceanSpectrumXform{c}", new float4(
+                    setup.AxisCos[c], setup.AxisSin[c], setup.AlongScale[c], setup.WidthScale[c]));
+                shader.SetFloat($"oceanSpectrumLambdaMin{c}", setup.EffectiveLambdaMinM(c));
+            }
             shader.SetStructuredBuffer("worldData", SDFRenderSystem.WorldDataBuffer!);
             shader.SetTexture2D("atmosphereSkyView", atmosphereSkyViewLut!);
             // Underwater light and the Snell window read the cloud-free map; the
@@ -401,22 +347,45 @@ namespace DivisionEngine.Rendering
             // The primary SDF pass wrote entityIdBuffer.x; the ocean reads it for the
             // pre-water object type so the shoreline look only applies to terrain.
             shader.SetStructuredBuffer("sdfObjects", sdfObjBuffer!);
+            RWTexture2D<float4> spectrumFallback = oceanDepthBeforeTex!;
+            // Displacement SRVs exist only for the geometric cascades c0..c2; c3..c5 are
+        // normal-only and expose Surf only. c3..c5 fall back to the c2 surface (their
+        // detail count is zero when absent, so the fallback is never read as detail).
+        RWTexture2D<float4> lastGeometricSurf = oceanSpectrumSurf.Length > 2 && oceanSpectrumSurf[2] is { } s2
+            ? s2 : spectrumFallback;
+        for (int c = 0; c < 6; c++)
+        {
+            bool has = c < oceanSpectrumDisp.Length &&
+                oceanSpectrumDisp[c] is not null && oceanSpectrumSurf[c] is not null;
+            if (c < 3)
+            {
+                RWTexture2D<float4> disp = has ? oceanSpectrumDisp[c]! : spectrumFallback;
+                shader.SetTexture2D($"oceanSpectrumDisp{c}", disp);
+            }
+            RWTexture2D<float4> surf = has ? oceanSpectrumSurf[c]! : (c >= 3 ? lastGeometricSurf : spectrumFallback);
+            shader.SetTexture2D($"oceanSpectrumSurf{c}", surf);
+        }
+            if (terrainHeightBuffer is null)
+            {
+                oceanTerrainDummyHeight ??= Context.CreateBuffer(new float4[1]);
+                oceanTerrainDummyChunk ??= Context.CreateBuffer(new int4[1]);
+                oceanTerrainDummyMetadata ??= Context.CreateStructuredBuffer(new TerrainDTO[1]);
+            }
+            shader.SetBuffer("terrainHeightData", terrainHeightBuffer ?? oceanTerrainDummyHeight!);
+            shader.SetBuffer("terrainChunkInfo", terrainChunkInfoBuffer ?? oceanTerrainDummyChunk!);
+            shader.SetStructuredBuffer("terrainMetadata", terrainMetadataBuffer ?? oceanTerrainDummyMetadata!);
+            Components.Environment? cloudEnv = GetActiveAtmosphereEnvironment();
+            Components.CloudSettings? clouds = GetActiveCloudSettings();
+            bool cloudShadows = cloudShadowMap is not null && cloudEnv is not null &&
+                cloudEnv.skyType == Components.Environment.SkyType.Procedural && clouds is not null &&
+                clouds.cloudsEnabled && clouds.cloudShadows && ocean.oceanSpectrumCloudShadow > 0f;
+            shader.SetTexture2D("atmosphereCloudShadow", cloudShadowMap ?? oceanDepthBeforeTex!);
+            shader.SetInt("cloudShadowEnabled", cloudShadows ? 1 : 0);
+            shader.SetFloat("cloudShadowStrength", (clouds?.cloudShadowStrength ?? 0.55f) * ocean.oceanSpectrumCloudShadow);
             if (combinedSimField is not null)
                 shader.SetStructuredBuffer("oceanSimField", combinedSimField);
             else
-                shader.SetStructuredBuffer("oceanSimField",
-                    oceanSeascapeSimBuffer ?? oceanSeascapeDummySimBuffer!);
-            if (foamStateValid && oceanFoamStateA is not null && oceanFoamStateB is not null)
-            {
-                RWTexture2D<float4> foamStateNow = oceanFoamFlip != 0 ? oceanFoamStateB! : oceanFoamStateA!;
-                shader.SetTexture2D("oceanFoamState", foamStateNow);
-            }
-            else
-            {
-                // oceanFoamStateValid == 0 makes every sample return without dereferencing the
-                // state, so an already-bound SRV is a safe stand-in when advection is off.
-                shader.SetTexture2D("oceanFoamState", oceanDepthBeforeTex);
-            }
+                shader.SetStructuredBuffer("oceanSimField", oceanFluidFeedbackDummyBuffer!);
             shader.SetRWTexture2D("outputTexture", renderTex!);
             shader.SetRWTexture2D("depthNormals", depthNormalsTex!);
             shader.SetRWTexture2D("materialBuffer", materialTex!);
@@ -431,191 +400,11 @@ namespace DivisionEngine.Rendering
             if (!oceanSeascapePassLogged)
             {
                 oceanSeascapePassLogged = true;
-                Debug.Info($"Renderer: ocean seascape pass dispatched (dispatch={dispatchWidth}x{texHeight}, " +
+                Debug.Info($"Renderer: ocean surface pass dispatched (dispatch={dispatchWidth}x{texHeight}, " +
                     $"target={texWidth}x{texHeight}, checkerboard={(checkerboard ? "on" : "off")}, " +
                     $"quality={ocean.oceanQuality})");
             }
 
-            return true;
-        }
-
-
-        // -------------------------------------------------------------------------
-        // Foam advection/persistence state (opt-in).
-        // State r is in the main shader's foamAmount units; source/mask constants mirror
-        // OceanSeascapeShader's foam mask exactly. Uses the shared oceanFoamStateA/B
-        // targets and flip state; DisposeOceanResources' ReleaseOceanFoamState owns cleanup.
-        // -------------------------------------------------------------------------
-
-        private static bool OceanSeascapeFoamWanted(OceanSettings o)
-        {
-            return o.oceanFoamAdvectEnabled && o.oceanFoam > 0f &&
-                o.oceanQuality != OceanSettings.OceanQuality.Low;
-        }
-
-        private static int OceanSeascapeFoamResolution(OceanSettings.OceanQuality quality) =>
-            quality == OceanSettings.OceanQuality.High ? 1024 : 512;
-
-        /// <summary>Static state signature for rebuilt foam: only inputs its source/velocity use.</summary>
-        private static int OceanSeascapeFoamSignatureFor(OceanSettings o, int resolution,
-            Components.Environment env)
-        {
-            HashCode h = new HashCode();
-            h.Add(2); // schema: Seascape-field state
-            h.Add(resolution);
-            h.Add(o.oceanSeed); h.Add(o.oceanTimeScale); h.Add(o.oceanWaveScale);
-            h.Add(o.oceanWaveHeight); h.Add(o.oceanLevel); h.Add((int)o.oceanQuality);
-            h.Add(o.oceanWindDirectionDeg); h.Add(o.oceanChop);
-            h.Add(o.oceanSimEnabled); h.Add(o.oceanSimDomainM);
-            h.Add(o.oceanSimDepthM); h.Add(o.oceanSimAmplitudeM);
-            h.Add((int)o.oceanSeaState); h.Add(o.oceanWindSpeed);
-            h.Add(o.oceanGustStrength); h.Add(o.oceanGustRate); h.Add(o.oceanFoamCoverage);
-            h.Add(o.oceanFoam); h.Add(o.oceanFoamThreshold); h.Add(o.oceanFoamSoftness);
-            h.Add(o.oceanFoamCrestStart); h.Add(o.oceanFoamCrestSpan);
-            h.Add(o.oceanFoamSlopeStart); h.Add(o.oceanFoamSlopeFull);
-            h.Add(o.oceanFoamPatchScaleM); h.Add(o.oceanFoamDetailScaleM);
-            h.Add(o.oceanFoamDetailStrength);
-            h.Add(o.oceanFoamAdvectEnabled); h.Add(o.oceanFoamDecaySeconds);
-            h.Add(o.oceanFoamDiffusion); h.Add(o.oceanFoamWindDrift);
-            h.Add(o.oceanFoamOrbital); h.Add(o.oceanFoamDomainM); h.Add(o.oceanFoamInject);
-            // Auto U10 / wind drift derive from Environment wind config (not per-frame gust).
-            h.Add(env.windDirection.x); h.Add(env.windDirection.y); h.Add(env.windStrength);
-            return h.ToHashCode();
-        }
-
-        /// <summary>
-        /// Advances the opt-in doc-15 state for this frame. The window follows the camera XZ,
-        /// but every texel is a world-space coordinate and the semi-Lagrangian lookup uses the
-        /// previous frame's origin (no screen UV). Returns true only after the just-written
-        /// target is ready to be sampled by the surface pass.
-        /// </summary>
-        private bool PrepareOceanSeascapeFoamState(SDFWorldDTO worldData, OceanSettings ocean,
-            OceanSeaState seaState, Components.Environment environment, float oceanTime,
-            float seaAmp0, float seaMean,
-            float seaChop, float foamCoverageGate, int frameIndex, bool simActive,
-            float simBound, float simGain, float simAnchorX, float simAnchorZ,
-            GpuTimingCapture? timedCapture)
-        {
-            if (!OceanSeascapeFoamWanted(ocean))
-            {
-                // Keep allocated targets alive; just invalidate state so re-enabling injects.
-                oceanFoamHasPrev = false;
-                oceanFoamLastFrameIndex = int.MinValue;
-                oceanFoamLastWorldTime = float.NaN;
-                oceanFoamSignatureSet = false;
-                oceanFoamFlip = 0;
-                return false;
-            }
-
-            int resolution = OceanSeascapeFoamResolution(ocean.oceanQuality);
-            if (!EnsureOceanFoamState(resolution)) return false;
-
-            float originX = worldData.cameraOrigin.x - 0.5f * ocean.oceanFoamDomainM;
-            float originZ = worldData.cameraOrigin.z - 0.5f * ocean.oceanFoamDomainM;
-            int signature = OceanSeascapeFoamSignatureFor(ocean, resolution, environment);
-            float rawDt = oceanFoamHasPrev
-                ? (worldData.time - oceanFoamLastWorldTime) * ocean.oceanTimeScale : 0f;
-            bool consecutive = oceanFoamHasPrev && oceanFoamLastFrameIndex != int.MinValue &&
-                frameIndex == oceanFoamLastFrameIndex + 1;
-            bool cameraJump = oceanFoamHasPrev &&
-                (math.length(worldData.cameraOrigin - oceanFoamPrevCamPos) >
-                    0.25f * ocean.oceanFoamDomainM ||
-                 math.dot(worldData.camForward, oceanFoamPrevCamForward) < 0.90f);
-            bool reset = !oceanFoamHasPrev || !consecutive || !oceanFoamSignatureSet ||
-                oceanFoamSignature != signature || cameraJump || !(rawDt > 0f) || rawDt > 0.25f;
-
-            int steps = 1;
-            float stepDt = 0f;
-            if (!reset)
-            {
-                if (rawDt <= 0.05f) { steps = 1; stepDt = rawDt; }
-                else
-                {
-                    steps = System.Math.Clamp((int)MathF.Ceiling(rawDt / 0.05f), 2, 4);
-                    stepDt = rawDt / steps;
-                }
-            }
-
-            DivisionShader foamShader = GetShader(typeof(OceanFoamStateShader));
-            foamShader.SetInt("oceanFoamResolution", resolution);
-            foamShader.SetInt("oceanSeed", ocean.oceanSeed);
-            foamShader.SetFloat("oceanFoamDomainM", ocean.oceanFoamDomainM);
-            foamShader.SetFloat("oceanFoamOriginX", originX);
-            foamShader.SetFloat("oceanFoamOriginZ", originZ);
-            float seaK0 = 0.16f;
-            foamShader.SetFloat("oceanSeaTime",
-                oceanTime * (0.8f * 0.16f / MathF.Max(seaK0, 1e-4f)));
-            foamShader.SetFloat("oceanSeaAmp0", seaAmp0);
-            foamShader.SetFloat("oceanSeaMean", seaMean);
-            foamShader.SetFloat("oceanSeaK0", seaK0);
-            foamShader.SetFloat("oceanSeaChop", seaChop);
-            foamShader.SetFloat("oceanWindDirectionDeg", seaState.WindDirDeg);
-            foamShader.SetFloat("oceanFoam", ocean.oceanFoam);
-            foamShader.SetFloat("oceanFoamThreshold", ocean.oceanFoamThreshold);
-            foamShader.SetFloat("oceanFoamSoftness", ocean.oceanFoamSoftness);
-            foamShader.SetFloat("oceanFoamCrestStart", ocean.oceanFoamCrestStart);
-            foamShader.SetFloat("oceanFoamCrestSpan", ocean.oceanFoamCrestSpan);
-            foamShader.SetFloat("oceanFoamSlopeStart", ocean.oceanFoamSlopeStart);
-            foamShader.SetFloat("oceanFoamSlopeFull", ocean.oceanFoamSlopeFull);
-            foamShader.SetFloat("oceanFoamPatchScaleM", ocean.oceanFoamPatchScaleM);
-            foamShader.SetFloat("oceanFoamDetailScaleM", ocean.oceanFoamDetailScaleM);
-            foamShader.SetFloat("oceanFoamDetailStrength", ocean.oceanFoamDetailStrength);
-            foamShader.SetFloat("oceanFoamCoverageGate", foamCoverageGate);
-            foamShader.SetFloat("oceanFoamDecaySeconds", ocean.oceanFoamDecaySeconds);
-            foamShader.SetFloat("oceanFoamDiffusion", ocean.oceanFoamDiffusion);
-            foamShader.SetFloat("oceanFoamWindDrift", ocean.oceanFoamWindDrift);
-            foamShader.SetFloat("oceanFoamOrbital", ocean.oceanFoamOrbital);
-            foamShader.SetFloat("oceanFoamInject", ocean.oceanFoamInject);
-            foamShader.SetFloat("oceanFoamU10", seaState.U10);
-            foamShader.SetInt("oceanSimEnabled", simActive ? 1 : 0);
-            foamShader.SetInt("oceanSimResolution", OceanSeascapeSimResolution(ocean.oceanQuality));
-            foamShader.SetFloat("oceanSimDomainM", ocean.oceanSimDomainM);
-            foamShader.SetFloat("oceanSimBound", simBound);
-            foamShader.SetFloat("oceanSimGain", simGain);
-            foamShader.SetVector("oceanSimShiftXZ", new float2(
-                worldData.cameraOrigin.x - simAnchorX, worldData.cameraOrigin.z - simAnchorZ));
-            foamShader.SetStructuredBuffer("oceanSimField",
-                oceanSeascapeSimBuffer ?? oceanSeascapeDummySimBuffer!);
-
-            int kernel = foamShader.FindKernel("Execute");
-            if (timedCapture is not null)
-                TimedSectionBegin(timedCapture, GpuTimingCapture.SlotOceanFoam);
-            for (int step = 0; step < steps; step++)
-            {
-                RWTexture2D<float4> readState = oceanFoamFlip != 0 ? oceanFoamStateB! : oceanFoamStateA!;
-                RWTexture2D<float4> writeState = oceanFoamFlip != 0 ? oceanFoamStateA! : oceanFoamStateB!;
-                bool resetStep = reset && step == 0;
-                foamShader.SetInt("oceanFoamReset", resetStep ? 1 : 0);
-                foamShader.SetFloat("oceanFoamDt", stepDt);
-                if (step == 0)
-                {
-                    foamShader.SetFloat("oceanFoamPrevOriginX",
-                        oceanFoamHasPrev ? oceanFoamPrevOriginX : originX);
-                    foamShader.SetFloat("oceanFoamPrevOriginZ",
-                        oceanFoamHasPrev ? oceanFoamPrevOriginZ : originZ);
-                }
-                else
-                {
-                    foamShader.SetFloat("oceanFoamPrevOriginX", originX);
-                    foamShader.SetFloat("oceanFoamPrevOriginZ", originZ);
-                }
-                foamShader.SetTexture2D("oceanFoamStatePrev", readState);
-                foamShader.SetRWTexture2D("oceanFoamStateNext", writeState);
-                foamShader.Dispatch2D(kernel, resolution, resolution);
-                oceanFoamFlip ^= 1;
-            }
-            if (timedCapture is not null)
-                TimedSectionEnd(timedCapture, GpuTimingCapture.SlotOceanFoam);
-
-            oceanFoamHasPrev = true;
-            oceanFoamSignature = signature;
-            oceanFoamSignatureSet = true;
-            oceanFoamLastFrameIndex = frameIndex;
-            oceanFoamLastWorldTime = worldData.time;
-            oceanFoamPrevOriginX = originX;
-            oceanFoamPrevOriginZ = originZ;
-            oceanFoamPrevCamPos = worldData.cameraOrigin;
-            oceanFoamPrevCamForward = worldData.camForward;
             return true;
         }
     }

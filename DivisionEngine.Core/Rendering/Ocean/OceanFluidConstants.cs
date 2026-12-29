@@ -18,7 +18,7 @@ namespace DivisionEngine.Rendering.Ocean
     /// <summary>
     /// Debug view for Ocean Fluid. <see cref="None"/> is the normal frame.
     /// <see cref="OceanOnly"/> keeps the simulation and feedback alive but skips the
-    /// liquid surface; <see cref="FlipOnly"/> skips the Seascape ocean so the liquid
+    /// liquid surface; <see cref="FlipOnly"/> skips the ocean surface so the liquid
     /// surface is judged on its own; <see cref="Mask"/> tints the liquid coverage;
     /// <see cref="Feedback"/> visualises the local coupling field in the ocean shader;
     /// <see cref="Pressure"/> visualises the pressure/divergence slice in the ocean
@@ -40,7 +40,7 @@ namespace DivisionEngine.Rendering.Ocean
     /// hero target; the sea surface sits 5 m above the cage floor with 7 m of air for
     /// splashes. Values are shared by the C# host and shaders (uniforms are set from
     /// these constants), and are deliberately small enough to keep the module honest
-    /// about being a local FLIP window inside a Seascape outer, not a global solver.
+    /// about being a local FLIP window inside a spectral ocean outer, not a global solver.
     /// </summary>
     public static class OceanFluidConstants
     {
@@ -82,11 +82,13 @@ namespace DivisionEngine.Rendering.Ocean
         public const int FeedbackResolution = 160;
         /// <summary>Feedback field side in metres; world-anchored so the wake trails behind the moving boat. Large enough for the whole 10 s hero run plus a sponge margin.</summary>
         public const float FeedbackExtentM = 64f;
+        /// <summary>Periodic feedback transport domain side in metres (world-anchored; replaces the retired user setting oceanSimDomainM).</summary>
+        public const float FeedbackFieldDomainM = 128f;
         /// <summary>Maximum local feedback elevation in metres; widens the ocean trace height bound and clamps the feedback source.</summary>
         public const float FeedbackMaxEtaM = 0.85f;
         /// <summary>Stage-1 positive forcing gain: smooth ocean response = gain * (FLIP surface above outer surface); keeps the 3D FLIP surface visible above the ocean.</summary>
         public const float FeedbackCouplingGain = 0.6f;
-        /// <summary>Gain applied when the feedback foam is added into the residual foam proxy; the Seascape foam path then scales the proxy by its own crest/slope/coverage masks.</summary>
+        /// <summary>Gain applied when the feedback foam is added into the ocean surface's foam proxy; the ocean foam mask then scales the proxy by its own crest/slope/coverage masks.</summary>
         public const float FeedbackFoamInjectionGain = 10f;
         /// <summary>Local feedback wave speed (m/s) for the Stage-1 interim damped wave equation.</summary>
         public const float FeedbackWaveSpeed = 2.2f;

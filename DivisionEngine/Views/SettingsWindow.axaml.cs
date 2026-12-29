@@ -357,7 +357,6 @@ public partial class SettingsWindow : EditorWindow
         _ => "O3",
     };
 
-
     private static Border CreateSettingBorder()
     {
         Border border = new Border

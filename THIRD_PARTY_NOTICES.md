@@ -77,22 +77,40 @@ code. The HZD/Nubis cloud-shaping formula was reimplemented from the published
 papers; no source was copied from the CC BY-NC-SA 4.0 `MdGfzh` (Himalayas) or
 CC BY-NC-SA 3.0 `XslGRr` Shadertoys.
 
-### Ms2SD1 "Seascape" wave field
+### Ms2SD1 "Seascape" look calibration and value-noise helpers (retained)
 
-- **Files:** `DivisionEngine.Core/Rendering/Ocean/OceanSeascapeShader.cs`
+- **Files:** `DivisionEngine.Core/Rendering/Ocean/OceanSeascapeShader.cs`,
+  `DivisionEngine.Core/Rendering/Ocean/OceanFluidRenderShader.cs`
 - **Author:** Alexander Alekseev (TDM)
 - **Source:** <https://www.shadertoy.com/view/Ms2SD1> ("Seascape", 2014)
 - **License:** Creative Commons Attribution-NonCommercial-ShareAlike 3.0
   Unported (<https://creativecommons.org/licenses/by-nc-sa/3.0/>)
 
-The Seascape octave ladder, sea-octave shaping and look model are adapted from the
-original Shadertoy at the project owner's request. This portion remains under
-CC BY-NC-SA 3.0 (attribution, non-commercial, share-alike) and is not relicensed by
-this project; the MIT license of the rest of Division Engine does not override it.
-The dispersive residual layer references the method of Stefan Jeschke and Chris
-Wojtan, *Generalizing Shallow Water Simulations with Dispersive Surface Waves*,
-ACM TOG 42(4), Article 83 (2023), DOI 10.1145/3592098; no paper code was available
-or copied.
+The Seascape octave wave field, the derived surface field, the dispersive Airy/eWave
+residual layer and the foam-advection copies have been removed from Division Engine; the
+live ocean wave field is the original spectral FFT cascades. The retained portions adapted
+from the original Shadertoy at the project owner's request are the shading/look
+calibration constants (the grazing Fresnel cap, the deep/sea-base/crest/foam colours, the
+wrap/crest tint, and the crest-tint reference amplitude) and the
+value-noise helpers used for the foam breakup/coverage noise, mirrored in the Ocean Fluid
+liquid shading. Those retained portions remain under CC BY-NC-SA 3.0 (attribution,
+non-commercial, share-alike) and are not relicensed by this project; the MIT license of
+the rest of Division Engine does not override it.
+
+### Crest Ocean System (reference source, adapted shading formulas)
+
+- **Files:** `DivisionEngine.Core/Rendering/Ocean/OceanSeascapeShader.cs` (2D height-field wave
+  shadow scatter-colour/SSS response), reference snapshot under `artifacts/crest-reference/`
+- **Author:** Wave Harmonic and contributors
+- **Source:** <https://github.com/wave-harmonic/crest> (snapshot commit `f8cd841a9c83ae208d30160645f6ce73bc1d09f0`)
+- **License:** MIT (Copyright (c) 2019 Wave Harmonic and contributors)
+
+The ocean shadow/SSS response follows Crest's `OceanEmission.hlsl` `ScatterColour` (shadow changes the
+scatter colour; additive `(base + sun*towardsSun)*sssTint*lightCol*shadow` subsurface term masked by
+the FFT Jacobian) and `OceanReflection.hlsl` (only the sun reflection term is shadowed; the sky
+reflection is not). The 2D height-field horizon march, Beer-Lambert shadow transmission and all
+DivisionCompute translations are Division Engine code. The full Crest shader snapshot saved under
+`artifacts/crest-reference/` is untracked working reference material, not a runtime dependency.
 
 ## Runtime dependencies
 

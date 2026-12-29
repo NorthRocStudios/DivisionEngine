@@ -6,7 +6,7 @@
 // for full license terms.
 //
 // Ocean Fluid liquid surface pass: a bounded sphere trace of the particle→SDF written
-// into the same G-buffer the Seascape pass writes, immediately after the ocean and
+// into the same G-buffer the ocean surface pass writes, immediately after the ocean and
 // before SkyDetail. The pass snapshots the current depth/colour/material first (the
 // G-buffer pattern the ocean uses) so it can depth-test against the ocean/objects and
 // blend its soft cage-edge fade into the existing colour. No triangles, no SDFShader3D
@@ -14,8 +14,6 @@
 // each frame.
 //
 using DivisionEngine.Components;
-using DivisionEngine.Graphics;
-using DivisionEngine.MathLib;
 using DivisionEngine.Rendering.Ocean;
 using DivisionEngine.Systems;
 
@@ -25,7 +23,7 @@ namespace DivisionEngine.Rendering
     {
         /// <summary>
         /// Runs the sphere-traced liquid surface into renderTex/depthNormals/material/etc.
-        /// Called immediately after RunOceanSeascapeSurface. Does nothing when Ocean Fluid
+        /// Called immediately after RunOceanSeascapeSurface (the ocean surface pass). Does nothing when Ocean Fluid
         /// is off, or for debug views that deliberately hide the liquid (OceanOnly,
         /// Feedback, Pressure); FlipOnly lets the pass draw over unmodified SDF pixels.
         /// </summary>
@@ -165,7 +163,7 @@ namespace DivisionEngine.Rendering
         /// <summary>
         /// Feedback/Pressure AOV overlay: a light full-screen pass that intersects the camera
         /// ray with the sea-level plane and paints the world-space feedback field or the
-        /// cage-footprint pressure/divergence/density slice over the ocean. The Seascape
+        /// cage-footprint pressure/divergence/density slice over the ocean. The ocean surface
         /// shader is untouched; SkyDetail/gas are skipped for these AOV frames.
         /// </summary>
         private void RunOceanFluidDebugOverlay(SDFWorldDTO worldData, int texWidth, int texHeight,

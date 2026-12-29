@@ -36,6 +36,7 @@ namespace DivisionEngine
         /// <summary>1 when the checkerboard half-resolution path is active.</summary>
         public int enableCheckerboard;
 
+
         /// <summary>1 when cone-traced supersampling replaces the single-sample primary trace.</summary>
         public int enableCtss;
 
@@ -520,6 +521,7 @@ namespace DivisionEngine
             return footprint / grazing;
         }
 
+
         /// <summary>
         /// Mip level for one terrain map, from the pixel footprint and that map's own
         /// resolution. When the detail mode is off (footprint &lt;= 0) it returns the legacy
@@ -534,6 +536,18 @@ namespace DivisionEngine
             }
             texelSpan = footprint * scale * math.max(textureMetadata[tex].resolution.x, 1f);
             return math.max(0f, math.log2(math.max(texelSpan, 1f)));
+        }
+
+        /// <summary>
+        /// Samples one terrain map through the terrain-detail mip path with the legacy
+        /// trilinear fetch. <paramref name="texelSpan"/> is the footprint in texels used
+        /// by the normal-map fade; it stays 1 when terrain detail is off.
+        /// </summary>
+        private float4 SampleTerrainMap(int tex, float2 uv, float legacyMip, float footprint, float scale,
+            float4 fallback, out float texelSpan)
+        {
+            float lod = TerrainMapMip(tex, legacyMip, footprint, scale, out texelSpan);
+            return SampleTextureTrilinear(tex, uv, lod, fallback);
         }
 
         /// <summary>
@@ -2138,6 +2152,7 @@ namespace DivisionEngine
             return EstimateMipLevel(depth, scale, textureMetadata[primaryTex].resolution);
         }
 
+
         /// <summary>
         /// Terrain surface sample used for both shading and the analytic normal. It
         /// reads the height field exactly once per hit, which keeps the inlined
@@ -2392,26 +2407,25 @@ namespace DivisionEngine
 
                         if (groundBlend > 0.01f)
                         {
-                            float lodMip = TerrainLayerMip(meta.groundAlbedoTex, depth, meta.groundParams.x);
-                            float lodAlbedoMip = TerrainMapMip(meta.groundAlbedoTex, lodMip,
-                                footprint, meta.groundParams.x, out _);
+                            float lodScale = meta.groundParams.x;
+                            float2 lodUv = localPos.xz * lodScale;
+                            float lodMip = TerrainLayerMip(meta.groundAlbedoTex, depth, lodScale);
                             float lodRoughness = meta.groundParams.z;
                             if (meta.groundRoughTex >= 0)
                             {
-                                lodRoughness = SampleTextureTrilinear(meta.groundRoughTex,
-                                    localPos.xz * meta.groundParams.x,
-                                    TerrainMapMip(meta.groundRoughTex, lodMip, footprint,
-                                        meta.groundParams.x, out _),
+                                lodRoughness = SampleTerrainMap(meta.groundRoughTex, lodUv,
+                                    lodMip, footprint, lodScale,
                                     new float4(meta.groundParams.z, meta.groundParams.z,
-                                        meta.groundParams.z, 1f)).r;
+                                        meta.groundParams.z, 1f), out _).r;
                             }
                             float lodOcclusion = math.saturate(0.40f + 0.78f * ridge)
                                 * (0.78f + 0.22f * altitude);
 
                             if (colorBlend > 0.01f)
                             {
-                                float3 lodAlbedo = SampleTextureTrilinear(meta.groundAlbedoTex,
-                                    localPos.xz * meta.groundParams.x, lodAlbedoMip, meta.groundColor).rgb;
+                                float3 lodAlbedo = SampleTerrainMap(meta.groundAlbedoTex, lodUv,
+                                    lodMip, footprint, lodScale,
+                                    meta.groundColor, out _).rgb;
                                 albedo = math.lerp(lodAlbedo, albedo, 1f - colorBlend);
                             }
                             ambientOcclusion = math.lerp(lodOcclusion, ambientOcclusion, 1f - groundBlend);

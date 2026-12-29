@@ -6,7 +6,6 @@
 // for full license terms.
 //
 using DivisionEngine.Components.FieldAttributes;
-using DivisionEngine.MathUtilities;
 using DivisionEngine.Rendering.Atmosphere;
 
 namespace DivisionEngine.Components

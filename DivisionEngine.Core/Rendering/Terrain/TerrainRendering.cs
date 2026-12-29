@@ -525,14 +525,63 @@ namespace DivisionEngine.Rendering.Terrain
         }
 
         /// <summary>
-        /// Cliff layer texture coordinates.
+        /// Blend weights for the two horizontal cliff projections.
         /// </summary>
         /// <remarks>
-        /// A top-down projection smears a cliff along its slope and a full triplanar
-        /// projection cross-hatches it at 45 degrees. The cliff layer instead keeps its
-        /// V axis on world height, so sedimentary strata stay horizontal on every face,
-        /// and blends the X and Z projections for U by the surface normal, so a vertical
-        /// wall is never stretched along its slope.
+        /// The cliff layer samples two vertical projections and blends them: the X-facing
+        /// projection (<see cref="TerrainCliffUvX"/>, U along +Z) and the Z-facing projection
+        /// (<see cref="TerrainCliffUvZ"/>, U along +X). Both keep V on world height so strata
+        /// stay horizontal. Weighting by |normal.x| and |normal.z| gives a wall facing X only
+        /// the first projection, a wall facing Z only the second, and a 45 degree face both at
+        /// one half; unlike the old averaged U, neither projection's U collapses along the
+        /// slope.
+        /// </remarks>
+        /// <param name="localNormal">Terrain-local surface normal</param>
+        /// <returns>(wX, wZ), finite, non-negative and summing to one; a flat or zero normal
+        /// falls back to equal weights.</returns>
+        public static float2 TerrainCliffWeights(float3 localNormal)
+        {
+            float ax = math.abs(localNormal.x);
+            float az = math.abs(localNormal.z);
+            float sum = ax + az;
+            if (sum < 1e-5f)
+                return new float2(0.5f, 0.5f);
+            return new float2(ax / sum, az / sum);
+        }
+
+        /// <summary>
+        /// Cliff-layer texture coordinates for the X-facing projection: U runs along world
+        /// +Z and V follows world height.
+        /// </summary>
+        /// <param name="localPos">Hit position in terrain-local space</param>
+        /// <param name="scale">Texture repeats per world unit</param>
+        /// <param name="strataScale">Vertical frequency multiplier; higher = thinner strata</param>
+        public static float2 TerrainCliffUvX(float3 localPos, float scale, float strataScale)
+        {
+            return new float2(localPos.z * scale, localPos.y * scale * math.max(strataScale, 1e-3f));
+        }
+
+        /// <summary>
+        /// Cliff-layer texture coordinates for the Z-facing projection: U runs along world
+        /// +X and V follows world height.
+        /// </summary>
+        /// <param name="localPos">Hit position in terrain-local space</param>
+        /// <param name="scale">Texture repeats per world unit</param>
+        /// <param name="strataScale">Vertical frequency multiplier; higher = thinner strata</param>
+        public static float2 TerrainCliffUvZ(float3 localPos, float scale, float strataScale)
+        {
+            return new float2(localPos.x * scale, localPos.y * scale * math.max(strataScale, 1e-3f));
+        }
+
+        /// <summary>
+        /// Cliff-layer texture coordinates chosen from the dominant horizontal projection.
+        /// </summary>
+        /// <remarks>
+        /// The terrain shader blends both projections separately (see <see cref="TerrainCliffUvX"/>
+        /// and <see cref="TerrainCliffUvZ"/>) so a 45 degree face never collapses. This helper is
+        /// for dominant-axis callers that can sample only one UV: it picks the X-facing projection
+        /// when wX &gt;= wZ and the Z-facing projection otherwise, instead of averaging the two
+        /// coordinates along the slope.
         /// </remarks>
         /// <param name="localPos">Hit position in terrain-local space</param>
         /// <param name="localNormal">Terrain-local surface normal</param>
@@ -540,11 +589,10 @@ namespace DivisionEngine.Rendering.Terrain
         /// <param name="strataScale">Vertical frequency multiplier; higher = thinner strata</param>
         public static float2 TerrainCliffUv(float3 localPos, float3 localNormal, float scale, float strataScale)
         {
-            float ax = math.abs(localNormal.x);
-            float az = math.abs(localNormal.z);
-            float weight = ax / math.max(ax + az, 1e-5f);
-            float u = math.lerp(localPos.x, localPos.z, weight);
-            return new float2(u * scale, localPos.y * scale * math.max(strataScale, 1e-3f));
+            float2 weights = TerrainCliffWeights(localNormal);
+            return weights.x >= weights.y
+                ? TerrainCliffUvX(localPos, scale, strataScale)
+                : TerrainCliffUvZ(localPos, scale, strataScale);
         }
 
         /// <summary>
@@ -569,41 +617,102 @@ namespace DivisionEngine.Rendering.Terrain
         }
 
         /// <summary>
-        /// Applies a tangent-space normal map sampled with the cliff projection: U runs
-        /// horizontally around the face and V follows world height (see
-        /// <see cref="TerrainCliffUv"/>).
+        /// Applies a tangent-space cliff normal map sampled with the X-facing projection.
+        /// The tangent follows +U projected from world +Z and the bitangent follows +V
+        /// projected from world +Y, so a positive green channel always tilts towards world up.
         /// </summary>
+        /// <param name="normal">Terrain-local surface normal</param>
+        /// <param name="map">Tangent-space normal map sample; (0.5, 0.5, 1) is neutral</param>
+        /// <param name="strength">Tangent-space XY strength</param>
+        public static float3 TerrainCliffNormalX(float3 normal, float4 map, float strength)
+        {
+            return TerrainCliffNormalProjection(normal, map, strength,
+                new float3(0f, 0f, 1f), new float3(0f, 1f, 0f));
+        }
+
+        /// <summary>
+        /// Applies a tangent-space cliff normal map sampled with the Z-facing projection.
+        /// The tangent follows +U projected from world +X and the bitangent follows +V
+        /// projected from world +Y, so a positive green channel always tilts towards world up.
+        /// </summary>
+        /// <param name="normal">Terrain-local surface normal</param>
+        /// <param name="map">Tangent-space normal map sample; (0.5, 0.5, 1) is neutral</param>
+        /// <param name="strength">Tangent-space XY strength</param>
+        public static float3 TerrainCliffNormalZ(float3 normal, float4 map, float strength)
+        {
+            return TerrainCliffNormalProjection(normal, map, strength,
+                new float3(1f, 0f, 0f), new float3(0f, 1f, 0f));
+        }
+
+        /// <summary>
+        /// Applies a tangent-space cliff normal map using the dominant horizontal projection.
+        /// </summary>
+        /// <remarks>
+        /// The terrain shader blends <see cref="TerrainCliffNormalX"/> and
+        /// <see cref="TerrainCliffNormalZ"/> for the two projections separately. This helper is
+        /// for dominant-axis callers: it picks the X-facing projection when wX &gt;= wZ and the
+        /// Z-facing projection otherwise, so its basis stays orthonormal and its bitangent keeps
+        /// following +V (world up) on both walls and diagonal faces.
+        /// </remarks>
         public static float3 TerrainCliffNormal(float3 normal, float4 map, float strength)
         {
-            float ax = math.abs(normal.x);
-            float az = math.abs(normal.z);
-            float weight = ax / math.max(ax + az, 1e-5f);
-            float3 uDir = math.normalize(new float3(1f - weight, 0f, weight));
+            float2 weights = TerrainCliffWeights(normal);
+            return weights.x >= weights.y
+                ? TerrainCliffNormalX(normal, map, strength)
+                : TerrainCliffNormalZ(normal, map, strength);
+        }
 
-            float3 tangent = uDir - normal * math.dot(normal, uDir);
-            float tangentLength = math.length(tangent);
-            if (tangentLength > 1e-4f)
+        // Normal mapping for one cliff projection. uAxis and vAxis are the projection's +U
+        // and +V directions in terrain-local space; both are projected onto the surface so
+        // the bitangent follows +V instead of cross(tangent, normal), whose sign flipped with
+        // the face. Degenerate or parallel projections fall back to a perpendicular axis so
+        // the result stays finite and unit length.
+        private static float3 TerrainCliffNormalProjection(float3 normal, float4 map, float strength,
+            float3 uAxis, float3 vAxis)
+        {
+            float normalLength = math.length(normal);
+            float3 n = normalLength > 1e-5f ? normal / normalLength : new float3(0f, 1f, 0f);
+
+            float3 projectedU = uAxis - n * math.dot(n, uAxis);
+            float3 projectedV = vAxis - n * math.dot(n, vAxis);
+            float uLength = math.length(projectedU);
+            float vLength = math.length(projectedV);
+
+            float3 tangent;
+            float3 bitangent;
+            if (uLength > 1e-4f && vLength > 1e-4f)
             {
-                tangent = tangent / tangentLength;
+                tangent = projectedU / uLength;
+                // Gram-Schmidt against the U tangent: the +V axis still sets the sign, and a
+                // projected pair that came out parallel still spans the tangent plane.
+                bitangent = projectedV - tangent * math.dot(tangent, projectedV);
+                float bitangentLength = math.length(bitangent);
+                bitangent = bitangentLength > 1e-4f ? bitangent / bitangentLength : math.cross(n, tangent);
+            }
+            else if (uLength > 1e-4f)
+            {
+                tangent = projectedU / uLength;
+                bitangent = math.cross(n, tangent);
+            }
+            else if (vLength > 1e-4f)
+            {
+                bitangent = projectedV / vLength;
+                tangent = math.cross(bitangent, n);
             }
             else
             {
-                // Degenerate: U came out parallel to the surface normal (a 45 degree face
-                // with no vertical component). Any perpendicular direction will do.
-                float3 axis = math.abs(normal.y) < 0.9f ? new float3(0f, 1f, 0f) : new float3(1f, 0f, 0f);
-                tangent = math.normalize(math.cross(axis, normal));
+                float3 axis = math.abs(n.y) < 0.9f ? new float3(0f, 1f, 0f) : new float3(1f, 0f, 0f);
+                tangent = math.normalize(math.cross(axis, n));
+                bitangent = math.cross(n, tangent);
             }
-
-            // Both inputs are unit length and perpendicular, so this is a safe normalize.
-            float3 bitangent = math.cross(tangent, normal);
-            float bitangentLength = math.length(bitangent);
-            bitangent = bitangentLength > 1e-4f ? bitangent / bitangentLength : tangent;
 
             float3 tangentNormal = new float3(
                 (map.x * 2f - 1f) * strength,
                 (map.y * 2f - 1f) * strength,
                 map.z);
-            return math.normalize(tangent * tangentNormal.x + bitangent * tangentNormal.y + normal * tangentNormal.z);
+            float3 mapped = tangent * tangentNormal.x + bitangent * tangentNormal.y + n * tangentNormal.z;
+            float mappedLength = math.length(mapped);
+            return mappedLength > 1e-5f ? mapped / mappedLength : n;
         }
 
         // ---------------------------------------------------------------------
