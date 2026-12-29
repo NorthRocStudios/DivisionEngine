@@ -40,8 +40,9 @@ namespace DivisionEngine.Serialization
 
         /// <summary>
         /// OceanSettings fields that were removed when the Seascape generator, Gerstner sets,
-        /// Detail Normals, foam advection, dispersive/Airy layer, Subsurface Scattering and
-        /// Horizon Blend were retired. Old worlds still contain these keys; ignore them
+        /// Detail Normals, foam advection, dispersive/Airy layer, Subsurface Scattering,
+        /// Horizon Blend, the 2D wave-shadow march and the legacy water-optics toggle/second
+        /// deep colour were retired. Old worlds still contain these keys; ignore them
         /// silently instead of warning that the field is missing.
         /// </summary>
         private static readonly HashSet<string> RetiredOceanSettingsFields = new(StringComparer.Ordinal)
@@ -58,9 +59,21 @@ namespace DivisionEngine.Serialization
             "oceanFoamAdvectEnabled", "oceanFoamDecaySeconds", "oceanFoamDiffusion", "oceanFoamWindDrift",
             "oceanFoamOrbital", "oceanFoamDomainM", "oceanFoamInject",
             "oceanSimEnabled", "oceanSimDomainM", "oceanSimDepthM", "oceanSimAmplitudeM",
+            "oceanSpectrumWaveShadow",
+            "oceanWaterOptics", "oceanWaterDeepColor",
             "oceanSss", "oceanSssCrestStartM", "oceanSssCrestSpanM", "oceanSssThicknessM", "oceanSssViewPower", "oceanSssGain",
             "oceanHorizonBlend", "oceanHorizonBlendStartM", "oceanHorizonBlendEndM",
         };
+
+        /// <summary>
+        /// Old base-body water was oldDeep + (0, 0.045, 0.09) plus a blend toward the old
+        /// optics deep colour. When a pre-unification world is loaded, map that body to the
+        /// light-driven scatter colour once (the current body multiplies scatter by sun/sky
+        /// light, so the old small values would otherwise read as near-black water).
+        /// </summary>
+        private const float LegacyWaterDeepScale = 3.5f;
+        private const float LegacyBaseWaterLiftG = 0.045f;
+        private const float LegacyBaseWaterLiftB = 0.09f;
 
         /// <summary>
         /// Deserializes component properties into an IComponent object.
@@ -72,6 +85,9 @@ namespace DivisionEngine.Serialization
             Type componentType = component.GetType();
             bool isOceanSettings = component is OceanSettings;
             int retiredOceanFields = 0;
+            float? legacyWaterOptics = null;
+            float4? legacyWaterDeep = null;
+            bool hasOceanOpticsVersion = properties.ContainsKey(nameof(OceanSettings.oceanOpticsVersion));
 
             // Worlds saved before anti-aliasing became three independent toggles store a
             // single Camera.AntiAliasingMode under "antiAliasing". Map it onto the
@@ -86,6 +102,25 @@ namespace DivisionEngine.Serialization
                 if (isOceanSettings && RetiredOceanSettingsFields.Contains(kvp.Key))
                 {
                     retiredOceanFields++;
+                    // Retired fields stay ignored as active settings, but preserve the old
+                    // optics values for the one-time deep-scatter migration below.
+                    if (kvp.Key == "oceanWaterOptics" &&
+                        float.TryParse(kvp.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out float legacyWeight))
+                    {
+                        legacyWaterOptics = legacyWeight;
+                    }
+                    else if (kvp.Key == "oceanWaterDeepColor")
+                    {
+                        try
+                        {
+                            if (ParsePropertyValue(kvp.Value, typeof(float4)) is float4 legacyDeep)
+                                legacyWaterDeep = legacyDeep;
+                        }
+                        catch
+                        {
+                            // Malformed legacy colour: fall back to the regular base-body migration.
+                        }
+                    }
                     continue;
                 }
 
@@ -122,6 +157,32 @@ namespace DivisionEngine.Serialization
 
             if (retiredOceanFields > 0)
                 Debug.Info($"OceanSettings: ignored {retiredOceanFields} retired field(s) from an older world");
+
+            // Beer-Lambert is now the only water body and the old water-optics toggle is
+            // gone. Migrate pre-unification saves once: an optics-enabled save keeps its
+            // authored scatter colour (oceanWaterDeepColor), a base-body save is lifted into
+            // the equivalent light-driven scatter range. New saves carry oceanOpticsVersion=1
+            // and are never remapped.
+            if (isOceanSettings && component is OceanSettings oceanSettings &&
+                (!hasOceanOpticsVersion || oceanSettings.oceanOpticsVersion < 1))
+            {
+                if (legacyWaterOptics.HasValue && legacyWaterOptics.Value >= 0.5f && legacyWaterDeep.HasValue)
+                {
+                    oceanSettings.oceanDeepColor = new float4(
+                        legacyWaterDeep.Value.x, legacyWaterDeep.Value.y, legacyWaterDeep.Value.z, 1f);
+                }
+                else
+                {
+                    float4 old = oceanSettings.oceanDeepColor;
+                    oceanSettings.oceanDeepColor = new float4(
+                        old.x * LegacyWaterDeepScale,
+                        (old.y + LegacyBaseWaterLiftG) * LegacyWaterDeepScale,
+                        (old.z + LegacyBaseWaterLiftB) * LegacyWaterDeepScale,
+                        1f);
+                }
+                oceanSettings.oceanOpticsVersion = 1;
+                Debug.Info("OceanSettings: migrated legacy water body colour for always-on Beer-Lambert optics");
+            }
         }
 
         /// <summary>

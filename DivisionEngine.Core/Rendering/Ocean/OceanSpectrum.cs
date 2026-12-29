@@ -92,7 +92,7 @@
 //   geometric readout (detail cascades do not change Hs).
 //   SlopeVariance[i] = 2*scale*(unitW*K2W_i + unitS*K2S_i), where K2W/K2S = sum(P*k^2*mask) on the
 //   integration grid: the per-cascade mean squared normal slope (mean(nsx^2+nsz^2); exact for
-//   c3..c5 where J=1, linear slope variance for c0..c2) — an analytic carry for wind roughness.
+//   c3..c5 where J=1, linear slope variance for c0..c2) - an analytic carry for wind roughness.
 // Measured at Medium, swell preset: geometric sigma .428/.294/.060, slope RMS .047/.140/.178,
 // total Hs 2.09; exact 2*sum(P*mask) == TargetVariance for every band and detail cascade.
 // Per-band chop: CascadeChop = oceanSpectrumChop * [0.85, 0.95, 0.65, 0, 0, 0]; c3..c5 have

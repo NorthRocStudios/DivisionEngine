@@ -109,11 +109,12 @@ namespace DivisionEngine.Rendering.Ocean
             settings.oceanFoamCoverage = -1f;
 
             // Spectral look calibration: brighter low-sun sky reflection, slightly stronger
-            // specular glints and a deeper teal body. Matches the accepted look-c capture
-            // (meanLum 0.226 vs 0.202 baseline).
+            // specular glints and the always-on Beer-Lambert deep scatter. The pre-optics
+            // base body was deep + seaBase*0.5; with the light-driven body the scatter colour
+            // must be much brighter (the old 0.012/0.045/0.065 reads near-black).
             settings.oceanReflectionGain = 1.1f;
             settings.oceanSunHighlightStrength = 1.5f;
-            settings.oceanDeepColor = new float4(0.012f, 0.045f, 0.065f, 1f);
+            settings.oceanDeepColor = new float4(0.12f, 0.30f, 0.55f, 1f);
             settings.oceanSpectrumGainSwell = p.GainSwell;
             settings.oceanSpectrumGainWind = p.GainWind;
             settings.oceanSpectrumGainRipple = p.GainRipple;

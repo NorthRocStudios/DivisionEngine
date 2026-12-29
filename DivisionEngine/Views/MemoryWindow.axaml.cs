@@ -109,7 +109,7 @@ namespace DivisionEngine.Editor
             };
             TextBlock subtitle = new()
             {
-                Text = "RAM · VRAM · fire/smoke · ocean fluid — live at 2 Hz, 60 s history",
+                Text = "RAM · VRAM · fire/smoke · ocean fluid - live at 2 Hz, 60 s history",
                 FontSize = 11,
                 Foreground = MutedText,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -166,9 +166,9 @@ namespace DivisionEngine.Editor
 
             // --- Summary cards -------------------------------------------------------
             StackPanel ramContent = CardContent("CPU RAM", RamColor);
-            ramBigText = new TextBlock { Text = "—", FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryText, TextWrapping = TextWrapping.Wrap };
-            ramSubText = new TextBlock { Text = "Private — · Managed —", FontSize = 11, Foreground = SecondaryText, TextWrapping = TextWrapping.Wrap };
-            ramSub2Text = new TextBlock { Text = "System RAM —", FontSize = 10, Foreground = MutedText, TextWrapping = TextWrapping.Wrap };
+            ramBigText = new TextBlock { Text = "-", FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryText, TextWrapping = TextWrapping.Wrap };
+            ramSubText = new TextBlock { Text = "Private - · Managed -", FontSize = 11, Foreground = SecondaryText, TextWrapping = TextWrapping.Wrap };
+            ramSub2Text = new TextBlock { Text = "System RAM -", FontSize = 10, Foreground = MutedText, TextWrapping = TextWrapping.Wrap };
             ramBar = new ProgressBar
             {
                 Minimum = 0,
@@ -185,9 +185,9 @@ namespace DivisionEngine.Editor
             ramContent.Children.Add(ramSub2Text);
 
             StackPanel gpuContent = CardContent("GPU VRAM (this process)", VramColor);
-            gpuBigText = new TextBlock { Text = "—", FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryText, TextWrapping = TextWrapping.Wrap };
+            gpuBigText = new TextBlock { Text = "-", FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = PrimaryText, TextWrapping = TextWrapping.Wrap };
             gpuSubText = new TextBlock { Text = "Dedicated usage / budget", FontSize = 11, Foreground = SecondaryText, TextWrapping = TextWrapping.Wrap };
-            gpuSub2Text = new TextBlock { Text = "Shared spill —", FontSize = 10, Foreground = MutedText, TextWrapping = TextWrapping.Wrap };
+            gpuSub2Text = new TextBlock { Text = "Shared spill -", FontSize = 10, Foreground = MutedText, TextWrapping = TextWrapping.Wrap };
             gpuBar = new ProgressBar
             {
                 Minimum = 0,
@@ -260,8 +260,8 @@ namespace DivisionEngine.Editor
                     new ColumnDefinition(GridLength.Star),
                 },
             };
-            Border ramGraphCard = Card(GraphPanel("Working set — last 60 s", ramGraph, ramRangeText), 8);
-            Border vramGraphCard = Card(GraphPanel("Dedicated VRAM — last 60 s", vramGraph, vramRangeText), 0);
+            Border ramGraphCard = Card(GraphPanel("Working set - last 60 s", ramGraph, ramRangeText), 8);
+            Border vramGraphCard = Card(GraphPanel("Dedicated VRAM - last 60 s", vramGraph, vramRangeText), 0);
             Grid.SetColumn(ramGraphCard, 0);
             Grid.SetColumn(vramGraphCard, 1);
             graphs.Children.Add(ramGraphCard);
@@ -420,12 +420,12 @@ namespace DivisionEngine.Editor
                 gpuSub2Text.Text = "Simulation still runs on the GPU; only the usage counters are unavailable";
                 gpuBar.IsVisible = false;
                 if (!vramGraph.HasSamples) vramRangeText.Text = "GPU metrics unavailable";
-                gpuDetail["Adapter"].Text = string.IsNullOrWhiteSpace(gpu.AdapterName) ? "—" : gpu.AdapterName;
-                gpuDetail["Adapter VRAM"].Text = gpu.AdapterDedicatedBytes > 0 ? FormatBytes((double)gpu.AdapterDedicatedBytes) : "—";
-                gpuDetail["Dedicated used"].Text = "—";
-                gpuDetail["Dedicated budget"].Text = "—";
-                gpuDetail["Shared used"].Text = "—";
-                gpuDetail["Shared budget"].Text = "—";
+                gpuDetail["Adapter"].Text = string.IsNullOrWhiteSpace(gpu.AdapterName) ? "-" : gpu.AdapterName;
+                gpuDetail["Adapter VRAM"].Text = gpu.AdapterDedicatedBytes > 0 ? FormatBytes((double)gpu.AdapterDedicatedBytes) : "-";
+                gpuDetail["Dedicated used"].Text = "-";
+                gpuDetail["Dedicated budget"].Text = "-";
+                gpuDetail["Shared used"].Text = "-";
+                gpuDetail["Shared budget"].Text = "-";
                 gpuDetail["Source"].Text = string.IsNullOrWhiteSpace(gpu.Error) ? "unavailable" : gpu.Error;
             }
 
@@ -450,12 +450,12 @@ namespace DivisionEngine.Editor
                 fluidSubText.Text = "Enable Fluid on the Environment to allocate";
                 fluidSub2Text.Text = "No fluid D3D12 resources are allocated while off";
                 fluidDetail["State"].Text = "Off";
-                fluidDetail["Grid"].Text = "—";
-                fluidDetail["Fields (VRAM)"].Text = "—";
-                fluidDetail["Render targets (VRAM)"].Text = "—";
-                fluidDetail["Buffers (VRAM)"].Text = "—";
-                fluidDetail["Total (VRAM)"].Text = "—";
-                fluidDetail["CPU floor snapshot"].Text = "—";
+                fluidDetail["Grid"].Text = "-";
+                fluidDetail["Fields (VRAM)"].Text = "-";
+                fluidDetail["Render targets (VRAM)"].Text = "-";
+                fluidDetail["Buffers (VRAM)"].Text = "-";
+                fluidDetail["Total (VRAM)"].Text = "-";
+                fluidDetail["CPU floor snapshot"].Text = "-";
                 fluidDetail["Data path"].Text = "No fluid resources";
             }
 
@@ -490,16 +490,16 @@ namespace DivisionEngine.Editor
                 oceanFluidSubText.Text = "Enable Ocean Fluid on the Environment (Ocean on required) to allocate";
                 oceanFluidSub2Text.Text = "No Ocean Fluid D3D12 resources while off";
                 oceanFluidDetail["State"].Text = "Off";
-                oceanFluidDetail["Quality / grid"].Text = "—";
-                oceanFluidDetail["Particles"].Text = "—";
-                oceanFluidDetail["SDF grid"].Text = "—";
-                oceanFluidDetail["Particle buffers (VRAM)"].Text = "—";
-                oceanFluidDetail["Grid buffers (VRAM)"].Text = "—";
-                oceanFluidDetail["SDF buffers (VRAM)"].Text = "—";
-                oceanFluidDetail["Coupling buffers (VRAM)"].Text = "—";
-                oceanFluidDetail["Render targets (VRAM)"].Text = "—";
-                oceanFluidDetail["Total (VRAM)"].Text = "—";
-                oceanFluidDetail["Substeps / PCG"].Text = "—";
+                oceanFluidDetail["Quality / grid"].Text = "-";
+                oceanFluidDetail["Particles"].Text = "-";
+                oceanFluidDetail["SDF grid"].Text = "-";
+                oceanFluidDetail["Particle buffers (VRAM)"].Text = "-";
+                oceanFluidDetail["Grid buffers (VRAM)"].Text = "-";
+                oceanFluidDetail["SDF buffers (VRAM)"].Text = "-";
+                oceanFluidDetail["Coupling buffers (VRAM)"].Text = "-";
+                oceanFluidDetail["Render targets (VRAM)"].Text = "-";
+                oceanFluidDetail["Total (VRAM)"].Text = "-";
+                oceanFluidDetail["Substeps / PCG"].Text = "-";
             }
         }
 
@@ -578,7 +578,7 @@ namespace DivisionEngine.Editor
                 };
                 TextBlock value = new()
                 {
-                    Text = "—",
+                    Text = "-",
                     Foreground = PrimaryText,
                     FontSize = 11,
                     TextAlignment = TextAlignment.Right,

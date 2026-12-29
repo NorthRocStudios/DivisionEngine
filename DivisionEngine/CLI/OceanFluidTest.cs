@@ -340,16 +340,24 @@ namespace DivisionEngine.Editor
                 MathF.Abs(defaults.oceanSwellSpreadDeg - 58.333332f) < 1e-3f &&
                 OceanCurves.IsIdentity(defaults.oceanSpectrumAmplitudeCurve) &&
                 OceanCurves.IsIdentity(defaults.oceanSpectrumWavelengthCurve) &&
-                // WaterTest3 defaults (synced 2026-12-29 06:14 ET): enabled, High, Auto,
-                // deep/water-deep colours and sun glitter on.
+                // WaterTest3 defaults (enabled, High, Auto, sun glitter on) with the
+                // always-on Beer-Lambert deep scatter colour (brightened 2026-12-29).
                 defaults.oceanEnabled && defaults.oceanQuality == OceanSettings.OceanQuality.High &&
                 defaults.oceanSeaState == OceanSeaStateMode.Auto &&
-                MathF.Abs(defaults.oceanDeepColor.x - 0.02745098f) < 1e-5f &&
-                MathF.Abs(defaults.oceanDeepColor.y - 0.09019608f) < 1e-5f &&
-                MathF.Abs(defaults.oceanDeepColor.z - 0.12156863f) < 1e-5f &&
-                MathF.Abs(defaults.oceanWaterDeepColor.x - 0.02745098f) < 1e-5f &&
-                MathF.Abs(defaults.oceanWaterDeepColor.y - 0.07058824f) < 1e-5f &&
-                MathF.Abs(defaults.oceanWaterDeepColor.z - 0.09411765f) < 1e-5f &&
+                MathF.Abs(defaults.oceanDeepColor.x - 0.12f) < 1e-5f &&
+                MathF.Abs(defaults.oceanDeepColor.y - 0.30f) < 1e-5f &&
+                MathF.Abs(defaults.oceanDeepColor.z - 0.55f) < 1e-5f &&
+                MathF.Abs(defaults.oceanWaterAbsorption.x - 0.30f) < 1e-5f &&
+                MathF.Abs(defaults.oceanWaterAbsorption.y - 0.070f) < 1e-5f &&
+                MathF.Abs(defaults.oceanWaterAbsorption.z - 0.020f) < 1e-5f &&
+                MathF.Abs(defaults.oceanWaterScattering.x - 0.010f) < 1e-5f &&
+                MathF.Abs(defaults.oceanWaterScattering.y - 0.014f) < 1e-5f &&
+                MathF.Abs(defaults.oceanWaterScattering.z - 0.018f) < 1e-5f &&
+                MathF.Abs(defaults.oceanWaterMaxPathM - 200f) < 1e-5f &&
+                MathF.Abs(defaults.oceanSssStrength - 0.10f) < 1e-5f &&
+                MathF.Abs(defaults.oceanFresnelCap - 0.70f) < 1e-5f &&
+                MathF.Abs(defaults.oceanReflectionRoughness - 0.35f) < 1e-5f &&
+                defaults.oceanOpticsVersion == 1 &&
                 defaults.oceanSunGlitterEnabled &&
                 MathF.Abs(defaults.oceanSunGlitterStrength - 0.5714286f) < 1e-5f &&
                 MathF.Abs(defaults.oceanSunGlitterClamp - 46f) < 1e-5f;
@@ -599,6 +607,8 @@ namespace DivisionEngine.Editor
                 ["oceanFoamOrbital"] = "0.5", ["oceanFoamDomainM"] = "96", ["oceanFoamInject"] = "1",
                 ["oceanSimEnabled"] = "True", ["oceanSimDomainM"] = "128",
                 ["oceanSimDepthM"] = "8", ["oceanSimAmplitudeM"] = "0.22",
+                ["oceanSpectrumWaveShadow"] = "0.6",
+                ["oceanWaterOptics"] = "0.76811594", ["oceanWaterDeepColor"] = "(0.03,0.07,0.09,1)",
                 ["oceanSss"] = "1", ["oceanSssCrestStartM"] = "0.21", ["oceanSssCrestSpanM"] = "0.33",
                 ["oceanSssThicknessM"] = "0.8", ["oceanSssViewPower"] = "4", ["oceanSssGain"] = "3",
                 ["oceanHorizonBlend"] = "1", ["oceanHorizonBlendStartM"] = "4000", ["oceanHorizonBlendEndM"] = "9000",
@@ -606,7 +616,7 @@ namespace DivisionEngine.Editor
                 ["oceanEnabled"] = "True", ["oceanLevel"] = "0", ["oceanWaveHeight"] = "1.2",
                 ["oceanWindSpeed"] = "-1", ["oceanWindDirectionDeg"] = "45",
                 ["oceanSeaState"] = "Off", ["oceanFoamCoverage"] = "-1",
-                ["oceanWaterOptics"] = "0.76811594", ["oceanSpectrumGainSwell"] = "0.55813956",
+                ["oceanSpectrumGainSwell"] = "0.55813956",
             };
             OceanSettings retiredLoaded = new();
             Exception? retiredError = null;
@@ -626,10 +636,40 @@ namespace DivisionEngine.Editor
                 retiredLoaded.oceanWindDirectionDeg == 45f &&
                 retiredLoaded.oceanSeaState == OceanSeaStateMode.Off &&
                 retiredLoaded.oceanFoamCoverage == -1f &&
-                MathF.Abs(retiredLoaded.oceanWaterOptics - 0.76811594f) < 1e-6f &&
-                MathF.Abs(retiredLoaded.oceanSpectrumGainSwell - 0.55813956f) < 1e-6f;
-            Check("old saves with 50 retired keys (Seascape/Gerstner/detail/SSS/Horizon) load and keep kept fields", retiredOk);
+                MathF.Abs(retiredLoaded.oceanSpectrumGainSwell - 0.55813956f) < 1e-6f &&
+                MathF.Abs(retiredLoaded.oceanDeepColor.x - 0.03f) < 1e-5f &&
+                MathF.Abs(retiredLoaded.oceanDeepColor.y - 0.07f) < 1e-5f &&
+                MathF.Abs(retiredLoaded.oceanDeepColor.z - 0.09f) < 1e-5f &&
+                retiredLoaded.oceanOpticsVersion == 1;
+            Check("old saves with 53 retired keys load, keep kept fields and migrate the optics deep colour", retiredOk);
             ok &= retiredOk;
+
+            // A base-body (optics off) old save gets lifted into the brighter light-driven
+            // scatter range once; a new save carrying oceanOpticsVersion=1 is left alone.
+            Dictionary<string, string> baseLegacy = new()
+            {
+                ["oceanDeepColor"] = "(0.02745098,0.09019608,0.12156863,1)",
+                ["oceanWaterOptics"] = "0",
+            };
+            OceanSettings baseMigrated = new();
+            Deserialize.SetComponentProperties(baseMigrated, baseLegacy);
+            bool baseMigrationOk = baseMigrated.oceanOpticsVersion == 1 &&
+                MathF.Abs(baseMigrated.oceanDeepColor.x - 0.02745098f * 3.5f) < 1e-4f &&
+                MathF.Abs(baseMigrated.oceanDeepColor.y - (0.09019608f + 0.045f) * 3.5f) < 1e-4f &&
+                MathF.Abs(baseMigrated.oceanDeepColor.z - (0.12156863f + 0.09f) * 3.5f) < 1e-4f;
+            Dictionary<string, string> currentSave = new()
+            {
+                [nameof(OceanSettings.oceanOpticsVersion)] = "1",
+                [nameof(OceanSettings.oceanDeepColor)] = "(0.12,0.30,0.55,1)",
+            };
+            OceanSettings currentLoaded = new() { oceanDeepColor = new float4(9f, 9f, 9f, 1f) };
+            Deserialize.SetComponentProperties(currentLoaded, currentSave);
+            bool currentMigrationOk = currentLoaded.oceanOpticsVersion == 1 &&
+                MathF.Abs(currentLoaded.oceanDeepColor.x - 0.12f) < 1e-5f &&
+                MathF.Abs(currentLoaded.oceanDeepColor.y - 0.30f) < 1e-5f &&
+                MathF.Abs(currentLoaded.oceanDeepColor.z - 0.55f) < 1e-5f;
+            Check("pre-optics base-body saves are lifted once; current saves are left untouched", baseMigrationOk && currentMigrationOk);
+            ok &= baseMigrationOk && currentMigrationOk;
 
             // Off: manual wind speed/heading, no gust, amplitude scale 1, U10 slope variance follows
             // the manual wind, explicit foam coverage only (-1 = no gate).
@@ -744,6 +784,9 @@ namespace DivisionEngine.Editor
                 (["--ocean-foam-advect", "on"], "foam advection"),
                 (["--ocean-sss", "0"], "Subsurface Scattering"),
                 (["--ocean-horizon-blend", "0"], "Horizon Blend"),
+                (["--ocean-wave-shadow", "0.6"], "wave self-shadow"),
+                (["--ocean-water-optics", "1"], "Beer-Lambert water optics is always on"),
+                (["--ocean-water-deep-color", "0.1,0.2,0.3"], "use --ocean-deep-color"),
             ];
             bool retiredFlagsOk = true;
             foreach ((string[] retiredArgs, string fragment) in retiredCases)
@@ -757,7 +800,7 @@ namespace DivisionEngine.Editor
                     retiredFlagsOk = false;
                 }
             }
-            Check("retired ocean flags throw targeted retirement errors (wave source, chop, detail, Gerstner, sim, advection, SSS, horizon)", retiredFlagsOk);
+            Check("retired ocean flags throw targeted retirement errors (wave source, chop, detail, Gerstner, sim, advection, SSS, horizon, wave shadow, water optics/deep colour)", retiredFlagsOk);
             ok &= retiredFlagsOk;
 
             return ok;

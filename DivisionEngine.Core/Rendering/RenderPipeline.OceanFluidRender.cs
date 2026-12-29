@@ -85,13 +85,14 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("oceanLevel", ocean.oceanLevel);
             shader.SetInt("oceanShoreDepth", ocean.oceanShoreDepth ? 1 : 0);
             shader.SetVector("oceanDeepColor", ocean.oceanDeepColor);
+            shader.SetFloat("oceanShallowTint", ocean.oceanShallowTint);
+            shader.SetVector("oceanShallowColor", ocean.oceanShallowColor);
             shader.SetInt("oceanReflectionEnabled", ocean.oceanReflectionEnabled ? 1 : 0);
             shader.SetFloat("oceanReflectionGain", ocean.oceanReflectionGain);
+            shader.SetFloat("oceanFresnelCap", ocean.oceanFresnelCap);
             shader.SetFloat("oceanSunHighlightStrength", ocean.oceanSunHighlightStrength);
-            shader.SetFloat("oceanWaterOptics", ocean.oceanWaterOptics);
             shader.SetVector("oceanWaterAbsorption", ocean.oceanWaterAbsorption);
             shader.SetVector("oceanWaterScattering", ocean.oceanWaterScattering);
-            shader.SetVector("oceanWaterDeepColor", ocean.oceanWaterDeepColor);
             shader.SetFloat("oceanWaterMaxPathM", ocean.oceanWaterMaxPathM);
             shader.SetFloat("oceanFoam", ocean.oceanFoam);
             shader.SetFloat("oceanFluidFoamEnabled", ocean.oceanFluidFoam ? 1f : 0f);

@@ -5060,11 +5060,9 @@ namespace DivisionEngine.Rendering
         /// </summary>
         /// <remarks>
         /// Direct3D 12 exposes the timestamp frequency on a command queue, not on the
-        /// device. DivisionCompute 0.9.0 (the NuGet package CI compiles against) does not
-        /// yet expose <c>DivisionCommandQueue.GetTimestampFrequency()</c>, so ask a
-        /// short-lived direct queue created from the same device and dispose it without
-        /// submitting work. The timestamp counter is device-wide, so its frequency is the
-        /// same one the render queue's timestamps are measured in.
+        /// device. Ask a short-lived direct queue created from the same device and dispose
+        /// it without submitting work. The timestamp counter is device-wide, so its
+        /// frequency is the same one the render queue's timestamps are measured in.
         /// </remarks>
         private static ulong QueryTimestampFrequency(DivisionComputeContext context)
         {

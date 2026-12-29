@@ -39,10 +39,15 @@ jobs:
           cache-dependency-path: '**/*.csproj'
 
       - name: Restore
-        run: dotnet restore DivisionEngine.sln
+        # No hosted runner has the sibling DivisionTranslate checkout, so force the
+        # packaged NorthRoc.DivisionCompute 1.0.0 fallback explicitly: this job must keep
+        # testing the path the public build uses (DIVISIONCOMPUTE_PACKAGED cloud-sampler
+        # fallback). Keep the same property on the Build step so the --no-restore build
+        # resolves the same assets.
+        run: dotnet restore DivisionEngine.sln -p:UsePackagedDivisionCompute=true
 
       - name: Build
-        run: dotnet build DivisionEngine.sln --configuration Release --no-restore
+        run: dotnet build DivisionEngine.sln --configuration Release --no-restore -p:UsePackagedDivisionCompute=true
 
       - name: Run headless CLI checks
         shell: pwsh

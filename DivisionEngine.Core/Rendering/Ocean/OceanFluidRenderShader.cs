@@ -41,10 +41,9 @@
 // 6. Normal: central differences of SampleSdf with eps = max(0.015, 0.6*sdfDx), normalized
 //    and flipped to face the camera.
 // 7. Shading (matched to OceanSeascapeShader): Schlick F0 0.0204 capped at 0.55, cloud
-//    sky-view LUT reflection with gain, ocean surface deep body + seaBase lift + wrap glow +
-//    crest tint (h = pos.y - oceanLevel, default seaAmp 0.6), optional Beer-Lambert body
-//    via OceanGenera when oceanWaterOptics > 0, shallow tint from depthRay/depthColumn
-//    (OceanSettings defaults: tint 1, 4 m, colour 0.055/0.22/0.20) when optics <= 0,
+//    sky-view LUT reflection with gain, always-on Beer-Lambert water body via OceanGenera
+//    (single deep scatter color + shallow bottom = oceanShallowColor * oceanShallowTint),
+//    wrap glow + crest tint (h = pos.y - oceanLevel, default seaAmp 0.6),
 //    distance-widened GGX sun highlight, and foam mixed with the ocean surface foam colour.
 //    Foam amount = saturate(max(feedbackFoam*0.8, speedFoam*0.65)) with
 //    speedFoam = saturate((sampleSpeed - 2)/8); oceanFoam is the master gate (<= 0 = no
@@ -82,13 +81,13 @@
 //   float  traceStepScale
 //   float  oceanLevel
 //   float4 oceanDeepColor
+//   float oceanShallowTint
+//   float4 oceanShallowColor
 //   int    oceanReflectionEnabled
 //   float  oceanReflectionGain
 //   float  oceanSunHighlightStrength
-//   float  oceanWaterOptics
 //   float3 oceanWaterAbsorption
 //   float3 oceanWaterScattering
-//   float4 oceanWaterDeepColor
 //   float  oceanWaterMaxPathM
 //   float  oceanFoam
 //   float  oceanFluidFoamEnabled
@@ -206,8 +205,14 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>1 when oceanShoreDepth is enabled; non-sky pre pixels adopt the liquid only then (matches the ocean surface depth rule).</summary>
         public int oceanShoreDepth;
 
-        /// <summary>Linear deep-water body colour (rgb); alpha ignored.</summary>
+        /// <summary>Linear deep-water scatter colour for the Beer-Lambert body (rgb); alpha ignored.</summary>
         public float4 oceanDeepColor;
+
+        /// <summary>Strength of the shallow bottom weight (0 = no shallow tint).</summary>
+        public float oceanShallowTint;
+
+        /// <summary>Linear shallow bottom colour (rgb; alpha ignored).</summary>
+        public float4 oceanShallowColor;
 
         /// <summary>1 = mix in the sky-LUT reflection; 0 = body + sun highlight only.</summary>
         public int oceanReflectionEnabled;
@@ -215,20 +220,17 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Gain on the sampled sky reflection (1 = calibrated against the SDF sky).</summary>
         public float oceanReflectionGain;
 
+        /// <summary>Grazing Fresnel cap (matches OceanSettings.oceanFresnelCap).</summary>
+        public float oceanFresnelCap;
+
         /// <summary>Scale on the GGX sun highlight; 0 removes the glint.</summary>
         public float oceanSunHighlightStrength;
-
-        /// <summary>0 = ocean surface baseline body; &gt;0 = Beer-Lambert absorption/scattering body.</summary>
-        public float oceanWaterOptics;
 
         /// <summary>Per-channel absorption coefficients (1/m).</summary>
         public float3 oceanWaterAbsorption;
 
         /// <summary>Per-channel scattering coefficients (1/m); extinction = absorption + scattering.</summary>
         public float3 oceanWaterScattering;
-
-        /// <summary>Asymptotic scattering colour (linear) for the Beer-Lambert body.</summary>
-        public float4 oceanWaterDeepColor;
 
         /// <summary>Cap on the in-water ray path used by Beer-Lambert, metres.</summary>
         public float oceanWaterMaxPathM;
@@ -314,9 +316,6 @@ namespace DivisionEngine.Rendering.Ocean
 
         /// <summary>Schlick F0 for water (n = 1.333 -> 0.0204).</summary>
         private const float SeaF0 = 0.0204f;
-
-        /// <summary>ocean surface grazing Fresnel cap (keeps the teal body readable).</summary>
-        private const float SeaFresnelCap = 0.55f;
 
         /// <summary>Same sky-view calibration the SDF uses (AtmosphereSkyCalibration = 0.12).</summary>
         private const float SeaSkyCalibration = 0.12f;
@@ -647,15 +646,16 @@ namespace DivisionEngine.Rendering.Ocean
         }
 
         /// <summary>
-        /// Schlick Fresnel for water: F0 + (1 - F0)(1 - cos)^5, capped at 0.55 so grazing
-        /// facets keep their body rather than becoming full sky mirrors (ocean surface cap).
+        /// Schlick Fresnel for water: F0 + (1 - F0)(1 - cos)^5, capped at oceanFresnelCap
+        /// so grazing facets keep their body rather than becoming full sky mirrors.
         /// </summary>
         private float FresnelWater(float cosTheta)
         {
             float c = math.saturate(cosTheta);
             float m = 1f - c;
             float m2 = m * m;
-            return math.min(SeaF0 + (1f - SeaF0) * m2 * m2 * m, SeaFresnelCap);
+            return math.min(SeaF0 + (1f - SeaF0) * m2 * m2 * m,
+                math.clamp(oceanFresnelCap, 0.05f, 1f));
         }
 
         /// <summary>Mirror direction for a camera ray; reflected elevation is clamped to the sky LUT horizon.</summary>
@@ -816,24 +816,20 @@ namespace DivisionEngine.Rendering.Ocean
                 }
 
                 float h = pos.y - oceanLevel;
-                float3 seaBase = new float3(0f, 0.09f, 0.18f);
                 float3 seaWater = new float3(0.48f, 0.54f, 0.36f);
-                float3 body = oceanDeepColor.rgb + seaBase * 0.5f;
 
-                // Optional Beer-Lambert body: extinction c = a + b, body (1-T)*deep*light +
-                // T*bottom over the capped ray-path depth. The ocean surface crest/wrap terms stay
-                // additive afterwards, exactly as in OceanSeascapeShader.
-                if (oceanWaterOptics > 0f)
-                {
-                    float3 extinction = OceanGenera.OceanWaterExtinction(
-                        oceanWaterAbsorption, oceanWaterScattering);
-                    float3 lightTerm = OceanGenera.OceanWaterLightTerm(world.sunColor.rgb,
-                        world.sunIntensity, sunDir, skyUp);
-                    float3 bottomColor = new float3(0.055f, 0.220f, 0.200f);
-                    float pathM = math.min(depthRay, oceanWaterMaxPathM);
-                    body = OceanGenera.OceanWaterBody(extinction, oceanWaterDeepColor.rgb,
-                        lightTerm, bottomColor, pathM);
-                }
+                // Always-on Beer-Lambert body: extinction c = a + b, body (1-T)*deep*light +
+                // T*bottom over the capped ray-path depth. The shallow bottom matches the
+                // ocean surface (oceanShallowColor * oceanShallowTint), and the crest/wrap
+                // terms stay additive afterwards, exactly as in OceanSeascapeShader.
+                float3 extinction = OceanGenera.OceanWaterExtinction(
+                    oceanWaterAbsorption, oceanWaterScattering);
+                float3 lightTerm = OceanGenera.OceanWaterLightTerm(world.sunColor.rgb,
+                    world.sunIntensity, sunDir, skyUp);
+                float3 bottomColor = oceanShallowColor.rgb * oceanShallowTint;
+                float pathM = math.min(depthRay, oceanWaterMaxPathM);
+                float3 body = OceanGenera.OceanWaterBody(extinction, oceanDeepColor.rgb,
+                    lightTerm, bottomColor, pathM);
 
                 float nDotL = math.dot(normal, sunDir);
                 float wrapGlow = math.pow(math.saturate(nDotL * 0.4f + 0.6f), 80f);

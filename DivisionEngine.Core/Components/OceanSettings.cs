@@ -146,9 +146,7 @@ namespace DivisionEngine.Components
         [Range(0f, 1f)] public float oceanShallowWaveAttenuation = 1f;
         [Tooltip("Maximum water depth for shallow wave attenuation in metres; waves are full strength beyond this depth.")]
         [Range(1f, 100f)] public float oceanShallowsMaxDepthM = 20f;
-        [Tooltip("2D height-field wave shadow strength for direct sunlight: 0 = off, 1 = full. Marches the c0+c1 height field toward the sun; blocked sun is replaced by Beer-Lambert transmitted light (oceanWaterAbsorption/Scattering). Sky reflection and trough AO are untouched.")]
-        [Range(0f, 1f)] public float oceanSpectrumWaveShadow = 1f;
-        [Tooltip("Normal-based trough/lee ambient-occlusion strength; 0 = none. Adds to the 2D cast wave shadow (darkens troughs and lee faces).")]
+        [Tooltip("Normal-based trough/lee ambient-occlusion strength; 0 = none. This is the only wave self-shading (2D wave shadows were removed 2026-12-29; darkens troughs and lee faces).")]
         [Range(0f, 1f)] public float oceanSpectrumWaveAo = 0.6f;
         [Tooltip("Cloud-shadow strength on the water (uses the existing cloud shadow map); 1 = use the cloud settings' shadow strength, 0 = off.")]
         [Range(0f, 1f)] [EndFoldout] public float oceanSpectrumCloudShadow = 1f;
@@ -168,8 +166,12 @@ namespace DivisionEngine.Components
         public bool oceanReflectionEnabled = true;
         [Tooltip("Gain on the sampled sky reflection.")]
         [Range(0f, 2f)] public float oceanReflectionGain = 0.7f;
-        [Tooltip("Linear deep-water body color (RGB; alpha ignored).")]
-        [Color(false)] public float4 oceanDeepColor = new float4(0.02745098f, 0.09019608f, 0.12156863f, 1f);
+        [Tooltip("Grazing Fresnel cap (Schlick reflection ceiling). 0.55 = old look; 0.70 = more realistic horizon reflection.")]
+        [Range(0.1f, 1f)] public float oceanFresnelCap = 0.70f;
+        [Tooltip("Distance/wind sky-reflection roughness 0..1: blurs the sky reflection with distance (0 = crisp mirror LUT).")]
+        [Range(0f, 1f)] public float oceanReflectionRoughness = 0.35f;
+        [Tooltip("Deep-water scatter color used by the Beer-Lambert body (linear RGB, multiplied by the light term; values above 1 are valid for bright/midday looks; alpha ignored).")]
+        [Color(false)] public float4 oceanDeepColor = new float4(0.12f, 0.30f, 0.55f, 1f);
         [Tooltip("Scale on the GGX sun highlight; 0 removes the sun glint.")]
         [Range(0f, 4f)] [EndFoldout] public float oceanSunHighlightStrength = 1f;
 
@@ -186,16 +188,19 @@ namespace DivisionEngine.Components
         [Range(0f, 5f)] [EndFoldout] public float oceanShoreFadeM = 1.2f;
 
         [Foldout("Water Optics")]
-        [Tooltip("Beer-Lambert water optics blend weight 0..1: 0 = baseline water body, 1 = full optics body (absorption/scattering + deep-water color).")]
-        [Range(0f, 1f)] public float oceanWaterOptics = 0f;
         [Tooltip("Per-channel absorption coefficients (1/m), red first.")]
         public float3 oceanWaterAbsorption = new float3(0.30f, 0.070f, 0.020f);
         [Tooltip("Per-channel scattering coefficients (1/m); extinction c = a + b.")]
         public float3 oceanWaterScattering = new float3(0.010f, 0.014f, 0.018f);
-        [Tooltip("Asymptotic scatter color (linear, multiplied by the light term).")]
-        [Color(false)] public float4 oceanWaterDeepColor = new float4(0.02745098f, 0.07058824f, 0.09411765f, 1f);
         [Tooltip("Cap on the in-water ray path length in metres.")]
-        [Range(1f, 400f)] [EndFoldout] public float oceanWaterMaxPathM = 200f;
+        [Range(1f, 400f)] public float oceanWaterMaxPathM = 200f;
+        [Tooltip("Crest subsurface-scattering strength (backlit wave-peak glow); 0.02 = old subtle, 0.06-0.15 = Crest-strength.")]
+        [Range(0f, 0.5f)] public float oceanSssStrength = 0.10f;
+        // Internal save-migration marker: 0 (or missing) = a pre-optics-unification world
+        // whose oceanDeepColor/oceanWaterDeepColor were authored for the old body blend.
+        // Set to 1 on save; Deserialize migrates old values to the single bright scatter
+        // colour once and then leaves them alone. Hidden from the inspector.
+        [HideInEditor] [EndFoldout] public int oceanOpticsVersion = 1;
 
         [Foldout("Crest Foam")]
         [Tooltip("Master foam strength; 0 skips the foam path.")]
@@ -308,7 +313,6 @@ namespace DivisionEngine.Components
             oceanSpectrumNormalGain = oceanSpectrumNormalGain,
             oceanShallowWaveAttenuation = oceanShallowWaveAttenuation,
             oceanShallowsMaxDepthM = oceanShallowsMaxDepthM,
-            oceanSpectrumWaveShadow = oceanSpectrumWaveShadow,
             oceanSpectrumWaveAo = oceanSpectrumWaveAo,
             oceanSpectrumCloudShadow = oceanSpectrumCloudShadow,
             oceanSeaState = oceanSeaState,
@@ -317,6 +321,8 @@ namespace DivisionEngine.Components
             oceanFoamCoverage = oceanFoamCoverage,
             oceanReflectionEnabled = oceanReflectionEnabled,
             oceanReflectionGain = oceanReflectionGain,
+            oceanFresnelCap = oceanFresnelCap,
+            oceanReflectionRoughness = oceanReflectionRoughness,
             oceanDeepColor = oceanDeepColor,
             oceanSunHighlightStrength = oceanSunHighlightStrength,
             oceanShoreDepth = oceanShoreDepth,
@@ -324,11 +330,11 @@ namespace DivisionEngine.Components
             oceanShallowDepthM = oceanShallowDepthM,
             oceanShallowColor = oceanShallowColor,
             oceanShoreFadeM = oceanShoreFadeM,
-            oceanWaterOptics = oceanWaterOptics,
             oceanWaterAbsorption = oceanWaterAbsorption,
             oceanWaterScattering = oceanWaterScattering,
-            oceanWaterDeepColor = oceanWaterDeepColor,
             oceanWaterMaxPathM = oceanWaterMaxPathM,
+            oceanSssStrength = oceanSssStrength,
+            oceanOpticsVersion = oceanOpticsVersion,
             oceanFoam = oceanFoam,
             oceanFoamThreshold = oceanFoamThreshold,
             oceanFoamSoftness = oceanFoamSoftness,

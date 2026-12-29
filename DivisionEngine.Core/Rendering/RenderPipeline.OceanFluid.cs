@@ -5,7 +5,7 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
-// Ocean Fluid — Stage 1: real local FLIP/APIC water inside a bounded moving cage,
+// Ocean Fluid - Stage 1: real local FLIP/APIC water inside a bounded moving cage,
 // coupled two-way to the spectral ocean outer surface through a local feedback height/foam
 // field, with a particle→SDF sphere-traced render integrated into the ocean G-buffer.
 //

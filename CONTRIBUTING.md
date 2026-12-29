@@ -24,10 +24,12 @@ dotnet run --project DivisionEngine\DivisionEngine.Editor.csproj
 
 The project auto-detects a sibling `..\..\DivisionTranslate\DivisionCompute` checkout. To force
 it, pass an absolute path: `-p:DivisionComputeProject=<path to DivisionCompute.csproj>`.
-Without that sibling checkout (e.g. CI) the NuGet `NorthRoc.DivisionCompute` 0.9.0 fallback is
-used; it has no Texture3D.SampleLevel API, so those builds define `DIVISIONCOMPUTE_PACKAGED` and
-the cloud samplers compile their manual 8-load trilinear path. Force that path locally with
-`-p:UsePackagedDivisionCompute=true` (it also uses the NuGet shader generator).
+Without that sibling checkout (e.g. CI) the NuGet `NorthRoc.DivisionCompute` 1.0.0 package is
+used; those builds define `DIVISIONCOMPUTE_PACKAGED`, which keeps the cloud samplers on their
+manual 8-load trilinear path while every other API (including the async colour readback, the
+fluid `Texture3D` sampling and the ocean-fluid atomics) comes from the package just as it does
+from the sibling checkout. Force that path locally with `-p:UsePackagedDivisionCompute=true` (it
+also uses the NuGet shader generator).
 
 The first launch can look like a hang while the shader cache warms up. It isn't. DXC compile
 time depends on the **Shader Optimization Level** selected in Settings ▸ Engine Settings
@@ -106,8 +108,11 @@ dispatches. It builds the solution in `Release` on `windows-latest` with the .NE
 then runs the GPU-free headless checks: `selftest`, `nodetest`, `assettest`, `curvetest`,
 and `windowtest`. The rendering scenes are not part of CI: they need a hardware D3D12
 GPU, and shader compilation alone can take minutes on a hosted runner. The migrated engine
-requires `NorthRoc.DivisionCompute` 0.9.0 (or the sibling project reference); the 0.5.1
-fallback package is not API-compatible with the D3D12 sources.
+requires `NorthRoc.DivisionCompute` 1.0.0 (or the sibling project reference); the older 0.9.0
+and 0.5.1 packages are not API-compatible with the current sources. Hosted CI has no sibling
+checkout, so it forces the packaged 1.0.0 fallback (`-p:UsePackagedDivisionCompute=true` on
+restore and build), which keeps the cloud samplers' manual trilinear path; async colour
+readback and ocean-fluid atomics behave the same as in the sibling build.
 
 Run the same gate locally from the repository root:
 

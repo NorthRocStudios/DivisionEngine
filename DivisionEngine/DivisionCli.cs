@@ -1362,15 +1362,16 @@ namespace DivisionEngine.Editor
             "--ocean-amplitude-curve", "--ocean-wavelength-curve",
             "--ocean-lod-bias", "--ocean-shallow-wave-attenuation", "--ocean-shallows-max-depth",
             "--ocean-normal-gain",
-            "--ocean-wave-shadow", "--ocean-wave-ao", "--ocean-cloud-shadow",
+            "--ocean-wave-ao", "--ocean-cloud-shadow",
             "--ocean-reflection", "--no-ocean-reflection", "--ocean-reflection-gain",
+            "--ocean-fresnel-cap", "--ocean-reflection-roughness",
             "--ocean-deep-color", "--ocean-sun-highlight-strength", "--ocean-debug",
             "--ocean-scene", "--ocean-time",
             "--ocean-sea-state", "--ocean-gust-strength", "--ocean-gust-rate", "--ocean-foam-coverage",
             "--ocean-shore-depth", "--no-ocean-shore-depth", "--ocean-shallow-tint",
             "--ocean-shallow-depth", "--ocean-shallow-color", "--ocean-shore-fade",
-            "--ocean-water-optics", "--ocean-water-absorption", "--ocean-water-scattering",
-            "--ocean-water-deep-color", "--ocean-water-max-path",
+            "--ocean-water-absorption", "--ocean-water-scattering", "--ocean-water-max-path",
+            "--ocean-sss-strength",
             "--ocean-depth-far",
             "--ocean-foam", "--no-ocean-foam", "--ocean-foam-threshold", "--ocean-foam-softness",
             "--ocean-foam-crest-start", "--ocean-foam-crest-span", "--ocean-foam-slope-start",
@@ -1384,8 +1385,8 @@ namespace DivisionEngine.Editor
 
         /// <summary>
         /// Ocean flags that were retired with the Seascape generator, Gerstner sets, Detail
-        /// Normals, foam advection, dispersive/Airy layer, Subsurface Scattering and Horizon
-        /// Blend. Old scripts get a targeted error instead of the generic unknown-flag one.
+        /// Normals, foam advection, dispersive/Airy layer, Subsurface Scattering, Horizon
+        /// Blend and the 2D wave-shadow march. Old scripts get a targeted error instead of the generic unknown-flag one.
         /// </summary>
         private static readonly Dictionary<string, string> RetiredOceanFlags = new(StringComparer.Ordinal)
         {
@@ -1401,6 +1402,9 @@ namespace DivisionEngine.Editor
             ["--ocean-foam-orbital"] = "foam advection was retired; stateless fold/crest foam remains",
             ["--ocean-foam-domain"] = "foam advection was retired; stateless fold/crest foam remains",
             ["--ocean-foam-inject"] = "foam advection was retired; stateless fold/crest foam remains",
+            ["--ocean-wave-shadow"] = "wave self-shadows were removed 2026-12-29; trough/lee AO remains the only wave self-shading",
+            ["--ocean-water-optics"] = "Beer-Lambert water optics is always on; remove the flag (tune --ocean-deep-color / --ocean-water-absorption / --ocean-water-scattering / --ocean-shallow-color)",
+            ["--ocean-water-deep-color"] = "the separate water deep colour was retired; use --ocean-deep-color",
         };
 
         /// <summary>Returns the retirement hint for a retired ocean flag (including family prefixes).</summary>
@@ -1458,12 +1462,14 @@ namespace DivisionEngine.Editor
                 // strict allowlist (OceanFluidCli); it is not part of the ocean-flag set.
                 if (arg.StartsWith("--ocean-fluid", StringComparison.Ordinal) ||
                     arg.StartsWith("--no-ocean-fluid", StringComparison.Ordinal)) continue;
-                if (TryGetRetiredOceanFlag(arg, out string retiredHint))
-                    throw new ArgumentException($"Ocean flag '{arg}' was retired: {retiredHint}.");
                 if (Array.IndexOf(OceanFlagNames, arg) >= 0) continue;
                 int equals = arg.IndexOf('=');
                 if (equals > 0 && arg.Substring(0, equals) != "--no-ocean" &&
                     Array.IndexOf(OceanFlagNames, arg.Substring(0, equals)) >= 0) continue;
+                // Retired-prefix hints (e.g. --ocean-sss*) run after the allowlist so new
+                // active flags such as --ocean-sss-strength are not mistaken for retired ones.
+                if (TryGetRetiredOceanFlag(arg, out string retiredHint))
+                    throw new ArgumentException($"Ocean flag '{arg}' was retired: {retiredHint}.");
                 throw new ArgumentException(
                     $"Unknown ocean flag '{arg}'. Valid: {string.Join(", ", OceanFlagNames)}");
             }
@@ -1677,9 +1683,6 @@ namespace DivisionEngine.Editor
             string? shallowsDepthText = GetOceanOptionValue(args, "--ocean-shallows-max-depth");
             if (shallowsDepthText is not null)
                 ocean.oceanShallowsMaxDepthM = ParseOceanFloat("--ocean-shallows-max-depth", shallowsDepthText, 1f, 100f);
-            string? waveShadowText = GetOceanOptionValue(args, "--ocean-wave-shadow");
-            if (waveShadowText is not null)
-                ocean.oceanSpectrumWaveShadow = ParseOceanFloat("--ocean-wave-shadow", waveShadowText, 0f, 1f);
             string? waveAoText = GetOceanOptionValue(args, "--ocean-wave-ao");
             if (waveAoText is not null)
                 ocean.oceanSpectrumWaveAo = ParseOceanFloat("--ocean-wave-ao", waveAoText, 0f, 1f);
@@ -1698,6 +1701,13 @@ namespace DivisionEngine.Editor
             if (reflectionGainText is not null)
                 ocean.oceanReflectionGain = ParseOceanFloat("--ocean-reflection-gain", reflectionGainText, 0f, 2f);
 
+            string? fresnelCapText = GetOceanOptionValue(args, "--ocean-fresnel-cap");
+            if (fresnelCapText is not null)
+                ocean.oceanFresnelCap = ParseOceanFloat("--ocean-fresnel-cap", fresnelCapText, 0.1f, 1f);
+            string? reflRoughText = GetOceanOptionValue(args, "--ocean-reflection-roughness");
+            if (reflRoughText is not null)
+                ocean.oceanReflectionRoughness = ParseOceanFloat("--ocean-reflection-roughness", reflRoughText, 0f, 1f);
+
             string? deepColorText = GetOceanOptionValue(args, "--ocean-deep-color");
             if (deepColorText is not null)
             {
@@ -1710,7 +1720,9 @@ namespace DivisionEngine.Editor
                     if (!float.TryParse(parts[c], NumberStyles.Float, CultureInfo.InvariantCulture, out components[c]) ||
                         !float.IsFinite(components[c]))
                         throw new ArgumentException($"--ocean-deep-color expects numbers, got '{deepColorText}'.");
-                    components[c] = System.Math.Clamp(components[c], 0f, 1f);
+                    // The Beer-Lambert scatter colour is multiplied by the light term;
+                    // linear scatter values above 1 are legitimate for bright/midday looks.
+                    components[c] = System.Math.Clamp(components[c], 0f, 4f);
                 }
                 ocean.oceanDeepColor = new float4(components[0], components[1], components[2], 1f);
             }
@@ -1725,8 +1737,8 @@ namespace DivisionEngine.Editor
             if (oceanDebugText is not null)
             {
                 if (!int.TryParse(oceanDebugText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int oceanDebugView))
-                throw new ArgumentException($"--ocean-debug expects an integer 0..6 for the rebuilt ocean, got '{oceanDebugText}'.");
-                RenderPipeline.OceanDebugView = System.Math.Clamp(oceanDebugView, 0, 6);
+            throw new ArgumentException($"--ocean-debug expects an integer 0..7 for the rebuilt ocean, got '{oceanDebugText}'.");
+            RenderPipeline.OceanDebugView = System.Math.Clamp(oceanDebugView, 0, 7);
             }
 
             // --ocean-time pins the ocean clock and the sea-state gust; the static is
@@ -1789,25 +1801,20 @@ namespace DivisionEngine.Editor
             if (shoreFadeText is not null)
                 ocean.oceanShoreFadeM = ParseOceanFloat("--ocean-shore-fade", shoreFadeText, 0f, 5f);
 
-            // Water optics block: the 0..1 master is a blend weight (0 = baseline body, 1 = full optics body).
-            string? waterOpticsText = GetOceanOptionValue(args, "--ocean-water-optics");
-            if (waterOpticsText is not null)
-                ocean.oceanWaterOptics = ParseOceanFloat("--ocean-water-optics", waterOpticsText, 0f, 1f);
+            // Water optics block: Beer-Lambert is always on; absorption/scattering/path are
+            // the only tuning knobs and the single deep scatter colour is --ocean-deep-color.
             string? absorptionText = GetOceanOptionValue(args, "--ocean-water-absorption");
             if (absorptionText is not null)
                 ocean.oceanWaterAbsorption = ParseOceanVector3("--ocean-water-absorption", absorptionText, 0f, 20f);
             string? scatteringText = GetOceanOptionValue(args, "--ocean-water-scattering");
             if (scatteringText is not null)
                 ocean.oceanWaterScattering = ParseOceanVector3("--ocean-water-scattering", scatteringText, 0f, 20f);
-            string? waterDeepColorText = GetOceanOptionValue(args, "--ocean-water-deep-color");
-            if (waterDeepColorText is not null)
-            {
-                float3 waterDeepRgb = ParseOceanVector3("--ocean-water-deep-color", waterDeepColorText, 0f, 4f);
-                ocean.oceanWaterDeepColor = new float4(waterDeepRgb.x, waterDeepRgb.y, waterDeepRgb.z, 1f);
-            }
             string? waterMaxPathText = GetOceanOptionValue(args, "--ocean-water-max-path");
             if (waterMaxPathText is not null)
                 ocean.oceanWaterMaxPathM = ParseOceanFloat("--ocean-water-max-path", waterMaxPathText, 1f, 400f);
+            string? sssStrengthText = GetOceanOptionValue(args, "--ocean-sss-strength");
+            if (sssStrengthText is not null)
+                ocean.oceanSssStrength = ParseOceanFloat("--ocean-sss-strength", sssStrengthText, 0f, 0.5f);
 
             // Validation-only measurement aid: --ocean-depth-far <m> sets the active
             // camera's far clip for a depth-band capture. debug2 stores depth as 8-bit
@@ -1891,7 +1898,7 @@ namespace DivisionEngine.Editor
                 ? RenderPipeline.OceanTimeOverride.Value.ToString("F3", CultureInfo.InvariantCulture)
                 : "auto";
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "ocean: enabled={0} quality={1} level={2:F2} seed={3} timeScale={4:F3} waveScale={5:F3} waveHeight={6:F3} windDirectionDeg={7:F1} windSpeed={8:F1} reflection={9} reflectionGain={10:F3} deepColor={11:F3},{12:F3},{13:F3} sunHighlight={14:F3} scene={15} debug={16} time={17} shore={18} shallow={19:F2} shallowDepth={20:F1} shallowColor={21:F3},{22:F3},{23:F3} shoreFade={24:F2} waterOptics={25:F2} abs={26:F3},{27:F3},{28:F3} scat={29:F3},{30:F3},{31:F3} deep={32:F3},{33:F3},{34:F3} maxPath={35:F0} foam={36:F2} thr={37:F2} soft={38:F2} crest={39:F2}..{40:F2} slope={41:F2}..{42:F2} patch={43:F0} detail={44:F1} detailStrength={45:F2} windStretch={46:F2} bubbles={47:F2} shoreFoam={48:F2} shoreDepth={49:F1} sunGlitter={50} strength={51:F2} clamp={52:F0} windRoughness={53:F2}",
+                "ocean: enabled={0} quality={1} level={2:F2} seed={3} timeScale={4:F3} waveScale={5:F3} waveHeight={6:F3} windDirectionDeg={7:F1} windSpeed={8:F1} reflection={9} reflectionGain={10:F3} deepColor={11:F3},{12:F3},{13:F3} sunHighlight={14:F3} scene={15} debug={16} time={17} shore={18} shallow={19:F2} shallowDepth={20:F1} shallowColor={21:F3},{22:F3},{23:F3} shoreFade={24:F2} abs={25:F3},{26:F3},{27:F3} scat={28:F3},{29:F3},{30:F3} maxPath={31:F0} foam={32:F2} thr={33:F2} soft={34:F2} crest={35:F2}..{36:F2} slope={37:F2}..{38:F2} patch={39:F0} detail={40:F1} detailStrength={41:F2} windStretch={42:F2} bubbles={43:F2} shoreFoam={44:F2} shoreDepth={45:F1} sunGlitter={46} strength={47:F2} clamp={48:F0} windRoughness={49:F2} fresnelCap={50:F2} reflRough={51:F2} sss={52:F2}",
                 ocean.oceanEnabled ? "true" : "false", ocean.oceanQuality, ocean.oceanLevel,
                 ocean.oceanSeed, ocean.oceanTimeScale, ocean.oceanWaveScale,
                 ocean.oceanWaveHeight, ocean.oceanWindDirectionDeg, ocean.oceanWindSpeed,
@@ -1900,10 +1907,9 @@ namespace DivisionEngine.Editor
                 ocean.oceanSunHighlightStrength, sceneName, RenderPipeline.OceanDebugView, timeEcho,
                 ocean.oceanShoreDepth ? "on" : "off", ocean.oceanShallowTint, ocean.oceanShallowDepthM,
                 ocean.oceanShallowColor.x, ocean.oceanShallowColor.y, ocean.oceanShallowColor.z,
-                ocean.oceanShoreFadeM, ocean.oceanWaterOptics,
+                ocean.oceanShoreFadeM,
                 ocean.oceanWaterAbsorption.x, ocean.oceanWaterAbsorption.y, ocean.oceanWaterAbsorption.z,
                 ocean.oceanWaterScattering.x, ocean.oceanWaterScattering.y, ocean.oceanWaterScattering.z,
-                ocean.oceanWaterDeepColor.x, ocean.oceanWaterDeepColor.y, ocean.oceanWaterDeepColor.z,
                 ocean.oceanWaterMaxPathM,
                 ocean.oceanFoam, ocean.oceanFoamThreshold, ocean.oceanFoamSoftness,
                 ocean.oceanFoamCrestStart, ocean.oceanFoamCrestSpan,
@@ -1911,7 +1917,7 @@ namespace DivisionEngine.Editor
                 ocean.oceanFoamPatchScaleM, ocean.oceanFoamDetailScaleM, ocean.oceanFoamDetailStrength,
                 ocean.oceanFoamWindStretch, ocean.oceanFoamBubbles, ocean.oceanShoreFoam, ocean.oceanFoamShoreDepthM,
                 ocean.oceanSunGlitterEnabled ? "on" : "off", ocean.oceanSunGlitterStrength, ocean.oceanSunGlitterClamp,
-                ocean.oceanWindRoughness));
+                ocean.oceanWindRoughness, ocean.oceanFresnelCap, ocean.oceanReflectionRoughness, ocean.oceanSssStrength));
 
             // Evaluated sea-state block (at --ocean-time if pinned, otherwise t = 0), on its own
             // ocean: line. Auto prints the gusted U10 and amplitude scale; Off shows the manual wind.
@@ -1929,7 +1935,7 @@ namespace DivisionEngine.Editor
                 _ => "jonswap",
             };
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "ocean-spectrum: model={0} preset={1} windSpeed={2:F1} fetch={3:F0} swell={4:F2}/{5:F1}s/{6:F1}deg/{7:F1}deg chop={8:F2} fold={9:F2}/{10:F2} foldFoam={11:F2} gains={12:F2}/{13:F2}/{14:F2}/{15:F2} alignment={16:F2} turbulence={17:F2} lod={18:F2} shallows={19:F2}/{20:F0}m shadow={21:F2} ao={22:F2} cloud={23:F2}",
+                "ocean-spectrum: model={0} preset={1} windSpeed={2:F1} fetch={3:F0} swell={4:F2}/{5:F1}s/{6:F1}deg/{7:F1}deg chop={8:F2} fold={9:F2}/{10:F2} foldFoam={11:F2} gains={12:F2}/{13:F2}/{14:F2}/{15:F2} alignment={16:F2} turbulence={17:F2} lod={18:F2} shallows={19:F2}/{20:F0}m ao={21:F2} cloud={22:F2}",
                 modelEcho, presetEcho, ocean.oceanWindSpeed, ocean.oceanFetchM,
                 ocean.oceanSwellHeightM, ocean.oceanSwellPeriodS, ocean.oceanSwellDirectionDeg,
                 ocean.oceanSwellSpreadDeg, ocean.oceanSpectrumChop, ocean.oceanSpectrumFoldStart,
@@ -1938,7 +1944,7 @@ namespace DivisionEngine.Editor
                 ocean.oceanSpectrumGainRipple, ocean.oceanSpectrumGainDetail,
                 ocean.oceanSpectrumAlignment, ocean.oceanSpectrumTurbulence, ocean.oceanSpectrumLodBias,
                 ocean.oceanShallowWaveAttenuation, ocean.oceanShallowsMaxDepthM,
-                ocean.oceanSpectrumWaveShadow, ocean.oceanSpectrumWaveAo, ocean.oceanSpectrumCloudShadow));
+                ocean.oceanSpectrumWaveAo, ocean.oceanSpectrumCloudShadow));
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "ocean-spectrum-scales: horizontal={0:F2} wavelength={1:F2}/{2:F2}/{3:F2}/{4:F2}/{5:F2}/{6:F2} width={7:F2}/{8:F2}/{9:F2}/{10:F2}/{11:F2}/{12:F2} amplitudeCurve={13} wavelengthCurve={14}",
                 ocean.oceanSpectrumHorizontalScale,

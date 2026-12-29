@@ -208,8 +208,20 @@ namespace DivisionEngine.Rendering
             float spectrumDispBound = MathF.Max(setup.TotalDispBound, 0.05f);
             float spectrumHeightBound = MathF.Max(setup.TotalHeightBound, 0f);
             float spectrumFarHeightBound = MathF.Max(setup.HeightBound[0], 0.05f);
-            float totalHeightMin = -spectrumHeightBound - boundPad;
-            float totalHeightMax = spectrumHeightBound + boundPad;
+            int terrainHeightCount = terrainHeightBuffer?.Length ?? 0;
+            int terrainChunkCount = terrainChunkInfoBuffer?.Length ?? 0;
+            bool terrainPresent = ocean.oceanShallowWaveAttenuation > 0f &&
+                terrainHeightCount > 1 && terrainChunkCount > 0 &&
+                terrainMetadataBuffer is { Length: > 0 };
+            // Shoreline shoaling/swash (OceanSeascapeShader.CascadeShallowWeight /
+            // ShoreSwashHeight) raises the surface by up to ~1.55x in the shallow band and
+            // adds the swash term near the waterline. Pad the conservative trace bracket when
+            // terrain is present so the first-crossing search still brackets every crest;
+            // without terrain the arithmetic is unchanged.
+            float shorePadMax = terrainPresent ? 0.62f * spectrumHeightBound + 0.70f * seaAmp0 + 0.45f : 0f;
+            float shorePadMin = terrainPresent ? 0.62f * spectrumHeightBound + 0.55f * seaAmp0 + 0.30f : 0f;
+            float totalHeightMin = -spectrumHeightBound - boundPad - shorePadMin;
+            float totalHeightMax = spectrumHeightBound + boundPad + shorePadMax;
 
             // Ocean Fluid runs here, after the spectrum field is generated and before the
             // ocean surface dispatch. It returns the local feedback field's bounds/origin for
@@ -250,6 +262,8 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("oceanHeightMax", totalHeightMax);
             shader.SetInt("oceanReflectionEnabled", ocean.oceanReflectionEnabled ? 1 : 0);
             shader.SetFloat("oceanReflectionGain", ocean.oceanReflectionGain);
+            shader.SetFloat("oceanFresnelCap", ocean.oceanFresnelCap);
+            shader.SetFloat("oceanReflectionRoughness", ocean.oceanReflectionRoughness);
             shader.SetVector("oceanDeepColor", ocean.oceanDeepColor);
             shader.SetFloat("oceanSunHighlightStrength", ocean.oceanSunHighlightStrength);
             shader.SetInt("oceanSunGlitterEnabled", ocean.oceanSunGlitterEnabled ? 1 : 0);
@@ -265,11 +279,10 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("oceanShallowDepthM", ocean.oceanShallowDepthM);
             shader.SetVector("oceanShallowColor", ocean.oceanShallowColor);
             shader.SetFloat("oceanShoreFadeM", ocean.oceanShoreFadeM);
-            shader.SetFloat("oceanWaterOptics", ocean.oceanWaterOptics);
             shader.SetVector("oceanWaterAbsorption", ocean.oceanWaterAbsorption);
             shader.SetVector("oceanWaterScattering", ocean.oceanWaterScattering);
-            shader.SetVector("oceanWaterDeepColor", ocean.oceanWaterDeepColor);
             shader.SetFloat("oceanWaterMaxPathM", ocean.oceanWaterMaxPathM);
+            shader.SetFloat("oceanSssStrength", ocean.oceanSssStrength);
             shader.SetFloat("oceanFoam", ocean.oceanFoam);
             shader.SetFloat("oceanFoamThreshold", ocean.oceanFoamThreshold);
             shader.SetFloat("oceanFoamSoftness", ocean.oceanFoamSoftness);
@@ -301,11 +314,6 @@ namespace DivisionEngine.Rendering
                     c < oceanSpectrumResolutions.Length && oceanSpectrumResolutions[c] > 0)
                     spectrumDetailCount++;
             }
-            int terrainHeightCount = terrainHeightBuffer?.Length ?? 0;
-            int terrainChunkCount = terrainChunkInfoBuffer?.Length ?? 0;
-            bool terrainPresent = ocean.oceanShallowWaveAttenuation > 0f &&
-                terrainHeightCount > 1 && terrainChunkCount > 0 &&
-                terrainMetadataBuffer is { Length: > 0 };
             shader.SetInt("oceanSpectrumDetailEnabled", spectrumDetailCount);
             shader.SetInt("oceanTerrainPresent", terrainPresent ? 1 : 0);
             shader.SetInt("oceanTerrainHeightCount", terrainHeightCount);
@@ -324,7 +332,6 @@ namespace DivisionEngine.Rendering
             }
             shader.SetFloat("oceanShallowWaveAttenuation", ocean.oceanShallowWaveAttenuation);
             shader.SetFloat("oceanShallowsMaxDepthM", ocean.oceanShallowsMaxDepthM);
-            shader.SetFloat("oceanSpectrumWaveShadow", ocean.oceanSpectrumWaveShadow);
             shader.SetFloat("oceanSpectrumWaveAo", ocean.oceanSpectrumWaveAo);
             for (int c = 0; c < 6; c++)
             {

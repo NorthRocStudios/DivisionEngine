@@ -105,12 +105,27 @@ the rest of Division Engine does not override it.
 - **Source:** <https://github.com/wave-harmonic/crest> (snapshot commit `f8cd841a9c83ae208d30160645f6ce73bc1d09f0`)
 - **License:** MIT (Copyright (c) 2019 Wave Harmonic and contributors)
 
-The ocean shadow/SSS response follows Crest's `OceanEmission.hlsl` `ScatterColour` (shadow changes the
-scatter colour; additive `(base + sun*towardsSun)*sssTint*lightCol*shadow` subsurface term masked by
-the FFT Jacobian) and `OceanReflection.hlsl` (only the sun reflection term is shadowed; the sky
-reflection is not). The 2D height-field horizon march, Beer-Lambert shadow transmission and all
+The ocean subsurface-scattering response follows Crest's `OceanEmission.hlsl` `ScatterColour`
+(additive `(base + sun*towardsSun)*sssTint*lightCol` subsurface term masked by the FFT Jacobian).
+The 2D height-field shadow march and its Crest-style scatter-colour shadow/Beer-Lambert transmission
+coupling (handoff 06) were **removed on 2026-12-29 at the user's direction**; trough/lee AO is the
+only wave self-shading and cloud shadow comes from the engine's own cloud shadow map. All
 DivisionCompute translations are Division Engine code. The full Crest shader snapshot saved under
 `artifacts/crest-reference/` is untracked working reference material, not a runtime dependency.
+
+The foam shading and foam source work (handoff 07) also follows Crest's MIT shader formulas:
+`OceanFoam.hlsl` — the black-point feather `smoothstep(1 - foam, 1 - foam + _WaveFoamFeather, texture)`
+(used here as a hole/ragged-edge mask over our procedural erosion field), the 3D foam normal from a
+finite-differenced thresholded foam field `normalize(n + strength * (-dfdx, 0, -dfdz))` with
+`_WaveFoamNormalStrength` 3.5, sun Lambert + ambient + a tight wet specular lobe
+`pow(reflect(-view, fN) · lightDir, 293) * 0.15 * lightCol` (widened to 220 / 0.30 for our coarser
+procedural footprint), `_WaveFoamLightScale` 1.35 and the demo material's foam alpha 0.686; and
+`UpdateFoam.compute` — the unresolved-wave variance `foamBase` term in the whitecap source (here
+derived from our existing per-cascade slope-variance uniforms, not from Crest's AnimatedWaves.w).
+The Worley/Voronoi lace and fine octaves, patch/streak coverage, missing-wave mapping, foam
+composition, shoreline shoaling, surf break criterion, swash/run-up, wet sand and shore band are
+Division Engine code (Crest has no shoaling/run-up; its shore foam is a sim deposit). No Crest
+textures, materials or presets are used.
 
 ## Runtime dependencies
 
