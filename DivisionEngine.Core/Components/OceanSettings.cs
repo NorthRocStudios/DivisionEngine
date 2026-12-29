@@ -170,12 +170,6 @@ namespace DivisionEngine.Components
         [Tooltip("Injection multiplier on the foam source.")]
         [Range(0f, 4f)] public float oceanFoamInject = 1f;
 
-        [Foldout("Temporal History")]
-        [Tooltip("Water temporal-history strength; 0 = direct output with no history.")]
-        [Range(0f, 1f)] public float oceanTemporalStrength = 0f;
-        [Tooltip("Temporal diagnostic view (0 normal, 1 weight, 2 rejection, 3 count, 4 history).")]
-        [Range(0, 4)] public int oceanTemporalDebug = 0;
-
         [Foldout("Dispersive Wave Layer")]
         [Tooltip("World-space periodic Airy/eWave residual layer. Off = pure Seascape heightfield.")]
         public bool oceanSimEnabled = true;
@@ -249,8 +243,6 @@ namespace DivisionEngine.Components
             oceanFoamOrbital = oceanFoamOrbital,
             oceanFoamDomainM = oceanFoamDomainM,
             oceanFoamInject = oceanFoamInject,
-            oceanTemporalStrength = oceanTemporalStrength,
-            oceanTemporalDebug = oceanTemporalDebug,
             oceanSimEnabled = oceanSimEnabled,
             oceanSimDomainM = oceanSimDomainM,
             oceanSimDepthM = oceanSimDepthM,

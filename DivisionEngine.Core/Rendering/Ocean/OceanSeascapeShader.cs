@@ -29,11 +29,12 @@
 // The pass:
 //   1. reconstructs the jittered camera ray exactly like the SDF shader;
 //   2. treats the sea as a signed field: positive in air, negative in water. From air
-//      the height slab seeds a sphere trace; each step is the conservative SDF distance
-//      bound |F|*0.35 (heightfield slope L~2.86), then regula falsi/bisection closes the
-//      hit (|F| <= 0.002 + 2e-4 t; fallback bracket guarantees grazing rays). A camera
-//      below the LOCAL heightfield is inside a wave crest: the trace then starts in
-//      negative field and sphere-traces to the exit surface (Snell
+//      the height slab seeds a bounded first-crossing march; a clearance-gated secant
+//      step accelerates grazing rays, a 0.02 m isolation scan finds the first crossing
+//      when a step spans several roots, and regula falsi/bisection closes the hit
+//      (|F| <= 0.002 + 2e-4 t; no full-bracket fallback, so a later wave can never be
+//      returned). A camera below the LOCAL heightfield is inside a wave crest: the trace
+//      then starts in negative field and marches to the first exit surface (Snell
 //      window, critical-angle TIR, Beer-Lambert path absorption; no-surface rays shade
 //      the pre-water scene through an underwater volume);
 //   3. depth-tests the ray hit against the pre-water snapshot (a sky pixel always
@@ -294,9 +295,6 @@ namespace DivisionEngine.Rendering.Ocean
         /// </summary>
         public float2 oceanSimAnchorXZ;
 
-        /// <summary>1 when adopted water routes pre-AP radiance to oceanCurrentTex for water history.</summary>
-        public int oceanTemporalEnabled;
-
         // ----------------------------------------------------------------------------
         // [ShaderResource] fields: bind names and declaration order are the host contract.
         // ----------------------------------------------------------------------------
@@ -328,9 +326,6 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Radiance output (linear HDR, pre-AP; alpha 1).</summary>
         [ShaderResource] public RWTexture2D<float4> outputTexture;
 
-        /// <summary>Current-frame pre-AP water radiance (alpha 1 water, 0 not water).</summary>
-        [ShaderResource] public RWTexture2D<float4> oceanCurrentTex;
-
         /// <summary>Depth and normal write: r = ray length/(far-near), gba = unit world normal.</summary>
         [ShaderResource] public RWTexture2D<float4> depthNormals;
 
@@ -348,6 +343,10 @@ namespace DivisionEngine.Rendering.Ocean
 
         /// <summary>Primary hit position (xyz) and unused w; optional downstream, written for consistency.</summary>
         [ShaderResource] public RWTexture2D<float4> primaryPosition;
+
+        /// <summary>Pre-water SDF object table (entityIdBuffer.x indexes it). Used to keep
+        /// the shallow tint / soft waterline shoreline look on terrain only.</summary>
+        [ShaderResource] public StructuredBuffer<SDFObjectDTO> sdfObjects;
 
         // ----------------------------------------------------------------------------
         // Compile-time constants (Seascape ladder ratios and trace / shading calibration).
@@ -394,6 +393,16 @@ namespace DivisionEngine.Rendering.Ocean
 
         /// <summary>Angular width, radians below the horizon, of the horizon softening band.</summary>
         private const float SeaHorizonAngle = 0.025f;
+
+        /// <summary>
+        /// Minimum sine of the downward ray angle used by the soft-waterline fade. At
+        /// grazing angles the raw water-column estimate collapses even when the captured
+        /// geometry is far behind the water, so the fade would repaint a horizontal band of
+        /// open water with the distant terrain colour at the horizon. Flooring the sine
+        /// bounds the fade's reach behind the water hit to oceanShoreFadeM / 0.05 (~24 m
+        /// at the 1.2 m default); rays steeper than this are unchanged.
+        /// </summary>
+        private const float SeaShoreFadeMinSlope = 0.05f;
 
         /// <summary>Hard cap on ray length, metres (the sea is finite before the far plane).</summary>
         private const float SeaMaxTraceDistance = 8000f;
@@ -625,18 +634,44 @@ namespace DivisionEngine.Rendering.Ocean
         }
 
         /// <summary>
-        /// Signed heightfield SDF: positive in air, negative in water. The sphere-trace
-        /// step below is a conservative Euclidean distance bound, |F| * 0.35 (the measured
-        /// natural Seascape slope is at most ~1.1, so this corresponds to L ~ 2.86).
+        /// First-crossing heightfield march constants. F is a signed height residual, not
+        /// a metric SDF: |F| alone oversteps on steep faces, and a conservative 0.35*|F|
+        /// step stalls at grazing incidence until the budget is gone. The march therefore
+        /// uses a relaxed base step, a bounded secant step only while the ray has
+        /// clearance (&gt; 0.8 m), a small 0.02 m isolation scan when a sample crosses,
+        /// and strict sign crossings. Budgets are per branch; all are bounded.
         /// </summary>
-        private const float SeaSdfStepScale = 0.35f;
-        private const float SeaSdfMinStep = 0.002f;
+        private const float SeaSdfStepScale = 1.0f;
+        private const float SeaSdfMinStep = 0.001f;
+        private const float SeaSdfMinStepRel = 0.00001f;
+        private const float SeaSdfSecantGamma = 0.75f;
+        private const float SeaSdfSecMaxStep = 1.0f;
+        private const float SeaSdfAccelClear = 0.8f;
+        private const float SeaSdfIsolateDt = 0.02f;
+        private const float SeaSdfStepCapUp = 16f;
+        private const int SeaSdfBudgetDown = 576;
+        private const int SeaSdfBudgetUp = 384;
+        private const int SeaSdfBudgetInside = 384;
 
         /// <summary>Final regula falsi with bisection guard for a sign-changing bracket.</summary>
         private bool RefineOceanHit(float3 origin, float3 dir, float s0, float seaTime,
             float ta, float fa, float tb, float fb, float tMax, out float tHit)
         {
             tHit = 0f;
+            // Callers pass the bracket in either order: air->water has fa > 0 / fb < 0,
+            // but a water->air exit arrives with fa < 0 / fb >= 0. Regula falsi below
+            // assumes ta is the air side and tb the water side; without this swap an
+            // exit's first negative sample overwrites the positive endpoint and the
+            // refiner can converge inside the water instead of on the exit surface.
+            if (fa < 0f)
+            {
+                float swapT = ta;
+                ta = tb;
+                tb = swapT;
+                float swapF = fa;
+                fa = fb;
+                fb = swapF;
+            }
             for (int i = 0; i < 32; i++)
             {
                 float den = fa - fb;
@@ -668,10 +703,85 @@ namespace DivisionEngine.Rendering.Ocean
         }
 
         /// <summary>
-        /// Sphere trace from an underwater camera (inside a wave crest) to the first
-        /// exit through the heightfield. The signed field starts negative and advances by
-        /// its distance bound until F becomes >= 0. Rays that stay underwater (e.g. looking
-        /// down) return false and are shaded as a water volume by Execute.
+        /// March along the ray from tStart to tBound and return the FIRST sign crossing
+        /// (air: F &lt;= 0, inside: F &gt;= 0). Never falls back to the whole slab bracket:
+        /// that bracket can contain many roots, and regula falsi on it was returning a
+        /// later wave surface. If a step crosses, a 0.02 m scan isolates the first
+        /// sub-bracket before refining. Step budget is bounded per caller.
+        /// </summary>
+        private bool MarchOceanFirstCrossing(float3 origin, float3 dir, float s0, float seaTime,
+            float tStart, float fStart, float tBound, bool isInside, int budget, float stepCap,
+            float tMax, out float tHit)
+        {
+            tHit = 0f;
+            float t = tStart;
+            float f = fStart;
+            float prevT = t;
+            float prevF = f;
+            for (int i = 0; i < budget; i++)
+            {
+                float step = math.min(stepCap,
+                    math.max(SeaSdfMinStep + SeaSdfMinStepRel * t, math.abs(f) * SeaSdfStepScale));
+                float dtPrev = t - prevT;
+                bool toward = isInside ? (f > prevF) : (f < prevF);
+                if (dtPrev > 1e-6f && math.abs(f) > SeaSdfAccelClear && toward)
+                {
+                    float m = (f - prevF) / dtPrev;
+                    float dRoot = -f / m;
+                    step = math.max(step, math.min(SeaSdfSecantGamma * dRoot, SeaSdfSecMaxStep));
+                }
+
+                float tNew = math.min(t + step, tBound);
+                if (!(tNew > t)) return false;
+                float fNew = OceanFieldAt(origin, dir, tNew, s0, seaTime);
+                bool crossed = isInside ? (fNew >= 0f) : (fNew <= 0f);
+                if (crossed)
+                {
+                    float aT = t;
+                    float aF = f;
+                    float bT = tNew;
+                    float bF = fNew;
+                    // A wide accelerated step may contain several crossings. Scan it at
+                    // 0.02 m so RefineOceanHit sees only the first sub-bracket.
+                    if (tNew - t > SeaSdfIsolateDt)
+                    {
+                        float pT = t;
+                        float pF = f;
+                        int n = (int)math.ceil((tNew - t) / SeaSdfIsolateDt);
+                        for (int k = 1; k <= n; k++)
+                        {
+                            float qT = math.min(t + k * SeaSdfIsolateDt, tNew);
+                            float qF = OceanFieldAt(origin, dir, qT, s0, seaTime);
+                            bool qCross = isInside ? (qF >= 0f) : (qF <= 0f);
+                            if (qCross)
+                            {
+                                aT = pT;
+                                aF = pF;
+                                bT = qT;
+                                bF = qF;
+                                break;
+                            }
+                            pT = qT;
+                            pF = qF;
+                        }
+                    }
+                    return RefineOceanHit(origin, dir, s0, seaTime, aT, aF, bT, bF, tMax,
+                        out tHit);
+                }
+                if (tNew >= tBound - 1e-9f) return false;
+                prevT = t;
+                prevF = f;
+                t = tNew;
+                f = fNew;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// First exit from an underwater camera (inside a wave crest). Bounds the search
+        /// by the top of the global crest envelope when climbing and by a floor below the
+        /// global trough when descending; rays that stay underwater return false and are
+        /// shaded as a water volume by Execute.
         /// </summary>
         private bool TraceOceanFromInside(float3 origin, float3 dir, float s0, float seaTime,
             float tMax, out float tHit)
@@ -679,32 +789,30 @@ namespace DivisionEngine.Rendering.Ocean
             tHit = 0f;
             float f = OceanFieldAt(origin, dir, 0f, s0, seaTime);
             if (f >= 0f) return false;
-            float t = 0f;
-            float prevT = 0f;
-            float prevF = f;
-            for (int i = 0; i < 96; i++)
+            float tBound;
+            if (dir.y > 1e-5f)
             {
-                float step = math.min(16f,
-                    math.max(SeaSdfMinStep + SeaHitTolRel * t, math.abs(f) * SeaSdfStepScale));
-                t += step;
-                if (t >= tMax) return false;
-                float py = origin.y + dir.y * t;
-                // Below the global trough and not climbing: no heightfield exit is possible.
-                if (dir.y <= 0f && py < oceanLevel + oceanHeightMin - 0.05f) return false;
-                f = OceanFieldAt(origin, dir, t, s0, seaTime);
-                if (f >= 0f)
-                    return RefineOceanHit(origin, dir, s0, seaTime, prevT, prevF, t, f, tMax,
-                        out tHit);
-                prevT = t;
-                prevF = f;
+                tBound = math.min(tMax, (oceanHeightMax - s0) / dir.y);
             }
-            return false;
+            else if (dir.y < -1e-12f)
+            {
+                float floorY = oceanHeightMin - 0.05f;
+                if (s0 <= floorY) return false;
+                tBound = math.min(tMax, (s0 - floorY) / -dir.y);
+            }
+            else
+            {
+                if (s0 <= oceanHeightMin - 0.05f) return false;
+                tBound = tMax;
+            }
+            if (!(tBound > 0f)) return false;
+            return MarchOceanFirstCrossing(origin, dir, s0, seaTime, 0f, f, tBound, true,
+                SeaSdfBudgetInside, SeaSdfStepCapUp, tMax, out tHit);
         }
 
         /// <summary>
-        /// Sphere trace from air for level and upward rays (a crest can tower above the
-        /// eye). This is the same signed-heightfield distance bound; when the camera starts
-        /// above the global height bound and the ray never descends, no hit is possible.
+        /// First hit from air for level and upward rays (a crest can tower above the eye).
+        /// When the camera starts above the global height bound, no upward hit is possible.
         /// </summary>
         private bool TraceOceanFromAir(float3 origin, float3 dir, float s0, float seaTime,
             float tMax, out float tHit)
@@ -712,32 +820,23 @@ namespace DivisionEngine.Rendering.Ocean
             tHit = 0f;
             float f = OceanFieldAt(origin, dir, 0f, s0, seaTime);
             if (f <= SeaHitTolAbs) { tHit = 0f; return true; }
-            float t = 0f;
-            float prevT = 0f;
-            float prevF = f;
-            for (int i = 0; i < 96; i++)
+            float tBound = tMax;
+            if (dir.y > 1e-5f)
             {
-                float step = math.min(16f,
-                    math.max(SeaSdfMinStep + SeaHitTolRel * t, f * SeaSdfStepScale));
-                t += step;
-                if (t >= tMax) return false;
-                f = OceanFieldAt(origin, dir, t, s0, seaTime);
-                if (f <= 0f)
-                    return RefineOceanHit(origin, dir, s0, seaTime, prevT, prevF, t, f, tMax,
-                        out tHit);
-                prevT = t;
-                prevF = f;
+                float tAbove = (oceanHeightMax - s0) / dir.y;
+                if (!(tAbove > 0f)) return false;
+                tBound = math.min(tMax, tAbove);
             }
-            return false;
+            return MarchOceanFirstCrossing(origin, dir, s0, seaTime, 0f, f, tBound, false,
+                SeaSdfBudgetUp, SeaSdfStepCapUp, tMax, out tHit);
         }
 
         /// <summary>
-        /// Signed-heightfield SDF sphere trace. From air, the amplitude slab seeds the
-        /// trace at the upper height bound (skipping empty air); each step is the signed
-        /// distance bound |F|*0.35. A crossing is refined by regula falsi/bisection; if
-        /// 64 sphere steps cannot reach the bracket floor, the original bracket fallback
-        /// still guarantees a hit. From water (camera inside a crest) it traces exits.
-        /// Convergence: |F| <= 0.002 + 2e-4 t. No camera-below-surface rejection.
+        /// Signed-heightfield first-crossing trace. From air, the amplitude slab seeds the
+        /// march at the upper height bound (skipping empty air); from water it traces the
+        /// first exit. First crossing is isolated and refined; a bounded march that runs
+        /// out of budget returns miss rather than a later root. Convergence:
+        /// |F| &lt;= 0.002 + 2e-4 t. No camera-below-surface rejection.
         /// </summary>
         private bool TraceOcean(float3 origin, float3 dir, float seaTime, float tMax, out float tHit)
         {
@@ -761,41 +860,10 @@ namespace DivisionEngine.Rendering.Ocean
             float fa = OceanFieldAt(origin, dir, ta, s0, seaTime);
             if (fa < 0f)
             {
-                ta = 0f;
-                fa = f0;
-                if (fa < 0f)
-                    return TraceOceanFromInside(origin, dir, s0, seaTime, tMax, out tHit);
+                return TraceOceanFromInside(origin, dir, s0, seaTime, tMax, out tHit);
             }
-            float fb = OceanFieldAt(origin, dir, tb, s0, seaTime);
-            if (fb > 0f) return false;
-
-            // SDF sphere trace from the upper slack bound to a sign crossing.
-            float startT = ta;
-            float startF = fa;
-            float prevT = ta;
-            float prevF = fa;
-            float t = ta;
-            for (int i = 0; i < 64; i++)
-            {
-                float f = OceanFieldAt(origin, dir, t, s0, seaTime);
-                if (math.abs(f) <= SeaHitTolAbs + SeaHitTolRel * t)
-                {
-                    tHit = t;
-                    return true;
-                }
-                if (f < 0f)
-                    return RefineOceanHit(origin, dir, s0, seaTime, prevT, prevF, t, f, tMax,
-                        out tHit);
-                prevT = t;
-                prevF = f;
-                t += math.max(SeaSdfMinStep + SeaHitTolRel * t, f * SeaSdfStepScale);
-                if (t >= tb)
-                    break;
-            }
-            // Grazing/far rays that exhaust the sphere-step budget still have the robust
-            // full bracket: never fabricate a far hit, and never lose a valid surface.
-            return RefineOceanHit(origin, dir, s0, seaTime, startT, startF, tb, fb, tMax,
-                out tHit);
+            return MarchOceanFirstCrossing(origin, dir, s0, seaTime, ta, fa, tb, false,
+                SeaSdfBudgetDown, 1e30f, tMax, out tHit);
         }
 
         /// <summary>
@@ -856,7 +924,8 @@ namespace DivisionEngine.Rendering.Ocean
         /// Inside the window the transmitted sky is mixed by the exact unpolarised Fresnel
         /// reflectance; the path from camera to surface uses the shared water extinction.
         /// </summary>
-        private float3 ShadeUnderwaterSurface(float3 rayDir, float3 normal, float tHit)
+        private float3 ShadeUnderwaterSurface(float3 rayDir, float3 normal, float tHit,
+            bool geometryBehind, float3 geometryColor)
         {
             float3 extinction;
             float3 lightTerm;
@@ -873,8 +942,14 @@ namespace DivisionEngine.Rendering.Ocean
                 float f = math.saturate(0.5f * (rs * rs + rp * rp));
                 float3 tdir = math.normalize(eta * rayDir + (cosT - eta * cosI) * normal);
                 // The Snell window transmits the clear sky: clouds are outside the water
-                // depth write (SkyDetail skips them on underwater pixels).
-                float3 through = SampleOceanClearSkyView(tdir);
+                // depth write (SkyDetail skips them on underwater pixels). When captured
+                // SDF geometry sits above the surface behind this pixel, transmit that
+                // geometry instead: the depth test above already established that the
+                // surface is in front, so hiding it made objects above the horizon vanish
+                // from below while their submerged parts remained visible.
+                float3 through = geometryBehind
+                    ? geometryColor
+                    : SampleOceanClearSkyView(tdir);
                 underColor = math.lerp(through, deep, f);
             }
             float pathM = math.min(tHit, oceanWaterMaxPathM);
@@ -902,10 +977,7 @@ namespace DivisionEngine.Rendering.Ocean
         private void WriteUnderwaterPixel(int2 pixel, float3 water, float3 normal,
             float tHit, float depthSpan, float3 pos)
         {
-            if (oceanTemporalEnabled == 1)
-                oceanCurrentTex[pixel] = new float4(water, 1f);
-            else
-                outputTexture[pixel] = new float4(water, 1f);
+            outputTexture[pixel] = new float4(water, 1f);
             depthNormals[pixel] = new float4(tHit / depthSpan, normal);
             materialBuffer[pixel] = new float4(SeaWaterRoughness, 0f, (float)UnderwaterFlag, 1f);
             reflectionTexture[pixel] = new float4(0f, 0f, 0f, 1f);
@@ -1159,10 +1231,6 @@ namespace DivisionEngine.Rendering.Ocean
             else pixel = localPixel;
             if (pixel.x >= (int)width || pixel.y >= (int)height) return;
 
-            // Clear this pixel's current-water coverage before every early return.
-            // Non-water pixels then never re-adopt a stale history count.
-            if (oceanTemporalEnabled == 1) oceanCurrentTex[pixel] = new float4(0f);
-
             float4 pre = oceanDepthBeforeTex[pixel];
             float4 preMat = oceanMaterialBeforeTex[pixel];
             // materialBuffer.z packs the SDF flags in bits 0..3, the ocean underwater flag
@@ -1197,8 +1265,11 @@ namespace DivisionEngine.Rendering.Ocean
 
             // A camera below the LOCAL heightfield is inside water (a wave crest can be
             // above oceanLevel). That is detected here; it is not just a sea-datum test.
+            // Use exactly the same criterion as TraceOcean (f0 < 0): a 0.01 m deadband
+            // here left cameras a few millimetres under a crest on the above-water path,
+            // where looking down exposed the captured SDF background instead of water.
             float cameraH = OceanHeight(origin.xz, oceanSimAnchorXZ, seaTime);
-            bool cameraUnderwater = oceanDebug == 0 && origin.y < oceanLevel + cameraH - 0.01f;
+            bool cameraUnderwater = oceanDebug == 0 && origin.y < oceanLevel + cameraH;
 
             float tHit;
             bool hit = TraceOcean(origin, rayDir, seaTime, tMax, out tHit);
@@ -1248,8 +1319,32 @@ namespace DivisionEngine.Rendering.Ocean
             if (!shadeAsSky)
             {
                 if (oceanShoreDepth != 1) return;
-                if (!(tHit < preDist - math.max(0.01f, tHit * 1e-4f))) return;
+                if (!(tHit < preDist - math.max(0.01f, tHit * 1e-4f)))
+                {
+                    if (!cameraUnderwater) return;
+                    // From below, this SDF geometry is in front of the surface exit and is
+                    // therefore submerged. Returning would leave its raw SDF colour (the
+                    // bright band at the waterline); apply the same underwater volume as the
+                    // no-surface branch so the depth rule and the water medium agree.
+                    float3 submerged = ShadeUnderwaterVolume(preDist, false,
+                        oceanColorBeforeTex[pixel].rgb);
+                    float3 submergedPos = origin + rayDir * math.min(preDist, tMax);
+                    WriteUnderwaterPixel(pixel, submerged, pre.gba, preDist, depthSpan, submergedPos);
+                    return;
+                }
             }
+
+            // Shallow tint and the soft waterline are shoreline effects for terrain.
+            // Measuring a water column to a submerged SDF primitive gave the giant teal
+            // silhouette and red waterline band when a large cube straddled the surface.
+            // Gate only those two terrain-look features by the pre-water object type (terrain
+            // is SDF type 9); the depth test above is unchanged for every surface and every
+            // camera side.
+            uint preObjectIndex = entityIdBuffer[pixel.x + pixel.y * (int)width].x;
+            bool preIsTerrain = preObjectIndex != uint.MaxValue &&
+                (int)preObjectIndex < sdfObjects.Length &&
+                sdfObjects[(int)preObjectIndex].type == 9;
+            float shoreLook = preIsTerrain ? 1f : 0f;
 
             float2 q = new float2(origin.x + rayDir.x * tHit, origin.z + rayDir.z * tHit);
             float2 qSim = SimAnchoredXZ(origin, rayDir, tHit);
@@ -1273,14 +1368,18 @@ namespace DivisionEngine.Rendering.Ocean
                     float3 terrainBase = ShadeUnderwaterVolume(preDist, false,
                         oceanColorBeforeTex[pixel].rgb);
                     float3 skyAtTerrain = ShadeUnderwaterVolume(preDist, false, skyBase);
-                    float3 belowSky = ShadeUnderwaterSurface(rayDir, normal, tHit);
+                    float3 belowSky = ShadeUnderwaterSurface(rayDir, normal, tHit, false,
+                        new float3(0f));
                     WritePartialPixel(pixel,
                         terrainBase + skyFrac * (belowSky - skyAtTerrain), preMat, sdfFlags, true, false);
                     return;
                 }
                 // Seen from inside a crest: Snell window / critical-angle TIR / path
                 // absorption only. No above-water Fresnel sky mirror, foam, or horizon mix.
-                float3 below = ShadeUnderwaterSurface(rayDir, normal, tHit);
+                // If captured geometry is behind the surface (it is above the waterline),
+                // transmit it through the window rather than replacing it with sky.
+                float3 below = ShadeUnderwaterSurface(rayDir, normal, tHit, !preIsSky,
+                    oceanColorBeforeTex[pixel].rgb);
                 WriteUnderwaterPixel(pixel, below, normal, tHit, depthSpan, pos);
                 return;
             }
@@ -1305,7 +1404,13 @@ namespace DivisionEngine.Rendering.Ocean
             if (!shadeAsSky)
             {
                 depthRay = math.clamp(preDist - tHit, 0f, 400f);
-                depthColumn = math.min(depthRay * math.saturate(-rayDir.y), 100f);
+                // Vertical water column between the surface hit and the captured
+                // pre-water geometry. Using abs keeps the estimate meaningful for
+                // upward rays too: a crest above the eye can sit in front of terrain
+                // behind it, and saturate(-rayDir.y) used to collapse this to zero,
+                // which made the soft waterline below replace the whole crest with
+                // the pre-water SDF colour.
+                depthColumn = math.min(depthRay * math.abs(rayDir.y), 100f);
             }
 
             float seaAmp = math.max(oceanSeaAmp0, 1e-3f);
@@ -1362,7 +1467,7 @@ namespace DivisionEngine.Rendering.Ocean
             if (oceanShoreDepth == 1)
             {
                 float shallow = math.exp(-depthColumn / math.max(oceanShallowDepthM, 0.01f));
-                shallowK = math.saturate(shallow * oceanShallowTint);
+                shallowK = math.saturate(shallow * oceanShallowTint) * shoreLook;
                 // The Beer-Lambert body replaces the shallow tint; keep shallowK for
                 // the Fresnel/foam damping below either way.
                 if (oceanWaterOptics <= 0f) body = math.lerp(body, oceanShallowColor.rgb, shallowK);
@@ -1458,18 +1563,22 @@ namespace DivisionEngine.Rendering.Ocean
                 water = math.lerp(water, foamColor, foamAmount);
             }
 
-            // Horizon softening: an angular band of 0.025 rad below the horizon plus a distance
-            // ramp (oceanHorizonBlendStartM..EndM). A sky pixel matches the pre-water sky colour
-            // (a partial pixel matches its sky share); geometry pixels match the sky LUT at the
-            // flattened direction.
+            // Horizon softening: the 0.025 rad band below the horizon is only for the distant
+            // horizon seam, never for near crests. Gating it by distance (full blend within
+            // 25% of the start..end span) and ignoring upward rays keeps a 3D crest above the
+            // eye intact while still fading the far water into the sky. A sky pixel matches
+            // the pre-water sky colour (a partial pixel matches its sky share); geometry
+            // pixels match the sky LUT at the flattened direction.
             if (oceanHorizonBlend > 0f)
             {
                 float spanM = math.max(oceanHorizonBlendEndM - oceanHorizonBlendStartM, 1f);
                 float distT = math.saturate((tHit - oceanHorizonBlendStartM) / spanM);
                 distT = distT * distT;
+                float farGate = math.saturate((tHit - oceanHorizonBlendStartM) /
+                    math.max(spanM * 0.25f, 1f));
                 float angX = math.saturate(1f + rayDir.y / SeaHorizonAngle);
-                float angT = angX * angX * (3f - 2f * angX);
-                float hb = math.saturate(math.max(distT, angT) * oceanHorizonBlend);
+                float angT = rayDir.y < 0f ? angX * angX * (3f - 2f * angX) : 0f;
+                float hb = math.saturate(math.max(distT, angT * farGate) * oceanHorizonBlend);
                 if (hb > 0f)
                 {
                     if (shadeAsSky)
@@ -1489,9 +1598,21 @@ namespace DivisionEngine.Rendering.Ocean
 
             // Soft waterline last: within oceanShoreFadeM of water column, blend back toward
             // the pre-water SDF shading (base only; the secondary channels are cleared below).
-            if (oceanShoreDepth == 1 && !preIsSky && !partial)
+            // Only for downward rays: an upward/level hit is the wave surface in front of the
+            // captured geometry, not a shoreline seen through a shallow column of water. For
+            // those pixels the depth test above already decided that the water is in front;
+            // applying the shallow-column fade here hid every crest above the horizon that
+            // overlapped terrain or an object.
+            if (oceanShoreDepth == 1 && !preIsSky && !partial && rayDir.y < 0f)
             {
-                float fade = math.smoothstep(0f, 1f, depthColumn / math.max(oceanShoreFadeM, 1e-3f));
+                // Bound the fade's reach at grazing angles (SeaShoreFadeMinSlope): the raw
+                // column collapses toward the eye-level horizon, which used to fade a dark
+                // horizontal band of open water into the distant terrain colour.
+                float shoreColumn = depthRay * math.max(-rayDir.y, SeaShoreFadeMinSlope);
+                float fade = math.smoothstep(0f, 1f, shoreColumn / math.max(oceanShoreFadeM, 1e-3f));
+                // Only terrain keeps the soft waterline blend; SDF primitives are occluded
+                // cleanly by the surface.
+                fade = math.lerp(1f, fade, shoreLook);
                 water = math.lerp(oceanColorBeforeTex[pixel].rgb, water, fade);
             }
 
@@ -1513,10 +1634,7 @@ namespace DivisionEngine.Rendering.Ocean
             else if (oceanDebug == 2) outColor = new float3(1f, pre.r, tHit / depthSpan);
             else if (oceanDebug != 0) outColor = new float3(0f);
 
-            if (oceanTemporalEnabled == 1 && oceanDebug == 0)
-                oceanCurrentTex[pixel] = new float4(water, 1f);
-            else
-                outputTexture[pixel] = new float4(outColor, 1f);
+            outputTexture[pixel] = new float4(outColor, 1f);
             depthNormals[pixel] = new float4(tHit / depthSpan, normal);
             materialBuffer[pixel] = new float4(SeaWaterRoughness, 0f, 0f, 1f);
             reflectionTexture[pixel] = new float4(0f, 0f, 0f, 1f);

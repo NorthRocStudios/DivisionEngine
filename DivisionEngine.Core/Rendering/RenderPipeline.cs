@@ -511,7 +511,6 @@ namespace DivisionEngine.Rendering
         {
             denoiseHistoryReady = false;
             hasPreviousCameraFrame = false;
-            ResetOceanHistoryState();
             divisionPostProcess?.ResetTaaHistory();
         }
 
@@ -4872,8 +4871,7 @@ namespace DivisionEngine.Rendering
         // Ocean block (append only; slots 0-23 above are fixed ids).
         /// <summary>Query slot for the ocean surface dispatch.</summary>
         public const int SlotOceanSurface = 24;
-        /// <summary>Query slot for the ocean temporal resolve dispatch (opt-in, not run under checkerboard).</summary>
-        public const int SlotOceanTemporal = 25;
+        // Slot 25 is retired (former opt-in ocean pass); ids 26+ stay fixed.
         /// <summary>Reserved slot for an SDF-traced ocean reflection kernel.</summary>
         public const int SlotOceanReflectionTrace = 26;
         /// <summary>Reserved slot for an SDF-traced ocean refraction kernel.</summary>
@@ -4916,8 +4914,8 @@ namespace DivisionEngine.Rendering
             "Readback",
             // Appended out-of-order slots (they are pass ids, not dispatch order).
             "SkyDetail.Trace", "SkyDetail.Resolve",
-            // Appended ocean block (reserved slots emit no row until their pass runs).
-            "Ocean.Surface", "Ocean.Temporal",
+            // Appended ocean block (reserved slots emit no row until their pass runs; slot 25 is retired).
+            "Ocean.Surface", "Ocean.Retired",
             "Ocean.ReflectionTrace", "Ocean.RefractionTrace", "Ocean.Foam",
             "Ocean.Spectrum", "Ocean.Simulation", "Ocean.Caustics", "Ocean.Underwater",
             "Ocean.Snapshots", "Ocean.SimUpload",

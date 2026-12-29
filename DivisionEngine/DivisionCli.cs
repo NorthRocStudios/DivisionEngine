@@ -1369,7 +1369,6 @@ namespace DivisionEngine.Editor
             "--ocean-sss-thickness", "--ocean-sss-view-power", "--ocean-sss-gain",
             "--ocean-foam-advect", "--no-ocean-foam-advect", "--ocean-foam-decay", "--ocean-foam-diffusion",
             "--ocean-foam-wind-drift", "--ocean-foam-orbital", "--ocean-foam-domain", "--ocean-foam-inject",
-            "--ocean-temporal", "--no-ocean-temporal", "--ocean-temporal-strength", "--ocean-temporal-debug",
             "--ocean-sim", "--no-ocean-sim", "--ocean-sim-domain", "--ocean-sim-depth",
             "--ocean-sim-amplitude",
         ];
@@ -1743,27 +1742,6 @@ namespace DivisionEngine.Editor
             if (foamInjectText is not null)
                 ocean.oceanFoamInject = ParseOceanFloat("--ocean-foam-inject", foamInjectText, 0f, 4f);
 
-            // pre-AP water temporal history. --ocean-temporal accepts on/off or 0..1.
-            string? temporalText = GetOceanOptionValue(args, "--ocean-temporal");
-            if (temporalText is not null)
-            {
-                string tv = temporalText.Trim().ToLowerInvariant();
-                if (tv is "on" or "true" or "yes") ocean.oceanTemporalStrength = 1f;
-                else if (tv is "off" or "false" or "no") ocean.oceanTemporalStrength = 0f;
-                else ocean.oceanTemporalStrength = ParseOceanFloat("--ocean-temporal", temporalText, 0f, 1f);
-            }
-            if (HasFlag(args, "--no-ocean-temporal")) ocean.oceanTemporalStrength = 0f;
-            string? temporalStrengthText = GetOceanOptionValue(args, "--ocean-temporal-strength");
-            if (temporalStrengthText is not null)
-                ocean.oceanTemporalStrength = ParseOceanFloat("--ocean-temporal-strength", temporalStrengthText, 0f, 1f);
-            string? temporalDebugText = GetOceanOptionValue(args, "--ocean-temporal-debug");
-            if (temporalDebugText is not null)
-            {
-                if (!int.TryParse(temporalDebugText, NumberStyles.Integer, CultureInfo.InvariantCulture,
-                        out int tdbg)) throw new ArgumentException("--ocean-temporal-debug expects an integer 0..4.");
-                ocean.oceanTemporalDebug = System.Math.Clamp(tdbg, 0, 4);
-            }
-
             // World-space dispersive Airy/eWave residual layer.
             string? simText = GetOceanOptionValue(args, "--ocean-sim");
             if (simText is not null)
@@ -1808,12 +1786,10 @@ namespace DivisionEngine.Editor
                 ocean.oceanSssCrestStartM, ocean.oceanSssCrestSpanM, ocean.oceanWindRoughness));
 
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "ocean: foamAdvect={0} decay={1:F1} diff={2:F2} drift={3:F3} orbital={4:F2} domain={5:F0} inject={6:F1} temporal={7} strength={8:F2} debug={9}",
+                "ocean: foamAdvect={0} decay={1:F1} diff={2:F2} drift={3:F3} orbital={4:F2} domain={5:F0} inject={6:F1}",
                 ocean.oceanFoamAdvectEnabled ? "on" : "off", ocean.oceanFoamDecaySeconds,
                 ocean.oceanFoamDiffusion, ocean.oceanFoamWindDrift, ocean.oceanFoamOrbital,
-                ocean.oceanFoamDomainM, ocean.oceanFoamInject,
-                ocean.oceanTemporalStrength > 0f ? "on" : "off", ocean.oceanTemporalStrength,
-                ocean.oceanTemporalDebug));
+                ocean.oceanFoamDomainM, ocean.oceanFoamInject));
 
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "ocean: sim={0} domain={1:F0} depth={2:F1} amplitude={3:F2}",

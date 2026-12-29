@@ -39,14 +39,12 @@ namespace DivisionEngine.Rendering
         private OceanDispersiveSimulation? oceanSeascapeSim;
         private StructuredBuffer<float4>? oceanSeascapeSimBuffer;
         private StructuredBuffer<float4>? oceanSeascapeDummySimBuffer;
-        private RWTexture2D<float4>? oceanSeascapeDummyCurrentTex;
         private int oceanSeascapeSimSignature;
         private bool oceanSeascapeSimSignatureSet;
         private float oceanSeascapeSimLastTime;
         private bool oceanSeascapeSimReady;
         private bool oceanSeascapeSimLogged;
         private bool oceanSeascapePassLogged;
-        private bool oceanTemporalCheckerboardLogged;
 
         /// <summary>Simulation resolution by quality tier; always a power of two.</summary>
         private static int OceanSeascapeSimResolution(OceanSettings.OceanQuality quality) => quality switch
@@ -99,11 +97,8 @@ namespace DivisionEngine.Rendering
             ReleaseOceanSeascapeSimulation();
             SafeDispose(oceanSeascapeDummySimBuffer, nameof(oceanSeascapeDummySimBuffer));
             oceanSeascapeDummySimBuffer = null;
-            oceanSeascapeDummyCurrentTex?.Dispose();
-            oceanSeascapeDummyCurrentTex = null;
             oceanSeascapePassLogged = false;
             oceanSeascapeSimLogged = false;
-            oceanTemporalCheckerboardLogged = false;
         }
 
         /// <summary>
@@ -115,12 +110,10 @@ namespace DivisionEngine.Rendering
             float2 cameraJitter, int frameIndex, GpuTimingCapture? timedCapture)
         {
             // OceanPassEnabled is a pure eligibility check (procedural sky, active camera,
-            // ocean enabled, not orbital/debug). A gated-off frame without a frame-index
-            // advance must not leave history 'consecutive' for the next enabled frame, so
-            // reset it here.
+            // ocean enabled, not orbital/debug). A gated-off frame allocates and writes
+            // nothing.
             if (!OceanPassEnabled(worldData))
             {
-                ResetOceanHistoryState();
                 return false;
             }
 
@@ -290,63 +283,6 @@ namespace DivisionEngine.Rendering
                 frameIndex, simWanted && oceanSeascapeSimReady, simBaseBound, simGain,
                 simAnchorX, simAnchorZ, timedCapture);
 
-            // Temporal history (opt-in): validate the previous camera/history before the
-            // surface pass decides whether to route water radiance to oceanCurrentTex.
-            // History is never routed for debug views.
-            // The resolve is full-resolution and not parity-aware, so it cannot run under
-            // checkerboard; gate it off and report once when both were requested.
-            bool temporalRequested = ocean.oceanTemporalStrength > 0f && OceanDebugView == 0;
-            if (temporalRequested && checkerboard && !oceanTemporalCheckerboardLogged)
-            {
-                oceanTemporalCheckerboardLogged = true;
-                Debug.Info("Renderer: ocean temporal accumulation is disabled while checkerboard rendering is active " +
-                    "(the full-resolution resolve is not parity-aware; use --no-checkerboard for --ocean-temporal).");
-            }
-            bool temporalWanted = temporalRequested && !checkerboard;
-            bool temporalEnabled = false;
-            bool historyValidNow = false;
-            float oceanHistoryWeight = 0f;
-            int oceanHistorySignatureNow = 0;
-            CameraFrame oceanFrame = new CameraFrame
-            {
-                position = worldData.cameraOrigin,
-                forward = worldData.camForward,
-                right = worldData.camRight,
-                up = worldData.camUp,
-                screenDist = worldData.camScreenDist,
-                aspect = texWidth / (float)texHeight,
-                nearPlane = worldData.nearPlane,
-                farPlane = worldData.farPlane,
-            };
-            if (temporalWanted)
-            {
-                temporalEnabled = EnsureOceanTemporalTargets(texWidth, texHeight);
-                if (temporalEnabled)
-                {
-                    oceanHistorySignatureNow = ComputeOceanHistorySignature(worldData, ocean);
-                    bool consecutive = oceanLastFrameIndex != int.MinValue &&
-                        frameIndex == oceanLastFrameIndex + 1;
-                    bool sameCameraFrame = oceanHasPreviousCamera &&
-                        MathF.Abs(oceanFrame.screenDist - oceanPreviousCamera.screenDist) < 1e-4f &&
-                        MathF.Abs(oceanFrame.aspect - oceanPreviousCamera.aspect) < 1e-4f;
-                    bool cameraJump = oceanHasPreviousCamera &&
-                        (math.length(oceanFrame.position - oceanPreviousCamera.position) > 8f ||
-                         math.dot(oceanFrame.forward, oceanPreviousCamera.forward) < 0.9f);
-                    historyValidNow = oceanHistoryReady && consecutive && sameCameraFrame &&
-                        !cameraJump && oceanHistorySignatureSet &&
-                        oceanHistorySignature == oceanHistorySignatureNow;
-                    oceanHistoryWeight = historyValidNow ? ocean.oceanTemporalStrength : 0f;
-                }
-                else
-                {
-                    ResetOceanHistoryState();
-                }
-            }
-            else
-            {
-                ResetOceanHistoryState();
-            }
-
             DivisionShader shader = GetShader(typeof(OceanSeascapeShader));
             shader.SetFloat("width", texWidth);
             shader.SetFloat("height", texHeight);
@@ -420,7 +356,6 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("oceanSimBound", simBaseBound);
             shader.SetFloat("oceanSimGain", simGain);
             shader.SetVector("oceanSimAnchorXZ", new float2(simAnchorX, simAnchorZ));
-            shader.SetInt("oceanTemporalEnabled", temporalEnabled ? 1 : 0);
 
             shader.SetStructuredBuffer("worldData", SDFRenderSystem.WorldDataBuffer!);
             shader.SetTexture2D("atmosphereSkyView", atmosphereSkyViewLut!);
@@ -430,6 +365,9 @@ namespace DivisionEngine.Rendering
             shader.SetTexture2D("oceanDepthBeforeTex", oceanDepthBeforeTex);
             shader.SetTexture2D("oceanMaterialBeforeTex", oceanMaterialBeforeTex!);
             shader.SetTexture2D("oceanColorBeforeTex", oceanColorBeforeTex!);
+            // The primary SDF pass wrote entityIdBuffer.x; the ocean reads it for the
+            // pre-water object type so the shoreline look only applies to terrain.
+            shader.SetStructuredBuffer("sdfObjects", sdfObjBuffer!);
             shader.SetStructuredBuffer("oceanSimField", oceanSeascapeSimBuffer ?? oceanSeascapeDummySimBuffer!);
             if (foamStateValid && oceanFoamStateA is not null && oceanFoamStateB is not null)
             {
@@ -449,61 +387,9 @@ namespace DivisionEngine.Rendering
             shader.SetRWTexture2D("refractionTexture", refractionTex!);
             shader.SetRWBuffer("entityIdBuffer", objectIdBuffer!);
             shader.SetRWTexture2D("primaryPosition", primaryPositionTex!);
-            if (temporalEnabled && oceanCurrentTex is not null)
-            {
-                shader.SetRWTexture2D("oceanCurrentTex", oceanCurrentTex);
-            }
-            else
-            {
-                oceanSeascapeDummyCurrentTex ??= Context.CreateRWTexture2D<float4>(1, 1);
-                shader.SetRWTexture2D("oceanCurrentTex", oceanSeascapeDummyCurrentTex);
-            }
 
             TimedDispatch2D(timedCapture, shader, shader.FindKernel("Execute"), dispatchWidth, texHeight,
                 GpuTimingCapture.SlotOceanSurface);
-
-            if (temporalEnabled)
-            {
-                // Temporal resolve: world-point reprojection through the previous camera,
-                // depth/normal/motion/count validity, YCoCg clip and count cap.
-                DivisionShader temporalShader = GetShader(typeof(OceanTemporalShader));
-                temporalShader.SetFloat("width", texWidth);
-                temporalShader.SetFloat("height", texHeight);
-                temporalShader.SetFloat("aspect", texWidth / (float)texHeight);
-                temporalShader.SetVector("jitter", cameraJitter);
-                temporalShader.SetFloat("historyWeight", oceanHistoryWeight);
-                temporalShader.SetInt("historyValid", historyValidNow ? 1 : 0);
-                temporalShader.SetInt("oceanTemporalDebug", ocean.oceanTemporalDebug);
-                CameraFrame prev = oceanHasPreviousCamera ? oceanPreviousCamera : oceanFrame;
-                temporalShader.SetVector("prevCamPosition", prev.position);
-                temporalShader.SetVector("prevCamForward", prev.forward);
-                temporalShader.SetVector("prevCamRight", prev.right);
-                temporalShader.SetVector("prevCamUp", prev.up);
-                temporalShader.SetFloat("prevCamScreenDist", prev.screenDist);
-                temporalShader.SetFloat("prevAspect", prev.aspect);
-                temporalShader.SetStructuredBuffer("worldData", SDFRenderSystem.WorldDataBuffer!);
-                temporalShader.SetTexture2D("oceanCurrentTex", oceanCurrentTex!);
-                temporalShader.SetTexture2D("depthNormals", depthNormalsTex!);
-                RWTexture2D<float4> readHistory = oceanHistoryFlip != 0 ? oceanHistoryB! : oceanHistoryA!;
-                RWTexture2D<float4> writeHistory = oceanHistoryFlip != 0 ? oceanHistoryA! : oceanHistoryB!;
-                RWTexture2D<float4> readMeta = oceanHistoryFlip != 0 ? oceanHistoryMetaB! : oceanHistoryMetaA!;
-                RWTexture2D<float4> writeMeta = oceanHistoryFlip != 0 ? oceanHistoryMetaA! : oceanHistoryMetaB!;
-                temporalShader.SetTexture2D("oceanHistoryRead", readHistory);
-                temporalShader.SetTexture2D("oceanHistoryMetaRead", readMeta);
-                temporalShader.SetRWTexture2D("outputTexture", renderTex!);
-                temporalShader.SetRWTexture2D("oceanHistoryWrite", writeHistory);
-                temporalShader.SetRWTexture2D("oceanHistoryMetaWrite", writeMeta);
-                TimedDispatch2D(timedCapture, temporalShader, temporalShader.FindKernel("Execute"), texWidth, texHeight,
-                    GpuTimingCapture.SlotOceanTemporal);
-
-                oceanPreviousCamera = oceanFrame;
-                oceanHasPreviousCamera = true;
-                oceanHistoryReady = true;
-                oceanHistorySignature = oceanHistorySignatureNow;
-                oceanHistorySignatureSet = true;
-                oceanLastFrameIndex = frameIndex;
-                oceanHistoryFlip ^= 1;
-            }
 
             if (!oceanSeascapePassLogged)
             {

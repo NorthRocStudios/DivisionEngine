@@ -70,7 +70,7 @@
 //    worldData.mainLightDir points TOWARD the sun. Wind exists only as
 //    Environment.windDirection (float2, not normalised), windStrength (0..1) and
 //    windFrequency; there is no TimeOfDay, sunDirection or Wind class. Never hash
-//    time into a history signature.
+//    time into a state signature.
 // 10. World anchor: oceanLevel is a world-Y datum in metres (default 0).
 //
 using DivisionEngine.Components;
@@ -96,7 +96,7 @@ namespace DivisionEngine.Rendering
         /// <summary>
         /// Per-invocation '--ocean-time <seconds>' pin. When set, this replaces
         /// worldData.time * oceanTimeScale for the ocean clock and the sea-state gust.
-        /// Null means use the frame time. Never hashed into a history signature.
+        /// Null means use the frame time. Never hashed into a state signature.
         /// </summary>
         public static float? OceanTimeOverride { get; set; }
 
@@ -138,27 +138,6 @@ namespace DivisionEngine.Rendering
         private float oceanFoamPrevOriginZ;
         private float3 oceanFoamPrevCamPos;
         private float3 oceanFoamPrevCamForward;
-
-        // -----------------------------------------------------------------------------
-        // Pre-aerial-perspective water temporal history. Four ping-pong history/meta
-        // targets plus one current-frame radiance/coverage target; allocated only while
-        // temporal history is on.
-        // -----------------------------------------------------------------------------
-        private const int OceanHistorySchema = 2;
-        private RWTexture2D<float4>? oceanCurrentTex;
-        private RWTexture2D<float4>? oceanHistoryA;
-        private RWTexture2D<float4>? oceanHistoryB;
-        private RWTexture2D<float4>? oceanHistoryMetaA;
-        private RWTexture2D<float4>? oceanHistoryMetaB;
-        private int oceanTemporalWidth;
-        private int oceanTemporalHeight;
-        private int oceanHistoryFlip;
-        private bool oceanHistoryReady;
-        private bool oceanHistorySignatureSet;
-        private bool oceanHasPreviousCamera;
-        private int oceanHistorySignature;
-        private int oceanLastFrameIndex = int.MinValue;
-        private CameraFrame oceanPreviousCamera;
 
         /// <summary>The enabled OceanSettings whose values the active world renders with.</summary>
         private Components.OceanSettings? GetActiveOceanSettings()
@@ -254,129 +233,9 @@ namespace DivisionEngine.Rendering
             return oceanFoamStateA is not null && oceanFoamStateB is not null;
         }
 
-        // =============================================================================
-        // Pre-AP water temporal history state, signature and reset.
-        // =============================================================================
-
-        /// <summary>Drops all temporal validity state but keeps the allocated textures.</summary>
-        private void ResetOceanHistoryState()
-        {
-            oceanHistoryReady = false;
-            oceanHistorySignatureSet = false;
-            oceanHasPreviousCamera = false;
-            oceanHistorySignature = 0;
-            oceanLastFrameIndex = int.MinValue;
-            oceanHistoryFlip = 0;
-            oceanPreviousCamera = default;
-        }
-
-        private void ReleaseOceanTemporalTargets()
-        {
-            oceanCurrentTex?.Dispose(); oceanCurrentTex = null;
-            oceanHistoryA?.Dispose(); oceanHistoryA = null;
-            oceanHistoryB?.Dispose(); oceanHistoryB = null;
-            oceanHistoryMetaA?.Dispose(); oceanHistoryMetaA = null;
-            oceanHistoryMetaB?.Dispose(); oceanHistoryMetaB = null;
-            oceanTemporalWidth = 0;
-            oceanTemporalHeight = 0;
-            ResetOceanHistoryState();
-        }
-
-        private bool EnsureOceanTemporalTargets(int width, int height)
-        {
-            if (Context is null) return false;
-            if (oceanCurrentTex is null || oceanHistoryA is null || oceanHistoryB is null ||
-                oceanHistoryMetaA is null || oceanHistoryMetaB is null ||
-                oceanTemporalWidth != width || oceanTemporalHeight != height)
-            {
-                ReleaseOceanTemporalTargets();
-                oceanCurrentTex = Context.CreateRWTexture2D<float4>(width, height);
-                oceanHistoryA = Context.CreateRWTexture2D<float4>(width, height);
-                oceanHistoryB = Context.CreateRWTexture2D<float4>(width, height);
-                oceanHistoryMetaA = Context.CreateRWTexture2D<float4>(width, height);
-                oceanHistoryMetaB = Context.CreateRWTexture2D<float4>(width, height);
-                oceanTemporalWidth = width;
-                oceanTemporalHeight = height;
-            }
-            return oceanCurrentTex is not null && oceanHistoryA is not null && oceanHistoryB is not null &&
-                oceanHistoryMetaA is not null && oceanHistoryMetaB is not null;
-        }
-
         /// <summary>
-        /// Temporal history signature: every radiance-affecting OceanSettings field, the
-        /// sky/sun/wind world inputs and the atmosphere settings the ocean samples. Never
-        /// time, camera, jitter, frame index or debug flags.
-        /// </summary>
-        private int ComputeOceanHistorySignature(SDFWorldDTO w, Components.OceanSettings o)
-        {
-            HashCode h = new();
-            h.Add(OceanHistorySchema);
-            // Master block.
-            h.Add((int)o.oceanQuality); h.Add(o.oceanLevel); h.Add(o.oceanSeed);
-            h.Add(o.oceanTimeScale); h.Add(o.oceanWaveScale);
-            // Wind-wave block.
-            h.Add(o.oceanWaveHeight); h.Add(o.oceanWindDirectionDeg); h.Add(o.oceanChop);
-            // Reflection block.
-            h.Add(o.oceanReflectionEnabled); h.Add(o.oceanReflectionGain);
-            h.Add(o.oceanDeepColor.x); h.Add(o.oceanDeepColor.y); h.Add(o.oceanDeepColor.z);
-            h.Add(o.oceanSunHighlightStrength);
-            // Detail block.
-            h.Add(o.oceanDetailStrength); h.Add(o.oceanDetailScale); h.Add(o.oceanDetailOctaves);
-            // Sea-state config block.
-            h.Add((int)o.oceanSeaState); h.Add(o.oceanWindSpeed); h.Add(o.oceanGustStrength);
-            h.Add(o.oceanGustRate); h.Add(o.oceanFoamCoverage);
-            // Shoreline block.
-            h.Add(o.oceanShoreDepth); h.Add(o.oceanShallowTint); h.Add(o.oceanShallowDepthM);
-            h.Add(o.oceanShallowColor.x); h.Add(o.oceanShallowColor.y); h.Add(o.oceanShallowColor.z);
-            h.Add(o.oceanShoreFadeM);
-            // Water optics block.
-            h.Add(o.oceanWaterOptics); h.Add(o.oceanWaterAbsorption.x); h.Add(o.oceanWaterAbsorption.y);
-            h.Add(o.oceanWaterAbsorption.z); h.Add(o.oceanWaterScattering.x); h.Add(o.oceanWaterScattering.y);
-            h.Add(o.oceanWaterScattering.z); h.Add(o.oceanWaterDeepColor.x); h.Add(o.oceanWaterDeepColor.y);
-            h.Add(o.oceanWaterDeepColor.z); h.Add(o.oceanWaterMaxPathM);
-            // Horizon blend block.
-            h.Add(o.oceanHorizonBlend); h.Add(o.oceanHorizonBlendStartM); h.Add(o.oceanHorizonBlendEndM);
-            // Crest foam block.
-            h.Add(o.oceanFoam); h.Add(o.oceanFoamThreshold); h.Add(o.oceanFoamSoftness);
-            h.Add(o.oceanFoamCrestStart); h.Add(o.oceanFoamCrestSpan); h.Add(o.oceanFoamSlopeStart);
-            h.Add(o.oceanFoamSlopeFull); h.Add(o.oceanFoamPatchScaleM); h.Add(o.oceanFoamDetailScaleM);
-            h.Add(o.oceanFoamDetailStrength);
-            // Sun-glitter block.
-            h.Add(o.oceanSunGlitterEnabled); h.Add(o.oceanSunGlitterStrength); h.Add(o.oceanSunGlitterClamp);
-            // Subsurface-scattering block.
-            h.Add(o.oceanSss); h.Add(o.oceanSssCrestStartM); h.Add(o.oceanSssCrestSpanM);
-            h.Add(o.oceanSssThicknessM); h.Add(o.oceanSssViewPower); h.Add(o.oceanSssGain);
-            // Foam advection block.
-            h.Add(o.oceanFoamAdvectEnabled); h.Add(o.oceanFoamDecaySeconds); h.Add(o.oceanFoamDiffusion);
-            h.Add(o.oceanFoamWindDrift); h.Add(o.oceanFoamOrbital); h.Add(o.oceanFoamDomainM);
-            h.Add(o.oceanFoamInject);
-            // Temporal history strength (debug view excluded).
-            h.Add(o.oceanTemporalStrength);
-            // Dispersive residual inputs and the wind-roughness GGX gain.
-            h.Add(o.oceanSimEnabled); h.Add(o.oceanSimDomainM);
-            h.Add(o.oceanSimDepthM); h.Add(o.oceanSimAmplitudeM);
-            h.Add(o.oceanWindRoughness);
-            // World sky/sun/wind inputs used by the reflection and shading paths.
-            h.Add(w.skyType);
-            h.Add(w.mainLightDir.x); h.Add(w.mainLightDir.y); h.Add(w.mainLightDir.z);
-            h.Add(w.sunColor.x); h.Add(w.sunColor.y); h.Add(w.sunColor.z);
-            h.Add(w.sunIntensity); h.Add(w.atmosphereExposure); h.Add(w.sunDiscSize); h.Add(w.sunFalloff);
-            h.Add(w.atmosphereDensity); h.Add(w.windDirection.x); h.Add(w.windDirection.y);
-            h.Add(w.windStrength); h.Add(w.planetRadius); h.Add(w.atmosphereHeight);
-            Components.Environment? env = GetActiveAtmosphereEnvironment();
-            if (env is not null)
-            {
-                h.Add(env.atmosphereAerosol); h.Add(env.atmosphereOzone); h.Add(env.atmosphereMultiScatter);
-                h.Add(env.atmosphereGroundAlbedo); h.Add(env.atmosphereAerialPerspective);
-                h.Add(env.atmosphereAerialStrength);
-            }
-            return h.ToHashCode();
-        }
-
-        /// <summary>
-        /// Releases ocean-owned targets: the pre-water snapshots, FFT targets, foam state,
-        /// temporal history and the Seascape simulation resources. Deliberately not part of
-        /// the denoise block.
+        /// Releases ocean-owned targets: the pre-water snapshots, FFT targets, foam state
+        /// and the Seascape simulation resources. Deliberately not part of the denoise block.
         /// </summary>
         private void DisposeOceanResources()
         {
@@ -387,7 +246,6 @@ namespace DivisionEngine.Rendering
             oceanMaterialBeforeTex?.Dispose();
             oceanMaterialBeforeTex = null;
             ReleaseOceanFoamState();
-            ReleaseOceanTemporalTargets();
             DisposeOceanSeascapeResources();
         }
 

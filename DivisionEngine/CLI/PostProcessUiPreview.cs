@@ -263,7 +263,7 @@ namespace DivisionEngine.Editor
             if (!cameraOk) return (false, cameraDetail);
 
             (bool terrainOk, string? terrainDetail) = CheckFoldoutGroups(owner, new SDFTerrain(), entityId: 0,
-                ["Terrain Settings", "Base Noise", "Heightmap", "Infinite Terrain Quadtree",
+                ["Terrain Settings", "Base Noise", "Heightmap", "Terrain Quadtree",
                  "Erosion Filter", "Ridge Noise", "Edge Falloff"]);
             if (!terrainOk) return (false, terrainDetail);
 
@@ -272,14 +272,14 @@ namespace DivisionEngine.Editor
             if (!materialOk) return (false, materialDetail);
 
             (bool cloudOk, string? cloudDetail) = CheckFoldoutGroups(owner, new CloudSettings(), entityId: 0,
-                ["Clouds", "Cloud Lighting", "Layer 1 - Low (Cumulus)", "Layer 2 - Mid (Altocumulus)",
-                 "Layer 3 - High (Cirrus)", "Layer 4 - Optional"]);
+                ["Clouds", "Cloud Lighting", "Layer 1 - Low Level", "Layer 2 - Mid Level",
+                 "Layer 3 - High Level", "Layer 4 - Optional"]);
             if (!cloudOk) return (false, cloudDetail);
 
             return CheckFoldoutGroups(owner, new OceanSettings(), entityId: 0,
                 ["Ocean", "Wind Waves", "Detail Normals", "Sea State", "Reflection", "Shoreline",
                  "Water Optics", "Horizon Blend", "Crest Foam", "Sun Glitter",
-                 "Subsurface Scattering", "Foam Advection", "Temporal History", "Dispersive Wave Layer"]);
+                 "Subsurface Scattering", "Foam Advection", "Dispersive Wave Layer"]);
         }
 
         /// <summary>
