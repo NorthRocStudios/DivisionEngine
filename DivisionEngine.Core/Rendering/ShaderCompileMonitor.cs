@@ -93,16 +93,29 @@ namespace DivisionEngine.Rendering
     public static class ShaderCompileMonitor
     {
         private static readonly object Sync = new();
-        private static readonly Dictionary<string, ActiveCompile> Active = new(StringComparer.Ordinal);
+        // One entry per in-flight compile, keyed by shader/kernel (or shader/#pso). A list
+        // is needed because a settings change can start a new compile of the same kernel
+        // while the superseded compile is still inside DXC; the old one must not hide or
+        // remove the new one's row.
+        private static readonly Dictionary<string, List<ActiveCompile>> Active = new(StringComparer.Ordinal);
         private static readonly Stopwatch Clock = Stopwatch.StartNew();
         private static readonly object SubscribeSync = new();
         private static bool subscribed;
+
+        /// <summary>
+        /// Compile-tracking epoch. <see cref="ResetActiveCompiles"/> advances it, hiding
+        /// compiles that started before a shader-setting change or cache clear without
+        /// trying to cancel the blocking DXC call. Their completion is still consumed so
+        /// it cannot remove an entry from the new epoch.
+        /// </summary>
+        private static int epoch;
 
         /// <summary>Most recent finished compiles, newest last (bounded).</summary>
         private static readonly List<string> Recent = [];
 
         private sealed class ActiveCompile
         {
+            public int Epoch;
             public string Shader = string.Empty;
             public string Kernel = string.Empty;
             public string Flags = string.Empty;
@@ -146,6 +159,21 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
+        /// Starts a new tracking epoch. Every compile running at this moment becomes stale:
+        /// it is hidden from <see cref="Snapshot"/> immediately and its completion event
+        /// cannot clear a newer compile of the same shader/kernel. Called when the shader
+        /// model/optimization changes or the shader cache is cleared/restarted, so the
+        /// editor task list drops obsolete rows at once while the old DXC calls wind down.
+        /// </summary>
+        public static void ResetActiveCompiles()
+        {
+            lock (Sync)
+            {
+                epoch++;
+            }
+        }
+
+        /// <summary>
         /// Kernel compiles that are running right now, oldest first.
         /// </summary>
         public static IReadOnlyList<ShaderCompileSnapshot> Snapshot()
@@ -156,33 +184,39 @@ namespace DivisionEngine.Rendering
 
                 List<ShaderCompileSnapshot> result = new(Active.Count);
                 double now = Clock.Elapsed.TotalSeconds;
-                foreach (ActiveCompile compile in Active.Values)
+                foreach (List<ActiveCompile> compiles in Active.Values)
                 {
-                    if (compile.Phase == ShaderCompilePhase.PipelineState)
+                    for (int index = 0; index < compiles.Count; index++)
                     {
-                        InFlightKernel current = default;
-                        int inFlight = 0;
-                        foreach (InFlightKernel kernel in compile.InFlight.Values)
-                        {
-                            inFlight++;
-                            if (kernel.Step >= current.Step) current = kernel;
-                        }
+                        ActiveCompile compile = compiles[index];
+                        if (compile.Epoch != epoch) continue; // superseded compile, still winding down
 
-                        result.Add(new ShaderCompileSnapshot(
-                            compile.Shader, current.Step > 0 ? current.Name : compile.Kernel, compile.Flags,
-                            Math.Max(0.0, now - compile.StartedSeconds), compile.Phase)
+                        if (compile.Phase == ShaderCompilePhase.PipelineState)
                         {
-                            KernelStep = current.Step > 0 ? current.Step : Math.Min(compile.CompletedKernels, compile.TotalKernels),
-                            KernelTotal = compile.TotalKernels,
-                            InFlightKernels = inFlight,
-                            KernelElapsedSeconds = current.Step > 0 ? Math.Max(0.0, now - current.StartedSeconds) : 0.0,
-                        });
-                    }
-                    else
-                    {
-                        result.Add(new ShaderCompileSnapshot(
-                            compile.Shader, compile.Kernel, compile.Flags,
-                            Math.Max(0.0, now - compile.StartedSeconds), compile.Phase));
+                            InFlightKernel current = default;
+                            int inFlight = 0;
+                            foreach (InFlightKernel kernel in compile.InFlight.Values)
+                            {
+                                inFlight++;
+                                if (kernel.Step >= current.Step) current = kernel;
+                            }
+
+                            result.Add(new ShaderCompileSnapshot(
+                                compile.Shader, current.Step > 0 ? current.Name : compile.Kernel, compile.Flags,
+                                Math.Max(0.0, now - compile.StartedSeconds), compile.Phase)
+                            {
+                                KernelStep = current.Step > 0 ? current.Step : Math.Min(compile.CompletedKernels, compile.TotalKernels),
+                                KernelTotal = compile.TotalKernels,
+                                InFlightKernels = inFlight,
+                                KernelElapsedSeconds = current.Step > 0 ? Math.Max(0.0, now - current.StartedSeconds) : 0.0,
+                            });
+                        }
+                        else
+                        {
+                            result.Add(new ShaderCompileSnapshot(
+                                compile.Shader, compile.Kernel, compile.Flags,
+                                Math.Max(0.0, now - compile.StartedSeconds), compile.Phase));
+                        }
                     }
                 }
                 result.Sort(static (a, b) =>
@@ -211,22 +245,39 @@ namespace DivisionEngine.Rendering
         public static IDisposable BeginPipelineState(string shader, string flags, int kernelCount = 0)
         {
             string key = Key(shader, "#pso", ShaderCompilePhase.PipelineState);
+            ActiveCompile compile = new()
+            {
+                Shader = shader,
+                Kernel = "pipeline state",
+                Flags = flags,
+                Phase = ShaderCompilePhase.PipelineState,
+                StartedSeconds = Clock.Elapsed.TotalSeconds,
+                TotalKernels = kernelCount,
+            };
             lock (Sync)
             {
-                Active[key] = new ActiveCompile
-                {
-                    Shader = shader,
-                    Kernel = "pipeline state",
-                    Flags = flags,
-                    Phase = ShaderCompilePhase.PipelineState,
-                    StartedSeconds = Clock.Elapsed.TotalSeconds,
-                    TotalKernels = kernelCount,
-                };
+                compile.Epoch = epoch;
+                AddActive(key, compile);
             }
             return new Scope(() =>
             {
-                lock (Sync) Active.Remove(key);
+                lock (Sync) RemoveActive(key, compile);
             });
+        }
+
+        private static void AddActive(string key, ActiveCompile compile)
+        {
+            if (!Active.TryGetValue(key, out List<ActiveCompile>? compiles))
+                Active[key] = compiles = [];
+            compiles.Add(compile);
+        }
+
+        private static bool RemoveActive(string key, ActiveCompile compile)
+        {
+            if (!Active.TryGetValue(key, out List<ActiveCompile>? compiles)) return false;
+            bool removed = compiles.Remove(compile);
+            if (compiles.Count == 0) Active.Remove(key);
+            return removed;
         }
 
         private sealed class Scope(Action onDispose) : IDisposable
@@ -260,7 +311,13 @@ namespace DivisionEngine.Rendering
                 lock (Sync)
                 {
                     string psoKey = Key(psoShader, "#pso", ShaderCompilePhase.PipelineState);
-                    if (!Active.TryGetValue(psoKey, out ActiveCompile? active)) return;
+                    ActiveCompile? active = null;
+                    if (Active.TryGetValue(psoKey, out List<ActiveCompile>? psoCompiles))
+                    {
+                        for (int index = psoCompiles.Count - 1; index >= 0; index--)
+                            if (psoCompiles[index].Epoch == epoch) { active = psoCompiles[index]; break; }
+                    }
+                    if (active is null) return;
 
                     if (total > 0) active.TotalKernels = total;
                     if (psoStarting)
@@ -285,18 +342,34 @@ namespace DivisionEngine.Rendering
                 string key = Key(shader, kernel, ShaderCompilePhase.DxcCompile);
                 if (starting)
                 {
-                    Active[key] = new ActiveCompile
+                    AddActive(key, new ActiveCompile
                     {
+                        Epoch = epoch,
                         Shader = shader,
                         Kernel = kernel,
                         Flags = flags,
                         Phase = ShaderCompilePhase.DxcCompile,
                         StartedSeconds = Clock.Elapsed.TotalSeconds,
-                    };
+                    });
                     return;
                 }
 
-                if (!Active.Remove(key)) return;
+                if (!Active.TryGetValue(key, out List<ActiveCompile>? compiles) || compiles.Count == 0) return;
+
+                // Prefer retiring a superseded (hidden) compile: an old finish must not make
+                // a newer compile's row disappear. In the common order (old compile started
+                // first and finishes first) the two events pair up correctly; if the newer
+                // compile finishes first the old row is retired instead and the new row stays
+                // until the old compile ends, which is the safe failure mode.
+                int finishedIndex = compiles.FindIndex(c => c.Epoch != epoch);
+                if (finishedIndex < 0) finishedIndex = compiles.FindIndex(c => c.Epoch == epoch);
+                if (finishedIndex < 0) return;
+
+                ActiveCompile finished = compiles[finishedIndex];
+                compiles.RemoveAt(finishedIndex);
+                if (compiles.Count == 0) Active.Remove(key);
+                if (finished.Epoch != epoch) return;
+
                 string label = shader + " / " + kernel;
                 if (Recent.Count == 32) Recent.RemoveAt(0);
                 Recent.Add(label);

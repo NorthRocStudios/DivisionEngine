@@ -310,7 +310,14 @@ namespace DivisionEngine.Rendering
                 float prevOriginX = oceanFoamStateHasHistory ? oceanFoamOriginX : originX;
                 float prevOriginZ = oceanFoamStateHasHistory ? oceanFoamOriginZ : originZ;
                 float dt = 1f / OceanFoamStateTickHz;
-                DivisionShader foamShader = GetShader(typeof(OceanFoamStateShader));
+                // Compiled on a background worker by the first-frame preflight; if a reload
+                // removed it, fall back to the stateless foam path instead of compiling here.
+                DivisionShader? foamShader = GetCachedShader(typeof(OceanFoamStateShader));
+                if (foamShader is null)
+                {
+                    oceanFoamStateHasHistory = false;
+                    return false;
+                }
                 int kernel = foamShader.FindKernel("Execute");
                 foamShader.SetInt("oceanFoamResolution", resolution);
                 foamShader.SetFloat("oceanFoamDomainM", domain);

@@ -52,7 +52,8 @@ namespace DivisionEngine.Editor.Systems
                 "Shader Reload",
                 "Reloading shaders",
                 0f,
-                MaterialIconKind.Texture);
+                MaterialIconKind.Texture,
+                automatic: true);
 
             Task.Run(() => Worker(task));
         }
@@ -100,9 +101,12 @@ namespace DivisionEngine.Editor.Systems
                 // bytecode up on its next frame (cache hits, so no visible stall).
                 Dispatcher.UIThread.Post(() =>
                 {
+                    // The reload's own compile rows are done and any in-flight compile the
+                    // renderer started before the swap is now obsolete; drop the task rows.
+                    ShaderCompileTaskSystem.Reset();
                     App.Renderer?.ReloadShaders();
                     EditorTaskManager.Complete(task.Id);
-                    EditorTaskManager.Remove(task.Id);
+                    EditorTaskManager.Remove(task.Id, force: true);
                     Debug.Info($"Shader reload: {completed}/{total} shader(s) reloaded" +
                         (failed > 0 ? $", {failed} failed" : string.Empty));
                     running = false;
@@ -114,7 +118,7 @@ namespace DivisionEngine.Editor.Systems
                 Dispatcher.UIThread.Post(() =>
                 {
                     EditorTaskManager.Complete(task.Id);
-                    EditorTaskManager.Remove(task.Id);
+                    EditorTaskManager.Remove(task.Id, force: true);
                     running = false;
                 });
             }

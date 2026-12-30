@@ -12,6 +12,7 @@ using Avalonia.Layout;
 using Avalonia.Threading;
 using DivisionEngine.Dsdf;
 using DivisionEngine.Editor.Settings;
+using DivisionEngine.Editor.Systems;
 using DivisionEngine.Rendering;
 using DivisionEngine.Settings;
 using Material.Icons;
@@ -122,7 +123,13 @@ public partial class SettingsWindow : EditorWindow
             settings.ShaderCacheEnabled = val;
             App.ApplyShaderCacheSetting();
         });
-        AddBoolSetting("Precompile Shaders In Background", settings.PrecompileShadersInBackground, val => settings.PrecompileShadersInBackground = val);
+        AddBoolSetting("Precompile Shaders In Background", settings.PrecompileShadersInBackground, val =>
+        {
+            settings.PrecompileShadersInBackground = val;
+            // Turning preload off cancels the running worker; turning it on starts a fresh
+            // preload for the current shader settings instead of waiting for the next launch.
+            ShaderPreloadSystem.Restart();
+        });
     }
 
     /// <summary>

@@ -12,6 +12,7 @@ using Material.Icons;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace DivisionEngine.Editor.Systems
@@ -23,9 +24,13 @@ namespace DivisionEngine.Editor.Systems
     /// <remarks>
     /// <para>
     /// The preload starts once the renderer has produced its first frame. The renderer
-    /// compiles the shaders it needs on that frame (the large SDF shader on a worker, the
-    /// rest synchronously); preloading them again would duplicate that work, while a cache
-    /// hit afterwards costs nothing.
+    /// compiles the shaders it needs for that frame itself (the SDF shader and the heavy
+    /// atmosphere/ocean/sky shaders on workers, the small post shaders synchronously);
+    /// preloading them again would duplicate that work, while a cache hit afterwards costs
+    /// nothing. The discoverable target set includes every engine
+    /// shader - the ocean, cloud, atmosphere and sun-shaft families included - except the
+    /// exact SDF raymarcher (the renderer owns that compile) and the hand-written DSDF
+    /// preview shader.
     /// </para>
     /// <para>
     /// Progress is surfaced through <see cref="EditorTaskManager"/> (the editor's
@@ -47,7 +52,24 @@ namespace DivisionEngine.Editor.Systems
         private static int lastReported = -1;
         private static string currentShader = string.Empty;
         private static bool finished;
-        private static volatile bool cancelled;
+
+        /// <summary>
+        /// The frame count that must advance before the current preload may start. At startup
+        /// this is 0 (wait for the first rendered frame); a restart records the current count
+        /// so the preload waits for one complete frame after the settings change / cache clear,
+        /// letting the renderer compile the shaders that frame needs before the background
+        /// preload duplicates their work.
+        /// </summary>
+        private static long frameGate;
+
+        /// <summary>
+        /// Preload generation. Bumped whenever the current preload is superseded (shader
+        /// model/optimization change, cache clear, shutdown). A worker captures the
+        /// generation it was started for and only publishes progress, completion or a new
+        /// task while that generation is still current, so a compile that is already inside
+        /// DXC when the model changes cannot overwrite the restarted preload's state.
+        /// </summary>
+        private static int generation;
 
         public override void EditorUpdate()
         {
@@ -60,26 +82,48 @@ namespace DivisionEngine.Editor.Systems
 
                 preloadTask = EditorTaskManager.Create(
                     "Shader Preload",
-                    "Waiting for the first frame",
+                    frameGate < 1
+                        ? "Waiting for the first frame"
+                        : "Waiting for the next frame",
                     0f,
-                    MaterialIconKind.Texture);
+                    MaterialIconKind.Texture,
+                    automatic: true);
                 return;
             }
 
             if (preloadTask is null) return;
 
-            // Start the worker only once a frame has finished: the renderer compiles the
-            // shaders it needs synchronously on the first frame, and preloading the same
-            // list beforehand would duplicate that work instead of reusing the cache.
+            // Start the worker only once a frame has finished: the renderer requests the
+            // shaders it needs for the first frame itself (the heavy ones on background
+            // workers, the small post shaders synchronously), and preloading the same list
+            // beforehand would duplicate that work instead of reusing the cache. After a
+            // restart the gate is one frame beyond the frame count at the change, so the
+            // same rule holds for the first frame rendered with the new settings.
             if (!workerStarted)
             {
-                if (RenderPipeline.FramesRendered < 1) return;
+                if (RenderPipeline.FramesRendered <= frameGate) return;
                 if (RenderPipeline.ContextRebuildPending) return;
                 if (RenderPipeline.Instance?.Context is null) return;
                 if (RenderPipeline.EngineShaderModel != RenderPipeline.ResolveShaderModel()) return;
-                workerStarted = true;
+
+                // Capture the model/flags at launch. A settings change while this worker
+                // runs increments the generation in Restart(); the worker then stops starting
+                // new shaders and the next worker is launched for the new settings.
+                DivisionShaderModel model = RenderPipeline.EngineShaderModel;
+                ShaderFlags flags = RenderPipeline.ResolveDefaultShaderFlags();
+                int myGeneration;
+                lock (sync)
+                {
+                    myGeneration = generation;
+                    workerStarted = true;
+                    finished = false;
+                    total = 0;
+                    completed = 0;
+                    lastReported = -1;
+                    currentShader = string.Empty;
+                }
                 preloadTask.Description = "Precompiling shaders into the shader cache";
-                Task.Run(PreloadShaders);
+                Task.Run(() => PreloadShaders(myGeneration, model, flags));
                 return;
             }
 
@@ -94,18 +138,21 @@ namespace DivisionEngine.Editor.Systems
                 doneAll = finished;
             }
 
-            if (doneAll || count == 0)
+            if (doneAll)
             {
-                EditorTaskManager.Complete(preloadTask.Id);
-                EditorTaskManager.Remove(preloadTask.Id);
-                LogCompletion();
+                EditorTask task = preloadTask;
                 preloadTask = null;
+                EditorTaskManager.Complete(task.Id);
+                EditorTaskManager.Remove(task.Id, force: true);
+                LogCompletion();
                 return;
             }
 
             // Only touch the task list when something actually changed; the update
-            // fires TasksChanged, which rebuilds the UI's task list.
-            if (done != lastReported)
+            // fires TasksChanged, which rebuilds the UI's task list. Wait for the worker to
+            // publish its target count before reporting, otherwise the first poll after
+            // Task.Run would look like a finished 0-shader preload.
+            if (count > 0 && done != lastReported)
             {
                 lastReported = done;
                 if (!string.IsNullOrEmpty(shaderName))
@@ -122,31 +169,18 @@ namespace DivisionEngine.Editor.Systems
         }
 
         /// <summary>
-        /// Stops the worker on world unload. A compile already running finishes, but the
-        /// remaining shaders are skipped.
+        /// Stops the worker on world unload / application shutdown. A compile already running
+        /// finishes in the background, but the remaining shaders are skipped and its results
+        /// are ignored.
         /// </summary>
-        public override void Unload() => cancelled = true;
-
-        /// <summary>
-        /// Re-runs the background preload from the beginning. Used after the shader cache is
-        /// cleared so every shader is compiled from source again (the cold-start path).
-        /// </summary>
-        /// <remarks>
-        /// Does nothing while a preload is still running: that worker keeps compiling the
-        /// shaders it has not reached yet, which already covers the cleared cache.
-        /// </remarks>
-        internal static void Restart()
+        public override void Unload()
         {
+            EditorTask? task;
             lock (sync)
             {
-                if (workerStarted && !finished) return;
-
-                if (preloadTask is not null)
-                {
-                    EditorTaskManager.Remove(preloadTask.Id);
-                    preloadTask = null;
-                }
-
+                Interlocked.Increment(ref generation);
+                task = preloadTask;
+                preloadTask = null;
                 started = false;
                 workerStarted = false;
                 total = 0;
@@ -154,8 +188,52 @@ namespace DivisionEngine.Editor.Systems
                 lastReported = -1;
                 currentShader = string.Empty;
                 finished = false;
-                cancelled = false;
+                frameGate = 0;
             }
+
+            if (task is not null)
+            {
+                EditorTaskManager.Complete(task.Id);
+                EditorTaskManager.Remove(task.Id, force: true);
+            }
+        }
+
+        /// <summary>
+        /// Cancels the current background preload and starts it again for the current shader
+        /// settings. Used after the shader model or optimization level changed, and after the
+        /// shader cache is cleared, so every shader is compiled with the new settings (the
+        /// cold-start path).
+        /// </summary>
+        /// <remarks>
+        /// A preload worker already inside DXC cannot be aborted; the generation bump makes it
+        /// stop before starting its next shader and hides its remaining progress. The restarted
+        /// worker waits for <see cref="RenderPipeline.ContextRebuildPending"/>, the new
+        /// <see cref="RenderPipeline.EngineShaderModel"/> and one complete frame after the
+        /// change before launching, so it never compiles against the old device/model and does
+        /// not race the renderer's first post-change frame.
+        /// </remarks>
+        internal static void Restart()
+        {
+            EditorTask? oldTask;
+            lock (sync)
+            {
+                Interlocked.Increment(ref generation);
+                oldTask = preloadTask;
+                preloadTask = null;
+                started = false;
+                workerStarted = false;
+                total = 0;
+                completed = 0;
+                lastReported = -1;
+                currentShader = string.Empty;
+                finished = false;
+                frameGate = RenderPipeline.FramesRendered;
+            }
+
+            if (oldTask is not null)
+                EditorTaskManager.Remove(oldTask.Id, force: true);
+
+            Debug.Info("Shader preload: restarting background preload");
         }
 
         /// <summary>
@@ -174,12 +252,23 @@ namespace DivisionEngine.Editor.Systems
         /// True when the background preload should compile this shader. The exact SDF
         /// raymarcher is excluded: the renderer owns its compile (at the selected
         /// optimization level) and warms the cache itself, so preloading it here would
-        /// duplicate minutes of work.
+        /// duplicate minutes of work. Every other discovered engine shader - including the
+        /// ocean, cloud, atmosphere and sun-shaft shaders - is included.
         /// </summary>
         internal static bool ShouldPreload(Type type) =>
             ShouldCompileEagerly(type) && type != typeof(SDFShader3D);
 
-        private static void PreloadShaders()
+        /// <summary>
+        /// The shaders the background preload will compile, ordered by name. Exposed for
+        /// diagnostics/tests so the ocean/cloud coverage can be verified without a GPU run.
+        /// </summary>
+        internal static List<Type> GetPreloadPlan() =>
+            [.. ShaderDiscovery.Discover().Where(ShouldPreload)];
+
+        private static bool IsCurrent(int myGeneration) =>
+            Volatile.Read(ref generation) == myGeneration;
+
+        private static void PreloadShaders(int myGeneration, DivisionShaderModel shaderModel, ShaderFlags flags)
         {
             try
             {
@@ -189,14 +278,15 @@ namespace DivisionEngine.Editor.Systems
                 // or cache state, so skipping them would leave a setting change or a cleared
                 // cache with nothing to preload. Cache hits cost almost nothing; only the
                 // shaders that actually need work end up in the task list.
-                List<Type> shaders = [.. ShaderDiscovery.Discover().Where(ShouldPreload)];
-                lock (sync) total = shaders.Count;
+                List<Type> shaders = GetPreloadPlan();
+                lock (sync)
+                {
+                    if (generation != myGeneration) return;
+                    total = shaders.Count;
+                }
 
-                // Match the shader model the renderer compiles with, so the cache entries
-                // this preload warms are hits when the renderer needs them (including when
-                // DIVISION_COMPUTE_SHADER_MODEL opts into a newer model).
-                DivisionShaderModel shaderModel = RenderPipeline.EngineShaderModel;
-                ShaderFlags flags = RenderPipeline.ResolveDefaultShaderFlags();
+                Debug.Info($"Shader preload: starting {shaders.Count} shader(s) at " +
+                           $"{RenderPipeline.FormatShaderModel(shaderModel)} ({flags})");
 
                 // Shaders are independent; a few workers keep the editor responsive while
                 // the remaining ones are translated and compiled. DXC already compiles the
@@ -205,13 +295,18 @@ namespace DivisionEngine.Editor.Systems
                 int workers = Math.Min(4, Math.Max(1, Environment.ProcessorCount - 2));
                 Parallel.ForEach(shaders, new ParallelOptions { MaxDegreeOfParallelism = workers }, shader =>
                 {
-                    if (cancelled) return;
+                    if (!IsCurrent(myGeneration)) return;
 
-                    lock (sync) currentShader = shader.Name;
+                    lock (sync)
+                    {
+                        if (generation != myGeneration) return;
+                        currentShader = shader.Name;
+                    }
                     try
                     {
                         DivisionShaderCompiler compiler = new();
                         HLSLTranslationResult translation = compiler.TranslateShader(shader);
+                        if (!IsCurrent(myGeneration)) return; // superseded while translating
                         if (translation.IsSuccess)
                             DivisionShaderCompiler.CompileHLSL(translation, flags, shaderModel);
                         else
@@ -222,8 +317,12 @@ namespace DivisionEngine.Editor.Systems
                         Debug.Warning($"Shader preload: '{shader.Name}' failed", ex);
                     }
 
-                    lock (sync) completed++;
-                    if (cancelled) return;
+                    lock (sync)
+                    {
+                        // A superseded worker (shader model changed mid-compile) must not move
+                        // the restarted preload's progress or completion counters.
+                        if (generation == myGeneration) completed++;
+                    }
                 });
             }
             catch (Exception ex)
@@ -232,7 +331,11 @@ namespace DivisionEngine.Editor.Systems
             }
             finally
             {
-                lock (sync) finished = true;
+                lock (sync)
+                {
+                    if (generation == myGeneration) finished = true;
+                }
             }
-        }   }
+        }
+    }
 }

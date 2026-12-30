@@ -32,8 +32,8 @@ namespace DivisionEngine.Editor
     /// <summary>
     /// Experimental headless benchmark for a saved project world (used for the DSDF
     /// Torii Gate investigation). Loads the project through the normal ProjectManager
-    /// path, optionally toggles the DSDF instances, then runs bench / GPU timings /
-    /// candidate-counter modes against that world.
+    /// path, optionally toggles the DSDF instances, then runs bench / GPU timings
+    /// against that world.
     /// </summary>
     /// <remarks>
     /// This command only mutates the in-memory world; it never saves the project.
@@ -42,11 +42,6 @@ namespace DivisionEngine.Editor
     /// </remarks>
     internal static class DsdfProjectBenchCli
     {
-        private static readonly string[] PhaseNames =
-            ["primary", "shadow", "ao", "area", "reflection", "refraction", "edge", "other"];
-        private static readonly int[] PhaseModes = [24, 25, 26, 27, 28, 29, 30, 31];
-        private const int RaysMode = 32;
-
         public static bool Run(string[] args)
         {
             string projectDir = GetString(args, "--project",
@@ -66,7 +61,6 @@ namespace DivisionEngine.Editor
             HashSet<string> wantModes = new(
                 GetString(args, "--mode", "bench").ToLowerInvariant()
                     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-            string counterModeArg = GetString(args, "--modes", "all").ToLowerInvariant();
             string? outPath = GetOptionalString(args, "--out");
             string? shotPath = GetOptionalString(args, "--shot");
             int debugMode = GetInt(args, "--debug-mode", 0);
@@ -398,8 +392,7 @@ namespace DivisionEngine.Editor
 
             try
             {
-                if (wantModes.Contains("bench") || wantModes.Contains("gputimings") ||
-                    wantModes.Contains("counters"))
+                if (wantModes.Contains("bench") || wantModes.Contains("gputimings"))
                 {
                     RenderPipeline.BenchmarkResult bench;
                     if (wantModes.Contains("gputimings"))
@@ -517,8 +510,6 @@ namespace DivisionEngine.Editor
                         }
                     }
 
-                    if (wantModes.Contains("counters"))
-                        root["counters"] = RunCounters(pipeline, world, width, height, counterModeArg);
                 }
             }
             finally
@@ -652,66 +643,6 @@ namespace DivisionEngine.Editor
                 ["kernelSumMeanMs"] = sums.Count > 0 ? Round(sums.Average()) : 0,
                 ["kernelSumMedianMs"] = sums.Count > 0 ? Round(Median(sums)) : 0,
             };
-        }
-
-        private static Dictionary<string, object?> RunCounters(RenderPipeline pipeline, World world,
-            int width, int height, string modeArg)
-        {
-            List<string> selected = [];
-            if (modeArg == "all") selected.AddRange(PhaseNames);
-            else selected.AddRange(modeArg.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim().ToLowerInvariant()));
-
-            bool wantRays = selected.Contains("rays");
-            if (wantRays) selected.Remove("rays");
-
-            RenderPipeline.DeterministicCapture = true;
-            RenderPipeline.FrameCountOverride = 0;
-            double pixelCount = (double)width * height;
-            Dictionary<string, object?> phases = new();
-
-            foreach (string name in selected)
-            {
-                int idx = Array.IndexOf(PhaseNames, name);
-                if (idx < 0) continue;
-                pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)PhaseModes[idx];
-                float4[]? pixels = pipeline.RenderFixedFrames(width, height, 2, 1.0 / 60.0);
-                if (pixels == null) continue;
-                double bx = 0, by = 0, bz = 0, bw = 0;
-                foreach (float4 p in pixels) { bx += p.x; by += p.y; bz += p.z; bw += p.w; }
-                phases[name] = new Dictionary<string, object?>
-                {
-                    ["boundTestsPerPixel"] = Round(bx / pixelCount),
-                    ["boundPassPerPixel"] = Round(by / pixelCount),
-                    ["objectSdfEvalsPerPixel"] = Round(bz / pixelCount),
-                    ["stepsPerPixel"] = Round(bw / pixelCount),
-                    ["boundTests"] = bx,
-                    ["objectSdfEvals"] = bz,
-                    ["steps"] = bw,
-                };
-            }
-
-            if (wantRays)
-            {
-                pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)RaysMode;
-                float4[]? pixels = pipeline.RenderFixedFrames(width, height, 2, 1.0 / 60.0);
-                if (pixels != null)
-                {
-                    double r = 0, g = 0, b = 0, a = 0;
-                    foreach (float4 p in pixels) { r += p.x; g += p.y; b += p.z; a += p.w; }
-                    phases["rays"] = new Dictionary<string, object?>
-                    {
-                        ["primarySamples"] = r,
-                        ["shadowQueries"] = g,
-                        ["reflectionBounces"] = b,
-                        ["refractionTraces"] = a,
-                    };
-                }
-            }
-
-            pipeline.CurrentDebugMode = RenderPipeline.DebugMode.None;
-            RenderPipeline.DeterministicCapture = false;
-            RenderPipeline.FrameCountOverride = null;
-            return phases;
         }
 
         private static bool WaitForScriptsToLoad()

@@ -193,10 +193,7 @@ namespace DivisionEngine.Components.SDFs
         [Tooltip("How much distant blades blend into the ground layer's albedo at the field's " +
             "edge. 0 keeps the grass colors all the way to grassRadius; 1 dissolves the outer " +
             "field into the ground texture")]
-        [Range(0f, 1f)] public float grassDistanceColorBlend = 0f;
-        [Tooltip("Let the blades cast shadows: the terrain's shadow ray then marches through the " +
-            "blade field as well, which darkens the ground under the grass but is expensive")]
-        [EndFoldout] public bool grassCastShadows = false;
+        [Range(0f, 1f)] [EndFoldout] public float grassDistanceColorBlend = 0f;
 
         /// <summary>Shape of a single grass blade.</summary>
         public enum BladeShape
@@ -305,7 +302,6 @@ namespace DivisionEngine.Components.SDFs
                 math.max(grassHeightScale, 0.5f),
                 math.saturate(grassDistanceColorBlend),
                 0f);
-            meta.grassCastShadows = grassCastShadows ? 1 : 0;
         }
 
         /// <summary>
@@ -393,7 +389,6 @@ namespace DivisionEngine.Components.SDFs
             grassHeightScale = grassHeightScale,
             grassHeightCurve = new Curve(grassHeightCurve),
             grassDistanceColorBlend = grassDistanceColorBlend,
-            grassCastShadows = grassCastShadows,
             grassOnCliff = grassOnCliff,
             grassOnSnow = grassOnSnow,
         };

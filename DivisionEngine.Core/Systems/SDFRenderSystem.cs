@@ -10,6 +10,7 @@ using DivisionEngine.Components;
 using DivisionEngine.Components.Lights;
 using DivisionEngine.Components.SDFs;
 using DivisionEngine.Components.SDFs.Effects;
+using DivisionEngine.Components.SDFs.Domains;
 using DivisionEngine.Components.SDFs.Fractals;
 using DivisionEngine.Components.SDFs.Primitives;
 using DivisionEngine.Dsdf;
@@ -764,6 +765,8 @@ namespace DivisionEngine.Systems
                 // Space to find more SDF objects in the future
             }
 
+            ApplyDomainRepetition(world, sdfObjects);
+
             return (worldData, sdfObjects.ToArray(), sdfLights.ToArray());
         }
 
@@ -803,6 +806,146 @@ namespace DivisionEngine.Systems
             return new float4(worldCenter.x, worldCenter.y, worldCenter.z,
                 radius * maxScale * 1.05f + 0.01f);
         }
+
+        private const float RepetitionInfiniteRadius = 1e9f;
+        private const float RepetitionBoxMode = 1f;
+        private const float RepetitionRotationalMode = 2f;
+
+        /// <summary>
+        /// Encodes the generic repetition components into the packed objects and widens
+        /// their culling bounds to cover every copy. The fold itself happens in the shader
+        /// (the local query point is wrapped into one cell); this pass keeps the ray
+        /// candidate mask and shadow/AO bounds from clipping copies beyond the base shape.
+        /// </summary>
+        private static void ApplyDomainRepetition(World world, List<SDFObjectDTO> objects)
+        {
+            for (int i = 0; i < objects.Count; i++)
+            {
+                SDFObjectDTO obj = objects[i];
+
+                // Terrain reads its heightfield in local space and a plane is already
+                // infinite, so repeating either in local space is meaningless.
+                if (obj.type == 9 || obj.type == 5) continue;
+
+                SDFBoxRepeat? box = world.GetComponent<SDFBoxRepeat>(obj.entityID);
+                SDFRotationalRepeat? rotational = world.GetComponent<SDFRotationalRepeat>(obj.entityID);
+                if (box == null && rotational == null) continue;
+
+                // Pre-repetition world sphere radius: bounds.w is widened below, but the
+                // refraction interior march must still step across one glass copy.
+                float singleWorldRadius = obj.bounds.w;
+                float3 localCenter = obj.rotation.InverseRotateVector(obj.bounds.xyz - obj.position) * obj.scaling;
+                float maxWorldScale = 1f / math.max(
+                    math.min(obj.scaling.x, math.min(obj.scaling.y, obj.scaling.z)), EPSILON);
+                float localRadius = math.max(singleWorldRadius - 0.01f, 0f) / (1.05f * maxWorldScale);
+
+                // Box repetition wins when both components are present; the rotation is
+                // ignored rather than silently composing the two folds.
+                if (box != null)
+                {
+                    float3 spacing = new(
+                        RepetitionSpacing(box.spacing.x),
+                        RepetitionSpacing(box.spacing.y),
+                        RepetitionSpacing(box.spacing.z));
+                    if (spacing.x > 0f || spacing.y > 0f || spacing.z > 0f)
+                    {
+                        // Total copies per axis, centred on the entity. 0 = unlimited.
+                        float3 counts = new(
+                            RepetitionCount(box.limits.x),
+                            RepetitionCount(box.limits.y),
+                            RepetitionCount(box.limits.z));
+                        bool infinite = (spacing.x > 0f && counts.x < 0.5f) ||
+                                        (spacing.y > 0f && counts.y < 0.5f) ||
+                                        (spacing.z > 0f && counts.z < 0.5f);
+                        // One copy per repeated axis is the identity: leave the object
+                        // untouched so the shader branch stays cold.
+                        bool identity = (spacing.x <= 0f || counts.x == 1f) &&
+                                        (spacing.y <= 0f || counts.y == 1f) &&
+                                        (spacing.z <= 0f || counts.z == 1f);
+                        if (!identity)
+                        {
+                            obj.repetitionParams = new float4(spacing.x, spacing.y, spacing.z, RepetitionBoxMode);
+                            obj.repetitionLimits = new float4(counts.x, counts.y, counts.z, singleWorldRadius);
+                            obj.bounds = RepeatedBounds(obj, localCenter, localRadius, maxWorldScale,
+                                spacing, counts, infinite);
+                            if (obj.type == 16) DisableDsdfInstanceCulling(ref obj);
+                            objects[i] = obj;
+                            continue;
+                        }
+                    }
+                }
+
+                if (rotational != null)
+                {
+                    int count = System.Math.Clamp(rotational.count, 1, 65536);
+                    float radius = RepetitionSpacing(rotational.radius);
+                    int axis = System.Math.Clamp((int)rotational.axis, 0, 2);
+                    if (count <= 1 && radius <= 0f) continue; // identity rotation
+
+                    obj.repetitionParams = new float4(count, radius, axis, RepetitionRotationalMode);
+                    obj.repetitionLimits = new float4(0f, 0f, 0f, singleWorldRadius);
+                    float reach = math.sqrt(localCenter.x * localCenter.x +
+                                            localCenter.y * localCenter.y +
+                                            localCenter.z * localCenter.z) + localRadius + radius;
+                    obj.bounds = new float4(obj.position.x, obj.position.y, obj.position.z,
+                        reach * maxWorldScale * 1.05f + 0.01f);
+                }
+
+                if (obj.repetitionParams.w > 0f)
+                {
+                    if (obj.type == 16) DisableDsdfInstanceCulling(ref obj);
+                    objects[i] = obj;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Drops the single-instance DSDF culling aids and classification bits after an
+        /// external repetition is applied. The instruction, chain and material tables stay
+        /// valid; only the leaf mask, sub-bound grid and exactness flags stop describing
+        /// the (now repeated) object. The full-mask distance streams remain fast paths.
+        /// </summary>
+        private static void DisableDsdfInstanceCulling(ref SDFObjectDTO obj)
+        {
+            obj.dsdfLeafWord = -1;
+            obj.dsdfLeafBoundOffset = 0;
+            obj.dsdfLeafBoundCount = 0;
+            obj.dsdfSubBoundOffset = 0;
+            obj.dsdfSubBoundCount = 0;
+            obj.parameters.x = 0f;
+        }
+
+        /// <summary>Finite, non-negative repetition spacing/radius; invalid input disables.</summary>
+        private static float RepetitionSpacing(float value) =>
+            float.IsFinite(value) ? math.max(value, 0f) : 0f;
+
+        /// <summary>Rounded non-negative total copy count, clamped to the shader's safe range.</summary>
+        private static float RepetitionCount(float value) =>
+            float.IsFinite(value) ? math.clamp(MathF.Floor(value + 0.5f), 0f, 65536f) : 0f;
+
+        /// <summary>
+        /// Widens a box-repeated object's culling sphere to cover every copy. The grid
+        /// is centred on the entity, so N copies span (N - 1) * spacing along an axis.
+        /// </summary>
+        private static float4 RepeatedBounds(SDFObjectDTO obj, float3 localCenter, float localRadius,
+            float maxWorldScale, float3 spacing, float3 counts, bool infinite)
+        {
+            if (infinite)
+                return new float4(obj.position.x, obj.position.y, obj.position.z, RepetitionInfiniteRadius);
+
+            float3 extent = new(
+                spacing.x > 0f ? math.max(counts.x - 1f, 0f) * 0.5f * spacing.x : 0f,
+                spacing.y > 0f ? math.max(counts.y - 1f, 0f) * 0.5f * spacing.y : 0f,
+                spacing.z > 0f ? math.max(counts.z - 1f, 0f) * 0.5f * spacing.z : 0f);
+            float3 reach = new(
+                extent.x + math.abs(localCenter.x),
+                extent.y + math.abs(localCenter.y),
+                extent.z + math.abs(localCenter.z));
+            float localBound = math.sqrt(reach.x * reach.x + reach.y * reach.y + reach.z * reach.z) + localRadius;
+            return new float4(obj.position.x, obj.position.y, obj.position.z,
+                localBound * maxWorldScale * 1.05f + 0.01f);
+        }
+
         /// <summary>
         /// Resolves a material texture reference to its metadata index. The texture
         /// system is the source of truth: an asset that failed to decode simply has no

@@ -7,10 +7,12 @@
 //
 using DivisionEngine.Components;
 using DivisionEngine.Components.SDFs;
+using DivisionEngine.Components.SDFs.Domains;
 using DivisionEngine.Editor.Systems;
 using DivisionEngine.Editor.Undo;
 using DivisionEngine.Input;
 using DivisionEngine.Projects.Assets;
+using DivisionEngine.Projects.Scripting;
 using DivisionEngine.Serialization;
 using System;
 using System.Collections.Generic;
@@ -59,6 +61,8 @@ namespace DivisionEngine.Editor
             Check("Undo coalesces repeated edits of one field", CheckUndoCoalescing);
             Check("Terrain noise spans a usable range", CheckTerrainNoise);
             Check("Asset types: .cs/.hlsl/.sdfLib", CheckAssetTypes);
+            Check("SDF domain repetition components discover and round-trip",
+                CheckRepetitionComponents);
             Check("World queries survive mutation while enumerating", CheckQuerySnapshot);
             Check("Log list is safe under concurrent writes", CheckLogConcurrency);
 
@@ -400,6 +404,38 @@ namespace DivisionEngine.Editor
             AssetType sdf = (AssetType)determine.Invoke(null, ["Model.dsdf"])!;
 
             return cs == AssetType.Script && hlsl == AssetType.Shader && sdf == AssetType.DSDF;
+        }
+
+        /// <summary>
+        /// The generic domain repetition components must be discoverable by the Add
+        /// Component menu and survive the world serializer's dictionary form in every
+        /// locale. The render path is covered by <c>--cli repetitiontest</c>; this keeps
+        /// the persistence/discovery half in the GPU-free CI selftest.
+        /// </summary>
+        private static bool CheckRepetitionComponents()
+        {
+            List<Type> types = ScriptAssemblyScope.GetComponentTypes();
+            if (!types.Contains(typeof(SDFBoxRepeat)) || !types.Contains(typeof(SDFRotationalRepeat)))
+                return false;
+
+            SDFBoxRepeat box = new() { spacing = new float3(3f, 0f, 4f), limits = new float3(5f, 1f, 2f) };
+            SDFBoxRepeat boxLoaded = new();
+            Deserialize.SetComponentProperties(boxLoaded, Serialize.Component(box));
+            SDFBoxRepeat boxClone = (SDFBoxRepeat)box.Clone();
+            boxClone.spacing = new float3(9f, 9f, 9f);
+            bool boxOk = boxLoaded.spacing.x == 3f && boxLoaded.spacing.y == 0f &&
+                         boxLoaded.spacing.z == 4f && boxLoaded.limits.x == 5f &&
+                         boxLoaded.limits.y == 1f && boxLoaded.limits.z == 2f &&
+                         box.spacing.x == 3f && box.limits.x == 5f;
+
+            SDFRotationalRepeat rot = new() { count = 8, radius = 3.5f, axis = SDFRotationalRepeat.Axis.X };
+            SDFRotationalRepeat rotLoaded = new();
+            Deserialize.SetComponentProperties(rotLoaded, Serialize.Component(rot));
+            SDFRotationalRepeat rotClone = (SDFRotationalRepeat)rot.Clone();
+            rotClone.count = 2;
+            bool rotOk = rotLoaded.count == 8 && rotLoaded.radius == 3.5f &&
+                         rotLoaded.axis == SDFRotationalRepeat.Axis.X && rot.count == 8;
+            return boxOk && rotOk;
         }
 
         /// <summary>

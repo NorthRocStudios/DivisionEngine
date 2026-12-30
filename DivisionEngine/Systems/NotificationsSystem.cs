@@ -88,7 +88,7 @@ namespace DivisionEngine.Editor.Systems
 
             if (compilationTask != null)
             {
-                EditorTaskManager.Remove(compilationTask.Id);
+                EditorTaskManager.Remove(compilationTask.Id, force: true);
                 compilationTask = null;
             }
         }
@@ -113,13 +113,14 @@ namespace DivisionEngine.Editor.Systems
 
                 if (textureLoadingTask == null || textureTaskLoadId != load.Id)
                 {
-                    if (textureLoadingTask != null) EditorTaskManager.Remove(textureLoadingTask.Id);
+                    if (textureLoadingTask != null) EditorTaskManager.Remove(textureLoadingTask.Id, force: true);
 
                     textureLoadingTask = EditorTaskManager.Create(
                         "Loading Textures",
                         load.Stage,
                         load.ClampedFraction,
-                        MaterialIconKind.Texture);
+                        MaterialIconKind.Texture,
+                        automatic: true);
                     textureTaskLoadId = load.Id;
                     lastTextureTaskDescription = load.Stage;
                     lastTextureTaskProgress = load.ClampedFraction;
@@ -158,7 +159,7 @@ namespace DivisionEngine.Editor.Systems
 
                 if (visibleMs >= requiredMs)
                 {
-                    EditorTaskManager.Remove(completedId);
+                    EditorTaskManager.Remove(completedId, force: true);
                     completedTextureTaskId = null;
                 }
             }
@@ -199,7 +200,7 @@ namespace DivisionEngine.Editor.Systems
         private void RemoveCompletedTextureTask()
         {
             if (completedTextureTaskId is not Guid completedId) return;
-            EditorTaskManager.Remove(completedId);
+            EditorTaskManager.Remove(completedId, force: true);
             completedTextureTaskId = null;
         }
 
@@ -207,7 +208,7 @@ namespace DivisionEngine.Editor.Systems
         {
             if (textureLoadingTask != null)
             {
-                EditorTaskManager.Remove(textureLoadingTask.Id);
+                EditorTaskManager.Remove(textureLoadingTask.Id, force: true);
                 textureLoadingTask = null;
                 textureTaskLoadId = 0;
                 lastTextureTaskDescription = string.Empty;
@@ -230,7 +231,7 @@ namespace DivisionEngine.Editor.Systems
             // finishing; keep one task per active compile.
             if (compilationTask != null)
             {
-                EditorTaskManager.Remove(compilationTask.Id);
+                EditorTaskManager.Remove(compilationTask.Id, force: true);
                 compilationTask = null;
             }
 
@@ -238,7 +239,8 @@ namespace DivisionEngine.Editor.Systems
                 "Script Compilation",
                 "Preparing script compilation",
                 0f,
-                MaterialIconKind.CodeBraces);
+                MaterialIconKind.CodeBraces,
+                automatic: true);
         });
 
         private void OnCompilationProgress(ScriptCompilationProgress progress) => RunOnUi(() =>
@@ -285,7 +287,7 @@ namespace DivisionEngine.Editor.Systems
             {
                 StopCompletionTimer();
                 if (ReferenceEquals(compilationTask, task)) compilationTask = null;
-                EditorTaskManager.Remove(task.Id);
+                EditorTaskManager.Remove(task.Id, force: true);
             };
             compilationCompletionTimer.Start();
         });

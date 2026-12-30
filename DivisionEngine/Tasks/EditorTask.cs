@@ -58,6 +58,37 @@ namespace DivisionEngine.Editor.Tasks
         public bool IsComplete => Progress >= 1.0f;
 
         /// <summary>
+        /// Creation order assigned by <see cref="EditorTaskManager"/>. Used as the
+        /// deterministic tie-breaker for the task list, so rows never jump around when the
+        /// flyout is rebuilt from the task dictionary.
+        /// </summary>
+        public long Sequence { get; internal set; }
+
+        /// <summary>
+        /// Sort group for the task list. Most tasks use <c>0</c> and are ordered by creation
+        /// sequence; per-kernel shader compile rows use a later group and a stable key so
+        /// they stay grouped and alphabetically ordered regardless of which kernel started or
+        /// finished first.
+        /// </summary>
+        public int SortOrder { get; internal set; }
+
+        /// <summary>
+        /// Secondary sort key inside <see cref="SortOrder"/>; empty for ordinary tasks.
+        /// </summary>
+        public string SortKey { get; internal set; } = string.Empty;
+
+        /// <summary>
+        /// True for tasks that the editor creates and completes on its own (shader compile
+        /// and preload rows, texture loading, script compilation, shader reload/cache tools).
+        /// Their lifetime belongs to the owning system: they cannot be dismissed from the
+        /// task list while active and are not removed by "Clear completed".
+        /// </summary>
+        public bool IsAutomatic { get; internal set; }
+
+        /// <summary>True when the user may dismiss this task with the trash button.</summary>
+        public bool CanUserRemove => !IsAutomatic;
+
+        /// <summary>
         /// True when the work is one blocking call that cannot report progress (a
         /// shader compile, for example). The UI animates the bar instead of showing a
         /// value that would not move until the call returns.

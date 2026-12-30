@@ -165,7 +165,10 @@ namespace DivisionEngine.Rendering
                     if (oceanSpectrumDisp[cascade] is null || oceanSpectrumSurf[cascade] is null) return false;
                 }
 
-                DivisionShader shader = GetShader(typeof(OceanSpectrumFftShader));
+                // Compiled on a background worker by the first-frame preflight; if a reload
+                // removed it, skip generation rather than compiling inside the frame.
+                DivisionShader? shader = GetCachedShader(typeof(OceanSpectrumFftShader));
+                if (shader is null) return false;
                 int buildKernel = shader.FindKernel("BuildSpectrum");
                 int rowsKernel = shader.FindKernel("FftRows");
                 int colsKernel = shader.FindKernel("FftColumns");

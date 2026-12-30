@@ -14,12 +14,13 @@ using System.Reflection;
 namespace DivisionEngine.Editor.Systems
 {
     /// <summary>
-    /// Finds every <see cref="ShaderAttribute"/> struct in the loaded engine assemblies.
+    /// Finds every engine <see cref="ShaderAttribute"/> struct in the loaded assemblies,
+    /// excluding test/probe shaders that are compiled explicitly by their tests.
     /// </summary>
     internal static class ShaderDiscovery
     {
         /// <summary>
-        /// Every non-generic shader struct known to the process, ordered by name.
+        /// Every non-generic engine shader struct known to the process, ordered by name.
         /// </summary>
         public static List<Type> Discover()
         {
@@ -33,6 +34,11 @@ namespace DivisionEngine.Editor.Systems
             {
                 string name = assembly.GetName().Name ?? string.Empty;
                 if (!name.StartsWith("DivisionEngine", StringComparison.Ordinal)) continue;
+                // The editor assembly's [Shader] structs are test-only probes (the CLI
+                // compute probes and TerrainTest.TerrainMaterialProbe). They are compiled
+                // explicitly by their tests and must not be preloaded or reloaded with the
+                // engine shaders.
+                if (string.Equals(name, "DivisionEngine.Editor", StringComparison.Ordinal)) continue;
 
                 Type[] candidates;
                 try
@@ -52,6 +58,10 @@ namespace DivisionEngine.Editor.Systems
                     // their shader model requirements differ (SM 6.5 / work graphs).
                     if (type.GetCustomAttribute<FeatureProbeAttribute>() is not null) continue;
                     if (type.GetCustomAttribute<System.Runtime.CompilerServices.CompilerGeneratedAttribute>() is not null) continue;
+                    // Core's OceanWaveProbe is a CPU/GPU parity probe compiled explicitly by
+                    // the ocean-wave CLI test; it is not a rendering shader, so keep it out of
+                    // the background preload/reload sweep like the editor probes above.
+                    if (string.Equals(type.FullName, "DivisionEngine.Rendering.Ocean.OceanWaveProbe", StringComparison.Ordinal)) continue;
                     types.Add(type);
                 }
             }

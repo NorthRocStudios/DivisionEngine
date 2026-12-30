@@ -63,8 +63,22 @@ namespace DivisionEngine.Editor.Systems
 
             IReadOnlyList<ShaderCompileSnapshot> active = ShaderCompileMonitor.Snapshot();
 
-            if (tasks.Count > 0) RemoveFinished(active);
-            foreach (ShaderCompileSnapshot snapshot in active) Report(snapshot);
+            // Ignore compiles from a superseded optimization level. A worker that was already
+            // inside translation when the setting changed can still emit new kernel log lines
+            // after Reset(); its flags no longer match the live setting, so it never becomes a
+            // task row. (The shader model is not part of the compiler log; a generation bump in
+            // ShaderCompileMonitor plus the preload worker's own generation check cover that.)
+            string defaultFlags = RenderPipeline.ResolveDefaultShaderFlags().ToString();
+            string sdfFlags = RenderPipeline.ResolveShaderFlags(typeof(SDFShader3D)).ToString();
+            List<ShaderCompileSnapshot> current = [];
+            foreach (ShaderCompileSnapshot snapshot in active)
+            {
+                string expected = snapshot.Shader == nameof(SDFShader3D) ? sdfFlags : defaultFlags;
+                if (snapshot.Flags == expected) current.Add(snapshot);
+            }
+
+            if (tasks.Count > 0) RemoveFinished(current);
+            foreach (ShaderCompileSnapshot snapshot in current) Report(snapshot);
         }
 
         private void RemoveFinished(IReadOnlyList<ShaderCompileSnapshot> active)
@@ -86,10 +100,27 @@ namespace DivisionEngine.Editor.Systems
             {
                 EditorTask task = tasks[key];
                 EditorTaskManager.Complete(task.Id);
-                EditorTaskManager.Remove(task.Id);
+                EditorTaskManager.Remove(task.Id, force: true);
                 tasks.Remove(key);
                 lastWholeSecond.Remove(key);
             }
+        }
+
+        /// <summary>
+        /// Drops every compile row and starts a new tracking epoch in the monitor. Called
+        /// when the shader model/optimization changes or the cache is cleared, so tasks for
+        /// obsolete compiles disappear immediately instead of lingering until the detached
+        /// DXC call returns, and their completion cannot clear a newer compile's row.
+        /// </summary>
+        internal static void Reset()
+        {
+            ShaderCompileMonitor.ResetActiveCompiles();
+
+            foreach (EditorTask task in tasks.Values)
+                EditorTaskManager.Remove(task.Id, force: true);
+
+            tasks.Clear();
+            lastWholeSecond.Clear();
         }
 
         /// <summary>Compiles shorter than this are cache hits or small shaders; showing them would flicker.</summary>
@@ -110,7 +141,10 @@ namespace DivisionEngine.Editor.Systems
                         : "Compiling with DXC",
                     0f,
                     MaterialIconKind.Texture,
-                    indeterminate: true);
+                    indeterminate: true,
+                    automatic: true,
+                    sortOrder: 1,
+                    sortKey: SortKey(snapshot));
                 tasks[key] = task;
                 lastWholeSecond[key] = -1;
             }
@@ -167,6 +201,16 @@ namespace DivisionEngine.Editor.Systems
             => snapshot.Phase == ShaderCompilePhase.PipelineState
                 ? snapshot.Shader + "|#pso"
                 : snapshot.Shader + "|" + snapshot.Kernel;
+
+        /// <summary>
+        /// Display order for compile rows: shader name, then DXC kernels before the
+        /// pipeline-state row, then kernel name. Mirrors <see cref="ShaderCompileMonitor"/>'s
+        /// snapshot order so rows keep the same position regardless of which kernel started
+        /// or finished first (DXC compiles the kernels in parallel).
+        /// </summary>
+        private static string SortKey(ShaderCompileSnapshot snapshot)
+            => snapshot.Shader + "|" + (int)snapshot.Phase + "|" +
+               (snapshot.Phase == ShaderCompilePhase.PipelineState ? "#pso" : snapshot.Kernel);
 
         private static string FormatElapsed(double seconds)
         {

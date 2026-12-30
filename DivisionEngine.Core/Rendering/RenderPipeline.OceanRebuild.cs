@@ -99,6 +99,10 @@ namespace DivisionEngine.Rendering
 
             OceanSettings? ocean = GetActiveOceanSettings();
             if (ocean is null || Context is null) return false;
+            // Compiled on a background worker by the first-frame preflight; if a reload
+            // removed it, skip the ocean rather than compiling inside the frame.
+            DivisionShader? shader = GetCachedShader(typeof(OceanSeascapeShader));
+            if (shader is null) return false;
 
             // Checkerboard parity is shared with SDF: dispatch half the columns on the same
             // (frameIndex & 1) parity and touch only those pixels. The snapshots stay full
@@ -258,7 +262,6 @@ namespace DivisionEngine.Rendering
             bool foamStateValid = PrepareOceanFoamState(worldData, ocean, setup, seaState,
                 foamCoverageGate, frameIndex, timedCapture);
 
-            DivisionShader shader = GetShader(typeof(OceanSeascapeShader));
             shader.SetFloat("width", texWidth);
             shader.SetFloat("height", texHeight);
             shader.SetFloat("aspect", texWidth / (float)texHeight);

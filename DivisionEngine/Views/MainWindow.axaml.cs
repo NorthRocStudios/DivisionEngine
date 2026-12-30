@@ -755,8 +755,10 @@ namespace DivisionEngine.Editor
                 container.Children.Add(taskBorder);
             }
 
-            // Add clear completed section
-            List<EditorTask> completedTasks = [.. tasks.Where(t => t.Progress >= 1)];
+            // Add clear completed section. Automatic tasks (shader compile/preload,
+            // texture loading, script compilation) belong to their owning system and are
+            // never cleared by the user; only manually dismissible completed tasks count.
+            List<EditorTask> completedTasks = [.. tasks.Where(t => t.Progress >= 1 && t.CanUserRemove)];
             if (completedTasks.Count > 0)
             {
                 Button clearButton = new Button
@@ -767,7 +769,7 @@ namespace DivisionEngine.Editor
                 clearButton.Click += (s, e) =>
                 {
                     List<EditorTask> currentTasks = [.. EditorTaskManager.GetAll()];
-                    IEnumerable<EditorTask> toRemove = [.. currentTasks.Where(t => t.Progress >= 1)];
+                    IEnumerable<EditorTask> toRemove = [.. currentTasks.Where(t => t.Progress >= 1 && t.CanUserRemove)];
                     foreach (EditorTask task in toRemove) EditorTaskManager.Remove(task.Id);
                     flyout.Hide();
                 };
@@ -825,29 +827,36 @@ namespace DivisionEngine.Editor
                 Classes = { "main-task-name" },
             };
             Grid.SetColumn(nameText, 0);
-            MaterialIcon removeIcon = new MaterialIcon
-            {
-                Kind = MaterialIconKind.Delete,
-                Classes = { "main-task-remove-icon" },
-                Foreground = Brushes.Gray,
-            };
-            Button removeButton = new Button
-            {
-                Content = removeIcon,
-                Classes = { "main-task-remove" },
-                Tag = task.Id,
-            };
-            removeButton.PointerEntered += (s, e) => removeIcon.Foreground = Brushes.White;
-            removeButton.PointerExited += (s, e) => removeIcon.Foreground = Brushes.Gray;
-            removeButton.Click += (s, e) =>
-            {
-                if (removeButton.Tag is Guid taskId) EditorTaskManager.Remove(taskId);
-                e.Handled = true;
-            };
-            Grid.SetColumn(removeButton, 1);
-
             nameContainer.Children.Add(nameText);
-            nameContainer.Children.Add(removeButton);
+            if (task.CanUserRemove)
+            {
+                MaterialIcon removeIcon = new MaterialIcon
+                {
+                    Kind = MaterialIconKind.Delete,
+                    Classes = { "main-task-remove-icon" },
+                    Foreground = Brushes.Gray,
+                };
+                Button removeButton = new Button
+                {
+                    Content = removeIcon,
+                    Classes = { "main-task-remove" },
+                    Tag = task.Id,
+                };
+                removeButton.PointerEntered += (s, e) => removeIcon.Foreground = Brushes.White;
+                removeButton.PointerExited += (s, e) => removeIcon.Foreground = Brushes.Gray;
+                removeButton.Click += (s, e) =>
+                {
+                    if (removeButton.Tag is Guid taskId) EditorTaskManager.Remove(taskId);
+                    e.Handled = true;
+                };
+                Grid.SetColumn(removeButton, 1);
+                nameContainer.Children.Add(removeButton);
+            }
+            else
+            {
+                // Automatic tasks have no trash button; let the name use the full row.
+                Grid.SetColumnSpan(nameText, 2);
+            }
             Grid.SetColumn(nameContainer, 1);
             Grid.SetRow(nameContainer, 0);
 

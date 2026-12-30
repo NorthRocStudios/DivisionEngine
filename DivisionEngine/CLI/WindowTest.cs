@@ -9,6 +9,8 @@ using Avalonia;
 using Avalonia.Layout;
 using DivisionEngine.Editor.Controls;
 using DivisionEngine.Editor.Settings;
+using DivisionEngine.Editor.Systems;
+using DivisionEngine.Editor.Tasks;
 using DivisionEngine.Editor.ViewModels;
 using DivisionEngine.Editor.Windowing;
 using DivisionEngine.Nodes;
@@ -79,6 +81,9 @@ namespace DivisionEngine.Editor
             Check("Euler rotation control round-trips quaternions", EulerRotationControlRoundTrip);
             Check("node graph zoom reaches five percent", NodeGraphZoomRange);
             Check("polymorphic math ports report their resolved type", MathPortTypeDisplay);
+            Check("task list order is deterministic with compile rows sorted after aggregate tasks", TaskListOrdering);
+            Check("automatic tasks cannot be cleared through user paths", AutomaticTaskRemoval);
+            Check("background shader preload covers ocean and cloud shaders", PreloadCoversOceanAndCloud);
 
             Console.WriteLine($"windowtest: {passed} passed, {failed} failed");
             DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
@@ -109,6 +114,99 @@ namespace DivisionEngine.Editor
                 return ($"math input displays '{input.TypeName}' instead of Vector3");
             if (output.Kind != NodeValueKind.Vector3)
                 return ($"math output colour kind is {output.Kind} instead of Vector3");
+            return null;
+        }
+
+        private static string? TaskListOrdering()
+        {
+            EditorTask preload = EditorTaskManager.Create("Test Preload", "aggregate", 0f, automatic: true);
+            EditorTask manual = EditorTaskManager.Create("Test Manual", "manual", 0f);
+            EditorTask compileB = EditorTaskManager.Create("Compiling B", "kernel", 0f,
+                automatic: true, sortOrder: 1, sortKey: "BShader|0|Execute");
+            EditorTask compileA = EditorTaskManager.Create("Compiling A", "kernel", 0f,
+                automatic: true, sortOrder: 1, sortKey: "AShader|0|Execute");
+            try
+            {
+                List<Guid> order = [.. EditorTaskManager.GetAll().Select(t => t.Id)];
+                int preloadIndex = order.IndexOf(preload.Id);
+                int manualIndex = order.IndexOf(manual.Id);
+                int compileAIndex = order.IndexOf(compileA.Id);
+                int compileBIndex = order.IndexOf(compileB.Id);
+
+                if (preloadIndex < 0 || manualIndex < 0 || compileAIndex < 0 || compileBIndex < 0)
+                    return "a created task is missing from GetAll()";
+                if (preloadIndex >= manualIndex)
+                    return "aggregate tasks should stay in creation order";
+                if (compileAIndex >= compileBIndex)
+                    return "compile rows should be sorted by their stable sort key, not creation order";
+                if (manualIndex >= compileAIndex)
+                    return "compile rows should sort after aggregate tasks";
+
+                // A second read must return the exact same order (the dictionary order alone
+                // is arbitrary and was what made rows jump around).
+                List<Guid> again = [.. EditorTaskManager.GetAll().Select(t => t.Id)];
+                if (!order.SequenceEqual(again)) return "task order is not stable between reads";
+                return null;
+            }
+            finally
+            {
+                EditorTaskManager.Remove(preload.Id, force: true);
+                EditorTaskManager.Remove(manual.Id);
+                EditorTaskManager.Remove(compileA.Id, force: true);
+                EditorTaskManager.Remove(compileB.Id, force: true);
+            }
+        }
+
+        private static string? AutomaticTaskRemoval()
+        {
+            EditorTask automatic = EditorTaskManager.Create("Test Automatic", "auto", 0f, automatic: true);
+            EditorTask manual = EditorTaskManager.Create("Test Removable", "manual", 0f);
+            try
+            {
+                if (automatic.CanUserRemove) return "automatic task reports CanUserRemove";
+                if (!manual.CanUserRemove) return "manual task reports non-removable";
+
+                EditorTaskManager.Complete(automatic.Id);
+                if (EditorTaskManager.Remove(automatic.Id))
+                    return "an automatic task was removed without owner force";
+                if (!EditorTaskManager.TaskExists(automatic.Id))
+                    return "refused removal still removed the automatic task";
+
+                if (!EditorTaskManager.Remove(automatic.Id, force: true))
+                    return "the owner could not force-remove its automatic task";
+
+                EditorTaskManager.Complete(manual.Id);
+                if (!EditorTaskManager.Remove(manual.Id))
+                    return "a completed manual task could not be removed";
+                return null;
+            }
+            finally
+            {
+                EditorTaskManager.Remove(automatic.Id, force: true);
+                EditorTaskManager.Remove(manual.Id);
+            }
+        }
+
+        private static string? PreloadCoversOceanAndCloud()
+        {
+            List<string> names = [.. ShaderPreloadSystem.GetPreloadPlan().Select(t => t.Name)];
+            string[] required =
+            [
+                "OceanSeascapeShader", "OceanSpectrumFftShader", "OceanFluidInitParticlesShader",
+                "OceanFluidRenderShader", "OceanFluidSdfScatterShader", "OceanFluidSdfFinalizeShader",
+                "CloudNoiseShader", "SkyDetailShader", "AtmosphereLutsShader",
+                "SunShaftMaskShader", "SunShaftBlurShader", "SunShaftCompositeShader",
+            ];
+            foreach (string shader in required)
+                if (!names.Contains(shader, StringComparer.Ordinal))
+                    return $"background preload is missing {shader}";
+
+            if (names.Contains("SDFShader3D", StringComparer.Ordinal))
+                return "SDFShader3D is owned by the renderer and must stay out of the preload";
+            if (names.Contains("DsdfPreviewShader", StringComparer.Ordinal))
+                return "DsdfPreviewShader is hand-written HLSL and must stay out of the preload";
+            if (names.Any(n => n.EndsWith("Probe", StringComparison.Ordinal)))
+                return "editor test probes leaked into the background preload";
             return null;
         }
 

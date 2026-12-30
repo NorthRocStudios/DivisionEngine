@@ -5,9 +5,11 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
+using DivisionEngine.Components;
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
 using DivisionEngine.Rendering.Atmosphere;
+using DivisionEngine.Rendering.Ocean;
 using DivisionEngine.Systems;
 
 namespace DivisionEngine.Rendering
@@ -543,6 +545,112 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
+        /// Requests the heavy atmosphere, cloud, sun-shaft, sky-detail and ocean shaders a
+        /// frame will use on background workers before the frame takes <see cref="SyncLock"/>.
+        /// The same gates as the passes decide what is requested; the passes themselves only
+        /// bind already-installed shaders (<see cref="GetCachedShader"/>), so a cold first
+        /// frame never stalls the editor or the render lock inside DXC. Returns true when every
+        /// requested shader is installed; false means skip this frame (editor) or keep waiting
+        /// (headless).
+        /// </summary>
+        private bool EnsureAtmosphereAndOceanShadersReady(SDFWorldDTO worldData, int texWidth, int texHeight)
+        {
+            // Every heavy pass in this set is Procedural-sky only; Solid/Gradient/HDRI frames
+            // keep their existing synchronous path for the small post-processing shaders.
+            if (worldData.skyType != (int)Components.Environment.SkyType.Procedural) return true;
+
+            ShaderFlags flags = ResolveDefaultShaderFlags();
+            bool allReady = true;
+            void Require(Type shaderType)
+            {
+                if (!EnsureShaderReady(shaderType, flags)) allReady = false;
+            }
+
+            // The LUTs rebuild every frame; the cloud noise volumes build once on the first
+            // procedural frame, independently of whether clouds are enabled.
+            Require(typeof(AtmosphereLutsShader));
+            if (!cloudNoiseBuilt) Require(typeof(CloudNoiseShader));
+            if (IsOrbitalView(worldData)) return allReady; // orbital sky shares the LUT shader
+
+            // Mirrors the sky-detail call site (debug views, CTSS debug views and ocean debug
+            // views replace or bypass the composite) without allocating frame targets.
+            bool skyDetailWillRun = CurrentDebugMode == DebugMode.None && OceanDebugView == 0 &&
+                !OceanFluidAovActive;
+            if (skyDetailWillRun)
+            {
+                var (camera, _, _) = FindPostProcessCamera();
+                bool ctssDebugView = camera is { enableCtss: true } &&
+                    (camera.debugCTSS == Camera.AntiAliasingDebugMode.CtssSamples ||
+                     camera.debugCTSS == Camera.AntiAliasingDebugMode.CtssCoverage);
+                skyDetailWillRun = !ctssDebugView;
+            }
+            if (skyDetailWillRun)
+            {
+                Require(typeof(SkyDetailShader));
+                if (SunShaftsEligible(worldData, texWidth, texHeight, out _))
+                {
+                    Require(typeof(SunShaftMaskShader));
+                    Require(typeof(SunShaftBlurShader));
+                    Require(typeof(SunShaftCompositeShader));
+                }
+            }
+
+            // Same eligibility as OceanPassEnabled, without its render-target checks (the
+            // first preflight runs before the frame targets are allocated).
+            if (OceanPassEligible(worldData))
+            {
+                // The ocean pass owns the spectral FFT generation and the optional
+                // persistent foam state, so request those with the surface shader.
+                Require(typeof(OceanSeascapeShader));
+                Require(typeof(OceanSpectrumFftShader));
+                Components.OceanSettings? ocean = GetActiveOceanSettings();
+                if (ocean is not null && ocean.oceanFoamState && ocean.oceanFoam > 0f &&
+                    OceanFoamStateResolutionFor(ocean.oceanQuality) > 0)
+                    Require(typeof(OceanFoamStateShader));
+                // Opt-in FLIP/APIC Ocean Fluid: its solver and liquid pass compile their own
+                // shader set inside the ocean pass, so request it here too rather than
+                // letting an enabled fluid scene stall the first frame in DXC.
+                if (ocean is { oceanFluidEnabled: true })
+                {
+                    foreach (Type fluidShader in OceanFluidFirstFrameShaders) Require(fluidShader);
+                }
+            }
+            return allReady;
+        }
+
+        /// <summary>
+        /// The Ocean Fluid shader set (solver, feedback transport, SDF build and liquid
+        /// pass). Requested on background workers by the first-frame preflight when the
+        /// active ocean has Ocean Fluid enabled; the simulation passes themselves keep their
+        /// <see cref="GetShader"/> fallbacks for late re-enables and reloads.
+        /// </summary>
+        private static readonly Type[] OceanFluidFirstFrameShaders =
+        [
+            typeof(OceanFluidOuterShader),
+            typeof(OceanFluidInitParticlesShader),
+            typeof(OceanFluidClearShader),
+            typeof(OceanFluidP2GShader),
+            typeof(OceanFluidAnalyzeShader),
+            typeof(OceanFluidDivergenceShader),
+            typeof(OceanFluidPcgShader),
+            typeof(OceanFluidPcgFinalizeShader),
+            typeof(OceanFluidProjectShader),
+            typeof(OceanFluidParticleUpdateShader),
+            typeof(OceanFluidSdfScatterShader),
+            typeof(OceanFluidSdfFinalizeShader),
+            typeof(OceanFluidInjectShader),
+            typeof(OceanFluidFeedbackClearShader),
+            typeof(OceanFluidFeedbackPrepareShader),
+            typeof(OceanFluidFeedbackScatterShader),
+            typeof(OceanFluidFeedbackDriveShader),
+            typeof(OceanFluidFeedbackWaveShader),
+            typeof(OceanFluidFeedbackSurfaceShader),
+            typeof(OceanFluidRenderShader),
+            typeof(OceanFluidDebugSliceShader),
+            typeof(OceanFluidDebugOverlayShader),
+        ];
+
+        /// <summary>
         /// Builds the transmittance, multiple-scattering, sky-view and aerial-perspective
         /// LUTs for the active environment when it uses the Procedural sky type.
         /// </summary>
@@ -574,7 +682,10 @@ namespace DivisionEngine.Rendering
             if (worldData.skyType != (int)Components.Environment.SkyType.Procedural)
                 return false;
 
-            DivisionShader shader = GetShader(typeof(AtmosphereLutsShader));
+            // Compiled on a background worker by the first-frame preflight; if a reload
+            // removed it, skip the LUT build rather than compiling inside the frame.
+            DivisionShader? shader = GetCachedShader(typeof(AtmosphereLutsShader));
+            if (shader is null) return false;
             Components.Environment? env = GetActiveAtmosphereEnvironment();
             if (atmosphereDummyLut != null)
             {
@@ -651,7 +762,10 @@ namespace DivisionEngine.Rendering
             cloudLayersBuffer.SetData(cloudLayerData);
             if (!cloudNoiseBuilt)
             {
-                DivisionShader noiseShader = GetShader(typeof(CloudNoiseShader));
+                // Compiled on a background worker by the first-frame preflight; if a reload
+                // removed it, skip the LUT build rather than compiling inside the frame.
+                DivisionShader? noiseShader = GetCachedShader(typeof(CloudNoiseShader));
+                if (noiseShader is null) return false;
                 noiseShader.SetRWTexture3D("baseNoise", cloudBaseNoiseVolume);
                 noiseShader.SetRWTexture3D("detailNoise", cloudDetailNoiseVolume);
                 noiseShader.SetRWTexture3D("wispNoise", cloudWispNoiseVolume);
@@ -901,28 +1015,28 @@ namespace DivisionEngine.Rendering
             GpuTimingCapture? gpuTiming = null)
         {
             if (Context == null || atmosphereCompositeTex == null || depthNormalsTex == null) return false;
-            Components.Environment? env = GetActiveAtmosphereEnvironment();
-            float strength = env?.sunShaftStrength ?? 0f;
-            if (strength <= 0f) return false;
+            if (!SunShaftsEligible(worldData, texWidth, texHeight, out float strength)) return false;
 
-            float3 sunDir = math.normalize(worldData.mainLightDir + new float3(1e-6f, 1e-6f, 1e-6f));
-            float z = math.dot(sunDir, worldData.camForward);
-            if (z <= 1e-4f) return false;                       // sun behind the camera
-            float aspect = texWidth / (float)texHeight;
-            float ndcX = math.dot(sunDir, worldData.camRight) / (z * aspect * worldData.camScreenDist);
-            float ndcY = math.dot(sunDir, worldData.camUp) / (z * worldData.camScreenDist);
-            if (math.abs(ndcX) > SunShaftScreenMarginNdc || math.abs(ndcY) > SunShaftScreenMarginNdc)
-                return false;                                   // sun far outside the screen margin
+            // The first-frame preflight compiles these on background workers; if a reload
+            // removed one, skip the shafts rather than compiling inside the frame.
+            DivisionShader? mask = GetCachedShader(typeof(SunShaftMaskShader));
+            DivisionShader? blur = GetCachedShader(typeof(SunShaftBlurShader));
+            DivisionShader? composite = GetCachedShader(typeof(SunShaftCompositeShader));
+            if (mask is null || blur is null || composite is null) return false;
 
             if (!EnsureSunShaftTargets(texWidth, texHeight) || sunShaftMaskTex == null ||
                 sunShaftBlurTex == null || sunShaftTex == null) return false;
 
+            float3 sunDir = math.normalize(worldData.mainLightDir + new float3(1e-6f, 1e-6f, 1e-6f));
+            float z = math.dot(sunDir, worldData.camForward);
+            float aspect = texWidth / (float)texHeight;
+            float ndcX = math.dot(sunDir, worldData.camRight) / (z * aspect * worldData.camScreenDist);
+            float ndcY = math.dot(sunDir, worldData.camUp) / (z * worldData.camScreenDist);
             int halfWidth = (texWidth + 1) / 2;
             int halfHeight = (texHeight + 1) / 2;
             float sunNdcU = ndcX * 0.5f + 0.5f;
             float sunNdcV = ndcY * 0.5f + 0.5f;
 
-            DivisionShader mask = GetShader(typeof(SunShaftMaskShader));
             mask.SetFloat("width", texWidth);
             mask.SetFloat("height", texHeight);
             mask.SetFloat("aspect", aspect);
@@ -938,7 +1052,6 @@ namespace DivisionEngine.Rendering
             TimedDispatch2D(gpuTiming, mask, mask.FindKernel("Execute"), halfWidth, halfHeight,
                 GpuTimingCapture.SlotSunShaftMask);
 
-            DivisionShader blur = GetShader(typeof(SunShaftBlurShader));
             blur.SetFloat("width", halfWidth);
             blur.SetFloat("height", halfHeight);
             blur.SetVector("sunScreen", new float2(sunNdcU * halfWidth, sunNdcV * halfHeight));
@@ -957,7 +1070,6 @@ namespace DivisionEngine.Rendering
             else if (System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_SUN_SHAFT_MASK") is "1" or "true")
                 debugView = 2;
 
-            DivisionShader composite = GetShader(typeof(SunShaftCompositeShader));
             composite.SetFloat("width", texWidth);
             composite.SetFloat("height", texHeight);
             composite.SetFloat("strength", strength);
@@ -972,6 +1084,27 @@ namespace DivisionEngine.Rendering
             composite.SetRWTexture2D("output", sunShaftTex);
             TimedDispatch2D(gpuTiming, composite, composite.FindKernel("Execute"), texWidth, texHeight,
                 GpuTimingCapture.SlotSunShaftComposite);
+            return true;
+        }
+
+        /// <summary>
+        /// Static sun-shaft gate (strength, sun in front of the camera, on-screen margin),
+        /// shared by the pass and the first-frame shader preflight. Target readiness is checked
+        /// by <see cref="RunSunShafts"/> itself.
+        /// </summary>
+        private bool SunShaftsEligible(SDFWorldDTO worldData, int texWidth, int texHeight, out float strength)
+        {
+            strength = GetActiveAtmosphereEnvironment()?.sunShaftStrength ?? 0f;
+            if (strength <= 0f) return false;
+
+            float3 sunDir = math.normalize(worldData.mainLightDir + new float3(1e-6f, 1e-6f, 1e-6f));
+            float z = math.dot(sunDir, worldData.camForward);
+            if (z <= 1e-4f) return false;                       // sun behind the camera
+            float aspect = texWidth / (float)texHeight;
+            float ndcX = math.dot(sunDir, worldData.camRight) / (z * aspect * worldData.camScreenDist);
+            float ndcY = math.dot(sunDir, worldData.camUp) / (z * worldData.camScreenDist);
+            if (math.abs(ndcX) > SunShaftScreenMarginNdc || math.abs(ndcY) > SunShaftScreenMarginNdc)
+                return false;                                   // sun far outside the screen margin
             return true;
         }
         private static int ComputeCloudHistorySignature(SDFWorldDTO w, Components.Environment? env,
@@ -1045,7 +1178,8 @@ namespace DivisionEngine.Rendering
             if (!EnsureAtmosphereCompositeTarget(texWidth, texHeight) || atmosphereCompositeTex == null)
                 return false;
 
-            DivisionShader shader = GetShader(typeof(SkyDetailShader));
+            DivisionShader? shader = GetCachedShader(typeof(SkyDetailShader));
+            if (shader is null) return false;
             // Kernel discovery: the original full-res TraceClouds/ResolveClouds stay
             // untouched (byte-identical scale 1); TraceCloudsHalf/ResolveCloudsHalf are new.
             int traceKernel = shader.FindKernel("TraceClouds");
@@ -1344,7 +1478,8 @@ namespace DivisionEngine.Rendering
             ResetCloudHistoryState();
             if (!EnsureAtmosphereCompositeTarget(texWidth, texHeight) || atmosphereCompositeTex == null)
                 return false;
-            DivisionShader shader = GetShader(typeof(AtmosphereLutsShader));
+            DivisionShader? shader = GetCachedShader(typeof(AtmosphereLutsShader));
+            if (shader is null) return false;
             shader.SetTexture2D("transmittanceLutRead", atmosphereTransmittanceLut);
             shader.SetTexture2D("multiScatterLutRead", atmosphereMultiScatterLut);
             // The original RW LUT fields are still bound from the build dispatch. D3D12

@@ -29,20 +29,25 @@ used; those builds define `DIVISIONCOMPUTE_PACKAGED`, which keeps the cloud samp
 manual 8-load trilinear path while every other API (including the async colour readback, the
 fluid `Texture3D` sampling and the ocean-fluid atomics) comes from the package just as it does
 from the sibling checkout. Force that path locally with `-p:UsePackagedDivisionCompute=true` (it
-also uses the NuGet shader generator).
+also uses the NuGet shader generator). The 1.0.0 package has no lazy pipeline-state API, so
+packaged builds keep the SDF shader's pipeline states eager.
 
 The first launch can look like a hang while the shader cache warms up. It isn't. DXC compile
 time depends on the **Shader Optimization Level** selected in Settings ▸ Engine Settings
-(default **O2**): on the development machine the six SDF kernels now take about 5.5 minutes
-at O2 (a few minutes at Od; before the DSDF outline/scalar-stack fix O2 took about five
-minutes). D3D12 pipeline-state (PSO) creation is a separate driver cost on first use: a
-cold O2 build of the six SDF kernels now takes about 5.8 minutes serial, or ~3.5 minutes
-with the default memory-budgeted parallel PSO scheduler (workers auto, measured 6,000 MB
-budget, measured launch order; the log prints the effective budget and worker count after
-the free-RAM clamp). It was ~12 minutes and peaked around 15 GB private before
-the shader shrank from 10.5 MB to 2.9 MB of DXIL). Later runs hit the driver's DXCache (per
-executable) and create all six in ~60 ms. The editor task list shows each DXC kernel and
-the driver pipeline-state phase, so the wait is visible.
+(default **O2**): on the development machine the six SDF kernels now take about 108 s wall
+at O2 (the trimmed shader is 2.82 MB of DXIL across the six kernels; before the 2026-12
+size trim it was 5.21 MB and ~421 s). D3D12 pipeline-state (PSO) creation is a separate
+driver cost on first use: a cold O2 build of all six SDF kernels takes about 42 s with the
+default memory-budgeted parallel PSO scheduler (workers auto, measured 6,000 MB budget; the
+log prints the effective budget and worker count after the free-RAM clamp), down from
+~341 s before the trim. The SDF shader now creates pipeline states lazily: the renderer
+prepares only the kernels a frame dispatches on a background worker and skips frames until
+they are ready, so a scene without CTSS, reflection or refraction never pays for those
+kernels. The heavy atmosphere, cloud, sun-shaft, sky-detail and ocean shaders are also
+compiled on background workers before the first frame, then the background preload warms
+the rest of the shader cache. Later runs hit the driver's DXCache (per executable) and
+create all six in ~60 ms. The editor task list shows each DXC kernel and the driver
+pipeline-state phase, so the wait is visible.
 O2 is the default; it is also ~1.5x faster than the old FXC/D3D11 path at 1280x720.
 
 Keep the shader model at **cs_6_0** unless a shader specifically needs a newer model: on this
@@ -73,6 +78,7 @@ DivisionEngine.Editor.exe --cli arealighttest # area light soft shadows
 DivisionEngine.Editor.exe --cli shadowtest
 DivisionEngine.Editor.exe --cli nodetest      # node graph evaluation
 DivisionEngine.Editor.exe --cli primitivetest # SDF primitive components, including ellipsoid, hex prism and link
+DivisionEngine.Editor.exe --cli repetitiontest # generic SDF domain repetition components (box / rotational, primitives + DSDF)
 DivisionEngine.Editor.exe --cli geometrytest  # DSDF format + Geometry Editor (nodes, graph import/export, preview)
 DivisionEngine.Editor.exe --cli windowtest    # dock layouts, built-in presets, custom layouts
 DivisionEngine.Editor.exe --cli worldtest     # world assets, save state and the World window
@@ -188,7 +194,7 @@ kernel can reach. The six kernels compile in parallel.
 | `ExecuteRefraction` | transmission through glass to the surface behind it | the G-buffer the primary wrote | `refractionTexture` |
 | `ExecuteEdge` | CTSS: cone-traces each pixel and reconstructs the sub-pixel silhouette crossing it | world, objects | `edgeMaskWrite` (coverage, screen-space edge direction, depth) |
 | `ExecuteSer` | CTSS: sub-pixel edge reconstruction (internal edges) | the G-buffer the primary wrote, world, objects, lights | `outputTexture` |
-| `ExecuteDebug` | debug views 1-9, 11-15 and 17-18 built from the G-buffer and final step counts | the G-buffer, final `primaryPosition.w`, texture metadata | `outputTexture` |
+| `ExecuteDebug` | debug views 1-9, 11-15, 17-23 and 33-36 built from the G-buffer and final step counts | the G-buffer, final `primaryPosition.w`, texture metadata | `outputTexture` |
 
 CTSS stages: `ExecuteEdge` classifies every pixel and writes a coverage plus a screen-space
 edge direction; `Execute` then shades the 2x2 grid on pixels the reconstructed silhouette
@@ -197,8 +203,8 @@ second, crease-placed sample into fully covered pixels. CTSS is resolved by thes
 dispatches rather than inside `Execute` for a measured reason: under the old FXC backend
 adding a second primary trace call site to `Execute` raised its compile time from ~111 s to
 over 12 minutes. The separate kernels keep each graph smaller and compile in parallel; with
-DXC the whole six-kernel struct compiles in roughly 6 minutes wall at O2 on the development
-machine (360.8 s measured for the terrain-rewrite shader on 2026-12-28).
+DXC the whole six-kernel struct compiles in about 108 s wall at O2 on the development machine
+after the 2026-12 size trim (it was 360.8 s on 2026-12-28 for the terrain-rewrite shader).
 `RenderPipeline.CtssSerEnabled`
 (`--cli ... --no-ser`) toggles the SER stage for A/B comparisons.
 

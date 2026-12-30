@@ -16,7 +16,7 @@ namespace DivisionEngine.Components.SDFs.Effects
     {
         public enum ShadowType
         {
-            Hard = 0, Soft = 1, Colored = 2, Caustic = 3,
+            Hard = 0, Soft = 1, Colored = 2,
         }
 
         /// <summary>

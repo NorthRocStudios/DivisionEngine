@@ -201,6 +201,15 @@ namespace DivisionEngine.Rendering
         /// </summary>
         private static void WorldBounds(SDFObjectDTO obj, out float3 center, out float3 halfExtent)
         {
+            // Repeated objects have a widened culling sphere covering every copy; the
+            // base primitive extents would draw only one cell. Infinite repetition is
+            // filtered out by DrawBoundingBoxes (1e9 radius).
+            if (obj.repetitionParams.w > 0.5f)
+            {
+                center = obj.bounds.xyz;
+                halfExtent = new float3(math.max(obj.bounds.w, 0.001f));
+                return;
+            }
             LocalBounds(obj, out float3 localCenter, out float3 localHalf);
             float3 invScale = new float3(
                 math.max(obj.scaling.x, 1e-5f),

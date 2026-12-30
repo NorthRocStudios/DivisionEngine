@@ -46,7 +46,8 @@ namespace DivisionEngine.Rendering
             TerrainLod = 19, AmbientOcclusionBreakdown = 20,
             SecondaryRayDiagnostics = 21, TriplanarWeights = 22,
             NormalMapInfluence = 23,
-            // DSDF bounds diagnostics (24..32 stay reserved for the counter modes).
+            // DSDF bounds diagnostics. Modes 24..32 were the retired counter modes; keep
+            // the gap so persisted mode numbers stay stable.
             DsdfCertification = 33,
             DsdfLeafMask = 34,
             BoundCandidates = 35,
@@ -387,13 +388,15 @@ namespace DivisionEngine.Rendering
         private readonly Dictionary<Type, DivisionShader> shaders = [];
 
         /// <summary>
-        /// One in-flight shader build: the DXC compile plus D3D12 shader/pipeline-state
-        /// creation, both on a worker thread. Creating the pipeline states for the large
-        /// SDF shader can take minutes in the driver, so it must run together with the
-        /// compile off the render thread (and off <see cref="SyncLock"/>); only
-        /// installing the finished shader in <see cref="shaders"/> happens on the render
-        /// thread. Meanwhile the renderer skips frames instead of stalling the pipeline
-        /// (and any UI thread waiting on <see cref="SyncLock"/>).
+        /// One in-flight shader build: the DXC compile plus D3D12 shader creation (and, for
+        /// eager shaders, pipeline-state creation), all on a worker thread. Creating the
+        /// pipeline states for the large SDF shader can take minutes in the driver, so it
+        /// runs off the render thread (and off <see cref="SyncLock"/>); for the lazy SDF
+        /// shader the pipeline states are prepared afterwards by
+        /// <see cref="EnsurePipelineStatesReady"/> on its own worker. Only installing the
+        /// finished shader in <see cref="shaders"/> happens on the render thread. Meanwhile
+        /// the renderer skips frames instead of stalling the pipeline (and any UI thread
+        /// waiting on <see cref="SyncLock"/>).
         /// </summary>
         private sealed class ShaderBuild
         {
@@ -415,7 +418,7 @@ namespace DivisionEngine.Rendering
             /// <summary>
             /// Set under <see cref="SyncLock"/> just before the worker calls
             /// <c>Context.CreateShader</c>. Teardown keeps the context alive until that
-            /// call (and the pipeline-state creation it performs) has returned.
+            /// call (and the pipeline-state creation an eager shader performs) has returned.
             /// </summary>
             public bool PipelineStateStarted { get; set; }
 
@@ -425,6 +428,49 @@ namespace DivisionEngine.Rendering
 
         private readonly Dictionary<Type, ShaderBuild> pendingShaderCompiles = [];
         private readonly HashSet<Type> failedShaderCompiles = [];
+
+#if !DIVISIONCOMPUTE_PACKAGED
+        /// <summary>
+        /// One in-flight lazy pipeline-state preparation batch (see
+        /// <see cref="EnsurePipelineStatesReady"/>). The SDF shader creates its per-kernel
+        /// pipeline states only after the frame's dispatch gates are known, so the driver's
+        /// multi-minute JIT still runs off the render thread while the editor skips frames.
+        /// Detach/dispose handling mirrors <see cref="ShaderBuild"/>: reload and device
+        /// teardown never dispose a shader while a worker is inside
+        /// <c>CreateComputePipelineState</c>.
+        /// </summary>
+        private sealed class PipelineStatePrepare
+        {
+            public required Type ShaderType { get; init; }
+            public required DivisionShader Shader { get; init; }
+            public required int[] KernelIndices { get; init; }
+            public required string Flags { get; init; }
+            public required long StartedTicks { get; init; }
+            public required int ColdBefore { get; init; }
+
+            /// <summary>The worker task; assigned immediately after construction.</summary>
+            public Task Task { get; set; } = null!;
+
+            /// <summary>
+            /// Set under <see cref="SyncLock"/> when the cache drops the shader (reload,
+            /// device recovery or shutdown). The worker is allowed to finish; the shader is
+            /// disposed once it returns.
+            /// </summary>
+            public volatile bool Detached;
+
+            /// <summary>Guards exactly-once disposal of a detached preparation's shader.</summary>
+            public int ShaderDisposed;
+        }
+
+        private readonly Dictionary<Type, PipelineStatePrepare> pendingPipelineStatePrepares = [];
+
+        /// <summary>
+        /// Cleanup tasks of preparations detached by a shader reload. They are kept until the
+        /// next device teardown so the context is not disposed while an old batch is still
+        /// inside the driver (the cleanup disposes the retired shader once its worker returns).
+        /// </summary>
+        private readonly List<Task> retiredPipelineStatePrepares = [];
+#endif
 
         /// <summary>
         /// True while a CLI/offscreen render (which needs a complete frame and has no
@@ -1383,6 +1429,27 @@ namespace DivisionEngine.Rendering
             return ResolveDefaultShaderFlags();
         }
 
+        /// <summary>
+        /// True for shaders whose kernel pipeline states are created lazily, only for the
+        /// kernels a frame's feature gates will actually dispatch. Only the multi-kernel SDF
+        /// raymarch shader opts in: its six kernels dominate cold PSO time and most scenes
+        /// skip some of them, while every other shader is small and keeps the eager
+        /// construction path (as do the CLI/preview callers that rely on it).
+        /// </summary>
+        /// <remarks>
+        /// Packaged builds (CI) pin NorthRoc.DivisionCompute 1.0.0, which does not expose the
+        /// lazy ensure API, so they stay on the eager path until the package is bumped.
+        /// </remarks>
+        private static bool UsesLazyPipelineStates(Type shaderType)
+        {
+#if !DIVISIONCOMPUTE_PACKAGED
+            return shaderType == typeof(SDFShader3D);
+#else
+            _ = shaderType;
+            return false;
+#endif
+        }
+
         /// <summary>Formats shader flags as the short optimization label used in the UI.</summary>
         public static string FormatOptimization(ShaderFlags flags)
         {
@@ -1533,13 +1600,15 @@ namespace DivisionEngine.Rendering
 
         /// <summary>
         /// Makes sure the large SDF raymarch shader is available before a frame takes
-        /// <see cref="SyncLock"/>. The translation, DXC work and D3D12 shader/pipeline-state
-        /// creation all run on a worker thread; in the editor (and the windowed player) the
-        /// frame is skipped while they run so the UI thread never waits minutes on a compile
-        /// or on the driver's pipeline-state creation. Headless/offscreen callers wait for
-        /// the result because they need a complete frame.
+        /// <see cref="SyncLock"/>. The translation, DXC work and D3D12 shader creation run on
+        /// a worker thread; eager shaders also create their pipeline states there, while the
+        /// lazy SDF shader prepares only the kernels a frame will dispatch later (see
+        /// <see cref="EnsurePipelineStatesReady"/>). In the editor (and the windowed player)
+        /// the frame is skipped while they run so the UI thread never waits minutes on a
+        /// compile or on the driver's pipeline-state creation. Headless/offscreen callers wait
+        /// for the result because they need a complete frame.
         /// </summary>
-        /// <returns>True when the shader is compiled and ready to dispatch.</returns>
+        /// <returns>True when the shader object is compiled and installed.</returns>
         private bool EnsureShaderReady(Type shaderType, ShaderFlags flags)
         {
             ShaderBuild build;
@@ -1624,20 +1693,27 @@ namespace DivisionEngine.Rendering
                 return false;
             }
 
-            // Elapsed includes DXC and the driver's pipeline-state creation, because both
-            // now happen on the worker before the shader is installed above.
+            // Elapsed includes the DXC work and D3D12 shader creation. Eager shaders also
+            // create their pipeline states on the worker before install; the lazy SDF shader
+            // prepares those later, per frame, in EnsurePipelineStatesReady.
             double elapsedMs = (Stopwatch.GetTimestamp() - build.StartedTicks) * 1000.0 / Stopwatch.Frequency;
+            string lazyNote = UsesLazyPipelineStates(shaderType)
+                ? "; pipeline states deferred until first dispatch"
+                : string.Empty;
             Debug.Info($"Renderer: '{shaderType.Name}' ready in {elapsedMs:F0} ms " +
-                       $"(background compile, {FormatOptimization(build.Flags)})");
+                       $"(background compile, {FormatOptimization(build.Flags)}{lazyNote})");
 
             return true;
         }
 
         /// <summary>
         /// Translates, compiles and creates a shader on a worker thread. D3D12 pipeline-state
-        /// creation is thread-safe and for the large SDF shader can take minutes in the
-        /// driver, so it runs here too instead of on the render thread (or while holding
-        /// <see cref="SyncLock"/>). Returns null on any failure.
+        /// creation for eager shaders is thread-safe and for the large SDF shader can take
+        /// minutes in the driver, so it runs here too instead of on the render thread (or
+        /// while holding <see cref="SyncLock"/>). The lazy SDF shader instead creates only
+        /// its shader object here; its pipeline states are prepared later by
+        /// <see cref="EnsurePipelineStatesReady"/> once a frame's gates are known. Returns
+        /// null on any failure.
         /// </summary>
         private DivisionShader? BuildShaderOnWorker(ShaderBuild build)
         {
@@ -1647,14 +1723,24 @@ namespace DivisionEngine.Rendering
                 // compiler log, and the first-frame compile is the multi-minute one.
                 ShaderCompileMonitor.EnsureSubscribed();
 
+                // A shader-model/cache change, reload or device rebuild detaches in-flight builds.
+                // A build that has not entered DXC yet must not start now (the replacement worker
+                // compiles the new model/flags); one already inside DXC finishes and is discarded
+                // by the detach path.
+                if (build.Detached) return null;
+
                 long compileStart = Stopwatch.GetTimestamp();
                 HLSLCompilationResult? compilation = CompileHlslOnWorker(
                     build.Context, build.ShaderType, build.Flags);
                 if (compilation is null) return null;
+                if (build.Detached) return null;
                 long compileMs = (long)((Stopwatch.GetTimestamp() - compileStart) * 1000.0 / Stopwatch.Frequency);
+                string nextPhase = UsesLazyPipelineStates(build.ShaderType)
+                    ? "creating shader object (lazy pipeline states)"
+                    : "creating pipeline states";
                 Debug.Info($"Renderer: '{build.ShaderType.Name}' compile phase finished in {compileMs:N0} ms " +
                            $"({compilation.KernelNames.Count} kernel(s), {FormatOptimization(build.Flags)}, " +
-                           $"{FormatShaderModel(build.Context.Options.ShaderModel)}); creating pipeline states");
+                           $"{FormatShaderModel(build.Context.Options.ShaderModel)}); {nextPhase}");
                 return CreateShaderOnWorker(build, compilation);
             }
             catch (Exception ex)
@@ -1701,9 +1787,12 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
-        /// Creates the D3D12 shader (including its pipeline states) for a completed compile
-        /// on a worker thread. Creation is skipped if the build was detached first, so
-        /// teardown never starts a pipeline-state build on a context it is about to dispose.
+        /// Creates the D3D12 shader for a completed compile on a worker thread. Eager shaders
+        /// create their pipeline states here; the lazy SDF shader only creates its shader
+        /// object (its pipeline states are prepared once a frame's gates are known; see
+        /// <see cref="EnsurePipelineStatesReady"/>). Creation is skipped if the build was
+        /// detached first, so teardown never starts a shader or pipeline-state build on a
+        /// context it is about to dispose.
         /// </summary>
         private DivisionShader? CreateShaderOnWorker(ShaderBuild build, HLSLCompilationResult compilation)
         {
@@ -1712,6 +1801,11 @@ namespace DivisionEngine.Rendering
                 if (build.Detached) return null;
                 build.PipelineStateStarted = true;
             }
+
+#if !DIVISIONCOMPUTE_PACKAGED
+            if (UsesLazyPipelineStates(build.ShaderType))
+                return CreateLazyShaderOnWorker(build, compilation);
+#endif
 
             using (ShaderCompileMonitor.BeginPipelineState(
                        build.ShaderType.Name, build.Flags.ToString(), compilation.KernelNames.Count))
@@ -1730,6 +1824,168 @@ namespace DivisionEngine.Rendering
                 return shader;
             }
         }
+
+#if !DIVISIONCOMPUTE_PACKAGED
+        /// <summary>
+        /// Creates the D3D12 shader object for a lazy shader on a worker thread. The
+        /// constructor creates no pipeline states; the first frame that knows its gates calls
+        /// <see cref="EnsurePipelineStatesReady"/> to create exactly the kernels it dispatches.
+        /// </summary>
+        private DivisionShader CreateLazyShaderOnWorker(ShaderBuild build, HLSLCompilationResult compilation)
+        {
+            long createStart = Stopwatch.GetTimestamp();
+            DivisionShader shader = build.Context.CreateShader(compilation, build.ShaderType,
+                lazyPipelineStates: true);
+            long createMs = (long)((Stopwatch.GetTimestamp() - createStart) * 1000.0 / Stopwatch.Frequency);
+            Debug.Info($"Renderer: '{build.ShaderType.Name}' shader object created in {createMs:N0} ms " +
+                       $"(lazy pipeline states; {shader.PreparedPipelineStateCount}/{shader.KernelCount} prepared, " +
+                       $"{shader.RemainingPipelineStateCount} deferred until a frame dispatches them)");
+            return shader;
+        }
+
+        /// <summary>
+        /// Kernel entry points the SDF pass dispatches for the given frame gates. Mirrors the
+        /// dispatch block in <see cref="RenderFrame"/> (including its older-HLSL-override
+        /// FindKernel &lt; 0 guards) so the frame prepares exactly the pipeline states it will
+        /// use.
+        /// </summary>
+        private static int[] BuildSdfRequiredKernelIndices(DivisionShader shader, bool ctssEnabled,
+            bool runReflection, bool runRefraction, bool debugKernelNeeded)
+        {
+            List<int> kernels = [];
+
+            void Add(string name)
+            {
+                int index = shader.FindKernel(name);
+                if (index >= 0 && !kernels.Contains(index)) kernels.Add(index);
+            }
+
+            if (ctssEnabled) Add("ExecuteEdge");
+            Add("Execute");
+            if (ctssEnabled && CtssSerEnabled) Add("ExecuteSer");
+            if (runReflection) Add("ExecuteReflection");
+            if (runRefraction) Add("ExecuteRefraction");
+            if (debugKernelNeeded) Add("ExecuteDebug");
+            return [.. kernels];
+        }
+
+        /// <summary>
+        /// Makes sure every kernel this frame will dispatch has a pipeline state. Missing
+        /// states are created on a worker through the DivisionShader memory-budgeted parallel
+        /// scheduler, so the cold driver JIT still overlaps the same kernels while the render
+        /// thread stays off it. Returns false when the frame must be skipped: the editor keeps
+        /// showing the previous frame until the batch finishes, while offscreen/headless
+        /// callers wait. Late-enabled features (debug view, CTSS, a reflection object added
+        /// after startup) take this path on the first frame that needs them; a dispatch that
+        /// still races the gates falls back to a single-kernel synchronous ensure inside
+        /// <see cref="DivisionShader"/>.
+        /// </summary>
+        private bool EnsurePipelineStatesReady(Type shaderType, DivisionShader shader,
+            IReadOnlyList<int> requiredKernelIndices)
+        {
+            if (requiredKernelIndices.Count == 0) return true;
+            if (shader.ArePipelineStatesPrepared(requiredKernelIndices)) return true;
+
+            PipelineStatePrepare prepare;
+            lock (SyncLock)
+            {
+                if (failedShaderCompiles.Contains(shaderType)) return false;
+
+                if (pendingPipelineStatePrepares.TryGetValue(shaderType, out PipelineStatePrepare? existing))
+                {
+                    if (existing.Detached || !ReferenceEquals(existing.Shader, shader))
+                        return false; // A reload/teardown moved on; the next frame rebuilds it.
+                    prepare = existing;
+                }
+                else
+                {
+                    int[] missing = shader.GetMissingPipelineStateIndices(requiredKernelIndices);
+                    if (missing.Length == 0) return true;
+
+                    prepare = new PipelineStatePrepare
+                    {
+                        ShaderType = shaderType,
+                        Shader = shader,
+                        KernelIndices = missing,
+                        Flags = ResolveShaderFlags(shaderType).ToString(),
+                        StartedTicks = Stopwatch.GetTimestamp(),
+                        ColdBefore = shader.ColdPipelineStateCount,
+                    };
+                    PipelineStatePrepare captured = prepare;
+                    prepare.Task = Task.Run(() => RunPipelineStatePrepare(captured));
+                    pendingPipelineStatePrepares[shaderType] = prepare;
+                    Debug.Info($"Renderer: '{shaderType.Name}' preparing {missing.Length} pipeline state(s) in the background " +
+                               $"({string.Join(", ", missing.Select(index => shader.KernelNames[index]))}); " +
+                               $"{shader.PreparedPipelineStateCount}/{shader.KernelCount} prepared, " +
+                               $"{shader.RemainingPipelineStateCount} lazy remaining");
+                }
+            }
+
+            Task task = prepare.Task;
+            if (!task.IsCompleted)
+            {
+                // The editor skips this frame instead of blocking on the driver's JIT; the
+                // next frame re-enters here and consumes the finished batch. Offscreen
+                // callers need a complete frame and wait for it.
+                if (!offscreenRendering) return false;
+                try
+                {
+                    task.Wait();
+                }
+                catch
+                {
+                    // Reported through the failed/completed path below.
+                }
+            }
+
+            bool current;
+            lock (SyncLock)
+            {
+                current = pendingPipelineStatePrepares.TryGetValue(shaderType, out PipelineStatePrepare? latest) &&
+                          ReferenceEquals(latest, prepare) && !prepare.Detached;
+                if (current)
+                {
+                    pendingPipelineStatePrepares.Remove(shaderType);
+                    if (task.Status != TaskStatus.RanToCompletion)
+                        failedShaderCompiles.Add(shaderType);
+                }
+            }
+
+            if (!current)
+                return false; // Reloaded or torn down while the batch ran; skip this frame.
+
+            if (task.Status != TaskStatus.RanToCompletion)
+            {
+                Exception error = task.Exception?.GetBaseException()
+                    ?? new InvalidOperationException("Pipeline-state preparation failed without an exception.");
+                Debug.Error($"Renderer: '{shaderType.Name}' failed to prepare {prepare.KernelIndices.Length} pipeline state(s); " +
+                            $"frames that need them are skipped", error);
+                return false;
+            }
+
+            double elapsedMs = (Stopwatch.GetTimestamp() - prepare.StartedTicks) * 1000.0 / Stopwatch.Frequency;
+            int batchCold = shader.ColdPipelineStateCount - prepare.ColdBefore;
+            int batchWarm = prepare.KernelIndices.Length - batchCold;
+            string mode = shader.LastPipelineStateBatchParallel
+                ? $"parallel, budget {shader.PipelineStateMemoryBudgetMb:N0} MB, {shader.PipelineStateWorkers} worker(s)"
+                : "serial";
+            Debug.Info($"Renderer: '{shaderType.Name}' pipeline states created in {elapsedMs:N0} ms " +
+                       $"({prepare.KernelIndices.Length} kernel(s); {batchCold} cold/JIT, {batchWarm} warm/cache hit, " +
+                       $"{mode}; {shader.PreparedPipelineStateCount}/{shader.KernelCount} prepared, " +
+                       $"{shader.RemainingPipelineStateCount} lazy remaining)");
+            return shader.ArePipelineStatesPrepared(requiredKernelIndices);
+        }
+
+        /// <summary>Runs one lazy pipeline-state batch on a worker thread.</summary>
+        private void RunPipelineStatePrepare(PipelineStatePrepare prepare)
+        {
+            using (ShaderCompileMonitor.BeginPipelineState(
+                       prepare.ShaderType.Name, prepare.Flags, prepare.KernelIndices.Length))
+            {
+                prepare.Shader.EnsurePipelineStates(prepare.KernelIndices);
+            }
+        }
+#endif
 
         /// <summary>
         /// Compiles a shader from an HLSL file instead of translating its source.
@@ -1834,6 +2090,16 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
+        /// Returns an already-installed shader without compiling one, or null when a reload or
+        /// teardown removed it between the readiness check and the frame's dispatch block.
+        /// </summary>
+        private DivisionShader? GetCachedShader(Type shaderType)
+        {
+            lock (SyncLock)
+                return shaders.GetValueOrDefault(shaderType);
+        }
+
+        /// <summary>
         /// Compiles a shader with the selected DXC optimization level (plus the SDF
         /// development overrides). Used by the synchronous <see cref="GetShader"/> path.
         /// </summary>
@@ -1848,6 +2114,11 @@ namespace DivisionEngine.Rendering
                 translation, flags, Context.Options.ShaderModel);
             if (!compilation.IsSuccess)
                 throw new InvalidOperationException(compilation.DebugMessage);
+
+#if !DIVISIONCOMPUTE_PACKAGED
+            if (UsesLazyPipelineStates(shaderType))
+                return Context.CreateShader(compilation, shaderType, lazyPipelineStates: true);
+#endif
 
             using (ShaderCompileMonitor.BeginPipelineState(shaderType.Name, flags.ToString(), compilation.KernelNames.Count))
                 return Context.CreateShader(compilation, shaderType);
@@ -1864,6 +2135,15 @@ namespace DivisionEngine.Rendering
             lock (SyncLock)
             {
                 dropped = shaders.Count;
+
+#if !DIVISIONCOMPUTE_PACKAGED
+                // A lazy pipeline-state batch may still be running for the SDF shader. Detach
+                // it: its shader is removed from the cache and disposed by the cleanup
+                // continuation once the worker's driver call returns (the context stays alive
+                // across a reload, so the batch can finish safely).
+                retiredPipelineStatePrepares.AddRange(DetachPendingPipelineStatePreparesLocked());
+#endif
+
                 foreach (DivisionShader shader in shaders.Values)
                     SafeDispose(shader, $"shader {shader.ShaderName}");
                 shaders.Clear();
@@ -2811,6 +3091,51 @@ namespace DivisionEngine.Rendering
                 // the rest of the post chain).
                 bool denoiseWanted = renderCamera is { enableDenoise: true, denoiseStrength: > 0f };
 
+                // SDF dispatch gates for this frame. The same values drive both the
+                // pipeline-state preparation below and the dispatch/binding block, so the
+                // prepared set is exactly what will run. The camera lookup matches the CTSS
+                // settings the binding block used inline and is hoisted so the gates are
+                // known before the frame allocates targets or records dispatches.
+                Camera? sdfCamera;
+                lock (SyncLock)
+                {
+                    sdfCamera = FindSdfCamera(RenderActiveWorld ?? boundWorld);
+                }
+                bool ctssEnabled = sdfCamera?.enableCtss == true;
+                // A1 secondary gates. Debug views 16/21 read the kernels' own outputs; only
+                // the normal frame may skip them. The env A/B hook
+                // DIVISION_DISABLE_SECONDARY_GATE=1 keeps the old unconditional dispatch.
+                bool gateSecondaries = CurrentDebugMode == DebugMode.None && !s_disableSecondaryGate;
+                bool runReflection = anyReflection || !gateSecondaries;
+                bool runRefraction = anyRefraction || !gateSecondaries;
+                bool debugKernelNeeded = CurrentDebugMode != DebugMode.None;
+
+                DivisionShader? sdfShader = GetCachedShader(typeof(SDFShader3D));
+                if (sdfShader is null) return;
+
+                // Start (or finish waiting for) the heavy atmosphere, cloud, sun-shaft,
+                // sky-detail and ocean shaders on background workers. The SDF pipeline-state
+                // batch is requested in the same pass so both run in parallel; the frame is
+                // skipped until all of them are ready. Their passes only bind installed
+                // shaders (GetCachedShader) and never compile inside the frame.
+                bool heavyShadersReady = EnsureAtmosphereAndOceanShadersReady(worldDTO, texWidth, texHeight);
+
+#if !DIVISIONCOMPUTE_PACKAGED
+                // Request exactly the kernels this frame dispatches. Lazy pipeline states are
+                // created on a worker through the DivisionShader memory-budgeted parallel
+                // scheduler: the editor skips frames until the batch finishes, headless
+                // renders wait. A feature enabled after startup (debug view, CTSS, a
+                // reflection object) starts a follow-up batch on the first frame that needs
+                // it; a dispatch that races these gates still auto-ensures its kernel.
+                int[] requiredSdfKernels = BuildSdfRequiredKernelIndices(
+                    sdfShader, ctssEnabled, runReflection, runRefraction, debugKernelNeeded);
+                bool sdfStatesReady = EnsurePipelineStatesReady(
+                    typeof(SDFShader3D), sdfShader, requiredSdfKernels);
+                if (!heavyShadersReady || !sdfStatesReady) return;
+#else
+                if (!heavyShadersReady) return;
+#endif
+
                 // The frame counter drives both the stochastic sample sequences and the
                 // temporal anti-aliasing jitter, so it is resolved once and shared by the
                 // SDF pass (which applies the offset) and the resolve (which undoes it).
@@ -3111,30 +3436,18 @@ namespace DivisionEngine.Rendering
                     terrainMetadataBuffer ??= Context!.CreateStructuredBuffer(new TerrainDTO[1]);
                     EnsureDsdfBuffers();
 
-                    // CTSS settings live on the camera, like the other AA options. Pick
-                    // the same camera the post chain will use.
-                    Camera? sdfCamera = null;
-                    foreach (var (_, _, camera, _) in (RenderActiveWorld ?? boundWorld)?.QueryData<Transform, Camera, PostProcessing>() ?? [])
-                    {
-                        sdfCamera = camera;
-                        break;
-                    }
-                    if (sdfCamera is null)
-                    {
-                        foreach (var (_, camera) in (RenderActiveWorld ?? boundWorld)?.QueryData<Camera>() ?? [])
-                        {
-                            sdfCamera = camera;
-                            break;
-                        }
-                    }
-                    bool ctssEnabled = sdfCamera?.enableCtss == true;
+                    // The SDF camera and dispatch gates (ctssEnabled, runReflection,
+                    // runRefraction, debugKernelNeeded) were resolved above, before the frame
+                    // allocated targets, so the pipeline-state preparation saw the same values
+                    // this block dispatches with.
 
-                    // A1 secondary gates. Debug views 16/21 and counter modes 24..32 read the
-                    // kernels' own outputs; only the normal frame may skip them. The env A/B
-                    // hook DIVISION_DISABLE_SECONDARY_GATE=1 keeps the old unconditional dispatch.
-                    bool gateSecondaries = CurrentDebugMode == DebugMode.None && !s_disableSecondaryGate;
-                    bool runReflection = anyReflection || !gateSecondaries;
-                    bool runRefraction = anyRefraction || !gateSecondaries;
+                    // The pipeline states were prepared for the shader instance fetched above.
+                    // If a reload or teardown dropped it while this frame was waiting for
+                    // SyncLock, skip the frame (the next frame rebuilds the shader) rather than
+                    // binding a retired shader.
+                    if (!shaders.TryGetValue(typeof(SDFShader3D), out DivisionShader? currentSdfShader) ||
+                        !ReferenceEquals(currentSdfShader, sdfShader))
+                        return;
 
                     profileSetupEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
                     if (GpuTiming is { } gpuTimingCapture && gpuTimingCapture.BeginFrame(Context!))
@@ -3145,7 +3458,6 @@ namespace DivisionEngine.Rendering
                     // Build the atmosphere look-up tables before binding the exact-SDF shader.
                     BuildAtmosphereLuts(worldDTO, texWidth, texHeight, frameIndex, timedCapture);
                     profileSetupEnd = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
-                    DivisionShader sdfShader = GetShader(typeof(SDFShader3D));
                     sdfShader.SetFloat("width", texWidth);
                     sdfShader.SetFloat("height", texHeight);
                     sdfShader.SetFloat("aspect", texWidth / (float)texHeight);
@@ -3232,7 +3544,7 @@ namespace DivisionEngine.Rendering
                             if (runRefraction)
                                 TimedKernel("ExecuteRefraction", GpuTimingCapture.SlotExecuteRefraction);
 
-                            if (CurrentDebugMode != DebugMode.None)
+                            if (debugKernelNeeded)
                                 TimedKernel("ExecuteDebug", GpuTimingCapture.SlotExecuteDebug);
                         }
                         finally
@@ -3283,7 +3595,7 @@ namespace DivisionEngine.Rendering
                             if (refractionKernel >= 0)
                                 sdfShader.Dispatch2D(refractionKernel, dispatchWidth, dispatchHeight);
                         }
-                        if (CurrentDebugMode != DebugMode.None)
+                        if (debugKernelNeeded)
                         {
                             int debugKernel = sdfShader.FindKernel("ExecuteDebug");
                             if (debugKernel >= 0)
@@ -3975,6 +4287,23 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
+        /// Picks the camera carrying the CTSS settings: the first camera with post-processing,
+        /// falling back to any camera. This is the selection the SDF binding block used inline;
+        /// it is hoisted so the dispatch gates are known before the kernel pipeline states are
+        /// prepared.
+        /// </summary>
+        private static Camera? FindSdfCamera(World? world)
+        {
+            if (world is null) return null;
+
+            foreach (var (_, _, camera, _) in world.QueryData<Transform, Camera, PostProcessing>())
+                return camera;
+            foreach (var (_, camera) in world.QueryData<Camera>())
+                return camera;
+            return null;
+        }
+
+        /// <summary>
         /// Runs the DivisionCompute post-processing stage over the current frame and
         /// returns the GPU texture holding the result, so the editor overlays still
         /// draw on top of the processed image.
@@ -4251,16 +4580,26 @@ namespace DivisionEngine.Rendering
         /// window, not to the compute device, so device recovery must leave it alone.
         /// </param>
         /// <returns>
-        /// One task per detached shader build whose worker is still calling
-        /// <c>CreateShader</c>/<c>CreateComputePipelineState</c> on the current context.
-        /// The caller must keep the context alive until these complete.
+        /// One task per detached shader build or lazy pipeline-state preparation whose worker
+        /// is still calling <c>CreateShader</c>/<c>CreateComputePipelineState</c> on the
+        /// current context. The caller must keep the context alive until these complete.
         /// </returns>
         private List<Task> CleanupResources(bool disposeInputContext = true)
         {
-            // Detach in-flight builds first: a build that already produced a shader has it
-            // disposed, a build still in DXC will skip pipeline-state creation, and a build
-            // inside CreateShader is allowed to finish before the context is released.
-            List<Task> buildsUsingContext = DetachInFlightBuildsLocked();
+            // Detach in-flight builds and lazy pipeline-state batches first: a build that
+            // already produced a shader has it disposed, a build still in DXC will skip
+            // pipeline-state creation, and a worker already inside CreateShader or a driver
+            // pipeline-state call is allowed to finish before the context is released.
+            List<Task> buildsUsingContext;
+            lock (SyncLock)
+            {
+                buildsUsingContext = DetachInFlightBuildsLocked();
+#if !DIVISIONCOMPUTE_PACKAGED
+                buildsUsingContext.AddRange(DetachPendingPipelineStatePreparesLocked());
+                buildsUsingContext.AddRange(retiredPipelineStatePrepares);
+                retiredPipelineStatePrepares.RemoveAll(static task => task.IsCompleted);
+#endif
+            }
 
             // Drop the persistent colour readback staging before the render
             // targets it copies from are disposed (drains a pending copy on a live device;
@@ -4452,11 +4791,11 @@ namespace DivisionEngine.Rendering
                 return;
             }
 
-            // A worker is still inside CreateShader/CreateComputePipelineState on this
-            // device. Disposing the context underneath it would race the D3D12 call, so
-            // release the device once those workers stop and their unused shaders have been
-            // disposed. Recovery does not wait for this: the new context is created
-            // immediately by the caller.
+            // A worker is still inside CreateShader/CreateComputePipelineState (a shader build
+            // or a lazy pipeline-state batch) on this device. Disposing the context underneath
+            // it would race the D3D12 call, so release the device once those workers stop and
+            // their unused shaders have been disposed. Recovery does not wait for this: the new
+            // context is created immediately by the caller.
             _ = Task.WhenAll(buildsUsingContext).ContinueWith(
                 completed => DisposeContextSafely(context),
                 CancellationToken.None,
@@ -4541,6 +4880,71 @@ namespace DivisionEngine.Rendering
                 Debug.Warning($"Renderer: failed to dispose the unused '{build.ShaderType.Name}' shader", ex);
             }
         }
+
+#if !DIVISIONCOMPUTE_PACKAGED
+        /// <summary>
+        /// Detaches every in-flight lazy pipeline-state preparation so its shader can be
+        /// dropped. The shader of a still-running preparation is removed from
+        /// <see cref="shaders"/> and disposed by the returned cleanup task once the worker's
+        /// driver call returns; the caller must keep the context alive until that task
+        /// completes. Caller holds <see cref="SyncLock"/>.
+        /// </summary>
+        private List<Task> DetachPendingPipelineStatePreparesLocked()
+        {
+            List<Task> cleanupTasks = [];
+            if (pendingPipelineStatePrepares.Count == 0) return cleanupTasks;
+
+            foreach (PipelineStatePrepare prepare in pendingPipelineStatePrepares.Values)
+            {
+                prepare.Detached = true;
+                if (shaders.TryGetValue(prepare.ShaderType, out DivisionShader? cached) &&
+                    ReferenceEquals(cached, prepare.Shader))
+                {
+                    shaders.Remove(prepare.ShaderType);
+                }
+                cleanupTasks.Add(DetachPipelineStatePrepare(prepare));
+            }
+            pendingPipelineStatePrepares.Clear();
+            return cleanupTasks;
+        }
+
+        /// <summary>
+        /// Returns a task that disposes a detached preparation's shader once its worker has
+        /// stopped. A completed preparation disposes immediately. Caller holds
+        /// <see cref="SyncLock"/>.
+        /// </summary>
+        private static Task DetachPipelineStatePrepare(PipelineStatePrepare prepare)
+        {
+            return prepare.Task.ContinueWith(
+                completed =>
+                {
+                    _ = completed.Exception;
+                    DisposePreparedShader(prepare);
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        /// <summary>
+        /// Disposes the shader of a detached lazy pipeline-state preparation exactly once.
+        /// </summary>
+        private static void DisposePreparedShader(PipelineStatePrepare prepare)
+        {
+            if (Interlocked.Exchange(ref prepare.ShaderDisposed, 1) != 0) return;
+
+            try
+            {
+                prepare.Shader.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Debug.Warning(
+                    $"Renderer: failed to dispose the '{prepare.ShaderType.Name}' shader after a cancelled pipeline-state preparation",
+                    ex);
+            }
+        }
+#endif
 
         private void LogUploadRingOverflow(string key, string message, Exception? exception = null)
         {

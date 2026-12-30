@@ -191,17 +191,6 @@ internal static class CliCommandCatalog
             ],
             DivisionComputeCLI.TryRun),
         new(
-            "counters",
-            "counters [--width N] [--height N] [--extra-objects N] [--mode all] [--out <file.json>]",
-            "Report per-pixel SDF object bound-test, candidate and evaluation counters (debug-only instrumentation).",
-            [
-                "Options: --width N --height N --extra-objects N",
-                "         --mode all|primary|shadow|ao|area|reflection|refraction",
-                "         --out <file.json>  also write the JSON summary to a file",
-                "Runs the benchmark scene with the debug counter shader modes; not a timing measurement.",
-            ],
-            SdfCountersCli.Run),
-        new(
             "gputimings",
             "gputimings [--width N] [--height N] [--frames N] [--warmup N] [--extra-objects N] [--out <file.json>]",
             "Per-pass GPU timestamps for the SDF kernels, atmosphere LUTs, sky detail, sun shafts, ocean, fire/smoke, ocean fluid and post.",
@@ -321,11 +310,10 @@ internal static class CliCommandCatalog
             DivisionCLI.RunGateSwitchTest),
         new(
             "dsdfbench",
-            "dsdfbench --project <dir> [--dsdf enable|disable|as-is] [--mode bench,gputimings,counters] [--width N] [--height N] [--frames N] [--warmup N] [--out <file.json>]",
-            "Headless benchmark for a saved project world (e.g. TestTexturesProject): toggles DSDF instances, per-kernel timings, counters.",
+            "dsdfbench --project <dir> [--dsdf enable|disable|as-is] [--mode bench,gputimings] [--width N] [--height N] [--frames N] [--warmup N] [--out <file.json>]",
+            "Headless benchmark for a saved project world (e.g. TestTexturesProject): toggles DSDF instances and per-kernel timings.",
             [
-                "Options: --project <dir> --dsdf enable|disable|as-is --mode bench,gputimings,counters",
-                "         --modes primary,shadow,ao,reflection,refraction,edge,other,rays|all",
+                "Options: --project <dir> --dsdf enable|disable|as-is --mode bench,gputimings",
                 "         --width N --height N --frames N --warmup N --out <file.json>",
                 "Loads the project read-only (never saves); enables the saved scene camera if no camera is active.",
             ],
@@ -475,6 +463,19 @@ internal static class CliCommandCatalog
             ],
             PrimitiveTest.Run),
         new(
+            "repetitiontest",
+            "repetitiontest [--cpu-only] [--width N] [--height N] [--out-dir <dir>]",
+            "Generic SDF domain repetition checks: components, DTO bounds and rendered copies.",
+            [
+                "Checks SDFBoxRepeat and SDFRotationalRepeat discovery, serialization and DTO",
+                "packing, then renders limited/infinite box and rotational repetition for",
+                "primitives and DSDF instances (including per-leaf DSDF materials).",
+                "Options: --cpu-only   skip project setup and rendering",
+                "         --width N --height N --out-dir <dir> (default artifacts/repetition)",
+                "Exits 1 on failure.",
+            ],
+            RepetitionTest.Run),
+        new(
             "posttest",
             "posttest [--width N] [--height N] [--out <dir>] [--ui]",
             "Lens distortion, chromatic aberration and colour-curve checks.",
@@ -504,13 +505,12 @@ internal static class CliCommandCatalog
             ScriptPipelineTest.Run),
         new(
             "shadowtest",
-            "shadowtest [--scene soft|colored|point] [--caustics]",
+            "shadowtest [--scene soft|colored|point]",
             "Render a shadow scene and verify it numerically.",
             [
                 "Options: --scene soft|colored|point",
                 "         (colored checks glass tints combine; point checks occluders behind",
                 "          a point light cannot cast shadows)",
-                "         --caustics  also render/compare the caustic shadow style",
             ],
             ShadowTest.Run),
         new(

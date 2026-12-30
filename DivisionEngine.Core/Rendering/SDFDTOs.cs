@@ -202,6 +202,27 @@ namespace DivisionEngine.Rendering
         // expands the cells, mirroring dsdfLeafBoundOffset; the shader reads sdfSubMeta.
         public int dsdfSubBoundOffset;
         public int dsdfSubBoundCount;
+
+        // Generic domain repetition components (SDFBoxRepeat / SDFRotationalRepeat).
+        // Appended after every pre-existing field so the layout of old DTOs and shaders is
+        // unchanged. The shader applies this to the world -> local point before evaluating
+        // the object's field.
+        /// <summary>
+        /// Repetition mode and parameters. <c>w = 0</c>: none. <c>w = 1</c>: box
+        /// repetition, <c>xyz</c> is the cell spacing. <c>w = 2</c>: rotational repetition,
+        /// <c>x</c> is the copy count, <c>y</c> the ring radius and <c>z</c> the axis
+        /// (0 = X, 1 = Y, 2 = Z).
+        /// </summary>
+        public float4 repetitionParams;
+
+        /// <summary>
+        /// Box repetition limits on <c>x</c>/<c>y</c>/<c>z</c>: total copies per axis, centred
+        /// on the entity, with 0 meaning unlimited. <c>w</c> holds the pre-repetition world
+        /// culling radius, which the refraction interior step still needs because
+        /// <c>bounds.w</c> is widened to cover every copy. Unused for rotational repetition
+        /// apart from that radius.
+        /// </summary>
+        public float4 repetitionLimits;
     }
 
     /// <summary>
@@ -381,8 +402,6 @@ namespace DivisionEngine.Rendering
         /// <summary>(normal.y where grass starts thinning towards cliffs, normal.y where it is
         /// gone, 0, 0)</summary>
         public float4 grassShape;
-        /// <summary>1 when the blades also take part in the terrain's shadow march.</summary>
-        public int grassCastShadows;
         /// <summary>(fraction the blade height varies by over the field, world units per height
         /// variation blob, how much distant blades blend into the ground colour, 0)</summary>
         public float4 grassParams3;

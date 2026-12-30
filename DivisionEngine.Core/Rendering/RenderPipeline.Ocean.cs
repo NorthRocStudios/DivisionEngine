@@ -140,6 +140,24 @@ namespace DivisionEngine.Rendering
         /// </summary>
         private bool OceanPassEnabled(SDFWorldDTO worldData)
         {
+            if (!OceanPassEligible(worldData)) return false;
+            // The reflective sky sample and the clear-sky underwater light both need the
+            // sky-view LUTs. BuildAtmosphereLuts rebuilds them before this pass; while the
+            // cloud-inclusive map is null we skip the pass rather than sampling a null SRV.
+            if (renderTex is null || depthNormalsTex is null || materialTex is null ||
+                atmosphereSkyViewLut is null) return false;
+            if (materialTex.Width != renderTex.Width || materialTex.Height != renderTex.Height) return false;
+            return true;
+        }
+
+        /// <summary>
+        /// The ocean pass gate without the frame-target checks: ocean enabled, normal view,
+        /// active camera, procedural sky and not orbital. Used by the first-frame shader
+        /// preflight before any render target exists; <see cref="OceanPassEnabled"/> adds the
+        /// target checks at dispatch time.
+        /// </summary>
+        private bool OceanPassEligible(SDFWorldDTO worldData)
+        {
             Components.OceanSettings? ocean = GetActiveOceanSettings();
             if (ocean is null || !ocean.oceanEnabled) return false;
             if (CurrentDebugMode != DebugMode.None) return false;
@@ -162,12 +180,6 @@ namespace DivisionEngine.Rendering
 
             if (worldData.skyType != (int)Components.Environment.SkyType.Procedural) return false;
             if (IsOrbitalView(worldData)) return false;
-            // The reflective sky sample and the clear-sky underwater light both need the
-            // sky-view LUTs. BuildAtmosphereLuts rebuilds them before this pass; while the
-            // cloud-inclusive map is null we skip the pass rather than sampling a null SRV.
-            if (renderTex is null || depthNormalsTex is null || materialTex is null ||
-                atmosphereSkyViewLut is null) return false;
-            if (materialTex.Width != renderTex.Width || materialTex.Height != renderTex.Height) return false;
             return true;
         }
 

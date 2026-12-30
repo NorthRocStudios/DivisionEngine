@@ -39,7 +39,8 @@ namespace DivisionEngine.Editor.Systems
                 "Shader Cache",
                 "Clearing the compiled shader cache (DXIL and legacy DXBC)",
                 0f,
-                MaterialIconKind.Delete);
+                MaterialIconKind.Delete,
+                automatic: true);
 
             Task.Run(() =>
             {
@@ -82,11 +83,13 @@ namespace DivisionEngine.Editor.Systems
                 Dispatcher.UIThread.Post(() =>
                 {
                     // Drop the in-memory shaders so the next frame recompiles from source.
+                    // Any compile still running against the old bytecode is stale as well.
+                    ShaderCompileTaskSystem.Reset();
                     App.Renderer?.ReloadShaders();
                     ShaderPreloadSystem.Restart();
 
                     EditorTaskManager.Complete(task.Id);
-                    EditorTaskManager.Remove(task.Id);
+                    EditorTaskManager.Remove(task.Id, force: true);
                     Debug.Info($"Shader cache: removed {removed} file(s), {bytes / (1024 * 1024)} MB - recompiling from source");
                 });
             });

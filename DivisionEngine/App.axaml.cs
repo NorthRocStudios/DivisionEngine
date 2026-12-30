@@ -93,6 +93,7 @@ namespace DivisionEngine.Editor
         private static bool shaderSettingsApplied;
         private static DxcOptimizationLevel appliedOptimizationLevel;
         private static DivisionShaderModel appliedShaderModel;
+        private static bool appliedShaderCacheEnabled;
 
         /// <summary>
         /// Applies the editor's shader compilation preferences to DivisionCompute and the
@@ -114,13 +115,16 @@ namespace DivisionEngine.Editor
                 shaderSettingsApplied = true;
                 appliedOptimizationLevel = optimization;
                 appliedShaderModel = shaderModel;
+                appliedShaderCacheEnabled = settings.ShaderCacheEnabled;
                 return;
             }
 
             bool optimizationChanged = appliedOptimizationLevel != optimization;
             bool shaderModelChanged = appliedShaderModel != shaderModel;
+            bool shaderCacheChanged = appliedShaderCacheEnabled != settings.ShaderCacheEnabled;
             appliedOptimizationLevel = optimization;
             appliedShaderModel = shaderModel;
+            appliedShaderCacheEnabled = settings.ShaderCacheEnabled;
 
             if (shaderModelChanged)
             {
@@ -135,8 +139,20 @@ namespace DivisionEngine.Editor
                 Debug.Info($"Renderer: shader optimization changed to {optimization} - recompiling shaders");
             }
 
-            if ((optimizationChanged || shaderModelChanged) && Renderer != null)
+            if (shaderCacheChanged)
+            {
+                Debug.Info($"Renderer: shader cache {(settings.ShaderCacheEnabled ? "enabled" : "disabled")} - " +
+                           "restarting the background preload");
+            }
+
+            if (optimizationChanged || shaderModelChanged || shaderCacheChanged)
+            {
+                // Drop task rows belonging to compiles started with the old settings; the
+                // preload generation bump cancels the old worker and starts a new one for the
+                // new model/level/cache state (see ShaderPreloadSystem.Restart).
+                ShaderCompileTaskSystem.Reset();
                 ShaderPreloadSystem.Restart();
+            }
         }
 
         public static void StartRenderer()

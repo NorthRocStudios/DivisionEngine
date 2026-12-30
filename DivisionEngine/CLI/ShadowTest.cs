@@ -30,8 +30,7 @@ namespace DivisionEngine.Editor
     /// and that nothing outside it is brighter than the lit ground.
     /// <c>--scene colored</c>: red and teal glass boxes over the ground; verifies each tint,
     /// that overlapping tints <b>combine</b> (multiplied absorption), and that the opaque
-    /// sphere's soft shadow still renders. <c>--caustics</c> renders the same scene with the
-    /// caustic shadow style and compares the transmitted/focused light.
+    /// sphere's soft shadow still renders.
     /// <c>--scene point</c>: point light with one occluder between it and the ground and a
     /// second one behind it; verifies the far occluder cannot darken the ground (shadow rays
     /// must stop at the light).
@@ -46,7 +45,6 @@ namespace DivisionEngine.Editor
             width = GetInt(args, "--width", 480);
             height = GetInt(args, "--height", 270);
             string scene = GetString(args, "--scene", "soft").ToLowerInvariant();
-            bool caustics = HasFlag(args, "--caustics");
             string outPath = GetString(args, "--out",
                 Path.Combine(System.Environment.CurrentDirectory, "artifacts", "shadowtest.png"));
 
@@ -92,27 +90,6 @@ namespace DivisionEngine.Editor
                 pass = AnalyzeColored(colored, pipeline.ObjectIDs!, groundEntity, requireNoHalo: true,
                     out ColoredMetrics coloredMetrics);
                 PrintColored(coloredMetrics, outPath, "colored");
-
-                if (caustics)
-                {
-                    Shadows groundShadows = world.GetComponent<Shadows>(groundEntity)!;
-                    groundShadows.shadowStyle = Shadows.ShadowType.Caustic;
-
-                    string causticPath = Path.ChangeExtension(outPath, ".caustic.png");
-                    float4[] causticPixels = RenderOnce(pipeline, causticPath);
-                    bool causticOk = AnalyzeColored(causticPixels, pipeline.ObjectIDs!, groundEntity,
-                        requireNoHalo: false, out ColoredMetrics causticMetrics);
-                    PrintColored(causticMetrics, causticPath, "caustic");
-
-                    bool addsLight = causticMetrics.MaxGlassLum >= coloredMetrics.MaxGlassLum * 0.98f;
-                    Console.WriteLine(
-                        $"caustics: coloredMaxGlassLum={coloredMetrics.MaxGlassLum:F4} " +
-                        $"causticMaxGlassLum={causticMetrics.MaxGlassLum:F4} " +
-                        $"delta={(causticMetrics.MaxGlassLum - coloredMetrics.MaxGlassLum):F4}");
-                    pass &= causticOk && addsLight;
-                    if (!addsLight)
-                        Console.WriteLine("  caustic style removed light instead of focusing it");
-                }
             }
             else if (scene == "point")
             {
@@ -503,7 +480,7 @@ namespace DivisionEngine.Editor
             AddGlassBox(world, new float3(0.2f, 4.8f, -1f), new float3(2.4f, 2f, 2.4f),
                 absorption: teal, name: "GlassTealOverRed");
 
-            // Clear glass lens: a caustic focus for the caustic comparison.
+            // Clear glass lens: strong refraction for the colored shadow comparison.
             AddGlassSphere(world, new float3(6f, 2.2f, 3f), 1.2f);
             }
 
@@ -632,7 +609,7 @@ namespace DivisionEngine.Editor
             world.AddComponent(sphere, new Refractions
             {
                 hasRefractions = true,
-                // Nearly clear: the caustic comes from bending, not absorption.
+                // Nearly clear: the transmitted tint comes from bending, not absorption.
                 absorptionColor = new float4(0.95f, 0.98f, 0.98f, 0.04f),
             });
             world.AddComponent(sphere, new Shadows
