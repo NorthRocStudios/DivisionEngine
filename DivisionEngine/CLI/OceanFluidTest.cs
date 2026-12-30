@@ -315,6 +315,7 @@ namespace DivisionEngine.Editor
             clearedCurve.ClearKeys();
             Curve ampRamp = Curve.Linear(0f, 1.5f, 1f, 0.5f);
             Curve wlRamp = Curve.Linear(0f, 1f, 1f, 0.5f);
+            Curve coverageRamp = Curve.Linear(0f, 0f, 1f, 0.5f);
             bool helperOk = OceanCurves.EvaluateFactor(emptyCurve, 0.5f) == 1f &&
                 OceanCurves.EvaluateFactor(null, 0.5f) == 1f &&
                 OceanCurves.EvaluateFactor(clearedCurve, 0.5f) == 1f &&
@@ -327,6 +328,21 @@ namespace DivisionEngine.Editor
                 MathF.Abs(OceanCurves.EvaluateFactor(ampRamp, 1f) - 0.5f) < 1e-5f;
             Check("OceanCurves: null/empty/cleared = 1.0; ramps evaluate and are non-identity", helperOk);
             ok &= helperOk;
+            bool coverageHelperOk = OceanCurves.EvaluateCoverage(emptyCurve, 0.35f) == 0.35f &&
+                OceanCurves.EvaluateCoverage(null, 0.35f) == 0.35f &&
+                OceanCurves.EvaluateCoverage(clearedCurve, 0.35f) == 0.35f &&
+                OceanCurves.IsCoverageIdentity(emptyCurve) &&
+                OceanCurves.IsCoverageIdentity(null) &&
+                OceanCurves.IsCoverageIdentity(clearedCurve) &&
+                !OceanCurves.IsCoverageIdentity(OceanCurves.DefaultCoverageCurve()) &&
+                MathF.Abs(OceanCurves.EvaluateCoverage(OceanCurves.DefaultCoverageCurve(), 0.75f) - 0.84f) < 1e-5f &&
+                MathF.Abs(OceanCurves.EvaluateCoverage(OceanCurves.DefaultCoverageCurve(), 0.5f) - 0.5275f) < 1e-5f &&
+                !OceanCurves.IsCoverageIdentity(coverageRamp) &&
+                MathF.Abs(OceanCurves.EvaluateCoverage(coverageRamp, 0.5f) - 0.25f) < 1e-5f &&
+                OceanCurves.EvaluateCoverage(coverageRamp, 2f) == 0.5f &&
+                OceanCurves.EvaluateCoverage(coverageRamp, -1f) == 0f;
+            Check("OceanCurves: coverage remap null/empty/cleared = identity y=x; ramps clamp 0..1", coverageHelperOk);
+            ok &= coverageHelperOk;
 
             OceanSettings defaults = new();
             bool defaultsOk = MathF.Abs(defaults.oceanSpectrumHorizontalScale - 0.769802f) < 1e-4f &&
@@ -340,6 +356,7 @@ namespace DivisionEngine.Editor
                 MathF.Abs(defaults.oceanSwellSpreadDeg - 58.333332f) < 1e-3f &&
                 OceanCurves.IsIdentity(defaults.oceanSpectrumAmplitudeCurve) &&
                 OceanCurves.IsIdentity(defaults.oceanSpectrumWavelengthCurve) &&
+                MathF.Abs(OceanCurves.EvaluateCoverage(defaults.oceanFoamCoverageCurve, 0.75f) - 0.84f) < 1e-5f &&
                 // WaterTest3 defaults (enabled, High, Auto, sun glitter on) with the
                 // always-on Beer-Lambert deep scatter colour (brightened 2026-12-29).
                 defaults.oceanEnabled && defaults.oceanQuality == OceanSettings.OceanQuality.High &&
@@ -369,14 +386,10 @@ namespace DivisionEngine.Editor
                 MathF.Abs(defaults.oceanFoam - 0f) < 1e-5f &&
                 MathF.Abs(defaults.oceanFoamPatchScaleM - 16f) < 1e-5f &&
                 MathF.Abs(defaults.oceanFoamCapScaleM - 2.2f) < 1e-5f &&
-                MathF.Abs(defaults.oceanFoamMaxDistanceM - 140f) < 1e-5f &&
                 MathF.Abs(defaults.oceanFoamResidual - 0f) < 1e-5f &&
-                // Persistent foam state (Plan A) is opt-in and off by default.
-                !defaults.oceanFoamState &&
-                MathF.Abs(defaults.oceanFoamStateCoverage - 0.65f) < 1e-5f &&
-                MathF.Abs(defaults.oceanFoamStateFadePerS - 0.8f) < 1e-5f &&
-                MathF.Abs(defaults.oceanFoamStateStrength - 1.3f) < 1e-5f &&
-                MathF.Abs(defaults.oceanFoamStateFlow - 1f) < 1e-5f &&
+                // Unified Crest Foam persistence controls (Crest reference fade/drift).
+                MathF.Abs(defaults.oceanFoamFadePerS - 0.8f) < 1e-5f &&
+                MathF.Abs(defaults.oceanFoamDrift - 1f) < 1e-5f &&
                 defaults.oceanOpticsVersion == 1 &&
                 defaults.oceanSunGlitterEnabled &&
                 MathF.Abs(defaults.oceanSunGlitterStrength - 0.5714286f) < 1e-5f &&
@@ -400,29 +413,56 @@ namespace DivisionEngine.Editor
             Check("--no-ocean-ssr disables SSR and echoes ssr=off", ssrOffOk);
             ok &= ssrOffOk;
 
-            // Persistent foam state (Plan A) CLI controls: new oceanFoamState* flags only.
-            string stateEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
-                ["--ocean", "on", "--ocean-foam-state", "on", "--ocean-foam-state-coverage", "0.45",
-                 "--ocean-foam-state-fade", "1.1", "--ocean-foam-state-strength", "1.5", "--ocean-foam-state-flow", "0.5"]));
-            bool stateParseOk = ssrSettings.oceanFoamState &&
-                MathF.Abs(ssrSettings.oceanFoamStateCoverage - 0.45f) < 1e-5f &&
-                MathF.Abs(ssrSettings.oceanFoamStateFadePerS - 1.1f) < 1e-5f &&
-                MathF.Abs(ssrSettings.oceanFoamStateStrength - 1.5f) < 1e-5f &&
-                MathF.Abs(ssrSettings.oceanFoamStateFlow - 0.5f) < 1e-5f &&
-                stateEcho.Contains("foamState=on foamStateCoverage=0.45 foamStateFade=1.10 foamStateStrength=1.50 foamStateFlow=0.50", StringComparison.Ordinal);
-            Check("CLI --ocean-foam-state* parse, clamp and echo; persistent state opt-in", stateParseOk);
-            ok &= stateParseOk;
-            string stateOffEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(["--ocean", "on", "--no-ocean-foam-state"]));
-            bool stateOffOk = !ssrSettings.oceanFoamState && stateOffEcho.Contains("foamState=off", StringComparison.Ordinal);
-            Check("--no-ocean-foam-state disables the persistent state and echoes foamState=off", stateOffOk);
-            ok &= stateOffOk;
+            // Unified Crest Foam persistence controls: fade/drift parse, clamp and echo.
+            string foamEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-foam-fade", "1.1", "--ocean-foam-drift", "0.5"]));
+            bool foamParseOk = MathF.Abs(ssrSettings.oceanFoamFadePerS - 1.1f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanFoamDrift - 0.5f) < 1e-5f &&
+                foamEcho.Contains("foamFade=1.10 foamDrift=0.50", StringComparison.Ordinal);
+            Check("CLI --ocean-foam-fade/--ocean-foam-drift parse and echo", foamParseOk);
+            ok &= foamParseOk;
+            string foamLowEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-foam-fade=0", "--ocean-foam-drift", "-2"]));
+            bool foamLowOk = MathF.Abs(ssrSettings.oceanFoamFadePerS - 0.05f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanFoamDrift - 0f) < 1e-5f &&
+                foamLowEcho.Contains("foamFade=0.05 foamDrift=0.00", StringComparison.Ordinal);
+            Check("--ocean-foam-fade/--ocean-foam-drift clamp low to 0.05/0", foamLowOk);
+            ok &= foamLowOk;
+            string foamHighEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-foam-fade", "9", "--ocean-foam-drift=9"]));
+            bool foamHighOk = MathF.Abs(ssrSettings.oceanFoamFadePerS - 4f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanFoamDrift - 4f) < 1e-5f &&
+                foamHighEcho.Contains("foamFade=4.00 foamDrift=4.00", StringComparison.Ordinal);
+            Check("--ocean-foam-fade/--ocean-foam-drift clamp high to 4/4", foamHighOk);
+            ok &= foamHighOk;
+            string coverageRampText = Curve.Linear(0f, 0f, 1f, 0.5f).ToString();
+            string coverageCurveEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-foam-coverage", "1", "--ocean-foam-coverage-curve", coverageRampText]));
+            bool coverageCurveOk = !OceanCurves.IsCoverageIdentity(ssrSettings.oceanFoamCoverageCurve) &&
+                MathF.Abs(OceanCurves.EvaluateCoverage(ssrSettings.oceanFoamCoverageCurve, 1f) - 0.5f) < 1e-5f &&
+                coverageCurveEcho.Contains("foamTarget=1.000 foamRemap=0.500", StringComparison.Ordinal);
+            Check("CLI --ocean-foam-coverage-curve parses, remaps foamTarget and echoes foamRemap", coverageCurveOk);
+            ok &= coverageCurveOk;
+            string contactEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-contact-foam", "0.7", "--ocean-contact-reach", "3.5"]));
+            bool contactOk = MathF.Abs(ssrSettings.oceanShoreFoam - 0.7f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanFoamShoreDepthM - 3.5f) < 1e-5f &&
+                contactEcho.Contains("shoreFoam=0.70 shoreDepth=3.5", StringComparison.Ordinal);
+            string contactLegacyEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-shore-foam", "0.4", "--ocean-foam-shore-depth", "1.5"]));
+            bool contactLegacyOk = MathF.Abs(ssrSettings.oceanShoreFoam - 0.4f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanFoamShoreDepthM - 1.5f) < 1e-5f &&
+                contactLegacyEcho.Contains("shoreFoam=0.40 shoreDepth=1.5", StringComparison.Ordinal);
+            Check("CLI --ocean-contact-foam/--ocean-contact-reach parse; legacy shore-foam flags alias them",
+                contactOk && contactLegacyOk);
+            ok &= contactOk && contactLegacyOk;
 
             // SSS is the Crest ScatterColour approximation (base 0, Jacobian-pinch mask); the
             // small-caps foam fields are CLI-authorable. Verify parse/clamp/echo for both.
             string lookEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
                 ["--ocean", "on", "--ocean-sss-strength", "0.2", "--ocean-sss-tint", "0.1,0.5,0.45",
                  "--ocean-sss-base", "0.1", "--ocean-sss-sun", "2.0", "--ocean-sss-sun-falloff", "6",
-                 "--ocean-foam", "0.7", "--ocean-foam-cap-scale", "4.5", "--ocean-foam-max-distance", "220"]));
+                 "--ocean-foam", "0.7", "--ocean-foam-cap-scale", "4.5"]));
             bool lookParseOk = MathF.Abs(ssrSettings.oceanSssStrength - 0.2f) < 1e-5f &&
                 MathF.Abs(ssrSettings.oceanSssTint.x - 0.1f) < 1e-5f &&
                 MathF.Abs(ssrSettings.oceanSssTint.y - 0.5f) < 1e-5f &&
@@ -432,17 +472,23 @@ namespace DivisionEngine.Editor
                 MathF.Abs(ssrSettings.oceanSssSunFallOff - 6f) < 1e-5f &&
                 MathF.Abs(ssrSettings.oceanFoam - 0.7f) < 1e-5f &&
                 MathF.Abs(ssrSettings.oceanFoamCapScaleM - 4.5f) < 1e-5f &&
-                MathF.Abs(ssrSettings.oceanFoamMaxDistanceM - 220f) < 1e-5f &&
                 lookEcho.Contains("sssTint=0.100,0.500,0.450 sssBase=0.10 sssSun=2.00 sssFalloff=6.00", StringComparison.Ordinal) &&
-                lookEcho.Contains("foamCap=4.5 foamMaxDist=220", StringComparison.Ordinal);
-            Check("CLI --ocean-sss-* and --ocean-foam-cap-scale/max-distance parse, clamp and echo", lookParseOk);
+                lookEcho.Contains("foamCap=4.5", StringComparison.Ordinal);
+            Check("CLI --ocean-sss-* and --ocean-foam-cap-scale parse, clamp and echo", lookParseOk);
             ok &= lookParseOk;
 
             FieldInfo? waveScaleField = typeof(OceanSettings).GetField(nameof(OceanSettings.oceanWaveScale));
             DisplayNameAttribute? waveScaleLabel = waveScaleField?.GetCustomAttribute<DisplayNameAttribute>();
-            Check("oceanWaveScale is labelled Wave Amplitude Scale (serialized semantics unchanged)",
-                waveScaleLabel?.Name == "Wave Amplitude Scale");
-            ok &= waveScaleLabel?.Name == "Wave Amplitude Scale";
+            Check("oceanWaveScale is labelled Wave Amplitude (serialized semantics unchanged)",
+                waveScaleLabel?.Name == "Wave Amplitude");
+            ok &= waveScaleLabel?.Name == "Wave Amplitude";
+
+            (bool labelsOk, string? labelDetail) = CheckOceanSettingsLabels();
+            Check(labelsOk
+                    ? "OceanSettings inspector labels are explicit, short and unique per group"
+                    : $"OceanSettings inspector labels: {labelDetail}",
+                labelsOk);
+            ok &= labelsOk;
 
             OceanSettings curveSettings = new()
             {
@@ -451,11 +497,13 @@ namespace DivisionEngine.Editor
                 oceanSpectrumWidthScale2 = 0.75f,
                 oceanSpectrumAmplitudeCurve = new Curve(ampRamp),
                 oceanSpectrumWavelengthCurve = new Curve(wlRamp),
+                oceanFoamCoverageCurve = new Curve(coverageRamp),
             };
             OceanSettings curveClone = (OceanSettings)curveSettings.Clone();
             bool cloneOk = PublicFieldsEqual(curveSettings, curveClone) &&
                 !ReferenceEquals(curveSettings.oceanSpectrumAmplitudeCurve, curveClone.oceanSpectrumAmplitudeCurve) &&
                 !ReferenceEquals(curveSettings.oceanSpectrumWavelengthCurve, curveClone.oceanSpectrumWavelengthCurve) &&
+                !ReferenceEquals(curveSettings.oceanFoamCoverageCurve, curveClone.oceanFoamCoverageCurve) &&
                 curveClone.oceanSpectrumHorizontalScale == 2f &&
                 curveClone.oceanSpectrumWavelengthScale0 == 1.5f &&
                 curveClone.oceanSpectrumWidthScale2 == 0.75f;
@@ -464,8 +512,10 @@ namespace DivisionEngine.Editor
 
             curveClone.oceanSpectrumAmplitudeCurve.AddKey(0.5f, 9f);
             curveClone.oceanSpectrumWavelengthCurve.AddKey(0.25f, 7f);
+            curveClone.oceanFoamCoverageCurve.AddKey(0.75f, 0.9f);
             bool curveIndependent = MathF.Abs(curveSettings.oceanSpectrumAmplitudeCurve.Evaluate(0.5f) - 1f) < 1e-5f &&
-                MathF.Abs(curveSettings.oceanSpectrumWavelengthCurve.Evaluate(0.25f) - 0.875f) < 1e-5f;
+                MathF.Abs(curveSettings.oceanSpectrumWavelengthCurve.Evaluate(0.25f) - 0.875f) < 1e-5f &&
+                MathF.Abs(curveSettings.oceanFoamCoverageCurve.Evaluate(0.75f) - 0.375f) < 1e-5f;
             Check("OceanSettings.Clone curve edits do not leak into the source", curveIndependent);
             ok &= curveIndependent;
 
@@ -479,6 +529,9 @@ namespace DivisionEngine.Editor
                 oceanSpectrumWidthScale5 = 2f,
                 oceanSpectrumAmplitudeCurve = new Curve(ampRamp),
                 oceanSpectrumWavelengthCurve = new Curve(wlRamp),
+                oceanFoamCoverageCurve = new Curve(coverageRamp),
+                oceanFoamFadePerS = 2.5f,
+                oceanFoamDrift = 0.2f,
             };
             OceanWavePresets.Apply(presetSettings, "storm");
             bool presetResetOk = MathF.Abs(presetSettings.oceanSpectrumHorizontalScale - 0.80f) < 1e-5f &&
@@ -488,13 +541,15 @@ namespace DivisionEngine.Editor
                 presetSettings.oceanSpectrumWidthScale5 == 1f &&
                 OceanCurves.IsIdentity(presetSettings.oceanSpectrumAmplitudeCurve) &&
                 OceanCurves.IsIdentity(presetSettings.oceanSpectrumWavelengthCurve) &&
+                MathF.Abs(OceanCurves.EvaluateCoverage(presetSettings.oceanFoamCoverageCurve, 0.75f) - 0.84f) < 1e-5f &&
                 presetSettings.oceanWaveScale == 1f &&
                 MathF.Abs(presetSettings.oceanWaveHeight - 3.0f) < 1e-5f &&
                 MathF.Abs(presetSettings.oceanFoam - 0.80f) < 1e-5f &&
                 MathF.Abs(presetSettings.oceanFoamCoverage - 0.12f) < 1e-5f &&
                 MathF.Abs(presetSettings.oceanFoamResidual - 0f) < 1e-5f &&
                 MathF.Abs(presetSettings.oceanFoamCapScaleM - 2.2f) < 1e-5f &&
-                MathF.Abs(presetSettings.oceanFoamMaxDistanceM - 140f) < 1e-5f &&
+                MathF.Abs(presetSettings.oceanFoamFadePerS - 0.8f) < 1e-5f &&
+                MathF.Abs(presetSettings.oceanFoamDrift - 1f) < 1e-5f &&
                 presetSettings.oceanSpectrumModel == OceanSpectrumModel.PiersonMoskowitz;
             Check("OceanWavePresets.Apply sets tuned swell/storm scales, resets curves and keeps calibrated Hs", presetResetOk);
             ok &= presetResetOk;
@@ -647,6 +702,7 @@ namespace DivisionEngine.Editor
                 savedSettings.oceanSpectrumWidthScale4 = 0.5f;
                 savedSettings.oceanSpectrumAmplitudeCurve = new Curve(ampRamp);
                 savedSettings.oceanSpectrumWavelengthCurve = new Curve(wlRamp);
+                savedSettings.oceanFoamCoverageCurve = new Curve(coverageRamp);
             }
             WorldData worldData = new(world);
             string serialized = Serialize.Default(worldData);
@@ -656,6 +712,7 @@ namespace DivisionEngine.Editor
                 serialized.Contains("oceanSpectrumWidthScale4", StringComparison.Ordinal) &&
                 serialized.Contains("oceanSpectrumAmplitudeCurve", StringComparison.Ordinal) &&
                 serialized.Contains("oceanSpectrumWavelengthCurve", StringComparison.Ordinal) &&
+                serialized.Contains("oceanFoamCoverageCurve", StringComparison.Ordinal) &&
                 serialized.Contains("(Curve:", StringComparison.Ordinal);
             WorldData? roundTrip = Deserialize.Default<WorldData>(serialized);
             ComponentData? savedComponent = FindComponent(roundTrip, typeof(OceanSettings));
@@ -666,7 +723,8 @@ namespace DivisionEngine.Editor
                 loaded.oceanSpectrumWavelengthScale2 == 1.75f &&
                 loaded.oceanSpectrumWidthScale4 == 0.5f &&
                 loaded.oceanSpectrumAmplitudeCurve.Equals(ampRamp) &&
-                loaded.oceanSpectrumWavelengthCurve.Equals(wlRamp);
+                loaded.oceanSpectrumWavelengthCurve.Equals(wlRamp) &&
+                loaded.oceanFoamCoverageCurve.Equals(coverageRamp);
             Check("Wave scales and curves survive serialize -> deserialize", roundTripOk);
             ok &= roundTripOk;
 
@@ -680,7 +738,8 @@ namespace DivisionEngine.Editor
                         key.StartsWith("oceanSpectrumWavelengthScale", StringComparison.Ordinal) ||
                         key.StartsWith("oceanSpectrumWidthScale", StringComparison.Ordinal) ||
                         key.StartsWith("oceanSpectrumAmplitudeCurve", StringComparison.Ordinal) ||
-                        key.StartsWith("oceanSpectrumWavelengthCurve", StringComparison.Ordinal))
+                        key.StartsWith("oceanSpectrumWavelengthCurve", StringComparison.Ordinal) ||
+                        key.StartsWith("oceanFoamCoverageCurve", StringComparison.Ordinal))
                         legacy.Remove(key);
                 }
                 Deserialize.SetComponentProperties(oldSave, legacy);
@@ -690,7 +749,8 @@ namespace DivisionEngine.Editor
                 oldSave.oceanSpectrumWavelengthScale2 == 1f &&
                 oldSave.oceanSpectrumWidthScale4 == 1f &&
                 OceanCurves.IsIdentity(oldSave.oceanSpectrumAmplitudeCurve) &&
-                OceanCurves.IsIdentity(oldSave.oceanSpectrumWavelengthCurve);
+                OceanCurves.IsIdentity(oldSave.oceanSpectrumWavelengthCurve) &&
+                MathF.Abs(OceanCurves.EvaluateCoverage(oldSave.oceanFoamCoverageCurve, 0.75f) - 0.84f) < 1e-5f;
             Check("Old saves without new scale/curve keys load the tuned defaults", oldSaveOk);
             ok &= oldSaveOk;
 
@@ -732,6 +792,13 @@ namespace DivisionEngine.Editor
                 ["oceanSss"] = "1", ["oceanSssCrestStartM"] = "0.21", ["oceanSssCrestSpanM"] = "0.33",
                 ["oceanSssThicknessM"] = "0.8", ["oceanSssViewPower"] = "4", ["oceanSssGain"] = "3",
                 ["oceanHorizonBlend"] = "1", ["oceanHorizonBlendStartM"] = "4000", ["oceanHorizonBlendEndM"] = "9000",
+                // Retired opt-in foam state + distance cutoff: old fade/flow migrate to the
+                // unified Crest Foam controls; state/coverage/strength/cutoff are ignored.
+                ["oceanFoamState"] = "True", ["oceanFoamStateCoverage"] = "0.45",
+                ["oceanFoamStateFadePerS"] = "1.1", ["oceanFoamStateStrength"] = "1.5",
+                ["oceanFoamStateFlow"] = "0.5", ["oceanFoamMaxDistanceM"] = "220",
+                // Retired optional shore-depth switch: depth testing is always on now.
+                ["oceanShoreDepth"] = "False",
                 // Kept fields from the same old save must still apply.
                 ["oceanEnabled"] = "True", ["oceanLevel"] = "0", ["oceanWaveHeight"] = "1.2",
                 ["oceanWindSpeed"] = "-1", ["oceanWindDirectionDeg"] = "45",
@@ -764,10 +831,10 @@ namespace DivisionEngine.Editor
                 MathF.Abs(retiredLoaded.oceanFoam - 0f) < 1e-5f &&
                 MathF.Abs(retiredLoaded.oceanSssBase - 0f) < 1e-5f &&
                 MathF.Abs(retiredLoaded.oceanSssStrength - 0.10f) < 1e-5f &&
-                // Retired foam-advection keys must never activate the new Plan A state.
-                !retiredLoaded.oceanFoamState &&
-                MathF.Abs(retiredLoaded.oceanFoamStateCoverage - 0.65f) < 1e-5f;
-            Check("old saves with 53 retired keys load, keep kept fields and migrate the optics deep colour", retiredOk);
+                // Old state fade/flow migrate to unified Crest Foam; state/coverage/strength/cutoff are ignored.
+                MathF.Abs(retiredLoaded.oceanFoamFadePerS - 1.1f) < 1e-5f &&
+                MathF.Abs(retiredLoaded.oceanFoamDrift - 0.5f) < 1e-5f;
+            Check("old saves with 60 retired keys load, keep kept fields, migrate optics deep colour and state fade/flow", retiredOk);
             ok &= retiredOk;
 
             // A base-body (optics off) old save gets lifted into the brighter light-driven
@@ -908,6 +975,15 @@ namespace DivisionEngine.Editor
                 (["--ocean-gerstner0-amplitude", "0.5"], "Gerstner"),
                 (["--ocean-sim", "off"], "Airy"),
                 (["--ocean-foam-advect", "on"], "foam advection"),
+                (["--ocean-foam-state", "on"], "Ocean Foam State"),
+                (["--no-ocean-foam-state"], "disable foam with --ocean-foam 0"),
+                (["--ocean-foam-state-coverage", "0.45"], "use --ocean-foam-coverage"),
+                (["--ocean-foam-state-fade", "1.1"], "use --ocean-foam-fade"),
+                (["--ocean-foam-state-strength", "1.5"], "Crest Foam injection is fixed"),
+                (["--ocean-foam-state-flow=0.5"], "use --ocean-foam-drift"),
+                (["--ocean-foam-max-distance", "220"], "foam now renders at every distance"),
+                (["--ocean-shore-depth", "off"], "depth-tested water adoption is always on"),
+                (["--no-ocean-shore-depth"], "depth-tested water adoption is always on"),
                 (["--ocean-sss", "0"], "Subsurface Scattering"),
                 (["--ocean-horizon-blend", "0"], "Horizon Blend"),
                 (["--ocean-wave-shadow", "0.6"], "wave self-shadow"),
@@ -926,7 +1002,7 @@ namespace DivisionEngine.Editor
                     retiredFlagsOk = false;
                 }
             }
-            Check("retired ocean flags throw targeted retirement errors (wave source, chop, detail, Gerstner, sim, advection, SSS, horizon, wave shadow, water optics/deep colour)", retiredFlagsOk);
+            Check("retired ocean flags throw targeted retirement errors (wave source, chop, detail, Gerstner, sim, advection, foam state/fade/flow/max-distance, shore depth, SSS, horizon, wave shadow, water optics/deep colour)", retiredFlagsOk);
             ok &= retiredFlagsOk;
 
             return ok;
@@ -1650,6 +1726,75 @@ namespace DivisionEngine.Editor
             a.oceanFluidSeed == b.oceanFluidSeed &&
             a.oceanFluidResetToken == b.oceanFluidResetToken &&
             a.oceanFluidStateVersion == b.oceanFluidStateVersion;
+
+        /// <summary>
+        /// Checks the inspector-facing naming pass without building the UI: every visible
+        /// OceanSettings field has an explicit short DisplayName, no label keeps the old
+        /// redundant "Ocean ..." prefix, and no two fields in one foldout group share a label.
+        /// Serialized field names are untouched, so saves and CLI flags keep working.
+        /// </summary>
+        private static (bool Ok, string? Detail) CheckOceanSettingsLabels()
+        {
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
+            FieldInfo[] fields = typeof(OceanSettings).GetFields(flags);
+            Array.Sort(fields, (a, b) => a.MetadataToken.CompareTo(b.MetadataToken));
+
+            Dictionary<string, string> expectedLabels = new(StringComparer.Ordinal)
+            {
+                [nameof(OceanSettings.oceanWaveScale)] = "Wave Amplitude",
+                [nameof(OceanSettings.oceanWaveHeight)] = "Wave Height (m)",
+                [nameof(OceanSettings.oceanWindSpeed)] = "Wind Speed (m/s)",
+                [nameof(OceanSettings.oceanFoam)] = "Foam Strength",
+                [nameof(OceanSettings.oceanFoamThreshold)] = "Threshold",
+                [nameof(OceanSettings.oceanFoamFadePerS)] = "Fade Rate (/s)",
+                [nameof(OceanSettings.oceanFoamDrift)] = "Drift",
+                [nameof(OceanSettings.oceanFoamCoverage)] = "Foam Coverage",
+                [nameof(OceanSettings.oceanFoamCoverageCurve)] = "Coverage Curve",
+            };
+
+            List<string> failures = [];
+            HashSet<string> groupLabels = new(StringComparer.Ordinal);
+            string group = "(no group)";
+            foreach (FieldInfo field in fields)
+            {
+                FoldoutAttribute? foldout = field.GetCustomAttribute<FoldoutAttribute>();
+                if (foldout != null)
+                {
+                    group = string.IsNullOrWhiteSpace(foldout.Title) ? "(unnamed group)" : foldout.Title!;
+                    groupLabels.Clear();
+                }
+
+                if (field.GetCustomAttribute<HideInEditorAttribute>() == null)
+                {
+                    DisplayNameAttribute? display = field.GetCustomAttribute<DisplayNameAttribute>();
+                    if (display == null || string.IsNullOrWhiteSpace(display.Name))
+                    {
+                        failures.Add($"{field.Name} has no DisplayName");
+                    }
+                    else
+                    {
+                        string label = display.Name;
+                        if (label.StartsWith("Ocean ", StringComparison.Ordinal) ||
+                            label.Contains("Ocean Foam", StringComparison.Ordinal))
+                        {
+                            failures.Add($"{field.Name} label '{label}' still repeats Ocean/Foam");
+                        }
+                        if (!groupLabels.Add(label))
+                            failures.Add($"'{group}' repeats label '{label}'");
+                        if (expectedLabels.TryGetValue(field.Name, out string? expected) && label != expected)
+                            failures.Add($"{field.Name} label is '{label}', expected '{expected}'");
+                    }
+                }
+
+                if (field.GetCustomAttribute<EndFoldoutAttribute>() != null)
+                {
+                    group = "(no group)";
+                    groupLabels.Clear();
+                }
+            }
+
+            return (failures.Count == 0, failures.Count == 0 ? null : string.Join("; ", failures));
+        }
 
         private static bool Same(float3 a, float3 b) => a.x == b.x && a.y == b.y && a.z == b.z;
 

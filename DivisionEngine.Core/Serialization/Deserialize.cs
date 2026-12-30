@@ -41,9 +41,12 @@ namespace DivisionEngine.Serialization
         /// <summary>
         /// OceanSettings fields that were removed when the Seascape generator, Gerstner sets,
         /// Detail Normals, foam advection, dispersive/Airy layer, Subsurface Scattering,
-        /// Horizon Blend, the 2D wave-shadow march and the legacy water-optics toggle/second
-        /// deep colour were retired. Old worlds still contain these keys; ignore them
-        /// silently instead of warning that the field is missing.
+        /// Horizon Blend, the 2D wave-shadow march, the legacy water-optics toggle/second
+/// deep colour, the separate opt-in foam state / foam distance cutoff and the
+/// optional shore-depth switch were
+        /// retired. Old worlds still contain these keys; ignore them silently instead of
+        /// warning that the field is missing (the old state fade/drift values are migrated
+        /// onto the unified Crest Foam fields below).
         /// </summary>
         private static readonly HashSet<string> RetiredOceanSettingsFields = new(StringComparer.Ordinal)
         {
@@ -63,6 +66,9 @@ namespace DivisionEngine.Serialization
             "oceanWaterOptics", "oceanWaterDeepColor",
             "oceanSss", "oceanSssCrestStartM", "oceanSssCrestSpanM", "oceanSssThicknessM", "oceanSssViewPower", "oceanSssGain",
             "oceanHorizonBlend", "oceanHorizonBlendStartM", "oceanHorizonBlendEndM",
+            "oceanFoamState", "oceanFoamStateCoverage", "oceanFoamStateFadePerS",
+            "oceanFoamStateStrength", "oceanFoamStateFlow", "oceanFoamMaxDistanceM",
+            "oceanShoreDepth",
         };
 
         /// <summary>
@@ -87,6 +93,8 @@ namespace DivisionEngine.Serialization
             int retiredOceanFields = 0;
             float? legacyWaterOptics = null;
             float4? legacyWaterDeep = null;
+            float? legacyFoamFade = null;
+            float? legacyFoamDrift = null;
             bool hasOceanOpticsVersion = properties.ContainsKey(nameof(OceanSettings.oceanOpticsVersion));
 
             // Worlds saved before anti-aliasing became three independent toggles store a
@@ -120,6 +128,16 @@ namespace DivisionEngine.Serialization
                         {
                             // Malformed legacy colour: fall back to the regular base-body migration.
                         }
+                    }
+                    else if (kvp.Key == "oceanFoamStateFadePerS" &&
+                        float.TryParse(kvp.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out float legacyFade))
+                    {
+                        legacyFoamFade = legacyFade;
+                    }
+                    else if (kvp.Key == "oceanFoamStateFlow" &&
+                        float.TryParse(kvp.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out float legacyFlow))
+                    {
+                        legacyFoamDrift = legacyFlow;
                     }
                     continue;
                 }
@@ -157,6 +175,16 @@ namespace DivisionEngine.Serialization
 
             if (retiredOceanFields > 0)
                 Debug.Info($"OceanSettings: ignored {retiredOceanFields} retired field(s) from an older world");
+
+            // Persistent foam is now part of the main Crest Foam path. An old world that
+            // saved a custom fade/flow for the retired opt-in state keeps those values.
+            // Both fields were present in every old OceanSettings, so only overwrite when
+            // the key was actually parsed; new saves simply keep the new defaults.
+            if (isOceanSettings && component is OceanSettings foamSettings)
+            {
+                if (legacyFoamFade.HasValue) foamSettings.oceanFoamFadePerS = legacyFoamFade.Value;
+                if (legacyFoamDrift.HasValue) foamSettings.oceanFoamDrift = legacyFoamDrift.Value;
+            }
 
             // Beer-Lambert is now the only water body and the old water-optics toggle is
             // gone. Migrate pre-unification saves once: an optics-enabled save keeps its

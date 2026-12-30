@@ -94,6 +94,9 @@ namespace DivisionEngine
         /// <summary>Number of objects with conservative uncertified sub-bounds; 0 = skip the filter.</summary>
         public int sdfSubBoundsCount;
 
+        /// <summary>Maximum contact-search radius in metres for the ocean proximity query.</summary>
+        public float oceanProximityReach;
+
        /// <summary>World/scene uniforms.</summary>
        [ShaderResource] public StructuredBuffer<SDFWorldDTO> worldData;
 
@@ -233,6 +236,14 @@ namespace DivisionEngine
         /// <summary>Two-level candidate groups read by RayCandidateMask (see SDFGroupBound).</summary>
         [ShaderResource] public StructuredBuffer<SDFGroupBound> sdfGroups;
 
+        /// <summary>
+        /// Per-pixel ocean contact query written by ExecuteOceanProximity for the shoreline
+        /// composite: x = nearest unsigned SDF distance (capped at oceanProximityReach),
+        /// y = closest object type, z = closest object index, w = 1 when the pixel is an
+        /// adopted ocean surface (0 elsewhere). RGBA32F; allocated by the host.
+        /// </summary>
+        [ShaderResource] public RWTexture2D<float4> oceanProximity;
+
         // Main constants
         const float EPSILON = 0.0001f;
         const float PI = 3.141592654f;
@@ -276,6 +287,13 @@ namespace DivisionEngine
         // Conservative object-level sub-bounds for uncertified programs. This is only a
         // visibility-cull aid; it never licenses exactness, auxiliary culls or leaf masks.
         const int DSDF_FLAG_SUB_BOUNDS = 8;
+
+        /// <summary>
+        /// materialBuffer.z bit 6: the ocean surface adopted this pixel. Used by the
+        /// proximity query to skip geometry/sky and by the shore composite to identify
+        /// water pixels; the SDF and SkyDetail flag masks use bits 0..5 only.
+        /// </summary>
+        const int OCEAN_SURFACE_FLAG = 0x40;
 
         /// <summary>True when the object is a certified exact-union DSDF program and its
         /// instance-level preconditions (unit step bias, uniform scale) hold too.</summary>
@@ -5910,6 +5928,56 @@ namespace DivisionEngine
             if (!IsFinite(baseColor)) return;
             outputTexture[pixel] = new float4(
                 math.lerp(Sanitize(baseColor), Sanitize(serColor), serWeight), 1f);
+        }
+
+        /// <summary>
+        /// Ocean contact proximity: for each adopted water pixel, evaluate every SDF object's
+        /// field once at the ocean hit point and keep the minimum distance and closest object.
+        /// This is the same one-sample-per-object loop as CalculateInterObjectAO (no ray march,
+        /// no tracing); it reuses ObjectSDF/terrain/DSDF sampling directly so primitive, terrain
+        /// and DSDF results match the SDF renderer exactly. Runs after the ocean surface pass
+        /// has written primaryPosition and the ocean-surface material flag.
+        /// </summary>
+        [Kernel(8, 8, 1)]
+        public void ExecuteOceanProximity(uint3 id)
+        {
+            int2 pixel;
+            if (!ResolvePixel(id, out pixel)) return;
+
+            float reach = math.max(oceanProximityReach, 0.1f);
+            float4 invalid = new float4(reach, -1f, -1f, 0f);
+            float4 material = materialBuffer[pixel];
+            int flags = (int)material.z;
+            if (material.w < 0.999f || (flags & OCEAN_SURFACE_FLAG) == 0)
+            {
+                oceanProximity[pixel] = invalid;
+                return;
+            }
+
+            float3 pos = primaryPosition[pixel].xyz;
+            float best = reach;
+            float bestType = -1f;
+            float bestIndex = -1f;
+            for (int i = 0; i < sdfObjects.Length; i++)
+            {
+                SDFObjectDTO sdf = sdfObjects[i];
+                // Same bounds filter as the AO scan. Conservative/repeated fields bypass it
+                // and are evaluated directly, preserving exact parity for every object kind.
+                if (CanUseBoundsForAuxiliaryCull(sdf))
+                {
+                    float3 offset = pos - sdf.bounds.xyz;
+                    float radius = sdf.bounds.w + best;
+                    if (math.dot(offset, offset) > radius * radius) continue;
+                }
+                float dist = math.max(math.abs(ObjectSDF(pos, sdf, 0, 0xFFFFFFFFu)), 0f);
+                if (dist < best)
+                {
+                    best = dist;
+                    bestType = (float)sdf.type;
+                    bestIndex = (float)i;
+                }
+            }
+            oceanProximity[pixel] = new float4(best, bestType, bestIndex, 1f);
         }
 
         #endregion main

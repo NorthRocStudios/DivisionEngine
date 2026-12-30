@@ -277,8 +277,8 @@ namespace DivisionEngine.Editor
             if (!cloudOk) return (false, cloudDetail);
 
             return CheckFoldoutGroups(owner, new OceanSettings(), entityId: 0,
-                ["Ocean", "Wind Waves", "Wave Spectrum", "Spectral Cascades", "Sea State",
-                 "Reflection", "Shoreline", "Water Optics", "Crest Foam", "Sun Glitter",
+                ["Ocean", "Wind & Waves", "Wave Spectrum", "Wave Bands", "Sea State",
+                 "Reflection", "Shoreline", "Water Color", "Foam", "Sun Glitter",
                  "Ocean Fluid"]);
         }
 

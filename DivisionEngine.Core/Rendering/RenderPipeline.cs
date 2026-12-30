@@ -1850,7 +1850,7 @@ namespace DivisionEngine.Rendering
         /// use.
         /// </summary>
         private static int[] BuildSdfRequiredKernelIndices(DivisionShader shader, bool ctssEnabled,
-            bool runReflection, bool runRefraction, bool debugKernelNeeded)
+            bool runReflection, bool runRefraction, bool debugKernelNeeded, bool oceanContact)
         {
             List<int> kernels = [];
 
@@ -1866,6 +1866,10 @@ namespace DivisionEngine.Rendering
             if (runReflection) Add("ExecuteReflection");
             if (runRefraction) Add("ExecuteRefraction");
             if (debugKernelNeeded) Add("ExecuteDebug");
+            // Contact foam reuses the SDF evaluator inside SDFShader3D; prepare that kernel in
+            // the same batch as the primary roots so the first ocean frame does not stall on a
+            // lazy compile after the heavy primary kernels have already finished.
+            if (oceanContact) Add("ExecuteOceanProximity");
             return [.. kernels];
         }
 
@@ -3127,8 +3131,10 @@ namespace DivisionEngine.Rendering
                 // renders wait. A feature enabled after startup (debug view, CTSS, a
                 // reflection object) starts a follow-up batch on the first frame that needs
                 // it; a dispatch that races these gates still auto-ensures its kernel.
+                bool oceanContactActive = GetActiveOceanSettings() is { oceanShoreFoam: > 0f };
                 int[] requiredSdfKernels = BuildSdfRequiredKernelIndices(
-                    sdfShader, ctssEnabled, runReflection, runRefraction, debugKernelNeeded);
+                    sdfShader, ctssEnabled, runReflection, runRefraction, debugKernelNeeded,
+                    oceanContactActive);
                 bool sdfStatesReady = EnsurePipelineStatesReady(
                     typeof(SDFShader3D), sdfShader, requiredSdfKernels);
                 if (!heavyShadersReady || !sdfStatesReady) return;
@@ -3501,6 +3507,15 @@ namespace DivisionEngine.Rendering
                     sdfShader.SetStructuredBuffer("sdfLeafMeta", sdfLeafMetaBuffer);
                     sdfShader.SetStructuredBuffer("sdfSubMeta", sdfSubMetaBuffer);
                     sdfShader.SetStructuredBuffer("sdfGroups", sdfGroupsBuffer);
+                    // Ocean contact proximity: bind a full RGBA32F target while an active
+                    // OceanSettings exists; ExecuteOceanProximity fills it after the ocean pass
+                    // and ExecuteShore reads it. Without ocean settings the 1x1 dummy is bound.
+                    Components.OceanSettings? oceanForProximity = GetActiveOceanSettings();
+                    RWTexture2D<float4> oceanProximityTarget = EnsureOceanProximityTarget(
+                        texWidth, texHeight, oceanForProximity is not null);
+                    sdfShader.SetRWTexture2D("oceanProximity", oceanProximityTarget);
+                    sdfShader.SetFloat("oceanProximityReach",
+                        MathF.Max(oceanForProximity?.oceanFoamShoreDepthM ?? 2f, 0.1f));
                     sdfShader.SetStructuredBuffer("lights", lightsBuffer);
                     sdfShader.SetBuffer("textureData", textureBuffer!);
                     sdfShader.SetStructuredBuffer("textureMetadata", textureMetaBuffer!);
@@ -5322,8 +5337,15 @@ namespace DivisionEngine.Rendering
         public const int SlotOceanFluidFeedback = 40;
         /// <summary>Query slot for the sphere-traced liquid surface pass.</summary>
         public const int SlotOceanFluidRender = 41;
+        // Appended shoreline/SDF-contact block (append only; slots 0-41 above are fixed ids).
+        /// <summary>Query slot for the SDF contact proximity query kernel.</summary>
+        public const int SlotSdfOceanProximity = 42;
+        /// <summary>Query slot for the second ocean kernel (contact foam + wet band).</summary>
+        public const int SlotOceanShore = 43;
+        /// <summary>Query slot for the pre-water geometry wet band pass.</summary>
+        public const int SlotOceanWetBand = 44;
         /// <summary>Number of kernel slots reserved per frame.</summary>
-        public const int SlotCount = 42;
+        public const int SlotCount = 45;
         /// <summary>Number of timestamp queries reserved per frame (two per slot).</summary>
         public const int QueriesPerFrame = SlotCount * 2;
 
@@ -5348,6 +5370,8 @@ namespace DivisionEngine.Rendering
             "Fluid.Sim", "Fluid.Render", "Fluid.Resolve",
             // Appended Ocean Fluid block.
             "OceanFluid.Sim", "OceanFluid.Sdf", "OceanFluid.Feedback", "OceanFluid.Render",
+            // Appended SDF ocean contact / wet-band block.
+            "SDF.OceanProximity", "Ocean.Shore", "Ocean.WetBand",
         ];
 
         /// <summary>Display names for the fixed GPU timing slots, in slot order.</summary>

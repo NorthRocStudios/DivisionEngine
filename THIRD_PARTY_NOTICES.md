@@ -122,14 +122,17 @@ finite-differenced thresholded foam field `normalize(n + strength * (-dfdx, 0, -
 procedural footprint), `_WaveFoamLightScale` 1.35 and the demo material's foam alpha 0.686; and
 `UpdateFoam.compute` — the unresolved-wave variance `foamBase` term in the whitecap source (here
 derived from our existing per-cascade slope-variance uniforms, not from Crest's AnimatedWaves.w).
-The Plan A persistent foam state (`OceanFoamStateShader.cs`, 2026-12-29) additionally follows
-`UpdateFoam.compute`'s structure: a world-anchored previous-state field advected by a flow
-velocity, fade `foam *= max(0, 1 - _FoamFadeRate * dt)` with `_FoamFadeRate = 0.8`, the 30 Hz update,
-and the whitecap source `5 * dt * _WaveFoamStrength * saturate(_WaveFoamCoverage - det + foamBase * 0.7)`
-sampled at world XZ with `det` the raw displacement Jacobian. Our `foamBase` is a calibrated
-normalised slope-variance term (not AnimatedWaves.w), advection is wind drift only (no Crest flow
-map), the shoreline deposit is deferred, and the runtime lace texture is Division Engine's own
-procedural `OceanFoamLace` tile (no Crest texture or asset is used).
+The unified persistent foam history (`OceanFoamStateShader.cs`, 2026-12-29) additionally follows
+`UpdateFoam.compute`'s structure: a world-anchored previous-state field advected by a drift
+velocity, fade `foam *= max(0, 1 - _FoamFadeRate * dt)` with `_FoamFadeRate = 0.8`, the 30 Hz update
+(High 2048^2 / 512 m, Medium 512^2 / 256 m, Low 256^2 / 128 m), and crest injection at
+`5 * dt * strength * source`. Our source is the crest-specific all-band model from the surface path
+(per-band local height peaks, combined big-crest fold/crest/steepness, c3-c5 micro slopes and
+unresolved slope variance), not Crest's combined displacement Jacobian; `foamBase` is a calibrated
+normalised slope-variance term (not AnimatedWaves.w). Advection is wind drift only (no Crest flow
+map), the shoreline deposit remains the separate surface band, and the foam lace is Division
+Engine's own procedural Worley octaves plus erosion, bubble and froth layers, each scrolling at its
+own cell-proportional speed (no Crest texture or asset is used).
 The Worley/Voronoi lace and fine octaves, patch/streak coverage, missing-wave mapping, foam
 composition, shoreline shoaling, surf break criterion, swash/run-up, wet sand and shore band are
 Division Engine code (Crest has no shoaling/run-up; its shore foam is a sim deposit). No Crest

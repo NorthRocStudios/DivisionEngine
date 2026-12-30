@@ -5,21 +5,25 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
-// Plan A opt-in persistent foam state host (handoff 10; foam-recon memo).
+// Unified Crest Foam persistent history host.
 //
-// A bounded, camera-following, world-anchored 1024^2 (High) / 512^2 (Medium)
-// R32F coverage field. The compute pass is OceanFoamStateShader; the surface
-// shader samples the latest target as oceanFoamState and blends it with the
-// existing stateless foam source over the window's 15% edge fade. The state is
-// advanced at a fixed 30 Hz derived from worldData.time (NOT oceanTime: fixed
-// captures pin --ocean-time 8 while world time still steps). Reset writes the
-// current source injection only, so the first frame is deterministic and never
-// a blank pop. State off (default) allocates/dispatches nothing and the old
-// stateless foam path stays byte-exact.
+// A bounded, camera-following, world-anchored R32F foam source history field is
+// advanced at 30 Hz by OceanFoamStateShader: High 2048^2 / 512 m (0.25 m/texel),
+// Medium 512^2 / 256 m, Low 256^2 / 128 m (0.5 m/texel). There is no longer a
+// separate opt-in state switch: the history is part of the main Crest Foam path
+// whenever the foam master and coverage gate are non-zero. The surface shader
+// samples the latest target as oceanFoamState and uses it as lingering/old foam
+// alongside the crest-specific all-band surface source; the surface source remains
+// the fallback outside the window or after a failure.
 //
-// Orbit/slopes, shore deposit and FLIP simSample.w injection are deliberately
-// deferred (phase 2): the first pass is raw Jacobian + unresolved variance
-// source, wind-drift advection, fade and reset.
+// The source comes from every resolved wave band (per-band local crest peaks,
+// combined big-crest fold/height/steepness, c3-c5 micro slopes, plus unresolved
+// variance), gated by the same
+// coverage target as the surface, then advected by a wind-drift flow and faded
+// at oceanFoamFadePerS. Reset writes the current injection only, so a first
+// frame is deterministic and never a blank pop. The old runtime CPU lace tile
+// is retired: the surface procedural lace now renders every scale, including far
+// water, directly from the history/source fields.
 //
 using System;
 using DivisionEngine.Components;
@@ -31,21 +35,24 @@ namespace DivisionEngine.Rendering
 {
     public partial class RenderPipeline
     {
-        /// <summary>Foam state window side at High quality in metres (1024^2 => 0.25 m/texel).</summary>
-        private const float OceanFoamStateDomainHighM = 256f;
-        /// <summary>Foam state window side at Medium quality in metres (512^2 => 0.25 m/texel).</summary>
-        private const float OceanFoamStateDomainMediumM = 128f;
-        /// <summary>Fixed foam state update rate in Hz.</summary>
+        /// <summary>Foam history window side at High quality (1024^2 => 0.5 m/texel).</summary>
+        private const float OceanFoamHistoryDomainHighM = 512f;
+        /// <summary>Foam history window side at Medium quality (512^2 => 0.5 m/texel).</summary>
+        private const float OceanFoamHistoryDomainMediumM = 256f;
+        /// <summary>Foam history window side at Low quality (256^2 => 0.5 m/texel).</summary>
+        private const float OceanFoamHistoryDomainLowM = 128f;
+        /// <summary>Fixed foam history update rate in Hz.</summary>
         private const float OceanFoamStateTickHz = 30f;
-        /// <summary>Wind-drift fraction of U10 used by the state advection (m/s per m/s).</summary>
-        private const float OceanFoamStateWindDrift = 0.03f;
-        /// <summary>Maximum advection speed in m/s (old state cap; keeps backtrace bounded).</summary>
-        private const float OceanFoamStateMaxSpeedMps = 4f;
-        /// <summary>Camera jump thresholds that reset the camera-following window (old state).</summary>
-        private const float OceanFoamStateJumpDomainFraction = 0.25f;
-        private const float OceanFoamStateTurnDotMin = 0.90f;
-        /// <summary>Unresolved slope-variance RMS normalisation (matches the stateless foamVarComp).</summary>
-        private const float OceanFoamStateFoamBaseNorm = 0.30f;
+        /// <summary>Wind-drift fraction of U10 used by history advection (m/s per m/s).</summary>
+        private const float OceanFoamHistoryWindDrift = 0.06f;
+        /// <summary>Maximum history advection speed in m/s (keeps the backtrace bounded).</summary>
+        private const float OceanFoamHistoryMaxSpeedMps = 4f;
+        /// <summary>Camera translation threshold that resets the camera-following window (turns do not; the field is world-anchored).</summary>
+        private const float OceanFoamHistoryJumpDomainFraction = 0.25f;
+        /// <summary>Unresolved slope-variance RMS normalisation (matches the surface foamVarComp).</summary>
+        private const float OceanFoamHistoryFoamBaseNorm = 0.30f;
+        /// <summary>Crest _WaveFoamStrength-like injection gain; calibrated 1.3.</summary>
+        private const float OceanFoamHistoryStrength = 1.3f;
 
         private RWTexture2D<float>? oceanFoamStateA;
         private RWTexture2D<float>? oceanFoamStateB;
@@ -57,44 +64,38 @@ namespace DivisionEngine.Rendering
         private int oceanFoamStateLastFrameIndex = int.MinValue;
         private long oceanFoamStateLastTick = long.MinValue;
         private float oceanFoamStatePrevCamX, oceanFoamStatePrevCamY, oceanFoamStatePrevCamZ;
-        private float oceanFoamStatePrevFwdX, oceanFoamStatePrevFwdY, oceanFoamStatePrevFwdZ;
-        /// <summary>Current state window origin (the origin the last-written texture maps to), world metres.</summary>
+        /// <summary>Current history window origin (the origin the last-written texture maps to), world metres.</summary>
         private float oceanFoamOriginX;
         private float oceanFoamOriginZ;
-        /// <summary>Current state window side in metres (0 when state is off).</summary>
+        /// <summary>Current history window side in metres (0 when history is off).</summary>
         private float oceanFoamDomainM;
         private float oceanFoamStatePrevOriginX;
         private float oceanFoamStatePrevOriginZ;
-        private Texture2D<float>? oceanFoamLaceTexture;
-        private int oceanFoamLaceSeed;
         private Texture2D<float>? oceanFoamDummyTex;
         private bool oceanFoamStateFailureLogged;
-        private bool oceanFoamStateTierLogged;
+        private readonly float[] oceanFoamStateLodWeights = new float[6];
 
-        /// <summary>Foam state grid resolution by tier: High 1024, Medium 512, Low 0 (stateless fallback).</summary>
+        /// <summary>Foam history grid resolution by tier: High 2048 (0.25 m/texel), Medium 512, Low 256 (0.5 m/texel).</summary>
         private static int OceanFoamStateResolutionFor(OceanSettings.OceanQuality quality) => quality switch
         {
-            OceanSettings.OceanQuality.High => 1024,
+            OceanSettings.OceanQuality.High => 2048,
             OceanSettings.OceanQuality.Medium => 512,
-            _ => 0,
+            _ => 256,
         };
 
-        /// <summary>Foam state window side by tier (High 256 m, Medium 128 m; both 0.25 m/texel).</summary>
+        /// <summary>Foam history window side by tier (High 512 m, Medium 256 m, Low 128 m).</summary>
         private static float OceanFoamStateDomainFor(OceanSettings.OceanQuality quality) => quality switch
         {
-            OceanSettings.OceanQuality.High => OceanFoamStateDomainHighM,
-            OceanSettings.OceanQuality.Medium => OceanFoamStateDomainMediumM,
-            _ => 0f,
+            OceanSettings.OceanQuality.High => OceanFoamHistoryDomainHighM,
+            OceanSettings.OceanQuality.Medium => OceanFoamHistoryDomainMediumM,
+            _ => OceanFoamHistoryDomainLowM,
         };
 
-        /// <summary>Last-written foam state target (read as an SRV by the surface), or null before any step.</summary>
+        /// <summary>Last-written foam history target (read as an SRV by the surface), or null before any step.</summary>
         private RWTexture2D<float>? OceanFoamStateCurrent =>
             oceanFoamFlip != 0 ? oceanFoamStateB : oceanFoamStateA;
 
-        /// <summary>Runtime lace tile (null when state has never been enabled).</summary>
-        private Texture2D<float>? OceanFoamLaceTexture => oceanFoamLaceTexture;
-
-        /// <summary>Shared 1x1 zero SRV used for unbound state/lace slots (kept across state off).</summary>
+        /// <summary>Shared 1x1 zero SRV used for unbound history slots (kept across foam off).</summary>
         private Texture2D<float> EnsureOceanFoamDummy()
         {
             if (oceanFoamDummyTex is null)
@@ -105,16 +106,13 @@ namespace DivisionEngine.Rendering
             return oceanFoamDummyTex;
         }
 
-        /// <summary>Drops targets, lace and validity state; the 1x1 dummy survives for state-off binding.</summary>
+        /// <summary>Drops targets and validity state; the 1x1 dummy survives for state-off binding.</summary>
         private void ReleaseOceanFoamState()
         {
             SafeDispose(oceanFoamStateA, nameof(oceanFoamStateA));
             oceanFoamStateA = null;
             SafeDispose(oceanFoamStateB, nameof(oceanFoamStateB));
             oceanFoamStateB = null;
-            SafeDispose(oceanFoamLaceTexture, nameof(oceanFoamLaceTexture));
-            oceanFoamLaceTexture = null;
-            oceanFoamLaceSeed = 0;
             oceanFoamStateResolution = 0;
             oceanFoamFlip = 0;
             oceanFoamStateSignatureSet = false;
@@ -122,7 +120,6 @@ namespace DivisionEngine.Rendering
             oceanFoamStateLastFrameIndex = int.MinValue;
             oceanFoamStateLastTick = long.MinValue;
             oceanFoamStatePrevCamX = 0f; oceanFoamStatePrevCamY = 0f; oceanFoamStatePrevCamZ = 0f;
-            oceanFoamStatePrevFwdX = 0f; oceanFoamStatePrevFwdY = 0f; oceanFoamStatePrevFwdZ = 0f;
             oceanFoamOriginX = 0f; oceanFoamOriginZ = 0f; oceanFoamDomainM = 0f;
             oceanFoamStatePrevOriginX = 0f; oceanFoamStatePrevOriginZ = 0f;
         }
@@ -134,7 +131,6 @@ namespace DivisionEngine.Rendering
             SafeDispose(oceanFoamDummyTex, nameof(oceanFoamDummyTex));
             oceanFoamDummyTex = null;
             oceanFoamStateFailureLogged = false;
-            oceanFoamStateTierLogged = false;
         }
 
         /// <summary>Allocates/reallocates both R32F ping-pong targets for a resolution; resets history on change.</summary>
@@ -165,7 +161,7 @@ namespace DivisionEngine.Rendering
                 if (!oceanFoamStateFailureLogged)
                 {
                     oceanFoamStateFailureLogged = true;
-                    Debug.Error("Renderer: persistent foam state target allocation failed; using stateless foam", ex);
+                    Debug.Error("Renderer: persistent foam history target allocation failed; using stateless foam", ex);
                 }
                 oceanFoamStateA?.Dispose(); oceanFoamStateA = null;
                 oceanFoamStateB?.Dispose(); oceanFoamStateB = null;
@@ -174,52 +170,28 @@ namespace DivisionEngine.Rendering
             }
         }
 
-        /// <summary>Lazily generates and uploads the 1024^2 R32F runtime lace tile for the current seed.</summary>
-        private bool EnsureOceanFoamLaceTexture(int seed)
+        /// <summary>Per-cascade source LOD weights and unresolved-variance foamBase for the history shader.</summary>
+        private void OceanFoamStateSourceLod(OceanSpectrumSetup setup, float stateTexel, float normalGain,
+            out float foamBase)
         {
-            if (Context is null) return false;
-            if (oceanFoamLaceTexture is not null && oceanFoamLaceSeed == seed) return true;
-            try
-            {
-                System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
-                float[] data = OceanFoamLace.Generate(seed);
-                Texture2D<float> texture = Context.CreateTexture2D<float>(OceanFoamLace.Size, OceanFoamLace.Size);
-                texture.SetData(data);
-                watch.Stop();
-                oceanFoamLaceTexture?.Dispose();
-                oceanFoamLaceTexture = texture;
-                oceanFoamLaceSeed = seed;
-                Debug.Info($"Renderer: foam lace tile generated ({OceanFoamLace.Size}x{OceanFoamLace.Size} R32F, seed={seed}) in {watch.ElapsedMilliseconds} ms");
-                return true;
-            }
-            catch (Exception ex)
-            {
-                if (!oceanFoamStateFailureLogged)
-                {
-                    oceanFoamStateFailureLogged = true;
-                    Debug.Error("Renderer: foam lace generation failed; using stateless foam", ex);
-                }
-                oceanFoamLaceTexture?.Dispose(); oceanFoamLaceTexture = null;
-                return false;
-            }
-        }
-
-        /// <summary>CPU source LOD weights and unresolved-variance foamBase for the state shader.</summary>
-        private static void OceanFoamStateSourceLod(OceanSpectrumSetup setup, float stateTexel, float normalGain,
-            out float w0, out float w1, out float w2, out float foamBase)
-        {
-            w0 = FootprintFade(setup.EffectiveLambdaMinM(0), stateTexel);
-            w1 = FootprintFade(setup.EffectiveLambdaMinM(1), stateTexel);
-            w2 = FootprintFade(setup.EffectiveLambdaMinM(2), stateTexel);
+            int cascadeCount = oceanFoamStateLodWeights.Length;
+            for (int c = 0; c < cascadeCount; c++)
+                oceanFoamStateLodWeights[c] = FootprintFade(setup.EffectiveLambdaMinM(c), stateTexel);
+            // At the 0.5 m history texel the strict min-wavelength fade would drop c2 and c3
+            // entirely, leaving only long swell/wind-sea folds. Keep a partial weight on those
+            // bands so local ripple crests still deposit history (their shortest wavelengths
+            // are smoothed by fade/advection; the surface shader resolves them fresh).
+            oceanFoamStateLodWeights[2] = MathF.Max(oceanFoamStateLodWeights[2], 0.50f);
+            oceanFoamStateLodWeights[3] = MathF.Max(oceanFoamStateLodWeights[3], 0.25f);
             float ng = MathF.Max(normalGain, 0f);
             float sum = 0f;
-            for (int c = 0; c < OceanSpectrumCascades.Count; c++)
+            for (int c = 0; c < cascadeCount; c++)
             {
-                float w = c == 0 ? w0 : c == 1 ? w1 : c == 2 ? w2 : 0f;
-                float missing = 1f - w;
-                sum += missing * missing * MathF.Max(setup.SlopeVariance[c], 0f);
+                float missing = 1f - oceanFoamStateLodWeights[c];
+                float variance = c < setup.SlopeVariance.Length ? setup.SlopeVariance[c] : 0f;
+                sum += missing * missing * MathF.Max(variance, 0f);
             }
-            foamBase = Math.Clamp(ng * MathF.Sqrt(MathF.Max(sum, 0f)) / OceanFoamStateFoamBaseNorm, 0f, 1f);
+            foamBase = Math.Clamp(ng * MathF.Sqrt(MathF.Max(sum, 0f)) / OceanFoamHistoryFoamBaseNorm, 0f, 1f);
         }
 
         /// <summary>1 - smoothstep(0.25*lambdaMin, 0.50*lambdaMin, footprint) (CPU parity with OceanSpectrumCpuReference).</summary>
@@ -243,43 +215,39 @@ namespace DivisionEngine.Rendering
             h.Add((int)ocean.oceanQuality);
             h.Add(ocean.oceanFoam);
             h.Add(ocean.oceanFoamCoverage);
-            h.Add(ocean.oceanFoamStateCoverage);
-            h.Add(ocean.oceanFoamStateFadePerS);
-            h.Add(ocean.oceanFoamStateStrength);
-            h.Add(ocean.oceanFoamStateFlow);
+            h.Add(OceanCurves.CoverageSignature(ocean.oceanFoamCoverageCurve));
+            h.Add(ocean.oceanFoamFadePerS);
+            h.Add(ocean.oceanFoamDrift);
+            h.Add(ocean.oceanFoamCrestStart);
+            h.Add(ocean.oceanFoamCrestSpan);
+            h.Add(ocean.oceanFoamSlopeStart);
+            h.Add(ocean.oceanFoamSlopeFull);
+            h.Add(ocean.oceanFoamThreshold);
+            h.Add(ocean.oceanFoamSoftness);
+            h.Add(ocean.oceanSpectrumFoldFoam);
             h.Add(seaState.WindDir.x);
             h.Add(seaState.WindDir.y);
             return h.ToHashCode();
         }
 
         /// <summary>
-        /// Advances the opt-in foam state for this frame when due and returns true only when
-        /// the latest target is ready to sample by the surface pass. State off, Low tier,
-        /// foam master 0, coverage gate 0 or any failure return false (stateless fallback) and
-        /// allocate/dispatch nothing while off.
+        /// Advances the unified Crest Foam history field for this frame when due and returns true
+        /// only when the latest target is ready to sample by the surface pass. Foam master 0,
+        /// coverage gate 0, Low-tier failure or any error return false (stateless fallback) and
+        /// allocate/dispatch nothing while foam is off.
         /// </summary>
         private bool PrepareOceanFoamState(SDFWorldDTO worldData, OceanSettings ocean, OceanSpectrumSetup setup,
-            OceanSeaState seaState, float foamCoverageGate, int frameIndex, GpuTimingCapture? timedCapture)
+            OceanSeaState seaState, float foamCoverageGate, float seaAmp, int frameIndex, GpuTimingCapture? timedCapture)
         {
             int resolution = OceanFoamStateResolutionFor(ocean.oceanQuality);
             float domain = OceanFoamStateDomainFor(ocean.oceanQuality);
-            bool wanted = ocean.oceanFoamState && ocean.oceanFoam > 0f && foamCoverageGate > 0f && resolution > 0;
+            bool wanted = ocean.oceanFoam > 0f && foamCoverageGate > 0f && resolution > 0;
             if (!wanted)
             {
-                if (ocean.oceanFoamState && resolution <= 0 && !oceanFoamStateTierLogged)
-                {
-                    oceanFoamStateTierLogged = true;
-                    Debug.Info("Renderer: persistent foam state is High/Medium only; Low uses the stateless foam path");
-                }
                 ReleaseOceanFoamState();
                 return false;
             }
             if (!EnsureOceanFoamStateTargets(resolution)) return false;
-            if (!EnsureOceanFoamLaceTexture(ocean.oceanSeed))
-            {
-                oceanFoamStateHasHistory = false;
-                return false;
-            }
 
             float originX = worldData.cameraOrigin.x - 0.5f * domain;
             float originZ = worldData.cameraOrigin.z - 0.5f * domain;
@@ -287,11 +255,12 @@ namespace DivisionEngine.Rendering
             long tick = (long)Math.Floor((double)worldData.time * Math.Max(ocean.oceanTimeScale, 0.0) * OceanFoamStateTickHz + 1e-6);
             bool consecutive = oceanFoamStateHasHistory &&
                 oceanFoamStateLastFrameIndex != int.MinValue && frameIndex == oceanFoamStateLastFrameIndex + 1;
+            // World-anchored history only needs a reset when the camera teleports far enough
+            // that the old window no longer covers the view. Turning the camera keeps the same
+            // world window, so trails must survive it (Crest only resets on a LOD/scale jump).
             bool cameraJump = oceanFoamStateHasHistory &&
-                (math.length(worldData.cameraOrigin - new float3(oceanFoamStatePrevCamX, oceanFoamStatePrevCamY, oceanFoamStatePrevCamZ))
-                    > OceanFoamStateJumpDomainFraction * domain ||
-                 (worldData.camForward.x * oceanFoamStatePrevFwdX + worldData.camForward.y * oceanFoamStatePrevFwdY +
-                  worldData.camForward.z * oceanFoamStatePrevFwdZ) < OceanFoamStateTurnDotMin);
+                math.length(worldData.cameraOrigin - new float3(oceanFoamStatePrevCamX, oceanFoamStatePrevCamY, oceanFoamStatePrevCamZ))
+                    > OceanFoamHistoryJumpDomainFraction * domain;
             bool reset = !oceanFoamStateHasHistory || !oceanFoamStateSignatureSet ||
                 oceanFoamStateSignature != signature || !consecutive || tick < oceanFoamStateLastTick ||
                 tick - oceanFoamStateLastTick > 6L || cameraJump;
@@ -300,13 +269,21 @@ namespace DivisionEngine.Rendering
             else
             {
                 long due = tick - oceanFoamStateLastTick;
-                steps = due <= 0 ? 0 : (int)Math.Min(due, 2L);
+                // Run all due 30 Hz substeps up to the reset gap so low frame rates keep the
+                // full injection/fade history instead of dropping time after two ticks.
+                steps = due <= 0 ? 0 : (int)Math.Min(due, 6L);
             }
 
             if (steps > 0)
             {
-                OceanFoamStateSourceLod(setup, domain / resolution, ocean.oceanSpectrumNormalGain,
-                    out float w0, out float w1, out float w2, out float foamBase);
+                OceanFoamStateSourceLod(setup, domain / resolution, ocean.oceanSpectrumNormalGain, out float foamBase);
+                // Low tier has no c3..c5 detail cascades; keep their weights zero so the fallback
+                // c2 surface is never read as micro detail in the history source.
+                for (int c = 3; c < 6; c++)
+                {
+                    if (c >= oceanSpectrumSurf.Length || oceanSpectrumSurf[c] is null)
+                        oceanFoamStateLodWeights[c] = 0f;
+                }
                 float prevOriginX = oceanFoamStateHasHistory ? oceanFoamOriginX : originX;
                 float prevOriginZ = oceanFoamStateHasHistory ? oceanFoamOriginZ : originZ;
                 float dt = 1f / OceanFoamStateTickHz;
@@ -324,26 +301,48 @@ namespace DivisionEngine.Rendering
                 foamShader.SetFloat("oceanFoamOriginX", originX);
                 foamShader.SetFloat("oceanFoamOriginZ", originZ);
                 foamShader.SetFloat("oceanFoamDt", dt);
-                foamShader.SetFloat("oceanFoamStateCoverage", ocean.oceanFoamStateCoverage);
-                foamShader.SetFloat("oceanFoamStateStrength", ocean.oceanFoamStateStrength);
-                foamShader.SetFloat("oceanFoamStateFadePerS", ocean.oceanFoamStateFadePerS);
-                foamShader.SetFloat("oceanFoamStateFlow", ocean.oceanFoamStateFlow);
-                foamShader.SetFloat("oceanFoamStateFoamBase", foamBase);
-                foamShader.SetFloat("oceanFoamStateWeight0", w0);
-                foamShader.SetFloat("oceanFoamStateWeight1", w1);
-                foamShader.SetFloat("oceanFoamStateWeight2", w2);
-                foamShader.SetFloat("oceanFoamStateU10", seaState.U10);
+                foamShader.SetFloat("oceanFoamCoverage", foamCoverageGate);
+                foamShader.SetFloat("oceanFoamFadePerS", ocean.oceanFoamFadePerS);
+                foamShader.SetFloat("oceanFoamDrift", ocean.oceanFoamDrift);
+                foamShader.SetFloat("oceanFoamStrength", OceanFoamHistoryStrength);
+                foamShader.SetFloat("oceanFoamSeaAmp", seaAmp);
+                foamShader.SetFloat("oceanFoamCrestStart", ocean.oceanFoamCrestStart);
+                foamShader.SetFloat("oceanFoamCrestSpan", ocean.oceanFoamCrestSpan);
+                foamShader.SetFloat("oceanFoamSlopeStart", ocean.oceanFoamSlopeStart);
+                foamShader.SetFloat("oceanFoamSlopeFull", ocean.oceanFoamSlopeFull);
+                foamShader.SetFloat("oceanFoamThreshold", ocean.oceanFoamThreshold);
+                foamShader.SetFloat("oceanFoamSoftness", ocean.oceanFoamSoftness);
+                foamShader.SetFloat("oceanFoamFoamBase", foamBase);
+                foamShader.SetFloat("oceanSpectrumFoldFoam", ocean.oceanSpectrumFoldFoam);
+                foamShader.SetFloat("oceanFoamU10", seaState.U10);
                 foamShader.SetVector("oceanGlitterWindDir", seaState.WindDir);
                 for (int c = 0; c < 3; c++)
                 {
+                    float heightVar = c < setup.TargetVariance.Length ? setup.TargetVariance[c] : 0f;
+                    float slopeVar = c < setup.SlopeVariance.Length ? setup.SlopeVariance[c] : 0f;
+                    foamShader.SetFloat($"oceanFoamHeightSigma{c}", MathF.Sqrt(MathF.Max(heightVar, 0f)));
+                    foamShader.SetFloat($"oceanFoamSlopeRms{c}", MathF.Sqrt(MathF.Max(slopeVar, 0f)));
+                }
+                int geometricResolution = OceanSpectrumCascades.ResolutionFor(ocean.oceanQuality);
+                for (int c = 0; c < 6; c++)
+                {
+                    int cascadeResolution = c < oceanSpectrumResolutions.Length && oceanSpectrumResolutions[c] > 0
+                        ? oceanSpectrumResolutions[c] : geometricResolution;
+                    foamShader.SetFloat($"oceanFoamWeight{c}", oceanFoamStateLodWeights[c]);
                     foamShader.SetFloat($"oceanSpectrumTile{c}", OceanSpectrumCascades.TileM(c, ocean.oceanQuality));
-                    foamShader.SetFloat($"oceanSpectrumHalfTexel{c}", 0.5f / MathF.Max(resolution, 1));
+                    foamShader.SetFloat($"oceanSpectrumHalfTexel{c}", 0.5f / MathF.Max(cascadeResolution, 1));
                     foamShader.SetVector($"oceanSpectrumXform{c}", new float4(
                         setup.AxisCos[c], setup.AxisSin[c], setup.AlongScale[c], setup.WidthScale[c]));
                 }
-                foamShader.SetTexture2D("oceanSpectrumDisp0", oceanSpectrumDisp[0]!);
-                foamShader.SetTexture2D("oceanSpectrumDisp1", oceanSpectrumDisp[1]!);
-                foamShader.SetTexture2D("oceanSpectrumDisp2", oceanSpectrumDisp[2]!);
+                RWTexture2D<float4> spectrumFallback = oceanDepthBeforeTex!;
+                RWTexture2D<float4> lastGeometricSurf = oceanSpectrumSurf.Length > 2 && oceanSpectrumSurf[2] is { } s2
+                    ? s2 : spectrumFallback;
+                for (int c = 0; c < 6; c++)
+                {
+                    bool has = c < oceanSpectrumSurf.Length && oceanSpectrumSurf[c] is not null;
+                    RWTexture2D<float4> surf = has ? oceanSpectrumSurf[c]! : (c >= 3 ? lastGeometricSurf : spectrumFallback);
+                    foamShader.SetTexture2D($"oceanSpectrumSurf{c}", surf);
+                }
 
                 bool sectionOpen = false;
                 try
@@ -368,7 +367,7 @@ namespace DivisionEngine.Rendering
                     if (!oceanFoamStateFailureLogged)
                     {
                         oceanFoamStateFailureLogged = true;
-                        Debug.Error("Renderer: persistent foam state dispatch failed; using stateless foam", ex);
+                        Debug.Error("Renderer: persistent foam history dispatch failed; using stateless foam", ex);
                     }
                     oceanFoamStateHasHistory = false;
                     return false;
@@ -397,9 +396,6 @@ namespace DivisionEngine.Rendering
             oceanFoamStatePrevCamX = worldData.cameraOrigin.x;
             oceanFoamStatePrevCamY = worldData.cameraOrigin.y;
             oceanFoamStatePrevCamZ = worldData.cameraOrigin.z;
-            oceanFoamStatePrevFwdX = worldData.camForward.x;
-            oceanFoamStatePrevFwdY = worldData.camForward.y;
-            oceanFoamStatePrevFwdZ = worldData.camForward.z;
             return oceanFoamStateHasHistory && OceanFoamStateCurrent is not null;
         }
     }

@@ -202,9 +202,6 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>World-Y datum of mean sea level, metres.</summary>
         public float oceanLevel;
 
-        /// <summary>1 when oceanShoreDepth is enabled; non-sky pre pixels adopt the liquid only then (matches the ocean surface depth rule).</summary>
-        public int oceanShoreDepth;
-
         /// <summary>Linear deep-water scatter colour for the Beer-Lambert body (rgb); alpha ignored.</summary>
         public float4 oceanDeepColor;
 
@@ -753,9 +750,8 @@ namespace DivisionEngine.Rendering.Ocean
             // ocean surface water only when the liquid is in front (same bias as the ocean pass).
             if (!preIsSky)
             {
-                // Same shore-depth rule as the ocean surface pass: captured geometry is only
-                // adopted when oceanShoreDepth is enabled.
-                if (oceanShoreDepth != 1) return;
+                // Water is always a depth-tested 3D medium: captured geometry adopts the liquid
+                // only when the liquid surface is in front (same bias as the ocean surface pass).
                 if (!(tHit < preDist - math.max(0.01f, tHit * 1e-4f))) return;
             }
 

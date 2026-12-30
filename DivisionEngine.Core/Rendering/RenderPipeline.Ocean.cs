@@ -10,7 +10,8 @@
 //
 // PASS ORDER
 //   BuildAtmosphereLuts -> SDF Execute (+ CTSS/SER, reflection, refraction)
-//   -> RunOceanSeascapeSurface -> RunSkyDetailComposite -> RunSunShafts -> denoise
+//   -> RunOceanSeascapeSurface (wet band -> ocean Execute -> SDF ExecuteOceanProximity -> ocean ExecuteShore)
+//   -> RunSkyDetailComposite -> RunSunShafts -> denoise
 //   -> DenoiseResolve (ACES) -> TAA/post.
 // The call in RenderFrame is unconditional; OceanPassEnabled is the single gate.
 // With ocean off the pass allocates nothing and writes nothing. The gate:
@@ -27,16 +28,18 @@
 //     depthNormals.gba = world geometric normal, and a zero normal means sky.
 //   - primaryPosition.xyz = hit point (primaryPosition.w is accumulated SDF steps).
 //   - materialBuffer = (roughness, metallic, flags, CTSS captured-surface fraction in .w).
-//     materialBuffer.z bits: 0..3 SDF flags, bit 4 underwater surface, bits 8..23 CTSS
-//     sky fraction (partial pixels only, packed as 0..65535).
+//     materialBuffer.z bits: 0..3 SDF flags, bit 4 underwater surface, bit 5 CTSS partial
+//     blended, bit 6 ocean-adopted surface, bits 8..23 CTSS sky fraction (partial pixels
+//     only, packed as 0..65535).
 //   - reflectionTex / refractionTex = SDF secondary channels (zero on sky pixels).
 //
 // 1. Copy before read-and-write. D3D12 forbids the same resource as SRV and UAV in
 //    one dispatch, so oceanDepthBeforeTex, oceanMaterialBeforeTex and oceanColorBeforeTex
 //    are snapshots of the SDF targets taken before the ocean binds the live targets.
 // 2. Adopt only what the pass owns. Sky pixels adopt via the zero-normal test
-//    dot(depthNormals.gba, depthNormals.gba) < 0.01. Geometry pixels adopt only with
-//    oceanShoreDepth on and water in front, with the material snapshot read as an SRV.
+//    dot(depthNormals.gba, depthNormals.gba) < 0.01. Geometry pixels adopt only when the
+//    water is in front, with the material snapshot read as an SRV. Depth testing is always
+//    on: water is a real 3D medium in every world (the old shore-depth switch is retired).
 // 3. renderTex.rgb = linear HDR water radiance; leave alpha 1. SkyDetail overwrites
 //    alpha with cloud transmittance T. Do not add aerial perspective, do not
 //    multiply cloud T and do not read the tonemapped image or TAA history.
@@ -49,7 +52,7 @@
 //    DenoiseResolveShader then adds (reflection + refraction) * saturate(inputColor.a)
 //    and ACES tonemaps. Do not apply AP or cloud T a second time in the ocean pass.
 // 6. Geometry adoption clears what it overwrites: for fully adopted water pixels set
-//    materialBuffer.z to 0 (SDF flags cleared, water roughness written) and zero
+//    materialBuffer.z to bit 6 only (SDF flags cleared, water roughness written) and zero
 //    reflectionTexture / refractionTexture (the resolve adds those channels
 //    unconditionally; the denoiser gates on the material flags). Otherwise the SDF
 //    reflection of the submerged surface shows through the water. Underwater water
@@ -72,6 +75,19 @@
 //    windFrequency; there is no TimeOfDay, sunDirection or Wind class. Never hash
 //    time into a state signature.
 // 10. World anchor: oceanLevel is a world-Y datum in metres (default 0).
+// 11. SDF contact: after Execute writes primaryPosition and the bit-6 ocean flag,
+//     SDFShader3D.ExecuteOceanProximity loops the SDF objects once at each adopted hit
+//     (reusing ObjectSDF for terrain, primitives and DSDF, same bounds cull as inter-object
+//     AO) and writes nearest distance/type/index to oceanProximity. ExecuteShore merges it
+//     as a source into the single unified foam evaluator (crest + contact) and applies it to
+//     water.
+//     This is a direct field query, not an SDF ray trace, and adds no copied sampler.
+// 12. Wet band: ExecuteWetBand runs after the spectrum is generated and all ocean resources
+//     are bound, before the main Execute. It tints every SDF geometry pixel at/below the local
+//     spectral water height plus the swash band above it (submerged surfaces included), with a
+//     dark substrate + boosted Fresnel sky reflection + sun glint. renderTex is then copied to
+//     oceanColorBeforeTex again so the waterline fade, underwater volume and SSR use wet
+//     substrate; there is no cut-off at the waterline.
 //
 using DivisionEngine.Components;
 using DivisionEngine.Graphics;
@@ -120,6 +136,23 @@ namespace DivisionEngine.Rendering
         /// read the material state.
         /// </summary>
         private RWTexture2D<float4>? oceanMaterialBeforeTex;
+
+        /// <summary>
+        /// Full-frame SDF proximity query for the current ocean frame (RGBA32F: nearest
+        /// distance, closest type, closest index, valid). Bound as a UAV to the SDF shader's
+        /// ExecuteOceanProximity and as an SRV to the ocean shader's ExecuteShore.
+        /// </summary>
+        private RWTexture2D<float4>? oceanProximityTex;
+
+        /// <summary>1x1 stand-in bound to SDF/ocean when no proximity query runs this frame.</summary>
+        private RWTexture2D<float4>? oceanProximityDummyTex;
+
+        /// <summary>Two RGBA32F targets carrying the unified foam source bundle from Execute to ExecuteShore.</summary>
+        private RWTexture2D<float4>? oceanFoamInputTexA;
+        private RWTexture2D<float4>? oceanFoamInputTexB;
+        /// <summary>1x1 stand-ins so a kernel never sees the same bundle target as both SRV and UAV.</summary>
+        private RWTexture2D<float4>? oceanFoamInputReadDummy;
+        private RWTexture2D<float4>? oceanFoamInputWriteDummy;
 
         /// <summary>The enabled OceanSettings whose values the active world renders with.</summary>
         private Components.OceanSettings? GetActiveOceanSettings()
@@ -205,7 +238,63 @@ namespace DivisionEngine.Rendering
             oceanColorBeforeTex = null;
             oceanMaterialBeforeTex?.Dispose();
             oceanMaterialBeforeTex = null;
+            oceanProximityTex?.Dispose();
+            oceanProximityTex = null;
+            oceanProximityDummyTex?.Dispose();
+            oceanProximityDummyTex = null;
+            oceanFoamInputTexA?.Dispose();
+            oceanFoamInputTexA = null;
+            oceanFoamInputTexB?.Dispose();
+            oceanFoamInputTexB = null;
+            oceanFoamInputReadDummy?.Dispose();
+            oceanFoamInputReadDummy = null;
+            oceanFoamInputWriteDummy?.Dispose();
+            oceanFoamInputWriteDummy = null;
             DisposeOceanSeascapeResources();
+        }
+
+        /// <summary>
+        /// Ensures the unified foam source bundle targets and the 1x1 read/write stand-ins used
+        /// to keep the same bundle texture from being bound as both SRV and UAV in one dispatch.
+        /// </summary>
+        private void EnsureOceanFoamInputTargets(int width, int height)
+        {
+            if (oceanFoamInputTexA is null || oceanFoamInputTexA.Width != width ||
+                oceanFoamInputTexA.Height != height)
+            {
+                oceanFoamInputTexA?.Dispose();
+                oceanFoamInputTexA = Context!.CreateRWTexture2D<float4>(width, height);
+            }
+            if (oceanFoamInputTexB is null || oceanFoamInputTexB.Width != width ||
+                oceanFoamInputTexB.Height != height)
+            {
+                oceanFoamInputTexB?.Dispose();
+                oceanFoamInputTexB = Context!.CreateRWTexture2D<float4>(width, height);
+            }
+            oceanFoamInputReadDummy ??= Context!.CreateRWTexture2D<float4>(1, 1);
+            oceanFoamInputWriteDummy ??= Context!.CreateRWTexture2D<float4>(1, 1);
+        }
+
+        /// <summary>
+        /// Ensures the SDF proximity target for the SDF shader binding. Allocates the full-frame
+        /// target only when an active OceanSettings wants the pass, otherwise returns a 1x1 dummy.
+        /// The returned resource is bound to the SDF shader's oceanProximity UAV; callers never
+        /// read it unless ExecuteOceanProximity ran this frame.
+        /// </summary>
+        private RWTexture2D<float4> EnsureOceanProximityTarget(int width, int height, bool fullFrame)
+        {
+            if (!fullFrame || width <= 0 || height <= 0)
+            {
+                oceanProximityDummyTex ??= Context!.CreateRWTexture2D<float4>(1, 1);
+                return oceanProximityDummyTex;
+            }
+            if (oceanProximityTex is null || oceanProximityTex.Width != width ||
+                oceanProximityTex.Height != height)
+            {
+                oceanProximityTex?.Dispose();
+                oceanProximityTex = Context!.CreateRWTexture2D<float4>(width, height);
+            }
+            return oceanProximityTex;
         }
 
         /// <summary>

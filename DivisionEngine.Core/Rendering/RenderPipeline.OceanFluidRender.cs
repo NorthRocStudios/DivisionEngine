@@ -83,7 +83,6 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("traceEpsilon", 0.006f);
             shader.SetFloat("traceStepScale", 0.7f);
             shader.SetFloat("oceanLevel", ocean.oceanLevel);
-            shader.SetInt("oceanShoreDepth", ocean.oceanShoreDepth ? 1 : 0);
             shader.SetVector("oceanDeepColor", ocean.oceanDeepColor);
             shader.SetFloat("oceanShallowTint", ocean.oceanShallowTint);
             shader.SetVector("oceanShallowColor", ocean.oceanShallowColor);

@@ -1403,7 +1403,8 @@ namespace DivisionEngine.Editor
             "--ocean-deep-color", "--ocean-sun-highlight-strength", "--ocean-debug",
             "--ocean-scene", "--ocean-time",
             "--ocean-sea-state", "--ocean-gust-strength", "--ocean-gust-rate", "--ocean-foam-coverage",
-            "--ocean-shore-depth", "--no-ocean-shore-depth", "--ocean-shallow-tint",
+            "--ocean-foam-coverage-curve",
+            "--ocean-shallow-tint",
             "--ocean-shallow-depth", "--ocean-shallow-color", "--ocean-shore-fade",
             "--ocean-water-absorption", "--ocean-water-scattering", "--ocean-water-max-path",
             "--ocean-sss-strength", "--ocean-sss-tint", "--ocean-sss-base", "--ocean-sss-sun", "--ocean-sss-sun-falloff",
@@ -1413,10 +1414,9 @@ namespace DivisionEngine.Editor
             "--ocean-foam-slope-full", "--ocean-foam-patch-scale", "--ocean-foam-detail-scale",
             "--ocean-foam-detail-strength",
             "--ocean-foam-wind-stretch", "--ocean-foam-bubbles", "--ocean-foam-residual",
-            "--ocean-foam-cap-scale", "--ocean-foam-max-distance",
-            "--ocean-shore-foam", "--ocean-foam-shore-depth",
-            "--ocean-foam-state", "--no-ocean-foam-state", "--ocean-foam-state-coverage",
-            "--ocean-foam-state-fade", "--ocean-foam-state-strength", "--ocean-foam-state-flow",
+            "--ocean-foam-cap-scale",
+            "--ocean-shore-foam", "--ocean-contact-foam", "--ocean-foam-shore-depth", "--ocean-contact-reach",
+            "--ocean-foam-fade", "--ocean-foam-drift",
             "--ocean-sun-glitter", "--ocean-glitter", "--no-ocean-sun-glitter", "--no-ocean-glitter",
             "--ocean-sun-glitter-strength", "--ocean-sun-glitter-clamp", "--ocean-wind-roughness",
         ];
@@ -1440,6 +1440,15 @@ namespace DivisionEngine.Editor
             ["--ocean-foam-orbital"] = "foam advection was retired; stateless fold/crest foam remains",
             ["--ocean-foam-domain"] = "foam advection was retired; stateless fold/crest foam remains",
             ["--ocean-foam-inject"] = "foam advection was retired; stateless fold/crest foam remains",
+            ["--ocean-foam-state"] = "the separate Ocean Foam State path was retired; persistence is now part of Crest Foam (use --ocean-foam-fade / --ocean-foam-drift)",
+            ["--no-ocean-foam-state"] = "the separate Ocean Foam State path was retired; disable foam with --ocean-foam 0",
+            ["--ocean-foam-state-coverage"] = "use --ocean-foam-coverage (Sea State coverage target, 0..1)",
+            ["--ocean-foam-state-fade"] = "use --ocean-foam-fade",
+            ["--ocean-foam-state-strength"] = "Crest Foam injection is fixed; use --ocean-foam (master) and --ocean-foam-coverage",
+            ["--ocean-foam-state-flow"] = "use --ocean-foam-drift",
+            ["--ocean-foam-max-distance"] = "foam now renders at every distance; far lace scales with the pixel footprint instead of cutting off",
+            ["--ocean-shore-depth"] = "depth-tested water adoption is always on; remove the flag",
+            ["--no-ocean-shore-depth"] = "depth-tested water adoption is always on; remove the flag",
             ["--ocean-wave-shadow"] = "wave self-shadows were removed 2026-12-29; trough/lee AO remains the only wave self-shading",
             ["--ocean-water-optics"] = "Beer-Lambert water optics is always on; remove the flag (tune --ocean-deep-color / --ocean-water-absorption / --ocean-water-scattering / --ocean-shallow-color)",
             ["--ocean-water-deep-color"] = "the separate water deep colour was retired; use --ocean-deep-color",
@@ -1828,12 +1837,15 @@ namespace DivisionEngine.Editor
             string? foamCoverageText = GetOceanOptionValue(args, "--ocean-foam-coverage");
             if (foamCoverageText is not null)
                 ocean.oceanFoamCoverage = ParseOceanFloat("--ocean-foam-coverage", foamCoverageText, -1f, 1f);
+            string? foamCoverageCurveText = GetOceanOptionValue(args, "--ocean-foam-coverage-curve");
+            if (foamCoverageCurveText is not null)
+            {
+                if (!Curve.TryParse(foamCoverageCurveText, out Curve? foamCoverageCurve) || foamCoverageCurve is null)
+                    throw new ArgumentException("--ocean-foam-coverage-curve expects Curve.Parse text, e.g. (Curve:Clamp:Clamp:0,0,1,1,0,0,None;1,1,1,1,0,0,None).");
+                ocean.oceanFoamCoverageCurve = foamCoverageCurve;
+            }
 
-            // Shoreline block: depth adoption, shallow tint and soft waterline.
-            string? shoreDepthText = GetOceanOptionValue(args, "--ocean-shore-depth");
-            if (shoreDepthText is not null)
-                ocean.oceanShoreDepth = ParseOceanToggle("--ocean-shore-depth", shoreDepthText);
-            if (HasFlag(args, "--no-ocean-shore-depth")) ocean.oceanShoreDepth = false;
+            // Shoreline block: depth testing is always on; shallow tint and soft waterline.
             string? shallowTintText = GetOceanOptionValue(args, "--ocean-shallow-tint");
             if (shallowTintText is not null)
                 ocean.oceanShallowTint = ParseOceanFloat("--ocean-shallow-tint", shallowTintText, 0f, 1f);
@@ -1937,34 +1949,22 @@ namespace DivisionEngine.Editor
             string? foamCapScaleText = GetOceanOptionValue(args, "--ocean-foam-cap-scale");
             if (foamCapScaleText is not null)
                 ocean.oceanFoamCapScaleM = ParseOceanFloat("--ocean-foam-cap-scale", foamCapScaleText, 1f, 20f);
-            string? foamMaxDistanceText = GetOceanOptionValue(args, "--ocean-foam-max-distance");
-            if (foamMaxDistanceText is not null)
-                ocean.oceanFoamMaxDistanceM = ParseOceanFloat("--ocean-foam-max-distance", foamMaxDistanceText, 20f, 1000f);
-            string? shoreFoamText = GetOceanOptionValue(args, "--ocean-shore-foam");
+            string? shoreFoamText = GetOceanOptionValue(args, "--ocean-shore-foam")
+                ?? GetOceanOptionValue(args, "--ocean-contact-foam");
             if (shoreFoamText is not null)
                 ocean.oceanShoreFoam = ParseOceanFloat("--ocean-shore-foam", shoreFoamText, 0f, 1f);
-            string? foamShoreDepthText = GetOceanOptionValue(args, "--ocean-foam-shore-depth");
+            string? foamShoreDepthText = GetOceanOptionValue(args, "--ocean-foam-shore-depth")
+                ?? GetOceanOptionValue(args, "--ocean-contact-reach");
             if (foamShoreDepthText is not null)
                 ocean.oceanFoamShoreDepthM = ParseOceanFloat("--ocean-foam-shore-depth", foamShoreDepthText, 0.2f, 10f);
-            // Opt-in bounded persistent foam state (Plan A): new oceanFoamState* names only;
-            // the retired oceanFoamAdvect*/Decay/Diffusion/WindDrift/Orbital/Domain/Inject
-            // families above stay ignored so old saves cannot activate the state.
-            string? foamStateText = GetOceanOptionValue(args, "--ocean-foam-state");
-            if (foamStateText is not null)
-                ocean.oceanFoamState = ParseOceanToggle("--ocean-foam-state", foamStateText);
-            if (HasFlag(args, "--no-ocean-foam-state")) ocean.oceanFoamState = false;
-            string? foamStateCoverageText = GetOceanOptionValue(args, "--ocean-foam-state-coverage");
-            if (foamStateCoverageText is not null)
-                ocean.oceanFoamStateCoverage = ParseOceanFloat("--ocean-foam-state-coverage", foamStateCoverageText, 0f, 1f);
-            string? foamStateFadeText = GetOceanOptionValue(args, "--ocean-foam-state-fade");
-            if (foamStateFadeText is not null)
-                ocean.oceanFoamStateFadePerS = ParseOceanFloat("--ocean-foam-state-fade", foamStateFadeText, 0.05f, 4f);
-            string? foamStateStrengthText = GetOceanOptionValue(args, "--ocean-foam-state-strength");
-            if (foamStateStrengthText is not null)
-                ocean.oceanFoamStateStrength = ParseOceanFloat("--ocean-foam-state-strength", foamStateStrengthText, 0f, 5f);
-            string? foamStateFlowText = GetOceanOptionValue(args, "--ocean-foam-state-flow");
-            if (foamStateFlowText is not null)
-                ocean.oceanFoamStateFlow = ParseOceanFloat("--ocean-foam-state-flow", foamStateFlowText, 0f, 4f);
+            // Unified Crest Foam persistence controls: how quickly history fades and how
+            // strongly it drifts with the wind. The old opt-in state flags above are retired.
+            string? foamFadeText = GetOceanOptionValue(args, "--ocean-foam-fade");
+            if (foamFadeText is not null)
+                ocean.oceanFoamFadePerS = ParseOceanFloat("--ocean-foam-fade", foamFadeText, 0.05f, 4f);
+            string? foamDriftText = GetOceanOptionValue(args, "--ocean-foam-drift");
+            if (foamDriftText is not null)
+                ocean.oceanFoamDrift = ParseOceanFloat("--ocean-foam-drift", foamDriftText, 0f, 4f);
 
             // Sun glitter block: enabled switch (alias --ocean-glitter), strength and clamp.
             string? sunGlitterText = GetOceanOptionValue(args, "--ocean-sun-glitter");
@@ -1987,14 +1987,14 @@ namespace DivisionEngine.Editor
                 ? RenderPipeline.OceanTimeOverride.Value.ToString("F3", CultureInfo.InvariantCulture)
                 : "auto";
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "ocean: enabled={0} quality={1} level={2:F2} seed={3} timeScale={4:F3} waveScale={5:F3} waveHeight={6:F3} windDirectionDeg={7:F1} windSpeed={8:F1} reflection={9} reflectionGain={10:F3} deepColor={11:F3},{12:F3},{13:F3} sunHighlight={14:F3} scene={15} debug={16} time={17} shore={18} shallow={19:F2} shallowDepth={20:F1} shallowColor={21:F3},{22:F3},{23:F3} shoreFade={24:F2} abs={25:F3},{26:F3},{27:F3} scat={28:F3},{29:F3},{30:F3} maxPath={31:F0} foam={32:F2} thr={33:F2} soft={34:F2} crest={35:F2}..{36:F2} slope={37:F2}..{38:F2} patch={39:F0} detail={40:F1} detailStrength={41:F2} windStretch={42:F2} bubbles={43:F2} shoreFoam={44:F2} shoreDepth={45:F1} sunGlitter={46} strength={47:F2} clamp={48:F0} windRoughness={49:F2} fresnelCap={50:F2} reflRough={51:F2} sss={52:F2} ssr={53} ssrStrength={54:F2} ssrMaxDist={55:F0} foamResidual={56:F2} foamState={57} foamStateCoverage={58:F2} foamStateFade={59:F2} foamStateStrength={60:F2} foamStateFlow={61:F2} sssTint={62:F3},{63:F3},{64:F3} sssBase={65:F2} sssSun={66:F2} sssFalloff={67:F2} foamCap={68:F1} foamMaxDist={69:F0}",
+                "ocean: enabled={0} quality={1} level={2:F2} seed={3} timeScale={4:F3} waveScale={5:F3} waveHeight={6:F3} windDirectionDeg={7:F1} windSpeed={8:F1} reflection={9} reflectionGain={10:F3} deepColor={11:F3},{12:F3},{13:F3} sunHighlight={14:F3} scene={15} debug={16} time={17} shore={18} shallow={19:F2} shallowDepth={20:F1} shallowColor={21:F3},{22:F3},{23:F3} shoreFade={24:F2} abs={25:F3},{26:F3},{27:F3} scat={28:F3},{29:F3},{30:F3} maxPath={31:F0} foam={32:F2} thr={33:F2} soft={34:F2} crest={35:F2}..{36:F2} slope={37:F2}..{38:F2} patch={39:F0} detail={40:F1} detailStrength={41:F2} windStretch={42:F2} bubbles={43:F2} shoreFoam={44:F2} shoreDepth={45:F1} sunGlitter={46} strength={47:F2} clamp={48:F0} windRoughness={49:F2} fresnelCap={50:F2} reflRough={51:F2} sss={52:F2} ssr={53} ssrStrength={54:F2} ssrMaxDist={55:F0} foamResidual={56:F2} foamFade={57:F2} foamDrift={58:F2} sssTint={59:F3},{60:F3},{61:F3} sssBase={62:F2} sssSun={63:F2} sssFalloff={64:F2} foamCap={65:F1}",
                 ocean.oceanEnabled ? "true" : "false", ocean.oceanQuality, ocean.oceanLevel,
                 ocean.oceanSeed, ocean.oceanTimeScale, ocean.oceanWaveScale,
                 ocean.oceanWaveHeight, ocean.oceanWindDirectionDeg, ocean.oceanWindSpeed,
                 ocean.oceanReflectionEnabled ? "on" : "off", ocean.oceanReflectionGain,
                 ocean.oceanDeepColor.x, ocean.oceanDeepColor.y, ocean.oceanDeepColor.z,
                 ocean.oceanSunHighlightStrength, sceneName, RenderPipeline.OceanDebugView, timeEcho,
-                ocean.oceanShoreDepth ? "on" : "off", ocean.oceanShallowTint, ocean.oceanShallowDepthM,
+                "always", ocean.oceanShallowTint, ocean.oceanShallowDepthM,
                 ocean.oceanShallowColor.x, ocean.oceanShallowColor.y, ocean.oceanShallowColor.z,
                 ocean.oceanShoreFadeM,
                 ocean.oceanWaterAbsorption.x, ocean.oceanWaterAbsorption.y, ocean.oceanWaterAbsorption.z,
@@ -2009,20 +2009,22 @@ namespace DivisionEngine.Editor
                 ocean.oceanWindRoughness, ocean.oceanFresnelCap, ocean.oceanReflectionRoughness, ocean.oceanSssStrength,
                 ocean.oceanSsrEnabled ? "on" : "off", ocean.oceanSsrStrength, ocean.oceanSsrMaxDistanceM,
                 ocean.oceanFoamResidual,
-                ocean.oceanFoamState ? "on" : "off", ocean.oceanFoamStateCoverage,
-                ocean.oceanFoamStateFadePerS, ocean.oceanFoamStateStrength, ocean.oceanFoamStateFlow,
+                ocean.oceanFoamFadePerS, ocean.oceanFoamDrift,
                 ocean.oceanSssTint.x, ocean.oceanSssTint.y, ocean.oceanSssTint.z,
                 ocean.oceanSssBase, ocean.oceanSssSun, ocean.oceanSssSunFallOff,
-                ocean.oceanFoamCapScaleM, ocean.oceanFoamMaxDistanceM));
+                ocean.oceanFoamCapScaleM));
 
             // Evaluated sea-state block (at --ocean-time if pinned, otherwise t = 0), on its own
             // ocean: line. Auto prints the gusted U10 and amplitude scale; Off shows the manual wind.
             OceanSeaState seaStateEcho = OceanSeaState.Evaluate(ocean, env, RenderPipeline.OceanTimeOverride ?? 0f);
+            float remappedFoamCoverage = OceanCurves.EvaluateCoverage(
+                ocean.oceanFoamCoverageCurve, seaStateEcho.EffectiveFoamCoverage);
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "ocean: seastate={0} u10={1:F2} windDir={2:F1} amp={3:F3} foam={4:F3} gust={5:F3} foamTarget={6:F3}",
+                "ocean: seastate={0} u10={1:F2} windDir={2:F1} amp={3:F3} foam={4:F3} gust={5:F3} foamTarget={6:F3} foamRemap={7:F3}",
                 ocean.oceanSeaState == OceanSeaStateMode.Off ? "off" : "auto",
                 seaStateEcho.U10, seaStateEcho.WindDirDeg, seaStateEcho.AmplitudeScale,
-                seaStateEcho.FoamCoverage, seaStateEcho.Gust, seaStateEcho.EffectiveFoamCoverage));
+                seaStateEcho.FoamCoverage, seaStateEcho.Gust, seaStateEcho.EffectiveFoamCoverage,
+                remappedFoamCoverage));
 
             string modelEcho = ocean.oceanSpectrumModel switch
             {
@@ -2052,6 +2054,9 @@ namespace DivisionEngine.Editor
                 ocean.oceanSpectrumWidthScale4, ocean.oceanSpectrumWidthScale5,
                 ocean.oceanSpectrumAmplitudeCurve?.ToString() ?? string.Empty,
                 ocean.oceanSpectrumWavelengthCurve?.ToString() ?? string.Empty));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "ocean-foam-coverage: curve={0}",
+                ocean.oceanFoamCoverageCurve?.ToString() ?? string.Empty));
         }
 
         /// <summary>Parses an on/off token for an ocean switch flag.</summary>

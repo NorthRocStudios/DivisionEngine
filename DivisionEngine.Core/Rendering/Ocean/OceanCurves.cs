@@ -11,10 +11,13 @@ using Math = System.Math;
 namespace DivisionEngine.Rendering.Ocean
 {
     /// <summary>
-    /// Helpers for the two spectral cascade multiplier curves on OceanSettings. The curve x
-    /// axis is the normalized cascade index (0 = c0 long swell ... 1 = c5 micro detail); the
-    /// y axis is a multiplier. An empty, null or cleared curve is the identity multiplier 1.0,
-    /// not zero: that keeps old saves and a cleared editor curve looking unchanged.
+    /// Helpers for the spectral cascade multiplier curves and the foam coverage remap curve
+    /// on OceanSettings. For the multiplier curves the x axis is the normalized cascade index
+    /// (0 = c0 long swell ... 1 = c5 micro detail) and the y axis is a multiplier; an empty,
+    /// null or cleared curve is the identity multiplier 1.0, not zero. For the coverage
+    /// remap, x is the raw coverage target (0..1) and y is the remapped coverage (0..1); an
+    /// empty, null or cleared curve is the identity y = x, so old saves and cleared curves
+    /// keep the direct mapping.
     /// </summary>
     public static class OceanCurves
     {
@@ -26,6 +29,68 @@ namespace DivisionEngine.Rendering.Ocean
 
         /// <summary>Curve factory for a new multiplier curve: a flat y = 1 line.</summary>
         public static Curve DefaultMultiplierCurve() => Curve.Constant(0f, 1f, 1f);
+
+        /// <summary>
+        /// Curve factory for a new coverage remap curve. Low targets keep the direct mapping
+        /// (0.12 -> 0.117, so sparse storm caps stay calibrated), while the upper range is
+        /// lifted (0.5 -> 0.53, 0.75 -> 0.84) so dense crest foam arrives before the slider top.
+        /// Piecewise-linear segments make the authored key values exact and easy to edit.
+        /// </summary>
+        public static Curve DefaultCoverageCurve()
+        {
+            Curve curve = new()
+            {
+                PreWrapMode = CurveWrapMode.Clamp,
+                PostWrapMode = CurveWrapMode.Clamp,
+            };
+            curve.AddKey(new CurveKey(0f, 0f, 0.9714286f, 0.9714286f));
+            curve.AddKey(new CurveKey(0.35f, 0.34f, 0.9714286f, 1.25f));
+            curve.AddKey(new CurveKey(0.75f, 0.84f, 1.25f, 0.64f));
+            curve.AddKey(new CurveKey(1f, 1f, 0.64f, 0f));
+            return curve;
+        }
+
+        /// <summary>
+        /// Evaluates the foam coverage remap curve and clamps the result to 0..1. A null,
+        /// empty or non-finite curve is the identity y = x; non-finite samples fall back to
+        /// the raw target so a malformed curve cannot remove or explode foam.
+        /// </summary>
+        public static float EvaluateCoverage(Curve? curve, float target)
+        {
+            float t = float.IsFinite(target) ? Math.Clamp(target, 0f, 1f) : 0f;
+            if (curve is null || curve.Length == 0) return t;
+            float value = curve.Evaluate(t);
+            return float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : t;
+        }
+
+        /// <summary>True when a coverage remap curve is empty or evaluates to y = x across 0..1.</summary>
+        public static bool IsCoverageIdentity(Curve? curve)
+        {
+            if (curve is null || curve.Length == 0) return true;
+            for (int i = 0; i <= SampleSteps; i++)
+            {
+                float x = i / (float)SampleSteps;
+                if (MathF.Abs(EvaluateCoverage(curve, x) - x) > IdentityTolerance) return false;
+            }
+            return true;
+        }
+
+        /// <summary>Deterministic sampled signature of the coverage remap for cache invalidation.</summary>
+        public static int CoverageSignature(Curve? curve)
+        {
+            uint hash = 2166136261u;
+            if (curve is not null && curve.Length > 0)
+            {
+                for (int i = 0; i <= SampleSteps; i++)
+                {
+                    float x = i / (float)SampleSteps;
+                    uint bits = BitConverter.SingleToUInt32Bits(EvaluateCoverage(curve, x));
+                    hash ^= bits;
+                    hash *= 16777619u;
+                }
+            }
+            return unchecked((int)hash);
+        }
 
         /// <summary>
         /// Evaluates a multiplier curve at a normalized cascade position. Null, empty and

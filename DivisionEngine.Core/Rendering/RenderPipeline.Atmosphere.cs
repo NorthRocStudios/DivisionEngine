@@ -599,12 +599,12 @@ namespace DivisionEngine.Rendering
             // first preflight runs before the frame targets are allocated).
             if (OceanPassEligible(worldData))
             {
-                // The ocean pass owns the spectral FFT generation and the optional
-                // persistent foam state, so request those with the surface shader.
+                // The ocean pass owns the spectral FFT generation and the unified
+                // persistent foam history, so request those with the surface shader.
                 Require(typeof(OceanSeascapeShader));
                 Require(typeof(OceanSpectrumFftShader));
                 Components.OceanSettings? ocean = GetActiveOceanSettings();
-                if (ocean is not null && ocean.oceanFoamState && ocean.oceanFoam > 0f &&
+                if (ocean is not null && ocean.oceanFoam > 0f &&
                     OceanFoamStateResolutionFor(ocean.oceanQuality) > 0)
                     Require(typeof(OceanFoamStateShader));
                 // Opt-in FLIP/APIC Ocean Fluid: its solver and liquid pass compile their own

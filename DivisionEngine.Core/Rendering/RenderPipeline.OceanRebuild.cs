@@ -14,14 +14,17 @@
 // Ocean Fluid coupling is active. The legacy Seascape generator, the Seascape +
 // spectrum bridge and the dispersive Airy/eWave residual layer are retired.
 //
-// One full-screen pass after the SDF G-buffer block enters this world:
+// One full-screen pass after the SDF G-buffer block enters this world, followed by two
+// short passes for the SDF shoreline/contact rework:
 //   * reconstruct the jittered camera ray exactly like the SDF shader;
 //   * slab-bracket the implicit plane and solve a heightfield root;
 //   * depth-test against the pre-water snapshot;
 //   * write the same G-buffer data the SDF writes (renderTex, depthNormals,
 //     materialBuffer, reflection/refraction clear, entity id, primary position).
-// SkyDetail then applies aerial perspective and cloud clipping; DenoiseResolve
-// applies ACES. SDFShader3D.cs is not touched and its compile time is unchanged.
+// Then SDFShader3D.ExecuteOceanProximity runs the direct nearest-object SDF query at each
+// adopted water hit (same ObjectSDF/terrain/DSDF sampling as the SDF renderer; no copy, no
+// ray march), and OceanSeascapeShader.ExecuteShore composites contact foam and the wet band.
+// SkyDetail then applies aerial perspective and cloud clipping; DenoiseResolve applies ACES.
 //
 using DivisionEngine.Components;
 using DivisionEngine.Graphics;
@@ -121,8 +124,10 @@ namespace DivisionEngine.Rendering
             OceanSeaState seaState = OceanSeaState.Evaluate(ocean, environment, oceanTime);
             float seaStateAmpScale = seaState.AmplitudeScale;
             // Foam coverage target: explicit oceanFoamCoverage >= 0, else Auto from the
-            // resolved U10 (Off = manual wind, Auto = env wind x deterministic gust).
-            float foamCoverageGate = seaState.EffectiveFoamCoverage;
+            // resolved U10 (Off = manual wind, Auto = env wind x deterministic gust), then
+            // passed through the authoring remap curve (x = raw target, y = coverage 0..1).
+            float rawFoamCoverage = seaState.EffectiveFoamCoverage;
+            float foamCoverageGate = OceanCurves.EvaluateCoverage(ocean.oceanFoamCoverageCurve, rawFoamCoverage);
             // FLIP feedback transport anchor: cameraOrigin mod the 128 m periodic field, in
             // double. qSim = rayDir.xz*t + anchor is congruent to the world hit modulo the
             // domain, so the field stays world-anchored while avoiding large-|worldXZ|
@@ -256,11 +261,12 @@ namespace DivisionEngine.Rendering
             float simBoundForOcean = combinedSimField is not null ? OceanFluidConstants.FeedbackMaxEtaM : 0f;
             const float simGain = 1f;
 
-            // Opt-in persistent foam state (Plan A): advances at 30 Hz from world time
-            // after the FFT targets exist, and before the surface pass samples the latest
-            // target. Off/Low/failure returns false and the surface uses the stateless path.
+            // Unified Crest Foam history: advances at 30 Hz from world time after the FFT
+            // targets exist and before the surface pass samples the latest target. Foam off,
+            // coverage 0 or dispatch failure returns false and the surface uses its fresh +
+            // coverage-fill path (still all-band and every distance).
             bool foamStateValid = PrepareOceanFoamState(worldData, ocean, setup, seaState,
-                foamCoverageGate, frameIndex, timedCapture);
+                foamCoverageGate, seaAmp0, frameIndex, timedCapture);
 
             shader.SetFloat("width", texWidth);
             shader.SetFloat("height", texHeight);
@@ -295,7 +301,6 @@ namespace DivisionEngine.Rendering
             shader.SetVector("oceanGlitterWindDir", seaState.WindDir);
             shader.SetInt("oceanFrameIndex", frameIndex);
             shader.SetInt("enableCheckerboard", checkerboard ? 1 : 0);
-            shader.SetInt("oceanShoreDepth", ocean.oceanShoreDepth ? 1 : 0);
             shader.SetFloat("oceanShallowTint", ocean.oceanShallowTint);
             shader.SetFloat("oceanShallowDepthM", ocean.oceanShallowDepthM);
             shader.SetVector("oceanShallowColor", ocean.oceanShallowColor);
@@ -323,7 +328,6 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("oceanFoamBubbles", ocean.oceanFoamBubbles);
             shader.SetFloat("oceanFoamResidual", ocean.oceanFoamResidual);
             shader.SetFloat("oceanFoamCapScaleM", ocean.oceanFoamCapScaleM);
-            shader.SetFloat("oceanFoamMaxDistanceM", ocean.oceanFoamMaxDistanceM);
             shader.SetInt("oceanFoamStateValid", foamStateValid ? 1 : 0);
             shader.SetFloat("oceanFoamStateOriginX", oceanFoamOriginX);
             shader.SetFloat("oceanFoamStateOriginZ", oceanFoamOriginZ);
@@ -361,6 +365,12 @@ namespace DivisionEngine.Rendering
             {
                 float slopeVar = c < setup.SlopeVariance.Length ? setup.SlopeVariance[c] : 0f;
                 shader.SetFloat($"oceanSpectrumSlopeVar{c}", MathF.Max(slopeVar, 0f));
+            }
+            // Per-band height RMS for local-crest foam detection at every geometric scale.
+            for (int c = 0; c < 3; c++)
+            {
+                float heightVar = c < setup.TargetVariance.Length ? setup.TargetVariance[c] : 0f;
+                shader.SetFloat($"oceanSpectrumHeightSigma{c}", MathF.Sqrt(MathF.Max(heightVar, 0f)));
             }
             shader.SetFloat("oceanShallowWaveAttenuation", ocean.oceanShallowWaveAttenuation);
             shader.SetFloat("oceanShallowsMaxDepthM", ocean.oceanShallowsMaxDepthM);
@@ -431,17 +441,13 @@ namespace DivisionEngine.Rendering
             shader.SetInt("oceanAerialEnabled",
                 aerialLutAvailable && environment.atmosphereAerialPerspective ? 1 : 0);
             shader.SetFloat("oceanAerialStrength", environment.atmosphereAerialStrength);
-            // Plan A state + runtime lace SRVs. When the state is off/invalid the 1x1
-            // zero dummy is bound and oceanFoamStateValid == 0 makes the surface ignore it.
+            // Unified foam history SRV. When history is off/invalid the 1x1 zero dummy is
+            // bound and oceanFoamStateValid == 0 makes the surface ignore it.
             Texture2D<float> foamDummy = EnsureOceanFoamDummy();
             if (foamStateValid && OceanFoamStateCurrent is { } foamCurrent)
                 shader.SetTexture2D("oceanFoamState", foamCurrent);
             else
                 shader.SetTexture2D("oceanFoamState", foamDummy);
-            if (OceanFoamLaceTexture is { } foamLace)
-                shader.SetTexture2D("oceanFoamLace", foamLace);
-            else
-                shader.SetTexture2D("oceanFoamLace", foamDummy);
             shader.SetInt("cloudShadowEnabled", cloudShadows ? 1 : 0);
             shader.SetFloat("cloudShadowStrength", (clouds?.cloudShadowStrength ?? 0.55f) * ocean.oceanSpectrumCloudShadow);
             if (combinedSimField is not null)
@@ -455,9 +461,76 @@ namespace DivisionEngine.Rendering
             shader.SetRWTexture2D("refractionTexture", refractionTex!);
             shader.SetRWBuffer("entityIdBuffer", objectIdBuffer!);
             shader.SetRWTexture2D("primaryPosition", primaryPositionTex!);
+            // Contact proximity target: bound before the main dispatch so the descriptor table
+            // is complete; ExecuteOceanProximity (SDF shader) fills it after this dispatch and
+            // ExecuteShore (second ocean kernel) reads it. Valid stays 0 until the query runs.
+            RWTexture2D<float4> oceanProximityTarget = EnsureOceanProximityTarget(texWidth, texHeight, true);
+            shader.SetTexture2D("oceanProximity", oceanProximityTarget);
+            shader.SetInt("oceanProximityValid", 0);
+            shader.SetFloat("oceanFoamContactReachM", MathF.Max(ocean.oceanFoamShoreDepthM, 0.1f));
+            // Unified foam source bundle: Execute writes A/B, ExecuteShore reads A/B. The unused
+            // side of each pair is parked on a 1x1 dummy so the same target is never SRV and UAV
+            // in one dispatch (DivisionShader rejects that).
+            EnsureOceanFoamInputTargets(texWidth, texHeight);
+            shader.SetInt("oceanFoamInputValid", 1);
+            shader.SetRWTexture2D("oceanFoamInputWriteA", oceanFoamInputTexA!);
+            shader.SetRWTexture2D("oceanFoamInputWriteB", oceanFoamInputTexB!);
+            shader.SetTexture2D("oceanFoamInputReadA", oceanFoamInputReadDummy!);
+            shader.SetTexture2D("oceanFoamInputReadB", oceanFoamInputReadDummy!);
+
+            // Pre-water wet band: every terrain/primitive/DSDF surface at or below the local
+            // water surface (plus the swash run-up above it) is tinted as wet geometry before
+            // the water snapshots are refreshed. That makes submerged surfaces wet for the
+            // waterline fade/underwater volume/SSR and removes the old wet-band cut-off at the
+            // waterline. Refresh the colour snapshot afterwards so the water pass sees it.
+            int wetKernel = shader.FindKernel("ExecuteWetBand");
+            if (wetKernel >= 0)
+            {
+                TimedDispatch2D(timedCapture, shader, wetKernel, dispatchWidth, texHeight,
+                    GpuTimingCapture.SlotOceanWetBand);
+                renderTex!.CopyTo(oceanColorBeforeTex!);
+            }
 
             TimedDispatch2D(timedCapture, shader, shader.FindKernel("Execute"), dispatchWidth, texHeight,
                 GpuTimingCapture.SlotOceanSurface);
+
+            // SDF contact proximity: one direct field evaluation per SDF object at each adopted
+            // water hit (the same loop shape as CalculateInterObjectAO, no ray tracing). The
+            // query reuses SDFShader3D's ObjectSDF/terrain/DSDF evaluators so there is no copied
+            // sampler and primitive/terrain/DSDF parity is automatic. It runs after the main
+            // ocean dispatch wrote primaryPosition and the ocean-surface flag, then the second
+            // ocean kernel composites contact foam (water) and the wet band (geometry).
+            bool proximityValid = false;
+            float contactReach = MathF.Max(ocean.oceanFoamShoreDepthM, 0.1f);
+            if (ocean.oceanShoreFoam > 0f && foamCoverageGate > 0f &&
+                objectRefs is { Length: > 0 } && oceanProximityTex is not null)
+            {
+                DivisionShader? proximityShader = GetCachedShader(typeof(SDFShader3D));
+                if (proximityShader is not null)
+                {
+                    int proximityKernel = proximityShader.FindKernel("ExecuteOceanProximity");
+                    if (proximityKernel >= 0)
+                    {
+                        proximityShader.SetRWTexture2D("oceanProximity", oceanProximityTex);
+                        proximityShader.SetFloat("oceanProximityReach", contactReach);
+                        TimedDispatch2D(timedCapture, proximityShader, proximityKernel, dispatchWidth, texHeight,
+                            GpuTimingCapture.SlotSdfOceanProximity);
+                        proximityValid = true;
+                    }
+                }
+            }
+            shader.SetInt("oceanProximityValid", proximityValid ? 1 : 0);
+            // Swap the foam bundle to the read side for the single unified foam evaluator.
+            shader.SetTexture2D("oceanFoamInputReadA", oceanFoamInputTexA!);
+            shader.SetTexture2D("oceanFoamInputReadB", oceanFoamInputTexB!);
+            shader.SetRWTexture2D("oceanFoamInputWriteA", oceanFoamInputWriteDummy!);
+            shader.SetRWTexture2D("oceanFoamInputWriteB", oceanFoamInputWriteDummy!);
+            int shoreKernel = shader.FindKernel("ExecuteShore");
+            if (shoreKernel >= 0)
+            {
+                TimedDispatch2D(timedCapture, shader, shoreKernel, dispatchWidth, texHeight,
+                    GpuTimingCapture.SlotOceanShore);
+            }
 
             if (!oceanSeascapePassLogged)
             {

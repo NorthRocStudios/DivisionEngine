@@ -139,12 +139,14 @@ namespace DivisionEngine.Rendering.Ocean
             settings.oceanSpectrumFoldFoam = 1f;
             settings.oceanFoam = p.Foam;
             settings.oceanFoamCoverage = p.FoamCoverage;
-            // Small-caps foam model defaults reset by every preset: no residual veil, local
-            // 3 m cap breakup and a 180 m fade so presets never carry over large distant sheets.
+            // Foam model defaults reset by every preset: no residual veil, local cap breakup,
+            // Crest-reference fade and wind drift so presets never carry over tuning from
+            // another look. Foam now renders at every distance (the old 140 m cutoff is gone).
             settings.oceanFoamResidual = 0f;
             settings.oceanFoamPatchScaleM = 16f;
             settings.oceanFoamCapScaleM = 2.2f;
-            settings.oceanFoamMaxDistanceM = 140f;
+            settings.oceanFoamFadePerS = 0.8f;
+            settings.oceanFoamDrift = 1f;
 
             // Spectral look calibration: brighter low-sun sky reflection, slightly stronger
             // specular glints and the always-on Beer-Lambert deep scatter. The pre-optics
@@ -179,6 +181,7 @@ namespace DivisionEngine.Rendering.Ocean
             settings.oceanSpectrumWidthScale5 = 1f;
             settings.oceanSpectrumAmplitudeCurve = OceanCurves.DefaultMultiplierCurve();
             settings.oceanSpectrumWavelengthCurve = OceanCurves.DefaultMultiplierCurve();
+            settings.oceanFoamCoverageCurve = OceanCurves.DefaultCoverageCurve();
 
             settings.oceanShallowWaveAttenuation = 1f;
             settings.oceanShallowsMaxDepthM = 20f;

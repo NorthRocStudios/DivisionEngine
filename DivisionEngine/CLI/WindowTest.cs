@@ -192,7 +192,7 @@ namespace DivisionEngine.Editor
             List<string> names = [.. ShaderPreloadSystem.GetPreloadPlan().Select(t => t.Name)];
             string[] required =
             [
-                "OceanSeascapeShader", "OceanSpectrumFftShader", "OceanFluidInitParticlesShader",
+                "OceanSeascapeShader", "OceanSpectrumFftShader", "OceanFoamStateShader", "OceanFluidInitParticlesShader",
                 "OceanFluidRenderShader", "OceanFluidSdfScatterShader", "OceanFluidSdfFinalizeShader",
                 "CloudNoiseShader", "SkyDetailShader", "AtmosphereLutsShader",
                 "SunShaftMaskShader", "SunShaftBlurShader", "SunShaftCompositeShader",
