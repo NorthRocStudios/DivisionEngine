@@ -608,7 +608,7 @@ namespace DivisionEngine.Rendering
         private RWTexture2D<float>? lowResDepthTex;
         private RWTexture2D<float4>? lowResRenderTex; // Optional, for debugging
         private RWTexture2D<float4>? renderTex;
-        private RWTexture2D<float>? ctssEdgeTex;
+        private RWTexture2D<float4>? ctssEdgeTex;
         private RWTexture2D<float4>? depthNormalsTex;
 
         /// <summary>Primary hit position per pixel; the secondary SDF passes trace from it.</summary>
@@ -3542,7 +3542,7 @@ namespace DivisionEngine.Rendering
                     if (ctssEdgeTex == null || ctssEdgeTex.Width != texWidth || ctssEdgeTex.Height != texHeight)
                     {
                         ctssEdgeTex?.Dispose();
-                        ctssEdgeTex = Context!.CreateRWTexture2D<float>(texWidth, texHeight);
+                        ctssEdgeTex = Context!.CreateRWTexture2D<float4>(texWidth, texHeight);
                     }
 
                     // Build low res depth prepass buffer

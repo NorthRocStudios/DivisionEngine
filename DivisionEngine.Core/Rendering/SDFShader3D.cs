@@ -125,11 +125,14 @@ namespace DivisionEngine
         [ShaderResource] public RWTexture2D<float4> outputTexture;
 
         /// <summary>
-        /// Per-pixel CTSS cone-edge coverage written by ExecuteEdge (1 = fully covered).
+        /// Per-pixel CTSS cone-edge coverage written by ExecuteEdge (x = 1 fully covered).
         /// Execute and ExecuteSer read it back as a UAV: DivisionCompute barriers every
-        /// dispatch's used UAVs, so the SRV copy of the mask is no longer needed.
+        /// dispatch's used UAVs, so the SRV copy of the mask is no longer needed. Execute
+        /// also writes the captured foreground's base radiance into gba for CTSS partial
+        /// pixels; the ocean pass reads it as an SRV to separate the foreground coverage
+        /// from the background share it replaces with water (full pixels keep gba zero).
         /// </summary>
-        [ShaderResource] public RWTexture2D<float> edgeMaskWrite;
+        [ShaderResource] public RWTexture2D<float4> edgeMaskWrite;
 
         /// <summary>Depth (r) and world normals (gba) target.</summary>
         [ShaderResource] public RWTexture2D<float4> depthNormals;
@@ -139,7 +142,8 @@ namespace DivisionEngine
 
         /// <summary>
         /// Per-pixel primary-surface data for the denoiser:
-        /// x = roughness, y = metallic,
+        /// x = roughness, y = metallic (full pixels) or the nearest non-captured geometry
+        /// distance / (far-near) for CTSS partial pixels (0 = no other geometry),
         /// z = flags and ocean material bits: bit 0 reflection, bit 1 refraction, bit 2
         /// exact-path split channels, bit 3 reflection ray traced, bit 4 surface is
         /// underwater (set by the ocean pass), bits 8..23 = CTSS sky fraction encoded
@@ -2317,7 +2321,12 @@ namespace DivisionEngine
         /// </remarks>
         private int SamplePriority(int objectIndex)
         {
-            if (objectIndex < 0 || objectIndex >= sdfObjects.Length) return 0;
+            // Sky has no surface for the G-buffer to describe: any geometry sample outranks
+            // it. Otherwise an opaque silhouette pixel whose first CTSS sample hit sky kept
+            // the sky as its captured surface and lost the geometry distance/normal the
+            // ocean depth test needs for partial-coverage pixels.
+            if (objectIndex < 0) return -1;
+            if (objectIndex >= sdfObjects.Length) return 0;
             SDFObjectDTO sdf = sdfObjects[objectIndex];
             if (sdf.hasRefraction == 1) return 2;
             if (sdf.hasReflection == 1) return 1;
@@ -5799,7 +5808,7 @@ namespace DivisionEngine
             if (pixel.x >= width || pixel.y >= height) return;
 
             float3 rayDir = SampleDirection(pixel);
-            edgeMaskWrite[pixel] = ConeEdgeInfo(worldData[0].cameraOrigin, rayDir).x;
+            edgeMaskWrite[pixel] = new float4(ConeEdgeInfo(worldData[0].cameraOrigin, rayDir).x, 0f, 0f, 0f);
         }
 
         /// <summary>
@@ -5853,14 +5862,20 @@ namespace DivisionEngine
             float3 gbufferNormal = new float3(0f);
             float3 gbufferPosition = new float3(0f);
         float gbufferDistance = 0f;
-        float gbufferRoughness = 0f;
-        float gbufferMetallic = 0f;
+            float gbufferRoughness = 0f;
+            float gbufferMetallic = 0f;
+            float3 gbufferBaseColor = new float3(0f);
+            // Per-sample geometry distance/object for CTSS partial pixels (at most 4).
+            // Used to pack the nearest non-captured geometry distance in materialBuffer.y
+            // so the ocean can decide whether the other coverage share is in front of water.
+            float4 sampleDists = new float4(1e30f, 1e30f, 1e30f, 1e30f);
+            int4 sampleObjs = new int4(-1, -1, -1, -1);
 
             // A pixel the reconstructed silhouette crosses gets the 2x2 grid; everything
             // else takes a single centre sample. Both use the same trace call site, so this
             // kernel keeps one inlined shading graph (extra call sites here pushed its
             // compile time from ~100 s to over 12 minutes).
-            float silhouette = edgeMaskWrite[pixel];
+            float silhouette = edgeMaskWrite[pixel].x;
             bool partial = enableCtss == 1 && silhouette < 0.998f;
             if (enableCtss == 1) ctssCoverage = math.saturate(silhouette);
 
@@ -5886,6 +5901,10 @@ namespace DivisionEngine
                     !IsFinite(roughness) || !IsFinite(metallic) || !IsFinite(reflectionWeight))
                     continue;
                 if (hitObject < 0) skySamples++;
+                if (sampleIndex == 0) { sampleDists.x = dist; sampleObjs.x = hitObject; }
+                else if (sampleIndex == 1) { sampleDists.y = dist; sampleObjs.y = hitObject; }
+                else if (sampleIndex == 2) { sampleDists.z = dist; sampleObjs.z = hitObject; }
+                else if (sampleIndex == 3) { sampleDists.w = dist; sampleObjs.w = hitObject; }
 
                 if (!captured || SamplePriority(hitObject) > SamplePriority(gbufferObject))
                 {
@@ -5897,6 +5916,7 @@ namespace DivisionEngine
                     gbufferDistance = dist;
                     gbufferRoughness = roughness;
                     gbufferMetallic = metallic;
+                    gbufferBaseColor = Sanitize(baseColor);
                     gbufferMatches = 1;
                 }
                 else if (hitObject == gbufferObject)
@@ -5945,7 +5965,9 @@ namespace DivisionEngine
             // refraction channels are traced for that surface only, so they have to be scaled
             // by it (a coverage-blended colour with full-strength secondary light drew a rim
             // along silhouettes).
-            float surfaceFraction = validSamples > 0
+            // A sky-only pixel has no captured surface to describe: report full coverage so
+            // it stays a plain sky pixel rather than a partial blend with a zero normal.
+            float surfaceFraction = validSamples > 0 && gbufferObject >= 0
                 ? math.saturate(gbufferMatches / (float)validSamples)
                 : 1f;
             // The ocean pass blends water into the sky share of a CTSS partial-coverage
@@ -5954,14 +5976,39 @@ namespace DivisionEngine
             int skyFraction16 = validSamples > 0 && surfaceFraction < 0.999f
                 ? (int)(math.saturate(skySamples / (float)validSamples) * 65535f + 0.5f)
                 : 0;
+            // Nearest geometry sample that is not the captured surface. For CTSS partial
+            // pixels the ocean uses it (packed in materialBuffer.y) to decide whether the
+            // other coverage share is in front of the water or hidden behind it. Full pixels
+            // keep the metallic value in y.
+            float otherDistance = 1e30f;
+            if (sampleObjs.x >= 0 && sampleObjs.x != gbufferObject) otherDistance = math.min(otherDistance, sampleDists.x);
+            if (sampleObjs.y >= 0 && sampleObjs.y != gbufferObject) otherDistance = math.min(otherDistance, sampleDists.y);
+            if (sampleObjs.z >= 0 && sampleObjs.z != gbufferObject) otherDistance = math.min(otherDistance, sampleDists.z);
+            if (sampleObjs.w >= 0 && sampleObjs.w != gbufferObject) otherDistance = math.min(otherDistance, sampleDists.w);
+            float otherFraction = validSamples > 0
+                ? math.saturate((validSamples - gbufferMatches - skySamples) / (float)validSamples)
+                : 0f;
+            float otherDistNorm = 0f;
+            if (partial && otherFraction > 0.001f && otherDistance < 1e29f)
+                otherDistNorm = math.saturate(otherDistance / maxPossibleDistance);
             materialBuffer[pixel] = new float4(
                 useCaptured ? gbufferRoughness : accumulatedRoughness * invSamples,
-                useCaptured ? gbufferMetallic : accumulatedMetallic * invSamples,
+                partial && otherFraction > 0.001f
+                    ? otherDistNorm
+                    : (useCaptured ? gbufferMetallic : accumulatedMetallic * invSamples),
                 // Flags are a union, not a per-sample value: bit 8 records that a reflection
                 // ray will be traced, and which sample's stochastic lobe passes that test is
                 // random. Taking only the captured sample's flags dropped reflections.
                 accumulatedFlags | (skyFraction16 << 8),
                 surfaceFraction);
+
+            // CTSS partial pixels publish the captured foreground's base shading in gba so
+            // the ocean can keep that coverage share while replacing the background share
+            // with water. x remains the silhouette coverage ExecuteSer reads.
+            float3 capturedBaseOut = partial && useCaptured && gbufferObject >= 0
+                ? gbufferBaseColor
+                : new float3(0f);
+            edgeMaskWrite[pixel] = new float4(silhouette, capturedBaseOut);
 
             // A1 dispatch gating: the CPU skipped the trace kernel for this channel because
             // no DTO can produce a ray. Write exactly the zero sample the kernel's early-out
@@ -6423,7 +6470,7 @@ namespace DivisionEngine
             bool valid = ResolvePixel(id, out pixel);
             if (!valid) return;
 
-            float silhouette = edgeMaskWrite[pixel];
+            float silhouette = edgeMaskWrite[pixel].x;
             if (math.saturate(silhouette) < 0.998f) return;
 
             float3 rayDir = SampleDirection(pixel);

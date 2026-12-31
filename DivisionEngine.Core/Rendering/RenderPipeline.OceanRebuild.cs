@@ -401,6 +401,9 @@ namespace DivisionEngine.Rendering
             shader.SetTexture2D("oceanDepthBeforeTex", oceanDepthBeforeTex);
             shader.SetTexture2D("oceanMaterialBeforeTex", oceanMaterialBeforeTex!);
             shader.SetTexture2D("oceanColorBeforeTex", oceanColorBeforeTex!);
+            // CTSS edge texture gba carries the captured foreground base shading for partial
+            // pixels (x stays the silhouette coverage). Read live: the SDF pass has finished.
+            shader.SetTexture2D("partialBase", ctssEdgeTex!);
             // The primary SDF pass wrote entityIdBuffer.x; the ocean reads it for the
             // pre-water object type so the shoreline look only applies to terrain.
             shader.SetStructuredBuffer("sdfObjects", sdfObjBuffer!);

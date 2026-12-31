@@ -28,6 +28,9 @@
 //     depthNormals.gba = world geometric normal, and a zero normal means sky.
 //   - primaryPosition.xyz = hit point (primaryPosition.w is accumulated SDF steps).
 //   - materialBuffer = (roughness, metallic, flags, CTSS captured-surface fraction in .w).
+//     For CTSS partial pixels materialBuffer.y packs the nearest non-captured geometry
+//     distance / (far-near) instead of metallic (0 = no other geometry), so the ocean can
+//     resolve the other coverage share against the water.
 //     materialBuffer.z bits: 0..3 SDF flags, bit 4 underwater surface, bit 5 CTSS partial
 //     blended, bit 6 ocean-adopted surface, bits 8..23 CTSS sky fraction (partial pixels
 //     only, packed as 0..65535).
@@ -59,10 +62,14 @@
 //    pixels additionally set materialBuffer.z bit 4 so SkyDetail skips clouds.
 // 7. CTSS: the default camera has enableCtss = true, and silhouette pixels carry
 //    materialBuffer.w < 1 with their sky share packed in materialBuffer.z bits 8..23.
-//    Read materialBuffer.w/z as an SRV (never as a UAV in that dispatch). The
-//    Ocean surface shader blends the sky share of a partial pixel into water and leaves a
-//    partial pixel with no sky share to the SDF pass; never silently overwrite a
-//    partial pixel's G-buffer.
+//    The SDF pass captures a geometry sample over sky for the G-buffer, writes the captured
+//    foreground base shading into the CTSS edge texture gba, and packs the nearest other
+//    geometry distance in materialBuffer.y. Read materialBuffer.w/z/y and the edge texture
+//    as SRVs (never as UAVs in that dispatch). The ocean rebuilds the coverage blend: a
+//    share behind the water becomes water; when every geometry share is behind water the
+//    pixel is adopted as full water and its captured SDF secondary channels are cleared.
+//    Only a partial pixel whose captured foreground is in front of the water keeps the SDF
+//    G-buffer and its reflection/refraction channels.
 // 8. Jitter: uv = ((pixel + 0.5 + jitter) / new float2(width, height)) * 2 - 1;
 //    ShaderMath.GetCameraRayDirNew(aspect, uv, world.camScreenDist, world.camForward,
 //    world.camRight, world.camUp) - exactly SDFShader3D.BaseSampleUv / SampleDirection.
@@ -179,7 +186,7 @@ namespace DivisionEngine.Rendering
             // sky-view LUTs. BuildAtmosphereLuts rebuilds them before this pass; while the
             // cloud-inclusive map is null we skip the pass rather than sampling a null SRV.
             if (renderTex is null || depthNormalsTex is null || materialTex is null ||
-                atmosphereSkyViewLut is null) return false;
+                ctssEdgeTex is null || atmosphereSkyViewLut is null) return false;
             if (materialTex.Width != renderTex.Width || materialTex.Height != renderTex.Height) return false;
             return true;
         }

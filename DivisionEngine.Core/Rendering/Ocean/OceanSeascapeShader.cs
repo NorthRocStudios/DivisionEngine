@@ -45,8 +45,10 @@
 //      the pre-water scene through an underwater volume);
 //   3. depth-tests the ray hit against the pre-water snapshot (a sky pixel always
 //      passes; water is always a depth-tested 3D medium, so shore geometry adopts water in front);
-//      a CTSS partial-coverage pixel that mixes captured geometry with pre-water sky is
-//      not skipped: the sky share is replaced with water (see Execute);
+//      CTSS partial-coverage pixels are resolved per coverage share: the captured
+//      foreground, any other geometry (materialBuffer.y carries its nearest distance) and
+//      the sky share each become water when the water hit is in front of them; when the
+//      water covers all geometry the pixel is adopted as full water (see Execute);
 //   4. solves the two-iteration c0..c2 displacement map at the hit and shades with FFT
 //      normals (c0..c5), fold foam, shallow depth attenuation and the FLIP feedback;
 //   5. shades with Schlick F0 = 0.0204, the cloud-inclusive engine sky-view LUT (or the
@@ -58,9 +60,12 @@
 //   6. writes the G-buffer data: linear HDR radiance (pre-AP, no pow(.65)),
 //      ray-length depth, unit world normal, cleared secondaries, no entity id.
 //      Underwater pixels write the same G-buffer data plus the underwater flag in
-//      materialBuffer.z bit 4 so SkyDetail skips cloud compositing; partial pixels
-//      write only the blended colour and keep the captured SDF G-buffer. Adopted water
-//      sets bit 6, which marks it for the SDF proximity query and the shore composite;
+//      materialBuffer.z bit 4 so SkyDetail skips cloud compositing; above-water partial
+//      pixels whose captured foreground is in front of the water write only the blended
+//      colour and keep the captured SDF G-buffer and its secondary channels; water-covered
+//      and underwater partial pixels write the full water / underwater G-buffer and clear
+//      those channels. Adopted water sets bit 6, which marks it for the SDF proximity query
+//      and the shore composite;
 //   7. ExecuteWetBand (pre-water) marks all SDF geometry wet at/below the local water surface
 //      plus the swash band above it, with a dark substrate and boosted Fresnel sky reflection +
 //      sun glint. The colour snapshot is refreshed so the waterline fade, underwater volume
@@ -503,6 +508,9 @@ namespace DivisionEngine.Rendering.Ocean
 
         /// <summary>Pre-water linear HDR base shading snapshot (shore fade / sky horizon match).</summary>
         [ShaderResource] public Texture2D<float4> oceanColorBeforeTex;
+
+        /// <summary>CTSS foreground base for partial pixels: rgb = captured surface's base shading; a = silhouette coverage. Full pixels carry zero rgb.</summary>
+        [ShaderResource] public Texture2D<float4> partialBase;
 
         /// <summary>FLIP feedback field: index z*res+x, (eta m, d eta/dx, d eta/dz, foam).</summary>
         [ShaderResource] public StructuredBuffer<float4> oceanSimField;
@@ -1981,12 +1989,15 @@ namespace DivisionEngine.Rendering.Ocean
         }
 
         /// <summary>
-        /// Writes the ocean-blended colour of a CTSS partial-coverage pixel. Only the colour
+        /// Writes the colour of an above-water CTSS partial pixel whose captured geometry is
+        /// visible in front of the water (or a legacy sky-captured pixel). Only the colour
         /// target is replaced: the captured SDF depth, normals, material, secondary channels,
-        /// entity id and primary position stay as the SDF pass wrote them so the CTSS edge
-        /// and its terrain reflection/refraction survive. Underwater partial pixels set the
-        /// underwater flag; sky-captured partial pixels set the partial-blended flag so
-        /// SkyDetail keeps this colour rather than overwriting a zero captured normal as sky.
+        /// entity id and primary position stay as the SDF pass wrote them so the visible CTSS
+        /// edge and its reflection/refraction survive. Pixels whose captured geometry is
+        /// covered by the water, and every underwater partial pixel, are fully resolved and
+        /// use the full water / underwater G-buffer write instead (which clears the channels).
+        /// Sky-captured partial pixels set the partial-blended flag so SkyDetail keeps this
+        /// colour rather than overwriting a zero captured normal as sky.
         /// </summary>
         private void WritePartialPixel(int2 pixel, float3 radiance, float4 preMat,
             int sdfFlags, bool underwater, bool keepSource)
@@ -2666,17 +2677,19 @@ namespace DivisionEngine.Rendering.Ocean
             float4 preMat = oceanMaterialBeforeTex[pixel];
             // materialBuffer.z packs the SDF flags in bits 0..3, the ocean underwater flag
             // in bit 4 and the CTSS sky fraction in bits 8..23. A partial-coverage pixel is
-            // the 2x2 average of the captured surface and the other samples: only its sky
-            // share can be ocean background, so a partial pixel with no sky samples is left
-            // to the SDF pass untouched. Debug views skip partial pixels.
+            // the 2x2 average of the captured foreground, the sky share and any other
+            // geometry. materialBuffer.y packs the nearest other-geometry distance for
+            // partial pixels (0 = none) so the ocean can decide which coverage shares sit
+            // behind the water. Debug views skip partial pixels.
             int sdfFlags = (int)preMat.z;
             float skyFrac = (float)((sdfFlags >> SkyFractionShift) & SkyFractionMask) / 65535f;
             bool partial = preMat.w < 0.999f;
-            if (partial && (skyFrac <= 0f || oceanDebug != 0)) return;
+            if (partial && oceanDebug != 0) return;
             bool preIsSky = math.dot(pre.gba, pre.gba) <= 0.01f;
-            // Partial pixels are blended as sky pixels: the water replaces the sky share of
-            // the pixel, so the depth sentinels, the horizon sky match and the waterline
-            // rule all use the sky conventions.
+            // Partial pixels are initially blended as sky pixels: the water replaces the sky
+            // share of the pixel, so the depth sentinels, the horizon sky match and the
+            // waterline rule use the sky conventions. A partial pixel whose captured geometry
+            // is behind the water is reclassified as fully adopted after the trace.
             bool shadeAsSky = preIsSky || partial;
 
             SDFWorldDTO world = worldData[0];
@@ -2720,15 +2733,50 @@ namespace DivisionEngine.Rendering.Ocean
                 }
                 if (partial)
                 {
-                    // Underwater no-surface ray: the captured-geometry share is absorbed at
-                    // the SDF hit distance and the sky share becomes the deep water volume.
-                    float3 terrainBase = ShadeUnderwaterVolume(preDist, false,
-                        oceanColorBeforeTex[pixel].rgb);
-                    float3 skyAtTerrain = ShadeUnderwaterVolume(preDist, false, skyBase);
-                    float3 skyWater = ShadeUnderwaterVolume(0f, true,
-                        SampleOceanClearSkyView(rayDir));
-                    WritePartialPixel(pixel,
-                        terrainBase + skyFrac * (skyWater - skyAtTerrain), preMat, sdfFlags, true, false);
+                    // Underwater no-surface ray: resolve each coverage share at its own
+                    // depth -- captured foreground at preDist, other geometry at its packed
+                    // distance, sky as the deep water volume -- instead of absorbing the
+                    // averaged SDF colour at the foreground distance (a far submerged
+                    // background share then leaked as a rim). The pixel is fully resolved
+                    // here, so it must write the underwater G-buffer and clear the SDF
+                    // secondary channels: DenoiseResolve adds reflection/refraction
+                    // unconditionally, and keeping them would add unattenuated object light
+                    // on top of the absorbed water colour.
+                    float3 blended;
+                    if (preIsSky)
+                    {
+                        float3 terrainBase = ShadeUnderwaterVolume(preDist, false,
+                            oceanColorBeforeTex[pixel].rgb);
+                        float3 skyAtTerrain = ShadeUnderwaterVolume(preDist, false, skyBase);
+                        float3 skyWater = ShadeUnderwaterVolume(0f, true,
+                            SampleOceanClearSkyView(rayDir));
+                        blended = terrainBase + skyFrac * (skyWater - skyAtTerrain);
+                    }
+                    else
+                    {
+                        float3 preCol = oceanColorBeforeTex[pixel].rgb;
+                        float3 fgBase = partialBase[pixel].rgb;
+                        float w = preMat.w;
+                        float s = skyFrac;
+                        float o = math.saturate(1f - w - s);
+                        float3 otherBase = new float3(0f);
+                        if (o > 0.001f && preMat.y > 0f)
+                            otherBase = math.max((preCol - w * fgBase - s * skyBase) / o, new float3(0f));
+                        float3 fgWater = ShadeUnderwaterVolume(preDist, false, fgBase);
+                        float3 skyWater = ShadeUnderwaterVolume(0f, true,
+                            SampleOceanClearSkyView(rayDir));
+                        float3 otherWater = new float3(0f);
+                        if (o > 0.001f)
+                        {
+                            float otherD = preMat.y > 0f ? preMat.y * depthSpan : preDist;
+                            otherWater = ShadeUnderwaterVolume(otherD, false, otherBase);
+                        }
+                        blended = w * fgWater + o * otherWater + s * skyWater;
+                    }
+                    float3 partialVolNormal = preIsSky ? new float3(0f, 1f, 0f) : pre.gba;
+                    float partialVolDist = preIsSky ? tMax : preDist;
+                    float3 partialVolPos = origin + rayDir * math.min(partialVolDist, tMax);
+                    WriteUnderwaterPixel(pixel, blended, partialVolNormal, partialVolDist, depthSpan, partialVolPos);
                     return;
                 }
                 // Looking down / sideways from inside water with no surface exit in front:
@@ -2747,6 +2795,21 @@ namespace DivisionEngine.Rendering.Ocean
                 WriteUnderwaterPixel(pixel, volume, volNormal, volDist, depthSpan, volPos);
                 return;
             }
+
+            // CTSS partial pixel: the SDF pass captures a geometry sample over sky for the
+            // G-buffer and packs the nearest other-geometry distance in materialBuffer.y.
+            // Decide which coverage shares the water covers: foreground, other geometry, sky.
+            // Any share behind the water becomes water; when every geometry share is behind
+            // it the whole pixel is adopted as normal water, so the captured surface's base
+            // and reflection/refraction channels cannot leak through as a silhouette rim.
+            float edgeBias = math.max(0.01f, tHit * 1e-4f);
+            bool fgInFront = !preIsSky && !(tHit < preDist - edgeBias);
+            float otherFrac = partial ? math.saturate(1f - preMat.w - skyFrac) : 0f;
+            float otherDist = preMat.y * depthSpan;
+            bool otherInFront = partial && otherFrac > 0.001f && preMat.y > 0f
+                && otherDist < tHit - edgeBias;
+            bool adoptPartial = partial && !preIsSky && !fgInFront && !otherInFront;
+            if (adoptPartial) shadeAsSky = false;
 
             // Depth test against the pre-water snapshot. Sky always adopts; geometry adopts
             // only when the water is in front (same bias as the depth test). Depth testing is
@@ -2807,17 +2870,62 @@ namespace DivisionEngine.Rendering.Ocean
 
             if (cameraUnderwater)
             {
-                if (partial)
+                if (partial && shadeAsSky)
                 {
-                    // Underwater surface exit: the sky share sees the Snell-window surface
-                    // and the captured-geometry share is absorbed at the SDF hit distance.
-                    float3 terrainBase = ShadeUnderwaterVolume(preDist, false,
-                        oceanColorBeforeTex[pixel].rgb);
-                    float3 skyAtTerrain = ShadeUnderwaterVolume(preDist, false, skyBase);
+                    // Underwater surface exit: resolve each coverage share at its own depth --
+                    // foreground at preDist, other geometry at its packed distance, sky through
+                    // the Snell window -- so a distant submerged background share is not
+                    // absorbed at the foreground distance and cannot leak as a rim. The pixel
+                    // is fully resolved here, so write the underwater G-buffer and clear the
+                    // SDF secondary channels instead of keeping them for DenoiseResolve to add
+                    // unattenuated on top.
                     float3 belowSky = ShadeUnderwaterSurface(rayDir, normal, tHit, false,
                         new float3(0f));
-                    WritePartialPixel(pixel,
-                        terrainBase + skyFrac * (belowSky - skyAtTerrain), preMat, sdfFlags, true, false);
+                    float3 blended;
+                    float3 outNormal = normal;
+                    float outDist = tHit;
+                    float3 outPos = pos;
+                    if (preIsSky)
+                    {
+                        float3 terrainBase = ShadeUnderwaterVolume(preDist, false,
+                            oceanColorBeforeTex[pixel].rgb);
+                        float3 skyAtTerrain = ShadeUnderwaterVolume(preDist, false, skyBase);
+                        blended = terrainBase + skyFrac * (belowSky - skyAtTerrain);
+                    }
+                    else
+                    {
+                        float3 preCol = oceanColorBeforeTex[pixel].rgb;
+                        float3 fgBase = partialBase[pixel].rgb;
+                        float w = preMat.w;
+                        float s = skyFrac;
+                        float o = otherFrac;
+                        float3 otherBase = new float3(0f);
+                        if (o > 0.001f && preMat.y > 0f)
+                            otherBase = math.max((preCol - w * fgBase - s * skyBase) / o, new float3(0f));
+                        float3 fgPart;
+                        if (fgInFront)
+                        {
+                            fgPart = ShadeUnderwaterVolume(preDist, false, fgBase);
+                            outNormal = pre.gba;
+                            outDist = preDist;
+                            outPos = origin + rayDir * math.min(preDist, tMax);
+                        }
+                        else
+                        {
+                            // Captured foreground sits beyond the exit behind the Snell window.
+                            fgPart = ShadeUnderwaterSurface(rayDir, normal, tHit, true, fgBase);
+                        }
+                        float3 otherPart = belowSky;
+                        if (o > 0.001f)
+                        {
+                            if (otherInFront && preMat.y > 0f)
+                                otherPart = ShadeUnderwaterVolume(otherDist, false, otherBase);
+                            else if (preMat.y > 0f)
+                                otherPart = ShadeUnderwaterSurface(rayDir, normal, tHit, true, otherBase);
+                        }
+                        blended = w * fgPart + o * otherPart + s * belowSky;
+                    }
+                    WriteUnderwaterPixel(pixel, blended, outNormal, outDist, depthSpan, outPos);
                     return;
                 }
                 // Seen from inside a crest: Snell window / critical-angle TIR / path
@@ -2859,6 +2967,15 @@ namespace DivisionEngine.Rendering.Ocean
                 // behind it, and saturate(-rayDir.y) used to collapse this to zero,
                 // which made the soft waterline below replace the whole crest with
                 // the pre-water SDF colour.
+                depthColumn = math.min(depthRay * math.abs(rayDir.y), 100f);
+            }
+            else if (partial && !preIsSky && otherFrac > 0.001f && !otherInFront
+                && otherDist > tHit + edgeBias)
+            {
+                // The water share in this partial pixel is the water over the other geometry
+                // behind the visible foreground; use that column so the blend matches the
+                // neighbouring water instead of the deep sentinel.
+                depthRay = math.clamp(otherDist - tHit, 0f, 400f);
                 depthColumn = math.min(depthRay * math.abs(rayDir.y), 100f);
             }
 
@@ -3239,14 +3356,46 @@ namespace DivisionEngine.Rendering.Ocean
                 water = math.lerp(preCol, water, fade);
             }
 
-            if (partial)
+            if (partial && shadeAsSky)
             {
-                // Above water only the sky share turns into water; the captured geometry
-                // share stays the SDF base shading and keeps its secondary channels.
-                float3 blended = oceanColorBeforeTex[pixel].rgb + skyFrac * (water - skyBase);
-                // A sky-captured G-buffer has a zero normal, so SkyDetail would otherwise treat
-                // the pixel as sky; mark it so the blended colour is kept unchanged.
-                WritePartialPixel(pixel, blended, preMat, sdfFlags, false, preIsSky);
+                if (preIsSky)
+                {
+                    // Legacy sky-captured G-buffer (the SDF pass now captures geometry over
+                    // sky): only the sky share can become water; keep the SDF blend marked.
+                    float3 blendedSky = oceanColorBeforeTex[pixel].rgb + skyFrac * (water - skyBase);
+                    WritePartialPixel(pixel, blendedSky, preMat, sdfFlags, false, true);
+                    return;
+                }
+                // Above water: rebuild the coverage blend from the captured foreground base
+                // instead of the SDF average. A share behind the water becomes water; a share
+                // in front keeps its recovered base. This removes the rim where a water-occluded
+                // background (usually submerged terrain) leaked through the CTSS edge while
+                // keeping the antialiased foreground coverage. When the water covers the
+                // captured foreground itself, its reflection/refraction channels are cleared
+                // because they belong to the hidden surface.
+                float3 preCol = oceanColorBeforeTex[pixel].rgb;
+                float3 fgBase = partialBase[pixel].rgb;
+                float w = preMat.w;
+                float s = skyFrac;
+                float3 otherBase = new float3(0f);
+                if (otherFrac > 0.001f && preMat.y > 0f)
+                    otherBase = math.max((preCol - w * fgBase - s * skyBase) / otherFrac, new float3(0f));
+                float3 blended;
+                if (!fgInFront)
+                {
+                    blended = w * water
+                        + (otherInFront ? otherFrac * otherBase : otherFrac * water)
+                        + s * water;
+                    reflectionTexture[pixel] = new float4(0f, 0f, 0f, 1f);
+                    refractionTexture[pixel] = new float4(0f, 0f, 0f, 1f);
+                }
+                else
+                {
+                    blended = w * fgBase
+                        + (otherInFront ? otherFrac * otherBase : otherFrac * water)
+                        + s * water;
+                }
+                WritePartialPixel(pixel, blended, preMat, sdfFlags, false, false);
                 return;
             }
 
