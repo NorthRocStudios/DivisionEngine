@@ -99,7 +99,7 @@ namespace DivisionEngine.Rendering.Terrain
     /// CPU mirror of the GPU terrain sampler.
     /// </summary>
     /// <remarks>
-    /// This deliberately repeats the quadtree lookup and Hermite reconstruction from
+    /// This deliberately repeats the quadtree lookup and bilinear reconstruction from
     /// the shaders so tests can exercise the exact buffer layout (apron texels,
     /// toroidal slots, chunk identity records) without a GPU. If the shader sampler
     /// changes, this must change with it.
@@ -164,50 +164,25 @@ namespace DivisionEngine.Rendering.Terrain
                 int texelBase = meta.bufferOffset + slot * stride * stride;
                 float texelWorldSize = levelSize / math.max(resolution - 1, 1);
 
-                if (meta.interpolation == 0)
-                {
-                    int x0 = (int)math.floor(texel.x);
-                    int z0 = (int)math.floor(texel.y);
-                    x0 = Math.Clamp(x0, 0, stride - 2);
-                    z0 = Math.Clamp(z0, 0, stride - 2);
-                    float fx = texel.x - x0;
-                    float fz = texel.y - z0;
-                    float4 c00 = data[texelBase + z0 * stride + x0];
-                    float4 c10 = data[texelBase + z0 * stride + x0 + 1];
-                    float4 c01 = data[texelBase + (z0 + 1) * stride + x0];
-                    float4 c11 = data[texelBase + (z0 + 1) * stride + x0 + 1];
-                    float4 bilinear = TerrainRendering.BilinearTerrain4(c00, c10, c01, c11, fx, fz,
-                        texelWorldSize, texelWorldSize);
-                    float fade = OuterRingFade(meta, cameraDistance);
-                    bilinear.x *= fade;
-                    bilinear.y *= fade;
-                    bilinear.z *= fade;
-                    found = 1;
-                    levelUsed = level;
-                    return bilinear;
-                }
-
-                int hx0 = (int)math.floor(texel.x);
-                int hz0 = (int)math.floor(texel.y);
-                hx0 = Math.Clamp(hx0, 0, stride - 2);
-                hz0 = Math.Clamp(hz0, 0, stride - 2);
-                float tx = texel.x - hx0;
-                float tz = texel.y - hz0;
-
-                float4 p00 = data[texelBase + hz0 * stride + hx0];
-                float4 p10 = data[texelBase + hz0 * stride + hx0 + 1];
-                float4 p01 = data[texelBase + (hz0 + 1) * stride + hx0];
-                float4 p11 = data[texelBase + (hz0 + 1) * stride + hx0 + 1];
-
-                float4 result = TerrainRendering.Hermite4(p00, p10, p01, p11, tx, tz,
+                int x0 = (int)math.floor(texel.x);
+                int z0 = (int)math.floor(texel.y);
+                x0 = Math.Clamp(x0, 0, stride - 2);
+                z0 = Math.Clamp(z0, 0, stride - 2);
+                float fx = texel.x - x0;
+                float fz = texel.y - z0;
+                float4 c00 = data[texelBase + z0 * stride + x0];
+                float4 c10 = data[texelBase + z0 * stride + x0 + 1];
+                float4 c01 = data[texelBase + (z0 + 1) * stride + x0];
+                float4 c11 = data[texelBase + (z0 + 1) * stride + x0 + 1];
+                float4 bilinear = TerrainRendering.BilinearTerrain4(c00, c10, c01, c11, fx, fz,
                     texelWorldSize, texelWorldSize);
-                float hermiteFade = OuterRingFade(meta, cameraDistance);
-                result.x *= hermiteFade;
-                result.y *= hermiteFade;
-                result.z *= hermiteFade;
+                float fade = OuterRingFade(meta, cameraDistance);
+                bilinear.x *= fade;
+                bilinear.y *= fade;
+                bilinear.z *= fade;
                 found = 1;
                 levelUsed = level;
-                return result;
+                return bilinear;
             }
 
             if (meta.worldSpace == 0)
@@ -270,44 +245,5 @@ namespace DivisionEngine.Rendering.Terrain
             return data;
         }
 
-        /// <summary>
-        /// Low-pass filters the stored slope channels. The height reconstruction uses
-        /// the slopes as Hermite tangents; unfiltered per-texel erosion slopes carry
-        /// detail at the texel Nyquist, which shows up as a comb of normal
-        /// discontinuities at grazing angles. A 3x3 box filter keeps the silhouettes
-        /// (heights untouched) while making the shaded normals stable.
-        /// </summary>
-        public static void SmoothSlopes(float4[] data, int stride)
-        {
-            if (data.Length < stride * stride || stride < 3) return;
-
-            float2[] filtered = new float2[stride * stride];
-            for (int y = 0; y < stride; y++)
-            {
-                for (int x = 0; x < stride; x++)
-                {
-                    float2 sum = new float2(0f, 0f);
-                    int count = 0;
-                    for (int dy = -1; dy <= 1; dy++)
-                    {
-                        int sy = Math.Clamp(y + dy, 0, stride - 1);
-                        for (int dx = -1; dx <= 1; dx++)
-                        {
-                            int sx = Math.Clamp(x + dx, 0, stride - 1);
-                            float4 value = data[sy * stride + sx];
-                            sum += new float2(value.y, value.z);
-                            count++;
-                        }
-                    }
-                    filtered[y * stride + x] = sum / count;
-                }
-            }
-
-            for (int i = 0; i < stride * stride; i++)
-            {
-                float4 value = data[i];
-                data[i] = new float4(value.x, filtered[i].x, filtered[i].y, value.w);
-            }
-        }
     }
 }

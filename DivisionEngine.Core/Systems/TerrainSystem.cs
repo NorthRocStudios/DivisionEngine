@@ -6,6 +6,7 @@
 // for full license terms.
 //
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using DivisionEngine.Graphics;
 using DivisionEngine.Components;
 using DivisionEngine.Components.SDFs;
@@ -106,6 +107,23 @@ namespace DivisionEngine.Systems
             public readonly HashSet<TerrainChunkKey> Pending = [];
             public readonly ConcurrentQueue<ChunkResult> Completed = new();
             public readonly List<TerrainChunkKey> Desired = [];
+            public PendingGpuStream? PendingGpu;
+            /// <summary>Highest local surface height seen in any resident chunk (monotonic).</summary>
+            public float MaxSurfaceLocalY = float.NegativeInfinity;
+            public bool HasSurface;
+            /// <summary>World-aligned max-height grid for terrain traversal (published for terrain 0 only).</summary>
+            public float[]? TraversalGrid;
+            public int TraversalFilled;
+            public bool TraversalReady;
+            public bool TraversalDirty;
+            /// <summary>Local XZ minimum corner of the traversal grid footprint.</summary>
+            public float2 TraversalOriginLocal;
+            /// <summary>Local XZ width and depth of the square traversal grid.</summary>
+            public float TraversalExtentLocal = 1f;
+            /// <summary>False until an infinite grid has been placed around a camera.</summary>
+            public bool TraversalLayoutInitialized;
+            /// <summary>Transform X scale used to place camera-following infinite coverage.</summary>
+            public float TraversalScale = 1f;
         }
 
         private sealed class ChunkResult
@@ -117,6 +135,16 @@ namespace DivisionEngine.Systems
             public float4[] Data = [];
         }
 
+        /// <summary>One in-flight GPU stream batch whose asynchronous readback is pending.</summary>
+        private sealed class PendingGpuStream
+        {
+            public TerrainChunkKey[] Keys = [];
+            public int[] Slots = [];
+            public int Count;
+            public int Epoch;
+            public ReadbackToken Token;
+        }
+
         private static readonly Dictionary<(World World, uint EntityId), TerrainState> terrainStates = [];
         private static readonly List<TerrainState> stateOrder = [];
         private static DivisionShader? bakeShader;
@@ -124,20 +152,104 @@ namespace DivisionEngine.Systems
         private static DivisionComputeContext? bakeShaderContext;
         private static DivisionComputeContext? chunkStreamShaderContext;
 
+        // Asynchronous stream readback resources. One batch may be in flight at a time:
+        // the shader writes a chunk-major RGBA32F texture, TextureReadback copies it to a
+        // staging buffer without waiting, and a later frame consumes it and uploads the
+        // smoothed chunks. This removes the render-queue wait a synchronous GetData did.
+        private static TextureReadback<float4>? streamReadback;
+        private static RWTexture2D<float4>? streamTexture;
+        private static DivisionComputeContext? streamReadbackContext;
+        private static int streamReadbackStride;
+        private static int streamReadbackChunks;
+        private static float4[] streamReadbackBuffer = [];
+        private static TerrainState? streamPendingState;
+
+        /// <summary>Resolution of the terrain traversal max grid.</summary>
+        public const int TraversalGridResolution = 64;
+        /// <summary>Default local width of the camera-following infinite traversal window.</summary>
+        public const float DefaultTraversalWindowExtent = 4096f;
+        /// <summary>Concatenated max-height grid for the first terrain (terrain traversal).</summary>
+        public static float[]? AllTerrainTraversalGrid { get; private set; }
+        /// <summary>Bumped whenever <see cref="AllTerrainTraversalGrid"/> changes.</summary>
+        public static long TraversalGridVersion { get; private set; }
+
         // The terrain state is static, so the world's render thread and a project teardown
         // on the UI thread can touch it at the same time. Every access goes through this
         // lock; render frames hold it for the whole update because the streamer mutates the
         // same per-terrain arrays it publishes.
         private static readonly Lock stateLock = new();
 
+        /// <summary>
+        /// Infinite-terrain grid layout. The default covers the loaded 3x3 top-level chunk
+        /// footprint, which measured fastest in the default/shoreline benchmarks. Set
+        /// DIVISION_TERRAIN_TRAVERSAL_INFINITE=window for the finer camera-following local
+        /// window; DIVISION_TERRAIN_TRAVERSAL_WINDOW sets that window's local extent.
+        /// </summary>
+        private static bool UseInfiniteClipmapTraversal()
+        {
+            string? mode = System.Environment.GetEnvironmentVariable("DIVISION_TERRAIN_TRAVERSAL_INFINITE");
+            return mode is not "window";
+        }
+
+        private static float InfiniteTraversalWindowExtent()
+        {
+            string? text = System.Environment.GetEnvironmentVariable("DIVISION_TERRAIN_TRAVERSAL_WINDOW");
+            if (!string.IsNullOrWhiteSpace(text)
+                && float.TryParse(text, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out float extent)
+                && extent >= 512f && extent <= 32768f)
+                return extent;
+            return DefaultTraversalWindowExtent;
+        }
+
+        /// <summary>Extra height padding on every traversal cell; the environment override is diagnostic only.</summary>
+        private static float TraversalHeightMargin(TerrainState state)
+        {
+            string? text = System.Environment.GetEnvironmentVariable("DIVISION_TERRAIN_TRAVERSAL_MARGIN");
+            if (!string.IsNullOrWhiteSpace(text)
+                && float.TryParse(text, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out float margin)
+                && margin >= 0f && margin <= 100000f)
+                return margin;
+            return state.Meta.heightScale * 0.05f + 1f;
+        }
+
         /// <summary>Debug counters for tools and tests.</summary>
         public static int LoadedChunkCount { get; private set; }
+
+        /// <summary>Chunks the current camera cut wants loaded (after fixed-terrain filtering).</summary>
+        public static int DesiredChunkCount { get; private set; }
         /// <summary>Number of chunk bake jobs currently in flight.</summary>
         public static int PendingChunkCount { get; private set; }
         /// <summary>Streamed chunks baked by the GPU since the process started.</summary>
         public static long GpuStreamedChunkCount { get; private set; }
         /// <summary>Streamed chunks baked by the CPU worker fallback since the process started.</summary>
         public static long CpuStreamedChunkCount { get; private set; }
+
+        /// <summary>Lightweight, non-logging stream-cost diagnostics for gputimings A/Bs.</summary>
+        public static double StreamGatherTotalMs { get; private set; }
+        public static double StreamGatherMaxMs { get; private set; }
+        public static double StreamBakeTotalMs { get; private set; }
+        public static double StreamBakeMaxMs { get; private set; }
+        public static double StreamApplyTotalMs { get; private set; }
+        public static double StreamApplyMaxMs { get; private set; }
+        public static int StreamBakeOperations { get; private set; }
+
+        /// <summary>Infinite traversal-window rebuilds and their CPU cost (diagnostics).</summary>
+        public static int TraversalRebuildCount { get; private set; }
+        public static double TraversalRebuildTotalMs { get; private set; }
+        public static double TraversalRebuildMaxMs { get; private set; }
+
+        /// <summary>Clears the accumulated streaming diagnostics (one gputimings run).</summary>
+        public static void ResetStreamDiagnostics()
+        {
+            StreamGatherTotalMs = StreamGatherMaxMs = 0;
+            StreamBakeTotalMs = StreamBakeMaxMs = 0;
+            StreamApplyTotalMs = StreamApplyMaxMs = 0;
+            StreamBakeOperations = 0;
+            TraversalRebuildCount = 0;
+            TraversalRebuildTotalMs = TraversalRebuildMaxMs = 0;
+        }
 
         /// <summary>
         /// Releases the baked heightmaps, terrain metadata and GPU bake shaders. Called when
@@ -197,9 +309,11 @@ namespace DivisionEngine.Systems
         {
             LoadedChunkCount = 0;
             PendingChunkCount = 0;
+            DesiredChunkCount = 0;
             foreach (TerrainState state in stateOrder)
             {
-                PendingChunkCount += state.InFlight;
+                PendingChunkCount += state.InFlight + (state.PendingGpu?.Count ?? 0);
+                DesiredChunkCount += state.Desired.Count;
                 for (int i = 0; i < state.ChunkInfo.Length; i++)
                     if (state.ChunkInfo[i].z != 0) LoadedChunkCount++;
             }
@@ -220,6 +334,7 @@ namespace DivisionEngine.Systems
 
             foreach (TerrainState state in stateOrder)
             {
+                CancelPendingGpuStream(state);
                 state.Pending.Clear();
                 state.Desired.Clear();
                 while (state.Completed.TryDequeue(out _)) { }
@@ -231,6 +346,8 @@ namespace DivisionEngine.Systems
             AllTerrainData = [];
             AllTerrainMetadata = [];
             AllTerrainChunkInfo = [];
+            AllTerrainTraversalGrid = null;
+            TraversalGridVersion++;
             DataVersion++;
             ChunkInfoVersion++;
             LoadedChunkCount = 0;
@@ -276,8 +393,40 @@ namespace DivisionEngine.Systems
             bakeShaderContext = null;
             chunkStreamShaderContext = null;
 
+            foreach (TerrainState state in stateOrder) state.PendingGpu = null;
+            foreach (TerrainState state in terrainStates.Values) state.PendingGpu = null;
+            streamPendingState = null;
+            DisposeStreamReadbackLocked();
+
             DisposeShaderSafely(bake, "bake");
             DisposeShaderSafely(stream, "chunk stream");
+        }
+
+        /// <summary>Disposes the persistent async-readback staging/texture pair.</summary>
+        private static void DisposeStreamReadbackLocked()
+        {
+            TextureReadback<float4>? readback = streamReadback;
+            RWTexture2D<float4>? texture = streamTexture;
+            streamReadback = null;
+            streamTexture = null;
+            streamReadbackContext = null;
+            streamReadbackStride = 0;
+            streamReadbackChunks = 0;
+            streamReadbackBuffer = [];
+            try { readback?.Dispose(); }
+            catch (Exception ex) { Debug.Warning("Terrain: failed to dispose the stream readback", ex); }
+            try { texture?.Dispose(); }
+            catch (Exception ex) { Debug.Warning("Terrain: failed to dispose the stream texture", ex); }
+        }
+
+        /// <summary>Drops one terrain's pending GPU stream batch, draining its readback if owned.</summary>
+        private static void CancelPendingGpuStream(TerrainState state)
+        {
+            state.PendingGpu = null;
+            if (!ReferenceEquals(streamPendingState, state)) return;
+            streamPendingState = null;
+            try { streamReadback?.Drain(); }
+            catch (Exception ex) { Debug.Warning("Terrain: failed to drain a pending stream readback", ex); }
         }
 
         private static void DisposeShaderSafely(DivisionShader? shader, string name)
@@ -338,6 +487,7 @@ namespace DivisionEngine.Systems
                     ReferenceEquals(orphan.World, WorldManager.CurrentWorld)) continue;
 
                 orphan.Pending.Clear();
+                CancelPendingGpuStream(orphan);
                 orphan.Desired.Clear();
                 while (orphan.Completed.TryDequeue(out _)) { }
                 stateOrder.RemoveAt(i);
@@ -358,6 +508,7 @@ namespace DivisionEngine.Systems
                 }
                 if (!present)
                 {
+                    CancelPendingGpuStream(state);
                     stateOrder.RemoveAt(i);
                     terrainStates.Remove((owner, state.EntityId));
                     structureChanged = true;
@@ -384,6 +535,7 @@ namespace DivisionEngine.Systems
                 // heightmap again.
                 state.Material = owner.GetComponent<SDFTerrainMaterial>(id);
                 state.LegacyMaterial = state.Material == null ? owner.GetComponent<SDFMaterial>(id) : null;
+                state.TraversalScale = transform != null ? transform.scaling.x : 1f;
                 ApplyTerrainMaterial(state);
 
                 int paramHash = ComputeParamHash(terrain);
@@ -422,6 +574,7 @@ namespace DivisionEngine.Systems
                     state.Meta.worldMin = new float3(
                         math.max(cameraPosition.y - state.Meta.position.y, 0f), 0f, 0f);
 
+                    EnsureInfiniteTraversalLayout(state, cameraPosition);
                     UpdateInfiniteTerrain(state, localCamera, dirtyRanges);
                 }
                 else if (!state.FixedBaked)
@@ -432,6 +585,52 @@ namespace DivisionEngine.Systems
                 state.Rebuild = false;
             }
 
+            // Publish conservative terrain bounds for the shader. Fixed terrains get a local
+            // AABB plus ceiling; infinite terrains get the ceiling only (the flat fallback at
+            // local Y = 0 is included in MaxSurfaceLocalY). Grass-enabled terrains stay on the
+            // legacy unbounded path.
+            foreach (TerrainState state in stateOrder)
+            {
+                bool ceilingValid = state.HasSurface;
+                bool fixedValid = ceilingValid && state.Meta.worldSpace == 0;
+                float top = state.HasSurface ? state.MaxSurfaceLocalY : state.Meta.heightFloor;
+                state.Meta.boundsParams = new float4(top, fixedValid ? 1f : 0f,
+                    ceilingValid ? 1f : 0f, state.Meta.grassEnabled == 1 ? 1f : 0f);
+                state.Meta.traversalParams = new float4(0f, 0f, 0f, 0f);
+                state.Meta.traversalGridOrigin = new float4(0f, 0f, 0f, 0f);
+            }
+            if (stateOrder.Count > 0)
+            {
+                TerrainState first = stateOrder[0];
+                if (first.TraversalGrid != null)
+                {
+                    int gridLength = TraversalGridResolution * TraversalGridResolution;
+                    if (AllTerrainTraversalGrid is null || AllTerrainTraversalGrid.Length != gridLength)
+                        AllTerrainTraversalGrid = new float[gridLength];
+                    if (first.TraversalDirty)
+                    {
+                        Array.Copy(first.TraversalGrid, AllTerrainTraversalGrid, gridLength);
+                        first.TraversalDirty = false;
+                        TraversalGridVersion++;
+                    }
+                    bool infinite = first.Meta.worldSpace == 1;
+                    bool ready = first.Meta.levels > 1 && first.Meta.grassEnabled == 0
+                        && (infinite
+                            ? first.TraversalLayoutInitialized && first.Meta.boundsParams.z > 0.5f
+                            : first.TraversalReady && first.Meta.worldSpace == 0
+                                && first.Meta.boundsParams.y > 0.5f);
+                    float size = math.max(first.Meta.size, 1f);
+                    float cell = infinite
+                        ? first.TraversalExtentLocal / TraversalGridResolution
+                        : 2f * size / TraversalGridResolution;
+                    first.Meta.traversalGridOrigin = new float4(
+                        first.TraversalOriginLocal.x, first.TraversalOriginLocal.y, 0f, 0f);
+                    first.Meta.traversalParams = new float4(0f, ready ? TraversalGridResolution : 0f,
+                        cell, TraversalHeightMargin(first));
+                }
+                else AllTerrainTraversalGrid = null;
+            }
+
             // The GPU reads AllTerrainMetadata every frame for the LOD anchor and the
             // outer-ring fade. Copy the refreshed per-state structs into it even when no
             // chunk was added: otherwise moving the camera leaves the GPU LOD/fade circle
@@ -440,9 +639,11 @@ namespace DivisionEngine.Systems
 
             LoadedChunkCount = 0;
             PendingChunkCount = 0;
+            DesiredChunkCount = 0;
             foreach (TerrainState state in stateOrder)
             {
-                PendingChunkCount += state.InFlight;
+                PendingChunkCount += state.InFlight + (state.PendingGpu?.Count ?? 0);
+                DesiredChunkCount += state.Desired.Count;
                 for (int i = 0; i < state.ChunkInfo.Length; i++)
                     if (state.ChunkInfo[i].z != 0) LoadedChunkCount++;
             }
@@ -478,7 +679,6 @@ namespace DivisionEngine.Systems
             hash.Add(t.heightOctaves);
             hash.Add(t.heightLacunarity);
             hash.Add(t.heightGain);
-            hash.Add(t.interpolation);
             hash.Add(t.fixedQuadtree);
             hash.Add(t.heightmapSize);
             hash.Add(t.levels);
@@ -505,12 +705,22 @@ namespace DivisionEngine.Systems
 
         private static void InitializeTerrain(TerrainState state, SDFTerrain terrain, float3 position)
         {
+            CancelPendingGpuStream(state);
             state.Epoch++;
             state.Pending.Clear();
             state.InFlight = 0;
             while (state.Completed.TryDequeue(out _)) { }
             state.Desired.Clear();
             state.FixedBaked = false;
+            state.MaxSurfaceLocalY = float.NegativeInfinity;
+            state.HasSurface = false;
+            state.TraversalGrid = null;
+            state.TraversalFilled = 0;
+            state.TraversalReady = false;
+            state.TraversalDirty = false;
+            state.TraversalOriginLocal = default;
+            state.TraversalExtentLocal = 1f;
+            state.TraversalLayoutInitialized = false;
 
             TerrainDTO meta = CreateMetadata(terrain, position, state.Material, state.LegacyMaterial);
 
@@ -542,6 +752,36 @@ namespace DivisionEngine.Systems
 
             state.Meta = meta;
             state.ParamHash = ComputeParamHash(terrain);
+            if (meta.levels > 1 && meta.grassEnabled == 0
+                && (meta.worldSpace == 0 || meta.worldSpace == 1))
+            {
+                state.TraversalGrid = new float[TraversalGridResolution * TraversalGridResolution];
+                if (meta.worldSpace == 1)
+                {
+                    // Outside loaded chunks an infinite terrain is a flat sea-level plane at
+                    // local Y = 0, so zero is the conservative starting cell maximum. New
+                    // windows can use the grid immediately and tighten it as chunks splat in.
+                    Array.Fill(state.TraversalGrid, 0f);
+                    state.TraversalFilled = TraversalGridResolution * TraversalGridResolution;
+                    state.TraversalReady = true;
+                }
+                else
+                {
+                    Array.Fill(state.TraversalGrid, float.NegativeInfinity);
+                    float size = math.max(meta.size, 1f);
+                    state.TraversalOriginLocal = new float2(-size, -size);
+                    state.TraversalExtentLocal = 2f * size;
+                    state.TraversalLayoutInitialized = true;
+                }
+                state.TraversalDirty = true;
+            }
+            if (meta.worldSpace == 1)
+            {
+                // Infinite terrain falls back to a flat sea-level plane outside loaded
+                // chunks, so its conservative ceiling is at least local Y = 0.
+                state.MaxSurfaceLocalY = 0f;
+                state.HasSurface = true;
+            }
 
             int texelCount = state.SlotCount * state.Stride * state.Stride;
             if (state.Data.Length != texelCount) state.Data = new float4[texelCount];
@@ -595,7 +835,6 @@ namespace DivisionEngine.Systems
                 worldSpace = terrain.infinite ? 1 : 0,
                 size = terrain.size,
                 position = position,
-                interpolation = (int)terrain.interpolation,
                 hasErosion = terrain.erosion ? 1 : 0,
                 normalStrength = 1f,
 
@@ -816,16 +1055,22 @@ namespace DivisionEngine.Systems
             // and one readback per frame instead of a bake job per chunk. The CPU worker
             // path stays as the fallback (headless tools, device loss, shader failure).
             DivisionComputeContext? context = RenderPipeline.Instance?.Context;
-            if (context != null && UpdateInfiniteTerrainGpu(state, context, dirtyRanges)) return;
+            // Diagnostic/AB switch: the GPU path's synchronous readback can stall the
+            // render thread on the previous frame's work; forcing the CPU worker path is
+            // an A/B for streaming hitches (see artifacts/sdf-terrain-perf).
+            bool forceCpuStream = System.Environment.GetEnvironmentVariable("DIVISION_TERRAIN_CPU_STREAM") is "1" or "true";
+            if (!forceCpuStream && context != null && UpdateInfiniteTerrainGpu(state, context, dirtyRanges)) return;
 
             UpdateInfiniteTerrainCpu(state, dirtyRanges);
         }
 
         /// <summary>
-        /// Bakes this frame's missing streamed chunks on the GPU, in one batch.
+        /// Bakes this frame's missing streamed chunks on the GPU, in one batch, with an
+        /// asynchronous readback. A completed batch is smoothed and applied on the next
+        /// update; no render-queue wait happens inside the frame.
         /// </summary>
-        /// <returns><c>false</c> when the GPU bake failed and the CPU path should run
-        /// instead; <c>true</c> when the frame is complete (including "nothing to do").</returns>
+        /// <returns><c>false</c> when the GPU bake/readback failed and the CPU path should
+        /// run instead; <c>true</c> when the frame is complete (including "nothing to do").</returns>
         private static bool UpdateInfiniteTerrainGpu(TerrainState state, DivisionComputeContext context,
             List<(int Offset, int Count)> dirtyRanges)
         {
@@ -833,6 +1078,71 @@ namespace DivisionEngine.Systems
             int stride = state.Stride;
             int chunkTexels = stride * stride;
 
+            // Finish a previous asynchronous batch first. TryConsume is non-blocking: if the
+            // copy is still in flight, keep the current chunks and check again next frame.
+            if (state.PendingGpu is { } pending)
+            {
+                if (!ReferenceEquals(streamPendingState, state) || streamReadback is null
+                    || pending.Epoch != state.Epoch)
+                {
+                    CancelPendingGpuStream(state);
+                }
+                else
+                {
+                    bool complete;
+                    try
+                    {
+                        complete = streamReadback.IsComplete(pending.Token);
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.Warning($"TerrainSystem: GPU stream readback check failed, falling back to CPU ({ex.Message})");
+                        DrainStreamReadbackLocked();
+                        state.PendingGpu = null;
+                        streamPendingState = null;
+                        return false;
+                    }
+                    if (!complete) return true;
+
+                    long applyT0 = Stopwatch.GetTimestamp();
+                    int total = streamReadbackStride * streamReadbackStride * streamReadbackChunks;
+                    try
+                    {
+                        if (streamReadbackBuffer.Length < total || !streamReadback.TryConsume(
+                                pending.Token, streamReadbackBuffer.AsSpan(0, total)))
+                            return true;
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.Warning($"TerrainSystem: GPU stream readback consume failed, falling back to CPU ({ex.Message})");
+                        DrainStreamReadbackLocked();
+                        state.PendingGpu = null;
+                        streamPendingState = null;
+                        return false;
+                    }
+
+                    state.PendingGpu = null;
+                    streamPendingState = null;
+                    int applied = 0;
+                    for (int i = 0; i < pending.Count; i++)
+                    {
+                        if (i * chunkTexels + chunkTexels > total) break;
+                        float4[] chunk = new float4[chunkTexels];
+                        Array.Copy(streamReadbackBuffer, i * chunkTexels, chunk, 0, chunkTexels);
+                        ApplyChunk(state, pending.Keys[i], pending.Slots[i], chunk, dirtyRanges);
+                        applied++;
+                    }
+                    GpuStreamedChunkCount += applied;
+                    double applyMs = Stopwatch.GetElapsedTime(applyT0).TotalMilliseconds;
+                    StreamApplyTotalMs += applyMs;
+                    StreamApplyMaxMs = System.Math.Max(StreamApplyMaxMs, applyMs);
+                }
+            }
+
+            long streamT0 = Stopwatch.GetTimestamp();
+            // Another terrain's batch owns the single readback pair; wait for it instead
+            // of enqueueing a second copy.
+            if (streamPendingState is not null && !ReferenceEquals(streamPendingState, state)) return true;
             List<TerrainChunkRequest> requests = [];
             List<TerrainChunkKey> requestKeys = [];
             List<int> requestSlots = [];
@@ -862,28 +1172,100 @@ namespace DivisionEngine.Systems
             }
 
             if (requests.Count == 0) return true;
+            long streamT1 = Stopwatch.GetTimestamp();
 
-            float4[] baked;
             try
             {
-                baked = BakeChunksOnGpu(context, state.Meta, requests, state.Resolution, stride);
+                LaunchGpuStream(state, context, requests, requestKeys, requestSlots, budget, stride);
             }
             catch (Exception ex)
             {
                 Debug.Warning($"TerrainSystem: GPU chunk stream bake failed, falling back to CPU ({ex.Message})");
                 return false;
             }
-
-            for (int i = 0; i < requests.Count; i++)
-            {
-                float4[] chunk = new float4[chunkTexels];
-                Array.Copy(baked, requests[i].outputOffset, chunk, 0, chunkTexels);
-                TerrainChunkBaker.SmoothSlopes(chunk, stride);
-                ApplyChunk(state, requestKeys[i], requestSlots[i], chunk, dirtyRanges);
-            }
-
-            GpuStreamedChunkCount += requests.Count;
+            long streamT2 = Stopwatch.GetTimestamp();
+            double gatherMs = Stopwatch.GetElapsedTime(streamT0, streamT1).TotalMilliseconds;
+            double bakeMs = Stopwatch.GetElapsedTime(streamT1, streamT2).TotalMilliseconds;
+            StreamGatherTotalMs += gatherMs;
+            StreamGatherMaxMs = System.Math.Max(StreamGatherMaxMs, gatherMs);
+            StreamBakeTotalMs += bakeMs;
+            StreamBakeMaxMs = System.Math.Max(StreamBakeMaxMs, bakeMs);
+            StreamBakeOperations++;
             return true;
+        }
+
+        /// <summary>Launches one GPU bake batch and records its asynchronous readback token.</summary>
+        private static void LaunchGpuStream(TerrainState state, DivisionComputeContext context,
+            List<TerrainChunkRequest> requests, List<TerrainChunkKey> keys, List<int> slots,
+            int budget, int stride)
+        {
+            EnsureStreamReadbackLocked(context, stride, budget);
+            int count = requests.Count;
+            TerrainChunkRequest[] requestData = new TerrainChunkRequest[count];
+            for (int i = 0; i < count; i++) requestData[i] = requests[i];
+
+            using StructuredBuffer<TerrainChunkRequest> requestBuffer = context.CreateStructuredBuffer(requestData);
+            using StructuredBuffer<TerrainDTO> metaBuffer = context.CreateStructuredBuffer([state.Meta]);
+
+            if (chunkStreamShader == null || !ReferenceEquals(chunkStreamShaderContext, context))
+            {
+                chunkStreamShader?.Dispose();
+                chunkStreamShader = context.CompileShader(typeof(TerrainChunkStreamShader));
+                chunkStreamShaderContext = context;
+            }
+            chunkStreamShader.SetInt("chunkCount", count);
+            chunkStreamShader.SetInt("resolution", state.Resolution);
+            chunkStreamShader.SetInt("stride", stride);
+            chunkStreamShader.SetStructuredBuffer("chunks", requestBuffer);
+            chunkStreamShader.SetStructuredBuffer("terrainMetadata", metaBuffer);
+            chunkStreamShader.SetRWTexture2D("output", streamTexture!);
+            chunkStreamShader.Dispatch2D(chunkStreamShader.FindKernel("Execute"), stride, count * stride);
+
+            ReadbackToken token = streamReadback!.Enqueue(streamTexture!);
+            state.PendingGpu = new PendingGpuStream
+            {
+                Keys = [.. keys],
+                Slots = [.. slots],
+                Count = count,
+                Epoch = state.Epoch,
+                Token = token,
+            };
+            streamPendingState = state;
+        }
+
+        /// <summary>Creates or resizes the persistent stream texture/readback pair.</summary>
+        private static void DrainStreamReadbackLocked()
+        {
+            try { streamReadback?.Drain(); }
+            catch (Exception ex) { Debug.Warning("Terrain: failed to drain the stream readback", ex); }
+        }
+
+        /// <summary>Creates or resizes the persistent stream texture/readback pair.</summary>
+        private static void EnsureStreamReadbackLocked(DivisionComputeContext context, int stride, int budget)
+        {
+            if (streamReadback != null && ReferenceEquals(streamReadbackContext, context)
+                && streamReadbackStride == stride && streamReadbackChunks == budget
+                && streamTexture != null && streamReadbackBuffer.Length >= stride * budget * stride)
+                return;
+
+            DisposeStreamReadbackLocked();
+            try
+            {
+                streamTexture = context.CreateRWTexture2D<float4>(stride, budget * stride);
+                // Copy on the dedicated copy queue: the bake still runs on the direct
+                // queue, but the staging copy no longer competes with the render frame's
+                // direct-queue submissions (a GPU-side wait orders it behind the bake).
+                streamReadback = new TextureReadback<float4>(context, stride, budget * stride, context.CopyQueue);
+                streamReadbackContext = context;
+                streamReadbackStride = stride;
+                streamReadbackChunks = budget;
+                streamReadbackBuffer = new float4[stride * budget * stride];
+            }
+            catch
+            {
+                DisposeStreamReadbackLocked();
+                throw;
+            }
         }
 
         /// <summary>
@@ -920,7 +1302,6 @@ namespace DivisionEngine.Systems
                 _ = Task.Run(() =>
                 {
                     float4[] data = TerrainChunkBaker.BakeChunk(meta, chunkOrigin, levelSize, resolution, stride);
-                    TerrainChunkBaker.SmoothSlopes(data, stride);
                     state.Completed.Enqueue(new ChunkResult
                     {
                         EntityId = entityId,
@@ -949,6 +1330,151 @@ namespace DivisionEngine.Systems
         }
 
         /// <summary>
+        /// Splats one chunk's heights into the traversal max grid. Each texel covers its
+        /// footprint conservatively (a texel also reaches the neighbouring cells), so a
+        /// grid cell maximum over-estimates rather than under-estimates the bilinear
+        /// surface inside it; the shader adds a further height margin. Fixed terrain
+        /// clamps chunks to its square. Infinite terrain ignores chunks outside the
+        /// current window/clipmap footprint and never stores a negative maximum: the
+        /// flat sea-level fallback and the outer-ring fade both need a ceiling of at
+        /// least local Y = 0.
+        /// </summary>
+        private static void UpdateTraversalGrid(TerrainState state, float2 chunkOrigin, float levelSize,
+            float4[] data, int dataOffset)
+        {
+            if (state.TraversalGrid == null || !state.TraversalLayoutInitialized) return;
+            int R = TraversalGridResolution;
+            int res = state.Resolution;
+            int stride = state.Stride;
+            float inv = 1f / math.max(res - 1, 1);
+            float texel = levelSize * inv;
+            float extent = math.max(state.TraversalExtentLocal, 1e-3f);
+            float invCell = R / extent;
+            float2 gridMin = state.TraversalOriginLocal;
+            bool infinite = state.Meta.worldSpace == 1;
+            bool clampEdges = !infinite;
+            int filled = state.TraversalFilled;
+            for (int y = 0; y < stride; y++)
+            {
+                float lz = chunkOrigin.y + (y - 1) * texel;
+                int z0 = (int)math.floor((lz - texel - gridMin.y) * invCell);
+                int z1 = (int)math.floor((lz + texel - gridMin.y) * invCell);
+                if (z1 < 0 || z0 >= R) continue;
+                if (clampEdges)
+                {
+                    z0 = System.Math.Clamp(z0, 0, R - 1);
+                    z1 = System.Math.Clamp(z1, 0, R - 1);
+                }
+                else
+                {
+                    z0 = System.Math.Max(z0, 0);
+                    z1 = System.Math.Min(z1, R - 1);
+                }
+                for (int x = 0; x < stride; x++)
+                {
+                    float h = data[dataOffset + y * stride + x].x;
+                    if (infinite && h < 0f) h = 0f;
+                    float lx = chunkOrigin.x + (x - 1) * texel;
+                    int x0 = (int)math.floor((lx - texel - gridMin.x) * invCell);
+                    int x1 = (int)math.floor((lx + texel - gridMin.x) * invCell);
+                    if (x1 < 0 || x0 >= R) continue;
+                    if (clampEdges)
+                    {
+                        x0 = System.Math.Clamp(x0, 0, R - 1);
+                        x1 = System.Math.Clamp(x1, 0, R - 1);
+                    }
+                    else
+                    {
+                        x0 = System.Math.Max(x0, 0);
+                        x1 = System.Math.Min(x1, R - 1);
+                    }
+                    for (int gz = z0; gz <= z1; gz++)
+                    {
+                        int row = gz * R;
+                        for (int gx = x0; gx <= x1; gx++)
+                        {
+                            int index = row + gx;
+                            if (h > state.TraversalGrid[index])
+                            {
+                                if (float.IsNegativeInfinity(state.TraversalGrid[index])) filled++;
+                                state.TraversalGrid[index] = h;
+                            }
+                        }
+                    }
+                }
+            }
+            state.TraversalFilled = filled;
+            state.TraversalReady = infinite || filled >= R * R;
+            state.TraversalDirty = true;
+        }
+
+        /// <summary>
+        /// Places the infinite-terrain traversal grid around the camera. The window mode
+        /// follows the camera in half-extent steps and always keeps it at least a quarter
+        /// window from the edge; the clipmap mode covers the loaded 3x3 top-level chunk
+        /// footprint. When the footprint moves, the grid is reset to the sea-level
+        /// fallback and replayed from resident chunks in the same frame, so traversal
+        /// never has to be disabled while a new window settles.
+        /// </summary>
+        private static void EnsureInfiniteTraversalLayout(TerrainState state, float3 cameraPosition)
+        {
+            if (state.TraversalGrid == null || state.Meta.worldSpace != 1 || state.Levels <= 1) return;
+            float scale = state.TraversalScale > 0f ? state.TraversalScale : 1f;
+            float2 localCamera = new float2(
+                (cameraPosition.x - state.Meta.position.x) / scale,
+                (cameraPosition.z - state.Meta.position.z) / scale);
+            float2 origin;
+            float extent;
+            if (UseInfiniteClipmapTraversal())
+            {
+                float topSize = state.ChunkSize * (1 << (state.Levels - 1));
+                int half = state.GridSize / 2;
+                int centerX = (int)math.floor(localCamera.x / topSize);
+                int centerZ = (int)math.floor(localCamera.y / topSize);
+                origin = new float2((centerX - half) * topSize, (centerZ - half) * topSize);
+                extent = state.GridSize * topSize;
+            }
+            else
+            {
+                extent = InfiniteTraversalWindowExtent();
+                float snap = extent * 0.5f;
+                float quarter = extent * 0.25f;
+                origin = new float2(
+                    math.floor((localCamera.x - quarter) / snap) * snap,
+                    math.floor((localCamera.y - quarter) / snap) * snap);
+            }
+            if (state.TraversalLayoutInitialized
+                && math.abs(origin.x - state.TraversalOriginLocal.x) < 0.001f
+                && math.abs(origin.y - state.TraversalOriginLocal.y) < 0.001f
+                && math.abs(extent - state.TraversalExtentLocal) < 0.001f)
+                return;
+
+            state.TraversalOriginLocal = origin;
+            state.TraversalExtentLocal = extent;
+            state.TraversalLayoutInitialized = true;
+            long rebuildT0 = Stopwatch.GetTimestamp();
+            Array.Fill(state.TraversalGrid, 0f);
+            state.TraversalFilled = TraversalGridResolution * TraversalGridResolution;
+            state.TraversalReady = true;
+            int levelArea = state.GridSize * state.GridSize;
+            int chunkTexels = state.Stride * state.Stride;
+            for (int slot = 0; slot < state.SlotCount; slot++)
+            {
+                int4 info = state.ChunkInfo[slot];
+                if (info.z == 0) continue;
+                int level = slot / levelArea;
+                float levelSize = TerrainClipmap.LevelSize(state.ChunkSize, level);
+                float2 chunkOrigin = state.Anchor + new float2(info.x * levelSize, info.y * levelSize);
+                UpdateTraversalGrid(state, chunkOrigin, levelSize, state.Data, slot * chunkTexels);
+            }
+            state.TraversalDirty = true;
+            double rebuildMs = Stopwatch.GetElapsedTime(rebuildT0).TotalMilliseconds;
+            TraversalRebuildCount++;
+            TraversalRebuildTotalMs += rebuildMs;
+            TraversalRebuildMaxMs = System.Math.Max(TraversalRebuildMaxMs, rebuildMs);
+        }
+
+        /// <summary>
         /// Copies one baked chunk into its toroidal slot and publishes the GPU-visible
         /// identity record and upload range.
         /// </summary>
@@ -958,6 +1484,18 @@ namespace DivisionEngine.Systems
             int chunkTexels = state.Stride * state.Stride;
             int slotOffset = slot * chunkTexels;
             Array.Copy(chunk, 0, state.Data, slotOffset, chunkTexels);
+
+            float chunkMax = float.NegativeInfinity;
+            for (int i = 0; i < chunkTexels; i++)
+            {
+                float h = chunk[i].x;
+                if (h > chunkMax) chunkMax = h;
+            }
+            if (chunkMax > state.MaxSurfaceLocalY) state.MaxSurfaceLocalY = chunkMax;
+            state.HasSurface = true;
+            float levelSize = TerrainClipmap.LevelSize(state.ChunkSize, key.Level);
+            UpdateTraversalGrid(state, state.Anchor + new float2(key.ChunkX * levelSize, key.ChunkZ * levelSize),
+                levelSize, chunk, 0);
 
             // Patch the GPU-facing concatenated buffers in place. The pipeline
             // uploads exactly these ranges, so updating only the per-terrain
@@ -990,7 +1528,7 @@ namespace DivisionEngine.Systems
 
             using StructuredBuffer<TerrainChunkRequest> requestBuffer = context.CreateStructuredBuffer(requestData);
             using StructuredBuffer<TerrainDTO> metaBuffer = context.CreateStructuredBuffer([meta]);
-            using RWBuffer<float4> output = context.CreateRWBuffer<float4>(count * stride * stride);
+            using RWTexture2D<float4> output = context.CreateRWTexture2D<float4>(stride, count * stride);
 
             // GPU shader objects belong to the context/device that compiled them. Headless
             // tools create a fresh RenderPipeline (and device) per scene, so a cached shader
@@ -1006,7 +1544,7 @@ namespace DivisionEngine.Systems
             chunkStreamShader.SetInt("stride", stride);
             chunkStreamShader.SetStructuredBuffer("chunks", requestBuffer);
             chunkStreamShader.SetStructuredBuffer("terrainMetadata", metaBuffer);
-            chunkStreamShader.SetRWBuffer("output", output);
+            chunkStreamShader.SetRWTexture2D("output", output);
             chunkStreamShader.Dispatch2D(chunkStreamShader.FindKernel("Execute"), stride, count * stride);
 
             return output.GetData();
@@ -1040,10 +1578,14 @@ namespace DivisionEngine.Systems
                 data = TerrainChunkBaker.BakeChunk(state.Meta, chunkOrigin, levelSize, state.Resolution, state.Stride);
             }
 
-            TerrainChunkBaker.SmoothSlopes(data, state.Stride);
-
             if (state.Data.Length != data.Length) state.Data = new float4[data.Length];
             Array.Copy(data, state.Data, data.Length);
+            float fixedMax = float.NegativeInfinity;
+            for (int i = 0; i < data.Length; i++)
+                if (data[i].x > fixedMax) fixedMax = data[i].x;
+            if (fixedMax > state.MaxSurfaceLocalY) state.MaxSurfaceLocalY = fixedMax;
+            state.HasSurface = true;
+            UpdateTraversalGrid(state, state.Anchor, state.ChunkSize, data, 0);
             state.ChunkInfo[0] = new int4(0, 0, 1, state.Epoch);
             state.FixedBaked = true;
             dirtyRanges.Add((state.Meta.bufferOffset, data.Length));
@@ -1148,6 +1690,10 @@ namespace DivisionEngine.Systems
             AllTerrainData = [.. data];
             AllTerrainMetadata = [.. metas];
             AllTerrainChunkInfo = [.. chunkInfo];
+            AllTerrainTraversalGrid = stateOrder.Count > 0 && stateOrder[0].TraversalGrid != null
+                ? [.. stateOrder[0].TraversalGrid]
+                : null;
+            TraversalGridVersion++;
         }
 
         /// <summary>

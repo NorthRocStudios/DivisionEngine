@@ -940,7 +940,7 @@ namespace DivisionEngine.Rendering.Ocean
         }
 
         /// <summary>
-        /// Reconstructs one terrain chunk from its texel patch (bilinear or Hermite),
+        /// Reconstructs one terrain chunk from its texel patch with bilinear filtering,
         /// mirroring SDFShader3D.SampleTerrainInterp; every buffer index is guarded by
         /// the host counts before it is read.
         /// </summary>
@@ -949,53 +949,28 @@ namespace DivisionEngine.Rendering.Ocean
         {
             found = 0;
             if (texelBase < 0 || stride < 3 || oceanTerrainHeightCount <= 0) return new float4(0f);
-            if (meta.interpolation == 0)
-            {
-                int x0 = (int)math.floor(texel.x);
-                int z0 = (int)math.floor(texel.y);
-                if (x0 < 0) x0 = 0;
-                if (z0 < 0) z0 = 0;
-                if (x0 > stride - 2) x0 = stride - 2;
-                if (z0 > stride - 2) z0 = stride - 2;
-                float fx = texel.x - x0;
-                float fz = texel.y - z0;
-                int i00 = texelBase + z0 * stride + x0;
-                int i11 = texelBase + (z0 + 1) * stride + x0 + 1;
-                if (i00 < 0 || i11 >= oceanTerrainHeightCount) return new float4(0f);
-                float4 c00 = terrainHeightData[i00];
-                float4 c10 = terrainHeightData[i00 + 1];
-                float4 c01 = terrainHeightData[i00 + stride];
-                float4 c11 = terrainHeightData[i11];
-                float4 bilinear = TerrainRendering.BilinearTerrain4(c00, c10, c01, c11, fx, fz,
-                    texelWorldSize, texelWorldSize);
-                bilinear.x *= fade;
-                bilinear.y *= fade;
-                bilinear.z *= fade;
-                found = 1;
-                return bilinear;
-            }
-            int hx0 = (int)math.floor(texel.x);
-            int hz0 = (int)math.floor(texel.y);
-            if (hx0 < 0) hx0 = 0;
-            if (hz0 < 0) hz0 = 0;
-            if (hx0 > stride - 2) hx0 = stride - 2;
-            if (hz0 > stride - 2) hz0 = stride - 2;
-            float tx = texel.x - hx0;
-            float tz = texel.y - hz0;
-            int j00 = texelBase + hz0 * stride + hx0;
-            int j11 = texelBase + (hz0 + 1) * stride + hx0 + 1;
-            if (j00 < 0 || j11 >= oceanTerrainHeightCount) return new float4(0f);
-            float4 p00 = terrainHeightData[j00];
-            float4 p10 = terrainHeightData[j00 + 1];
-            float4 p01 = terrainHeightData[j00 + stride];
-            float4 p11 = terrainHeightData[j11];
-            float4 terrainSample = TerrainRendering.Hermite4(p00, p10, p01, p11, tx, tz,
+            int x0 = (int)math.floor(texel.x);
+            int z0 = (int)math.floor(texel.y);
+            if (x0 < 0) x0 = 0;
+            if (z0 < 0) z0 = 0;
+            if (x0 > stride - 2) x0 = stride - 2;
+            if (z0 > stride - 2) z0 = stride - 2;
+            float fx = texel.x - x0;
+            float fz = texel.y - z0;
+            int i00 = texelBase + z0 * stride + x0;
+            int i11 = texelBase + (z0 + 1) * stride + x0 + 1;
+            if (i00 < 0 || i11 >= oceanTerrainHeightCount) return new float4(0f);
+            float4 c00 = terrainHeightData[i00];
+            float4 c10 = terrainHeightData[i00 + 1];
+            float4 c01 = terrainHeightData[i00 + stride];
+            float4 c11 = terrainHeightData[i11];
+            float4 bilinear = TerrainRendering.BilinearTerrain4(c00, c10, c01, c11, fx, fz,
                 texelWorldSize, texelWorldSize);
-            terrainSample.x *= fade;
-            terrainSample.y *= fade;
-            terrainSample.z *= fade;
+            bilinear.x *= fade;
+            bilinear.y *= fade;
+            bilinear.z *= fade;
             found = 1;
-            return terrainSample;
+            return bilinear;
         }
 
         /// <summary>

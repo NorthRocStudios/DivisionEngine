@@ -52,7 +52,7 @@ namespace DivisionEngine.Editor
             Check("Editor camera applies a mouse delta once while paused", CheckPausedEditorCameraLook);
 
             Check("Vector serialization is culture independent", CheckCultureRoundTrip);
-            Check("Bicubic terrain saves load as Hermite", CheckTerrainInterpolationMigration);
+            Check("Retired terrain interpolation fields are ignored", CheckTerrainInterpolationFieldRetired);
             Check("Matrix accessors write through", CheckMatrixAccessors);
             Check("World snapshot preserves entity ids", CheckSnapshotIds);
             Check("World snapshot leaves the live editor camera alone", CheckSnapshotEditorCamera);
@@ -213,17 +213,18 @@ namespace DivisionEngine.Editor
         }
 
         /// <summary>
-        /// Worlds saved before the mode was renamed stored <c>interpolation = Bicubic</c>
-        /// for the cubic Hermite mode; that name must still load.
+        /// Terrain sampling is bilinear-only. Older worlds may still save the retired
+        /// interpolation field; loading them must ignore it and keep the other settings.
         /// </summary>
-        private static bool CheckTerrainInterpolationMigration()
+        private static bool CheckTerrainInterpolationFieldRetired()
         {
-            SDFTerrain terrain = new() { interpolation = SDFTerrain.Interpolation.Bilinear };
+            SDFTerrain terrain = new() { height = 70f };
             Deserialize.SetComponentProperties(terrain, new Dictionary<string, string>
             {
                 ["interpolation"] = "Bicubic",
+                ["height"] = "123",
             });
-            return terrain.interpolation == SDFTerrain.Interpolation.Hermite;
+            return terrain.height == 123f;
         }
 
         /// <summary>

@@ -43,16 +43,17 @@ namespace DivisionEngine.Rendering.Terrain
     /// <para>
     /// This is the same height function as <see cref="TerrainBakeShader"/> (and as the
     /// CPU fallback <see cref="TerrainChunkBaker"/>), batched so a frame's worth of
-    /// streamed chunks costs one dispatch and one readback instead of one of each per
-    /// chunk. It is what lets the streamer build the infinite terrain on the GPU:
-    /// fewer, higher resolution chunks stay cheap because the whole batch is
-    /// dispatched together.
+    /// streamed chunks costs one dispatch and one asynchronous texture readback instead
+    /// of one blocking readback per chunk. It is what lets the streamer build the
+    /// infinite terrain on the GPU: fewer, higher resolution chunks stay cheap because
+    /// the whole batch is dispatched together.
     /// </para>
     /// <para>
-    /// The batch layout is chunk-major: chunk <c>i</c> writes
-    /// <c>[i * stride², (i + 1) * stride²)</c> of <c>output</c>. The dispatch covers
-    /// <c>stride</c> columns by <c>chunkCount * stride</c> rows, so a thread's Y index
-    /// splits into a chunk index and a texel row.
+    /// The output is a 2D texture <c>stride</c> wide by <c>chunkCount * stride</c> tall,
+    /// chunk-major: chunk <c>i</c> owns rows <c>[i * stride, (i + 1) * stride)</c>.
+    /// A thread's Y index splits into a chunk index and a texel row. A texture (rather
+    /// than a buffer) lets the host use the non-blocking <c>TextureReadback</c> path, so
+    /// streaming never waits on the render queue.
     /// </para>
     /// </remarks>
     [Shader]
@@ -73,8 +74,8 @@ namespace DivisionEngine.Rendering.Terrain
         /// <summary>Terrain metadata (height field parameters).</summary>
         [ShaderResource] public StructuredBuffer<TerrainDTO> terrainMetadata;
 
-        /// <summary>Chunk-major packed output: (height, dHdX, dHdZ, ridge01).</summary>
-        [ShaderResource] public RWBuffer<float4> output;
+        /// <summary>Chunk-major packed output texture: (height, dHdX, dHdZ, ridge01).</summary>
+        [ShaderResource] public RWTexture2D<float4> output;
 
         /// <summary>Bakes one texel per thread.</summary>
         [Kernel(8, 8, 1)]
@@ -101,7 +102,7 @@ namespace DivisionEngine.Rendering.Terrain
             float erosion;
             float4 terrainSample = TerrainRendering.Heightmap(worldXZ, meta, out ridge, out erosion);
 
-            output[request.outputOffset + row * stride + texelX] = terrainSample;
+            output[new uint2((uint)texelX, (uint)chunkRow)] = terrainSample;
         }
     }
 }

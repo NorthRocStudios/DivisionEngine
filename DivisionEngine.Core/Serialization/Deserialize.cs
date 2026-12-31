@@ -151,6 +151,11 @@ namespace DivisionEngine.Serialization
                     continue;
                 }
 
+                // Terrain sampling is bilinear-only now. Older worlds may still carry the
+                // retired per-component interpolation setting; ignore it so they load cleanly.
+                if (component is SDFTerrain && kvp.Key == "interpolation")
+                    continue;
+
                 FieldInfo? field = componentType.GetField(kvp.Key,
                     BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
                 if (field == null)
@@ -399,17 +404,7 @@ namespace DivisionEngine.Serialization
             else if (targetType == typeof(uint)) return uint.Parse(value);
             else if (targetType.IsEnum)
             {
-                try
-                {
-                    return Enum.Parse(targetType, value);
-                }
-                catch (ArgumentException) when (targetType == typeof(SDFTerrain.Interpolation)
-                    && string.Equals(value, "Bicubic", StringComparison.OrdinalIgnoreCase))
-                {
-                    // Worlds saved before the mode was named after its actual algorithm
-                    // stored "Bicubic"; the value (1) always meant cubic Hermite.
-                    return SDFTerrain.Interpolation.Hermite;
-                }
+                return Enum.Parse(targetType, value);
             }
 
             Debug.Warning($"Unhandled property parse type: {targetType.Name}");

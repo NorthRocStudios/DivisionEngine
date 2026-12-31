@@ -385,6 +385,14 @@ namespace DivisionEngine.Editor
             // The ocean-fluid scene runs last so its stage/camera/sky win when scene flags combine.
             OceanFluidScenes.Apply(world, args);
 
+            // Same terrain attribution/validation switch as gputimings: keep the default
+            // world and camera but switch its terrain to the infinite clipmap.
+            if (HasFlag(args, "--terrain-infinite"))
+            {
+                foreach ((uint _, SDFTerrain terrain) in world.QueryData<SDFTerrain>())
+                    terrain.infinite = true;
+            }
+
             // Same deterministic sphere cloud as `bench`, so a capture can be compared at
             // N>0 (e.g. before/after a culling or BVH change). Deterministic for --fixed-frame.
             if (extraObjects > 0) AddBenchmarkObjects(extraObjects);
@@ -463,6 +471,11 @@ namespace DivisionEngine.Editor
             pipeline.BindCurrentWorld();
             pipeline.ReadIdsOnOffscreen = false; // golden captures only need the colour
             pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)debugMode;
+
+            // Headless check for the Bounds toggle: object bounds, terrain bounds and the
+            // terrain traversal footprint/grid that the Environment window shows.
+            if (HasFlag(args, "--show-bounds"))
+                RenderPipeline.ShowBoundingBoxes = true;
 
             // Editor overlay check: the grid is normally enabled by the Environment
             // window; the CLI switch lets a headless capture verify the same pass.

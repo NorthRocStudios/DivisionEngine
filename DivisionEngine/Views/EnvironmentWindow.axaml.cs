@@ -122,7 +122,8 @@ public partial class EnvironmentWindow : EditorWindow
         };
 
         Border boundsSeparator = EditorUI.CreateToolbarDivider();
-        ToggleButton boundsToggle = BuildToggleGroup(MaterialIconKind.CubeOutline, RenderPipeline.ShowBoundingBoxes, "Show or hide object bounds");
+        ToggleButton boundsToggle = BuildToggleGroup(MaterialIconKind.CubeOutline, RenderPipeline.ShowBoundingBoxes,
+            "Show or hide object bounds and the fixed terrain bounding box");
         AutomationProperties.SetName(boundsToggle, "Toggle bounds");
         boundsToggle.IsCheckedChanged += (e, s) =>
         {

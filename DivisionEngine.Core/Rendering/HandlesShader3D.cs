@@ -71,6 +71,9 @@ namespace DivisionEngine.Rendering
         /// </summary>
         [ShaderResource] public StructuredBuffer<DsdfLeafBound> dsdfLeafBounds;
 
+        /// <summary>Terrain metadata, used to draw the fixed-terrain bounding box.</summary>
+        [ShaderResource] public StructuredBuffer<TerrainDTO> terrainMetadata;
+
         /// <summary>Render target.</summary>
         [ShaderResource] public RWTexture2D<float4> renderTexture;
 
@@ -226,13 +229,47 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
+        /// Fixed-terrain axis-aligned bounding box. Infinite terrain has no finite box and is
+        /// skipped; the Terrain Traversal Grid debug view is where DDA cells are visualized.
+        /// Only unrotated, positive-uniformly scaled terrain with valid fixed bounds is drawn.
+        /// </summary>
+        private float3 DrawTerrainBounds(float2 pixel, SDFObjectDTO obj, float3 currentColor)
+        {
+            if (obj.terrainDataIndex < 0 || obj.terrainDataIndex >= terrainMetadata.Length)
+                return currentColor;
+            TerrainDTO meta = terrainMetadata[obj.terrainDataIndex];
+            if (meta.worldSpace != 0 || meta.boundsParams.y < 0.5f || meta.grassEnabled == 1)
+                return currentColor;
+            if (math.abs(obj.rotation.x) + math.abs(obj.rotation.y) + math.abs(obj.rotation.z) > 1e-4f)
+                return currentColor;
+            float3 s = obj.scaling;
+            if (s.x <= 0f || s.y <= 0f || s.z <= 0f) return currentColor;
+            float smallest = math.min(s.x, math.min(s.y, s.z));
+            float largest = math.max(s.x, math.max(s.y, s.z));
+            if (largest > smallest * 1.02f) return currentColor;
+
+            const float EDGE_THICKNESS = 1.25f;
+            float3 boundsColor = new float3(0.25f, 0.85f, 1f);
+            float scale = s.x;
+            float3 mn = obj.position + new float3(-meta.size, meta.heightFloor, -meta.size) * scale;
+            float3 mx = obj.position + new float3(meta.size, meta.boundsParams.x, meta.size) * scale;
+            float d = BoxEdgeDistance(pixel, mn, mx);
+            if (d <= EDGE_THICKNESS)
+                currentColor = math.lerp(currentColor, boundsColor,
+                    math.saturate(1f - d / EDGE_THICKNESS));
+            return currentColor;
+        }
+
+        /// <summary>
         /// Draws every SDF's bounding box as a screen-space wireframe cube.
         /// </summary>
         /// <remarks>
         /// The boxes are derived from each primitive's parameters and the object transform,
-        /// then clipped per edge against the near plane. Terrains, planes and primitives with
+        /// then clipped per edge against the near plane. Infinite planes and primitives with
         /// an unbounded extent are skipped: a box around the whole world is noise, not a
-        /// handle. Drawn before the selected object's transform handles so those stay on top.
+        /// handle. Terrains draw their fixed AABB only; infinite terrain is skipped and its
+        /// DDA cells live in the Terrain Traversal Grid debug view instead. Drawn before the
+        /// selected object's transform handles so those stay on top.
         /// </remarks>
         private float3 DrawBoundingBoxes(float2 pixel, float3 currentColor)
         {
@@ -242,7 +279,12 @@ namespace DivisionEngine.Rendering
             for (int i = 0; i < boundingBoxCount; i++)
             {
                 SDFObjectDTO obj = sdfObjects[i];
-                if (obj.type == 9 || obj.type == 5) continue; // terrain / infinite plane
+                if (obj.type == 5) continue; // infinite plane
+                if (obj.type == 9)
+                {
+                    currentColor = DrawTerrainBounds(pixel, obj, currentColor);
+                    continue;
+                }
                 if (!IsFinite(obj.bounds.xyz) || !IsFinite(obj.bounds.w)) continue;
 
                 if (obj.type == 16)

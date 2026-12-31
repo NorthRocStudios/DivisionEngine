@@ -315,7 +315,6 @@ namespace DivisionEngine.Rendering
         // --- Placement and sampling -------------------------------------------
         public float3 position;      // Terrain entity world position
         public float2 lodCenter;     // XZ anchor of the LOD clipmap (camera), relative to position
-        public int interpolation;    // 0 = bilinear, 1 = cubic Hermite
         public int levels;           // LOD level count (1 for fixed terrain)
         public int gridSize;         // Chunks per level side (1 for fixed terrain)
         public float chunkSize;      // World size of a level-0 chunk
@@ -462,5 +461,24 @@ namespace DivisionEngine.Rendering
         /// 2 = mode 1 + warped/widened masks; mask warp strength 0..1; mask edge widening
         /// per world unit of pixel footprint; reserved 0). Mode 0 is the default.</summary>
         public float4 detailParams2;
+
+        // --- Runtime terrain bounds (filled by TerrainSystem each frame) ------
+        // Appended so existing layouts stay put. Conservative bounds for the currently
+        // resident surface, used to reject terrain early in visibility and auxiliary
+        // queries. x = max surface height (local Y; includes the flat infinite fallback),
+        // y = 1 when the fixed-terrain local AABB is valid, z = 1 when the height ceiling
+        // is valid (bilinear, surface loaded), w = 1 when grass is enabled (disable bounds).
+        public float4 boundsParams;
+
+        // Terrain traversal bounds: x = offset into the traversal grid buffer,
+        // y = grid resolution (0 = traversal unavailable), z = local cell size,
+        // w = conservative height margin added to each cell maximum.
+        public float4 traversalParams;
+
+        // Terrain traversal grid footprint in local XZ (xy = minimum corner, zw reserved).
+        // Fixed streamed terrain uses (-size, -size); infinite terrain uses the current
+        // camera-following window or clipmap footprint. The shader adds this to the
+        // terrain position and scales it like any other local coordinate.
+        public float4 traversalGridOrigin;
     }
 }

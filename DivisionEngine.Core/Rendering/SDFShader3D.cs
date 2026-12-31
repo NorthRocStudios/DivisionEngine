@@ -94,6 +94,9 @@ namespace DivisionEngine
         /// <summary>Number of objects with conservative uncertified sub-bounds; 0 = skip the filter.</summary>
         public int sdfSubBoundsCount;
 
+        /// <summary>1 when the prototype fixed-terrain hierarchical traversal is enabled.</summary>
+        public int terrainTraversal;
+
         /// <summary>Maximum contact-search radius in metres for the ocean proximity query.</summary>
         public float oceanProximityReach;
 
@@ -214,6 +217,9 @@ namespace DivisionEngine
 
         /// <summary>Toroidal chunk identity records for streamed terrain quadtrees.</summary>
         [ShaderResource] public Buffer<int4> terrainChunkInfo;
+
+        /// <summary>Max-height grid for the prototype fixed-terrain ray traversal (terrain 0).</summary>
+        [ShaderResource] public Buffer<float> terrainTraversalGrid;
 
         /// <summary>Metadata for each terrain.</summary>
         [ShaderResource] public StructuredBuffer<TerrainDTO> terrainMetadata;
@@ -641,71 +647,43 @@ namespace DivisionEngine
         }
 
         /// <summary>
-        /// Reconstructs one terrain chunk's surface from its texel patch (bilinear or
-        /// Hermite). Shared by the fixed-terrain fast path and the streamed LOD loop, so
-        /// both perform exactly the same arithmetic in the same order.
+        /// Reconstructs one terrain chunk's surface from its texel patch with bilinear
+        /// height and exact bilinear-patch slopes. Shared by the fixed-terrain fast path
+        /// and the streamed LOD loop, so both perform exactly the same arithmetic in the
+        /// same order.
         /// </summary>
         private float4 SampleTerrainInterp(TerrainDTO meta, float2 texel, int texelBase,
             float texelWorldSize, float fade, int stride, int resolution, out int found)
         {
             found = 1;
-            if (meta.interpolation == 0)
-            {
-                int x0 = (int)math.floor(texel.x);
-                int z0 = (int)math.floor(texel.y);
-                if (x0 < 0) x0 = 0;
-                if (z0 < 0) z0 = 0;
-                if (x0 > stride - 2) x0 = stride - 2;
-                if (z0 > stride - 2) z0 = stride - 2;
-                int x1 = x0 + 1;
-                int z1 = z0 + 1;
-                float fx = texel.x - x0;
-                float fz = texel.y - z0;
+            int x0 = (int)math.floor(texel.x);
+            int z0 = (int)math.floor(texel.y);
+            if (x0 < 0) x0 = 0;
+            if (z0 < 0) z0 = 0;
+            if (x0 > stride - 2) x0 = stride - 2;
+            if (z0 > stride - 2) z0 = stride - 2;
+            int x1 = x0 + 1;
+            int z1 = z0 + 1;
+            float fx = texel.x - x0;
+            float fz = texel.y - z0;
 
-                float4 c00 = terrainHeightData[texelBase + z0 * stride + x0];
-                float4 c10 = terrainHeightData[texelBase + z0 * stride + x1];
-                float4 c01 = terrainHeightData[texelBase + z1 * stride + x0];
-                float4 c11 = terrainHeightData[texelBase + z1 * stride + x1];
-                float4 bilinear = TerrainRendering.BilinearTerrain4(c00, c10, c01, c11, fx, fz,
-                    texelWorldSize, texelWorldSize);
-                bilinear.x *= fade;
-                bilinear.y *= fade;
-                bilinear.z *= fade;
-                found = 1;
-                return bilinear;
-            }
-
-            // Cubic Hermite reconstruction: four texels plus the stored
-            // analytic slopes give a C1 surface without the sixteen-texel
-            // Catmull-Rom footprint.
-            int hx0 = (int)math.floor(texel.x);
-            int hz0 = (int)math.floor(texel.y);
-            if (hx0 < 0) hx0 = 0;
-            if (hz0 < 0) hz0 = 0;
-            if (hx0 > stride - 2) hx0 = stride - 2;
-            if (hz0 > stride - 2) hz0 = stride - 2;
-            float tx = texel.x - hx0;
-            float tz = texel.y - hz0;
-
-            float4 p00 = terrainHeightData[texelBase + hz0 * stride + hx0];
-            float4 p10 = terrainHeightData[texelBase + hz0 * stride + hx0 + 1];
-            float4 p01 = terrainHeightData[texelBase + (hz0 + 1) * stride + hx0];
-            float4 p11 = terrainHeightData[texelBase + (hz0 + 1) * stride + hx0 + 1];
-            float4 terrainSample = TerrainRendering.Hermite4(p00, p10, p01, p11, tx, tz,
+            float4 c00 = terrainHeightData[texelBase + z0 * stride + x0];
+            float4 c10 = terrainHeightData[texelBase + z0 * stride + x1];
+            float4 c01 = terrainHeightData[texelBase + z1 * stride + x0];
+            float4 c11 = terrainHeightData[texelBase + z1 * stride + x1];
+            float4 bilinear = TerrainRendering.BilinearTerrain4(c00, c10, c01, c11, fx, fz,
                 texelWorldSize, texelWorldSize);
-            terrainSample.x *= fade;
-            terrainSample.y *= fade;
-            terrainSample.z *= fade;
-
-            found = 1;
-            return terrainSample;
+            bilinear.x *= fade;
+            bilinear.y *= fade;
+            bilinear.z *= fade;
+            return bilinear;
         }
 
         /// <summary>
         /// Samples the terrain at a position relative to the terrain origin. Walks
         /// the quadtree from the camera-distance LOD down to coarser levels until a
-        /// streamed chunk is found, then reconstructs the surface with bilinear or
-        /// Catmull-Rom filtering. Outside every loaded chunk an infinite terrain
+        /// streamed chunk is found, then reconstructs the surface with bilinear
+        /// filtering. Outside every loaded chunk an infinite terrain
         /// falls back to the cheap procedural base height, so it is never empty.
         /// </summary>
         /// <returns>(height, dHdX, dHdZ, ridge01); <paramref name="found"/> is 0 when
@@ -777,9 +755,8 @@ namespace DivisionEngine
                 // Fade the outermost ring to sea level so the clipmap does not end
                 // in a visible cliff. This is deliberately cheap: adding the
                 // procedural base height here would duplicate the whole FBM (three
-                // noise octaves) at every terrain sample in the raymarcher. The fade
-                // applies to every interpolation mode, otherwise bilinear mode would
-                // end at a raw height-map cliff while Hermite fades out.
+                // noise octaves) at every terrain sample in the raymarcher. Without it
+                // the loaded clipmap would end at a raw height-map cliff.
                 //
                 // Where the fade starts is a material setting (0 = never): with large
                 // mountains the default outer-ring fade flattens them too close to the
@@ -1782,6 +1759,13 @@ namespace DivisionEngine
             SDFObjectDTO obj = sdfObjects[i];
             if (transmission && obj.hasRefraction == 1) return;
             float4 bounds = sdfBounds[i];
+            // Terrain is the one object whose compact bound is the 1e9 sentinel. When a
+            // valid fixed AABB / height ceiling exists, prove it cannot beat the current
+            // closest distance and skip the whole quadtree lookup. The 0.2 slope factor in
+            // TerrainLowerBound keeps this safe for the heightfield's conservative field.
+            if (bounds.w > 1e7f && obj.type == 9
+                && TerrainLowerBound(obj, pt, grass, out float terrainLower)
+                && terrainLower > state.y) return;
             float3 offset = pt - bounds.xyz;
             float reach = bounds.w + state.y;
             bool rejected = math.dot(offset, offset) > reach * reach;
@@ -1824,6 +1808,68 @@ namespace DivisionEngine
         }
 
         /// <summary>
+        /// World-space AABB of a fixed, bilinear, unrotated, positive-uniformly scaled
+        /// terrain. Returns false for every case the shader cannot bound safely (infinite
+        /// terrain, grass, rotation, non-uniform scaling, missing surface).
+        /// </summary>
+        private bool TerrainWorldAabb(SDFObjectDTO sdf, out float3 mn, out float3 mx)
+        {
+            mn = new float3(0f);
+            mx = new float3(0f);
+            if (sdf.type != 9 || sdf.terrainDataIndex < 0 || sdf.terrainDataIndex >= terrainMetadata.Length) return false;
+            TerrainDTO meta = terrainMetadata[sdf.terrainDataIndex];
+            if (meta.worldSpace != 0 || meta.boundsParams.y < 0.5f || meta.boundsParams.w > 0.5f) return false;
+            if (math.abs(sdf.rotation.x) + math.abs(sdf.rotation.y) + math.abs(sdf.rotation.z) > 1e-4f) return false;
+            float3 s = sdf.scaling;
+            if (s.x <= 0f || s.y <= 0f || s.z <= 0f) return false;
+            float smallest = math.min(s.x, math.min(s.y, s.z));
+            float largest = math.max(s.x, math.max(s.y, s.z));
+            if (largest > smallest * 1.02f) return false;
+            float3 localMin = new float3(-meta.size, meta.heightFloor, -meta.size);
+            float3 localMax = new float3(meta.size, meta.boundsParams.x, meta.size);
+            mn = sdf.position + localMin * s;
+            mx = sdf.position + localMax * s;
+            return true;
+        }
+
+        /// <summary>
+        /// Conservative lower bound on a terrain object's field magnitude at <paramref name="pt"/>.
+        /// The slope-scaled heightfield field can be as small as 0.2x the vertical gap above
+        /// its surface, so the ceiling term carries that factor; fixed-terrain outside and
+        /// bottom clearances are not slope-scaled. Returns false when the bound cannot be
+        /// proven (grass in the raymarch field, rotation, non-uniform scaling).
+        /// </summary>
+        private bool TerrainLowerBound(SDFObjectDTO sdf, float3 pt, int grass, out float lower)
+        {
+            lower = 0f;
+            if (sdf.type != 9 || sdf.terrainDataIndex < 0 || sdf.terrainDataIndex >= terrainMetadata.Length) return false;
+            TerrainDTO meta = terrainMetadata[sdf.terrainDataIndex];
+            if (meta.boundsParams.z < 0.5f || meta.boundsParams.w > 0.5f) return false;
+            if (grass == 1 && meta.grassEnabled == 1) return false;
+            if (math.abs(sdf.rotation.x) + math.abs(sdf.rotation.y) + math.abs(sdf.rotation.z) > 1e-4f) return false;
+            float3 s = sdf.scaling;
+            if (s.x <= 0f || s.y <= 0f || s.z <= 0f) return false;
+            float smallest = math.min(s.x, math.min(s.y, s.z));
+            float largest = math.max(s.x, math.max(s.y, s.z));
+            if (largest > smallest * 1.02f) return false;
+            float3 local = (pt - sdf.position) / s;
+            float lb = 0f;
+            float gap = local.y - meta.boundsParams.x;
+            if (gap > 0f) lb = gap * 0.2f;
+            if (meta.worldSpace == 0)
+            {
+                float2 outside = math.abs(local.xz) - new float2(meta.size, meta.size);
+                lb = math.max(lb, math.max(outside.x, outside.y));
+                lb = math.max(lb, meta.heightFloor - local.y);
+            }
+            if (lb <= 0f) return false;
+            float distanceScale = sdf.distanceScale > 0f ? sdf.distanceScale
+                : 1f / math.max(largest, EPSILON);
+            lower = lb * distanceScale;
+            return true;
+        }
+
+        /// <summary>
         /// Builds the per-ray candidate mask: bit i is set when object i can possibly contribute
         /// to the field along the ray. A finite object whose bounding sphere the ray segment
         /// [0, farT] misses can never be hit; dropping its positive distance leaves a valid
@@ -1846,17 +1892,36 @@ namespace DivisionEngine
         }
 
         /// <summary>Retests one 32-bit member word of a group against the object spheres.</summary>
-        private uint FilterObjectWord(uint bits, int baseIndex, float3 rayOrigin, float3 rayDir, float limitT)
+        private uint FilterObjectWord(uint bits, int baseIndex, float3 rayOrigin, float3 rayDir, float limitT,
+            bool useTerrainBounds)
         {
             uint kept = 0u;
             while (bits != 0u)
             {
                 int bit = (int)math.firstbitlow(bits);
                 bits &= bits - 1u;
-                if (RayTouchesBoundSphere(rayOrigin, rayDir, sdfBounds[baseIndex + bit], limitT))
+                if (RayTouchesObjectBound(baseIndex + bit, rayOrigin, rayDir, limitT, useTerrainBounds))
                     kept |= 1u << bit;
             }
             return kept;
+        }
+
+        /// <summary>
+        /// One object's visibility bound: the compact sphere for normal objects, or a
+        /// conservative terrain AABB when the terrain has valid fixed bounds. A terrain that
+        /// the ray segment misses can be dropped from the candidate mask exactly like any
+        /// finite primitive.
+        /// </summary>
+        private bool RayTouchesObjectBound(int index, float3 rayOrigin, float3 rayDir, float limitT,
+            bool useTerrainBounds)
+        {
+            if (useTerrainBounds && sdfBounds[index].w > 1e7f)
+            {
+                SDFObjectDTO sdf = sdfObjects[index];
+                if (sdf.type == 9 && TerrainWorldAabb(sdf, out float3 mn, out float3 mx))
+                    return RayTouchesAabb(rayOrigin, rayDir, mn, mx, 0.02f, -0.02f, limitT);
+            }
+            return RayTouchesBoundSphere(rayOrigin, rayDir, sdfBounds[index], limitT);
         }
 
         /// <summary>Applies the per-object leaf-AABB filter to one 32-bit candidate word.</summary>
@@ -1898,7 +1963,8 @@ namespace DivisionEngine
         /// leaf mask stay bit-identical to the flat scan. With sdfGroupCount == 0 (below the
         /// CPU threshold) the original flat loop runs unchanged.
         /// </summary>
-        private uint4 RayCandidateMask(float3 rayOrigin, float3 rayDir, float farT, out uint4 leafMask)
+        private uint4 RayCandidateMask(float3 rayOrigin, float3 rayDir, float farT, out uint4 leafMask,
+            bool filterSubBounds, bool useTerrainBounds)
         {
             uint m0 = 0u, m1 = 0u, m2 = 0u, m3 = 0u;
             int count = sdfObjects.Length;
@@ -1912,17 +1978,17 @@ namespace DivisionEngine
                     if (!RayTouchesBoundSphere(rayOrigin, rayDir, group.sphere, limitT)) continue;
                     // A group hit only selects work: retest every member with the unchanged
                     // object-level test so a group sphere never adds or drops a candidate.
-                    m0 |= FilterObjectWord(group.objectMask.x, 0, rayOrigin, rayDir, limitT);
-                    m1 |= FilterObjectWord(group.objectMask.y, 32, rayOrigin, rayDir, limitT);
-                    m2 |= FilterObjectWord(group.objectMask.z, 64, rayOrigin, rayDir, limitT);
-                    m3 |= FilterObjectWord(group.objectMask.w, 96, rayOrigin, rayDir, limitT);
+                    m0 |= FilterObjectWord(group.objectMask.x, 0, rayOrigin, rayDir, limitT, useTerrainBounds);
+                    m1 |= FilterObjectWord(group.objectMask.y, 32, rayOrigin, rayDir, limitT, useTerrainBounds);
+                    m2 |= FilterObjectWord(group.objectMask.z, 64, rayOrigin, rayDir, limitT, useTerrainBounds);
+                    m3 |= FilterObjectWord(group.objectMask.w, 96, rayOrigin, rayDir, limitT, useTerrainBounds);
                 }
             }
             else
             {
                 for (int i = 0; i < count && i < 128; i++)
                 {
-                    if (!RayTouchesBoundSphere(rayOrigin, rayDir, sdfBounds[i], limitT)) continue;
+                    if (!RayTouchesObjectBound(i, rayOrigin, rayDir, limitT, useTerrainBounds)) continue;
                     if (i < 32) m0 |= 1u << i;
                     else if (i < 64) m1 |= 1u << (i - 32);
                     else if (i < 96) m2 |= 1u << (i - 64);
@@ -1936,7 +2002,7 @@ namespace DivisionEngine
             // Uncertified programs with conservative object-level sub-bounds are filtered
             // first: a ray that misses every cell of the whole-object grid cannot reach any
             // final surface. The grid uses no leaf-mask word and never sets leaf bits.
-            if (sdfSubBoundsCount > 0)
+            if (filterSubBounds && sdfSubBoundsCount > 0)
             {
                 m0 = FilterSubBoundsWord(m0, 0, rayOrigin, rayDir, limitT);
                 m1 = FilterSubBoundsWord(m1, 32, rayOrigin, rayDir, limitT);
@@ -3184,6 +3250,11 @@ namespace DivisionEngine
                     float reach = bounds.w + cullDist;
                     if (math.dot(offset, offset) > reach * reach) continue;
                 }
+                // Terrain's compact bound is the 1e9 sentinel. Its ceiling/outside lower
+                // bound already carries the heightfield's 0.2 slope factor, so a point
+                // farther than the current AO radius can skip the quadtree lookup.
+                if (curSDF.type == 9 && TerrainLowerBound(curSDF, samplePoint, 0, out float terrainAO)
+                    && terrainAO > cullDist) continue;
 
                 float dist = ObjectSDF(samplePoint, curSDF, 0, 0xFFFFFFFFu);
                 float absDist = math.abs(dist);
@@ -3860,6 +3931,299 @@ namespace DivisionEngine
         #endregion sky
         #region raymarching
 
+        // --------------------
+        // Prototype fixed-terrain hierarchical traversal
+        // --------------------
+
+        /// <summary>Ray-versus-AABB interval (no padding; caller clamps to the clipped range).</summary>
+        private static bool RayHitsAabbInterval(float3 origin, float3 dir, float3 mn, float3 mx,
+            out float tEnter, out float tExit)
+        {
+            float3 inv = new float3(
+                math.abs(dir.x) < 1e-8f ? 1e8f : 1f / dir.x,
+                math.abs(dir.y) < 1e-8f ? 1e8f : 1f / dir.y,
+                math.abs(dir.z) < 1e-8f ? 1e8f : 1f / dir.z);
+            float3 t0 = (mn - origin) * inv;
+            float3 t1 = (mx - origin) * inv;
+            float3 tmin = math.min(t0, t1);
+            float3 tmax = math.max(t0, t1);
+            tEnter = math.max(math.max(tmin.x, tmin.y), tmin.z);
+            tExit = math.min(math.min(tmax.x, tmax.y), tmax.z);
+            return tEnter <= tExit;
+        }
+
+        /// <summary>
+        /// Finds the one terrain object (index 0) whose max-height grid and layout are
+        /// usable for this ray: a fixed streamed quadtree with valid bounds or an infinite
+        /// clipmap with a placed traversal grid. Other terrains, legacy single-heightmap
+        /// terrains and non-bilinear/grass terrains stay in the generic field unchanged.
+        /// </summary>
+        private bool FindTraversalTerrain(uint4 mask, out int index, out SDFObjectDTO sdf, out TerrainDTO meta)
+        {
+            index = -1;
+            sdf = default(SDFObjectDTO);
+            meta = default(TerrainDTO);
+            if (terrainTraversal == 0) return false;
+            int count = sdfObjects.Length;
+            for (int i = 0; i < count && i < 128; i++)
+            {
+                bool inMask;
+                if (i < 32) inMask = (mask.x & (1u << i)) != 0u;
+                else if (i < 64) inMask = (mask.y & (1u << (i - 32))) != 0u;
+                else if (i < 96) inMask = (mask.z & (1u << (i - 64))) != 0u;
+                else inMask = (mask.w & (1u << (i - 96))) != 0u;
+                if (!inMask) continue;
+
+                SDFObjectDTO candidate = sdfObjects[i];
+                if (candidate.type != 9 || candidate.terrainDataIndex < 0
+                    || candidate.terrainDataIndex >= terrainMetadata.Length) continue;
+                TerrainDTO m = terrainMetadata[candidate.terrainDataIndex];
+                bool layoutValid = m.worldSpace == 0
+                    ? m.boundsParams.y > 0.5f
+                    : m.worldSpace == 1 && m.boundsParams.z > 0.5f;
+                if (m.levels <= 1 || m.terrainIndex != 0 || m.traversalParams.y < 2f
+                    || !layoutValid || m.boundsParams.w > 0.5f) continue;
+                // The grid is world-axis aligned in local XZ; rotation, negative or
+                // non-uniform scaling would invalidate it.
+                if (math.abs(candidate.rotation.x) + math.abs(candidate.rotation.y)
+                    + math.abs(candidate.rotation.z) > 1e-4f) continue;
+                float3 s = candidate.scaling;
+                if (s.x <= 0f || s.y <= 0f || s.z <= 0f) continue;
+                float smallest = math.min(s.x, math.min(s.y, s.z));
+                float largest = math.max(s.x, math.max(s.y, s.z));
+                if (largest > smallest * 1.02f) continue;
+                index = i;
+                sdf = candidate;
+                meta = m;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Terrain-only sphere trace of the shared field over one grid-cell interval. Keeps
+        /// the existing terrain LOD/sampling arithmetic and only narrows the marched range.
+        /// </summary>
+        private float TraceTerrainFieldRange(SDFObjectDTO sdf, float3 origin, float3 dir,
+            float t0, float t1, out int steps)
+        {
+            steps = 0;
+            float camScreenDist = worldData[0].camScreenDist;
+            float3 p = origin + dir * t0;
+            float d = ObjectSDF(p, sdf, 0, 0xFFFFFFFFu);
+            steps++;
+            if (d <= 0f) return t0;
+
+            float t = t0;
+            // Budget the whole remaining AABB span, not just one grid cell: restarting the
+            // trace at cell boundaries could hit the step cap inside a cell and then report
+            // a false hit at the boundary (wrong normal/shadow).
+            for (int i = 0; i < 256; i++)
+            {
+                float hitEps = (t < 10f) ? EPSILON
+                    : ShaderMath.AdaptiveEpsilon(t, width, height, camScreenDist, EPSILON);
+                if (d < hitEps)
+                {
+                    // Small refinement so the returned point sits on the same side of the
+                    // surface as the generic RefineHit path.
+                    for (int r = 0; r < 6 && d > REFINE_EPSILON; r++)
+                    {
+                        float nt = t + d;
+                        if (nt > t1) break;
+                        float nd = ObjectSDF(origin + dir * nt, sdf, 0, 0xFFFFFFFFu);
+                        steps++;
+                        if (nd <= 0f)
+                        {
+                            float lo = t;
+                            float hi = nt;
+                            for (int b = 0; b < 8; b++)
+                            {
+                                float mid = (lo + hi) * 0.5f;
+                                float dm = ObjectSDF(origin + dir * mid, sdf, 0, 0xFFFFFFFFu);
+                                steps++;
+                                if (dm > 0f) lo = mid; else hi = mid;
+                            }
+                            return lo;
+                        }
+                        t = nt;
+                        d = nd;
+                    }
+                    return t;
+                }
+
+                float next = t + d;
+                if (next >= t1)
+                {
+                    float dEnd = ObjectSDF(origin + dir * t1, sdf, 0, 0xFFFFFFFFu);
+                    steps++;
+                    if (dEnd <= 0f)
+                    {
+                        float lo = t;
+                        float hi = t1;
+                        for (int b = 0; b < 8; b++)
+                        {
+                            float mid = (lo + hi) * 0.5f;
+                            float dm = ObjectSDF(origin + dir * mid, sdf, 0, 0xFFFFFFFFu);
+                            steps++;
+                            if (dm > 0f) lo = mid; else hi = mid;
+                        }
+                        return lo;
+                    }
+                    return -1f;
+                }
+
+                float lastSafe = t;
+                t = next;
+                d = ObjectSDF(origin + dir * t, sdf, 0, 0xFFFFFFFFu);
+                steps++;
+                if (d <= 0f)
+                {
+                    float lo = lastSafe;
+                    float hi = t;
+                    for (int b = 0; b < 8; b++)
+                    {
+                        float mid = (lo + hi) * 0.5f;
+                        float dm = ObjectSDF(origin + dir * mid, sdf, 0, 0xFFFFFFFFu);
+                        steps++;
+                        if (dm > 0f) lo = mid; else hi = mid;
+                    }
+                    return lo;
+                }
+            }
+            return -1f;
+        }
+
+        /// <summary>
+        /// Dedicated terrain raycast: 2D grid DDA against the CPU-built cell maxima, then a
+        /// terrain-only trace from the first cell whose maximum the ray can reach. Fixed
+        /// terrain is clipped to its AABB. Infinite terrain has no AABB: the ray starts
+        /// inside the camera-following grid, and a ray that leaves the grid without finding
+        /// a candidate continues with the ordinary terrain field, which also covers the flat
+        /// sea-level fallback outside the loaded clipmap. Sets <paramref name="terrainIndex"/>
+        /// to the accelerated object even on a miss so the caller can remove it from the
+        /// generic candidate mask.
+        /// </summary>
+        private bool TraceTerrainRay(float3 origin, float3 dir, float farT, uint4 mask,
+            out int terrainIndex, out float hitT, out int steps)
+        {
+            terrainIndex = -1;
+            hitT = 0f;
+            steps = 0;
+            if (!FindTraversalTerrain(mask, out int index, out SDFObjectDTO sdf, out TerrainDTO meta))
+                return false;
+            terrainIndex = index;
+            bool infinite = meta.worldSpace == 1;
+            float tStart;
+            float tEnd;
+            if (!infinite)
+            {
+                if (!TerrainWorldAabb(sdf, out float3 mn, out float3 mx)) { terrainIndex = -1; return false; }
+                if (!RayHitsAabbInterval(origin, dir, mn, mx, out float tEnter, out float tExit)) return false;
+                tStart = math.max(tEnter, worldData[0].nearPlane);
+                tEnd = math.min(tExit, farT);
+            }
+            else
+            {
+                tStart = math.max(worldData[0].nearPlane, 0f);
+                tEnd = farT;
+            }
+            if (tStart > tEnd) return false;
+
+            int gridRes = (int)meta.traversalParams.y;
+            float scale = sdf.scaling.x;
+            float cell = meta.traversalParams.z * scale;
+            float2 gridMin = new float2(
+                sdf.position.x + meta.traversalGridOrigin.x * scale,
+                sdf.position.z + meta.traversalGridOrigin.y * scale);
+            float2 dirXZ = new float2(dir.x, dir.z);
+            float2 originXZ = new float2(origin.x, origin.z);
+            float2 g = (originXZ + dirXZ * tStart - gridMin) / cell;
+            if (infinite && (g.x < 0f || g.y < 0f || g.x >= gridRes || g.y >= gridRes))
+            {
+                // The infinite grid is a camera-following window, not an AABB. A ray that
+                // starts outside it (for example a reflection from a distant hit) still has
+                // to see the whole terrain field, including the flat fallback plane.
+                float tHit = TraceTerrainFieldRange(sdf, origin, dir, tStart, tEnd, out int localSteps);
+                steps = localSteps;
+                if (tHit >= 0f) { hitT = tHit; return true; }
+                return false;
+            }
+            int2 ci = new int2((int)math.floor(g.x), (int)math.floor(g.y));
+            if (!infinite)
+            {
+                if (ci.x < 0) ci.x = 0; else if (ci.x >= gridRes) ci.x = gridRes - 1;
+                if (ci.y < 0) ci.y = 0; else if (ci.y >= gridRes) ci.y = gridRes - 1;
+            }
+
+            int2 step2 = new int2(dir.x >= 0f ? 1 : -1, dir.z >= 0f ? 1 : -1);
+            // Next cell boundary measured from tStart rather than from the world origin; this
+            // keeps the DDA intersection stable when the traversal window is far from origin.
+            float tMaxX = math.abs(dir.x) < 1e-8f ? 1e30f
+                : tStart + ((dir.x > 0f ? ci.x + 1 : ci.x) - g.x) * cell / dir.x;
+            float tMaxZ = math.abs(dir.z) < 1e-8f ? 1e30f
+                : tStart + ((dir.z > 0f ? ci.y + 1 : ci.y) - g.y) * cell / dir.z;
+            float tDeltaX = math.abs(dir.x) < 1e-8f ? 1e30f : cell / math.abs(dir.x);
+            float tDeltaZ = math.abs(dir.z) < 1e-8f ? 1e30f : cell / math.abs(dir.z);
+
+            int gridOffset = (int)meta.traversalParams.x;
+            float margin = meta.traversalParams.w;
+            float tCur = tStart;
+            for (int n = 0; n < 192 && tCur < tEnd; n++)
+            {
+                float tNext = math.min(math.min(tMaxX, tMaxZ), tEnd);
+                float y0 = origin.y + dir.y * tCur;
+                float y1 = origin.y + dir.y * tNext;
+                float minY = math.min(y0, y1);
+                float cellMax = terrainTraversalGrid[gridOffset + ci.y * gridRes + ci.x];
+                if (cellMax > -1e20f)
+                {
+                    float maxWorldY = sdf.position.y + (cellMax + margin) * scale;
+                    if (minY <= maxWorldY + 0.02f)
+                    {
+                        // A reachable cell gates a terrain-only trace for the rest of the
+                        // ray. Once the grid has found the first possible cell, the shared
+                        // terrain field decides the exact hit; no further cells can matter.
+                        float tHit = TraceTerrainFieldRange(sdf, origin, dir, tCur, tEnd, out int localSteps);
+                        steps += localSteps;
+                        if (tHit >= 0f) { hitT = tHit; return true; }
+                        return false;
+                    }
+                }
+                tCur = tNext;
+                if (tCur >= tEnd) break;
+                if (tMaxX < tMaxZ)
+                {
+                    ci.x += step2.x;
+                    tMaxX += tDeltaX;
+                }
+                else
+                {
+                    ci.y += step2.y;
+                    tMaxZ += tDeltaZ;
+                }
+                if (ci.x < 0 || ci.x >= gridRes || ci.y < 0 || ci.y >= gridRes)
+                {
+                    if (!infinite) return false;
+                    // Left the camera-following window: the remaining span is outside this
+                    // grid's acceleration but still has a valid terrain field (the flat
+                    // sea-level fallback, plus any distant loaded chunks).
+                    float tHit = TraceTerrainFieldRange(sdf, origin, dir, tCur, tEnd, out int localSteps);
+                    steps += localSteps;
+                    if (tHit >= 0f) { hitT = tHit; return true; }
+                    return false;
+                }
+            }
+            // A step-cap exit while still inside the grid. The fixed grid's AABB already
+            // bounds the span; the infinite field still needs the remaining ray.
+            if (infinite && tCur < tEnd)
+            {
+                float tHit = TraceTerrainFieldRange(sdf, origin, dir, tCur, tEnd, out int localSteps);
+                steps += localSteps;
+                if (tHit >= 0f) { hitT = tHit; return true; }
+            }
+            return false;
+        }
+
         private float3 Raymarch(float3 rayOrigin, float3 rayDir, int maxSteps,
             float farClipPlane, out int closestObj, out float depth, out int steps)
         {
@@ -3869,9 +4233,27 @@ namespace DivisionEngine
             float lastSafeDepth = depth;
             int lastSafeObj = -1;
             float camScreenDist = worldData[0].camScreenDist;
-            uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, farClipPlane, out uint4 leafMask);
+            uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, farClipPlane, out uint4 leafMask, true, true);
 
-            for (steps = 0; steps < maxSteps && depth < farClipPlane; steps++)
+            // Prototype fixed-terrain traversal: find the terrain hit separately, remove
+            // terrain 0 from the generic field, and trace only the remaining objects up to
+            // that distance. A non-terrain hit before the terrain still wins.
+            int terrainIndex = -1;
+            float terrainT = 0f;
+            int terrainSteps = 0;
+            bool terrainHit = terrainTraversal != 0
+                && TraceTerrainRay(rayOrigin, rayDir, farClipPlane, rayMask,
+                    out terrainIndex, out terrainT, out terrainSteps);
+            if (terrainIndex >= 0)
+            {
+                if (terrainIndex < 32) rayMask.x &= ~(1u << terrainIndex);
+                else if (terrainIndex < 64) rayMask.y &= ~(1u << (terrainIndex - 32));
+                else if (terrainIndex < 96) rayMask.z &= ~(1u << (terrainIndex - 64));
+                else rayMask.w &= ~(1u << (terrainIndex - 96));
+            }
+            float traceFar = terrainHit ? terrainT : farClipPlane;
+
+            for (steps = 0; steps < maxSteps && depth < traceFar; steps++)
             {
                 hitPoint = rayOrigin + rayDir * depth;
                 float worldDist = WorldSDF(hitPoint, out closestObj, 1, rayMask, leafMask);
@@ -3904,6 +4286,13 @@ namespace DivisionEngine
                 lastSafeDepth = depth;
                 lastSafeObj = closestObj;
                 depth += worldDist;
+            }
+            if (terrainHit)
+            {
+                closestObj = terrainIndex;
+                depth = terrainT;
+                steps += terrainSteps;
+                return rayOrigin + rayDir * terrainT;
             }
             return hitPoint;
         }
@@ -4051,7 +4440,7 @@ namespace DivisionEngine
             float lastSafeDepth = depth;
             int lastSafeObj = -1;
             float camScreenDist = worldData[0].camScreenDist;
-            uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, farClipPlane, out uint4 leafMask);
+            uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, farClipPlane, out uint4 leafMask, true, true);
 
             for (steps = 0; steps < maxSteps && depth < farClipPlane; steps++)
             {
@@ -4947,7 +5336,10 @@ namespace DivisionEngine
         {
             float tanTheta = ConeTangent();
             float farPlane = worldData[0].farPlane;
-            uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, farPlane, out uint4 leafMask);
+            // A cone is not a zero-width ray: the tight object/sub-bound mask can drop a
+            // near-silhouette object that still contributes inside `t * tanTheta`. Keep the
+            // legacy sphere-only mask here until a cone-padded test is validated.
+            uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, farPlane, out uint4 leafMask, false, false);
             int maxSteps = worldData[0].maxRaySteps;
             float t = math.max(worldData[0].nearPlane, EPSILON);
             bool inGroup = false;
@@ -5253,6 +5645,56 @@ namespace DivisionEngine
             int level = TerrainLodLevel(meta, localPos.xz);
             if (level < 0) return new float3(0.28f, 0.05f, 0.28f);
             return MipLevelColor((float)level);
+        }
+
+        /// <summary>
+        /// Terrain traversal debug view: on terrain hits, tints each DDA grid cell by its
+        /// conservative max-height value (blue = low, cyan = mid, yellow = high), draws the
+        /// cell borders from the pixel footprint, and marks cells outside the grid (or a
+        /// terrain without a usable traversal grid) in dark red. Non-terrain pixels stay black.
+        /// The grid itself, not the shading, is what this view visualizes.
+        /// </summary>
+        private float3 DebugTerrainTraversal(int2 pixel, float3 rayDir)
+        {
+            uint2 idData = entityIdBuffer[pixel.x + pixel.y * (int)width];
+            if (idData.x == uint.MaxValue || (int)idData.x >= sdfObjects.Length) return new float3(0f);
+            SDFObjectDTO sdf = sdfObjects[(int)idData.x];
+            if (sdf.type != 9 || sdf.terrainDataIndex < 0 || sdf.terrainDataIndex >= terrainMetadata.Length)
+                return new float3(0f);
+            TerrainDTO meta = terrainMetadata[sdf.terrainDataIndex];
+            if (meta.traversalParams.y < 2f) return new float3(0.18f, 0.05f, 0.05f);
+
+            float3 hitPoint = primaryPosition[pixel].xyz;
+            float3 localPos = ShaderMath.WorldToLocalPoint(
+                hitPoint, sdf.position, sdf.rotation, sdf.scaling);
+            float R = meta.traversalParams.y;
+            float cellLocal = math.max(meta.traversalParams.z, 1e-4f);
+            float2 g = (localPos.xz - meta.traversalGridOrigin.xy) / cellLocal;
+            if (g.x < 0f || g.y < 0f || g.x >= R || g.y >= R) return new float3(0.22f, 0.04f, 0.04f);
+
+            int2 ci = new int2((int)math.floor(g.x), (int)math.floor(g.y));
+            float cellMax = terrainTraversalGrid[(int)meta.traversalParams.x + ci.y * (int)R + ci.x];
+            if (cellMax < -1e20f) return new float3(0.65f, 0f, 0.9f);
+
+            float margin = meta.traversalParams.w;
+            float minHeight = meta.worldSpace == 0 ? meta.heightFloor : 0f;
+            float maxHeight = math.max(meta.boundsParams.x + margin, minHeight + 1e-3f);
+            float t = math.saturate((cellMax + margin - minHeight) / math.max(maxHeight - minHeight, 1e-3f));
+            float3 cold = new float3(0.08f, 0.14f, 0.45f);
+            float3 mid = new float3(0.05f, 0.75f, 0.95f);
+            float3 hot = new float3(1f, 0.85f, 0.15f);
+            float3 heat = t < 0.5f
+                ? math.lerp(cold, mid, t * 2f)
+                : math.lerp(mid, hot, (t - 0.5f) * 2f);
+
+            float depth = depthNormals[pixel].r * (worldData[0].farPlane - worldData[0].nearPlane);
+            float footprint = TerrainFootprint(depth, depthNormals[pixel].gba, -rayDir)
+                / math.max(sdf.scaling.x, 1e-5f);
+            float2 f = g - math.floor(g);
+            float2 edge = math.min(f, new float2(1f, 1f) - f) * cellLocal;
+            float lineWidth = math.max(footprint * 0.75f, cellLocal * 0.0005f);
+            float border = 1f - math.saturate(math.min(edge.x, edge.y) / lineWidth);
+            return math.lerp(heat, new float3(1f, 1f, 1f), border * 0.85f);
         }
 
         /// <summary>
@@ -5844,7 +6286,7 @@ namespace DivisionEngine
                     SDFObjectDTO sdf = sdfObjects[objectIndex];
                     if (sdf.type == 16 && sdf.dsdfLeafWord >= 0)
                     {
-                        uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, worldData[0].farPlane, out uint4 leafMask);
+                        uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, worldData[0].farPlane, out uint4 leafMask, true, true);
                         uint word = sdf.dsdfLeafWord == 0 ? leafMask.x :
                             sdf.dsdfLeafWord == 1 ? leafMask.y :
                             sdf.dsdfLeafWord == 2 ? leafMask.z : leafMask.w;
@@ -5865,7 +6307,7 @@ namespace DivisionEngine
             }
             else if (debugMode == 35) // Bound candidate counts for the primary ray
             {
-                uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, worldData[0].farPlane, out uint4 leafMask);
+                uint4 rayMask = RayCandidateMask(rayOrigin, rayDir, worldData[0].farPlane, out uint4 leafMask, true, true);
                 int objectCandidates = PopCount(rayMask.x) + PopCount(rayMask.y) + PopCount(rayMask.z) + PopCount(rayMask.w);
                 int leafCandidates = PopCount(leafMask.x) + PopCount(leafMask.y) + PopCount(leafMask.z) + PopCount(leafMask.w);
                 uint2 idData = entityIdBuffer[pixel.x + pixel.y * (int)width];
@@ -5893,6 +6335,10 @@ namespace DivisionEngine
                     }
                 }
                 outputTexture[pixel] = color;
+            }
+            else if (debugMode == 37) // Terrain traversal grid and conservative cell maxima
+            {
+                outputTexture[pixel] = new float4(DebugTerrainTraversal(pixel, rayDir), 1f);
             }
         }
 
@@ -5969,6 +6415,8 @@ namespace DivisionEngine
                     float radius = sdf.bounds.w + best;
                     if (math.dot(offset, offset) > radius * radius) continue;
                 }
+                if (sdf.type == 9 && TerrainLowerBound(sdf, pos, 0, out float terrainReach)
+                    && terrainReach > best) continue;
                 float dist = math.max(math.abs(ObjectSDF(pos, sdf, 0, 0xFFFFFFFFu)), 0f);
                 if (dist < best)
                 {

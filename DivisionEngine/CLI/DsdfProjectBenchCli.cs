@@ -83,7 +83,6 @@ namespace DivisionEngine.Editor
             string grassRadiusArg = GetString(args, "--grass-radius", "");
             string grassSpacingArg = GetString(args, "--grass-spacing", "");
             string grassHeightArg = GetString(args, "--grass-height", "");
-            string terrainInterpArg = GetString(args, "--terrain-interpolation", "").ToLowerInvariant();
             string fixedQuadtreeArg = GetString(args, "--fixed-quadtree", "as-is").ToLowerInvariant();
             int heightmapSizeOverride = GetInt(args, "--heightmap-size", 0);
             string underwaterGrassArg = GetString(args, "--underwater-grass", "on").ToLowerInvariant();
@@ -133,8 +132,6 @@ namespace DivisionEngine.Editor
                 throw new ArgumentException("--clouds must be on, off or as-is.");
             if (checkerArg is not ("on" or "off" or "as-is"))
                 throw new ArgumentException("--checkerboard must be on, off or as-is.");
-            if (terrainInterpArg.Length > 0 && terrainInterpArg is not ("bilinear" or "hermite"))
-                throw new ArgumentException("--terrain-interpolation must be bilinear or hermite.");
             if (underwaterGrassArg is not ("on" or "off"))
                 throw new ArgumentException("--underwater-grass must be on or off.");
             if (fixedQuadtreeArg is not ("on" or "off" or "as-is"))
@@ -283,9 +280,6 @@ namespace DivisionEngine.Editor
                 if (material != null && grassRadiusArg.Length > 0) material.grassRadius = grassRadiusOverride;
                 if (material != null && grassSpacingArg.Length > 0) material.grassSpacing = grassSpacingOverride;
                 if (material != null && grassHeightArg.Length > 0) material.grassHeight = grassHeightOverride;
-                if (terrainInterpArg.Length > 0)
-                    terrain.interpolation = terrainInterpArg == "hermite"
-                        ? SDFTerrain.Interpolation.Hermite : SDFTerrain.Interpolation.Bilinear;
                 if (heightmapSizeOverride > 0) terrain.heightmapSize = heightmapSizeOverride;
                 if (fixedQuadtreeArg is "on" or "off") terrain.fixedQuadtree = fixedQuadtreeArg == "on";
                 if (material != null)

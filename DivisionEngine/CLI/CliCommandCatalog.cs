@@ -196,6 +196,7 @@ internal static class CliCommandCatalog
             "Per-pass GPU timestamps for the SDF kernels, atmosphere LUTs, sky detail, sun shafts, ocean, fire/smoke, ocean fluid and post.",
             [
                 "Options: --width N --height N --frames N --warmup N --extra-objects N --out <file.json>",
+                "         --terrain-infinite  (benchmark the default scene with an infinite terrain)",
                 "         plus the normal shot/bench render flags (--sky-preset, --clouds, --cloud-quality, --fluid*, --ocean-fluid*, ...)",
                 "         Additive timing rows: Fluid.Sim (whole solver block), Fluid.Render (trace), Fluid.Resolve (composite);",
                 "         OceanFluid.Sim (outer field + init + FLIP/APIC substeps), OceanFluid.Sdf (particle-to-SDF), OceanFluid.Feedback (coupling update), OceanFluid.Render (liquid surface).",
@@ -631,7 +632,9 @@ internal static class CliCommandCatalog
                 "         --denoise-channel N          (1 = reflection, 2 = refraction, 3 = base)",
                 "         --no-temporal                (disable temporal accumulation)",
                 "         --no-terrain  (remove terrain from the default scene)",
+                "         --terrain-infinite  (switch the default terrain to the streamed infinite clipmap)",
                 "         --grass / --no-grass  (terrain grass blades on every terrain material)",
+                "         --show-bounds  (draw object bounds, terrain bounds and the traversal grid overlay)",
                 "         --grid [--grid-plane 0|1|2]  (draw the editor gridlines; 0 = XZ,",
                 "                                      1 = XY, 2 = YZ; editor overlay only)",
                 "         --reload-shaders  (drop compiled shaders mid-capture)",

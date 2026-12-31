@@ -52,6 +52,7 @@ namespace DivisionEngine.Rendering
             DsdfLeafMask = 34,
             BoundCandidates = 35,
             DsdfSubBounds = 36,
+            TerrainTraversal = 37,
         }
 
         /// <summary>One named entry in a debug-view selector.</summary>
@@ -84,6 +85,7 @@ namespace DivisionEngine.Rendering
             new(DebugMode.TriplanarWeights, "Surface", "Triplanar UV Weights"),
             new(DebugMode.NormalMapInfluence, "Surface", "Normal Map Influence"),
             new(DebugMode.TerrainLod, "Terrain", "Terrain LOD"),
+            new(DebugMode.TerrainTraversal, "Terrain", "Terrain Traversal Grid"),
             new(DebugMode.TerrainLayerWeights, "Terrain", "Terrain Layer Weights"),
             new(DebugMode.TerrainMasks, "Terrain", "Terrain Masks"),
             new(DebugMode.GrassMask, "Terrain", "Grass Mask"),
@@ -367,6 +369,13 @@ namespace DivisionEngine.Rendering
         private Buffer<float4>? terrainHeightBuffer;
         private Buffer<int4>? terrainChunkInfoBuffer;
         private StructuredBuffer<TerrainDTO>? terrainMetadataBuffer;
+        private Buffer<float>? terrainTraversalGridBuffer;
+        private long terrainTraversalGridVersion = -1;
+
+        // Prototype fixed-terrain hierarchical traversal (DIVISION_TERRAIN_TRAVERSAL=0
+        // disables it for A/B captures). Only terrain 0 with a ready max grid is affected.
+        private static readonly bool TerrainTraversalEnabled =
+            System.Environment.GetEnvironmentVariable("DIVISION_TERRAIN_TRAVERSAL") is not ("0" or "false");
         private bool rebuildTerrainBuffer = true;
         private readonly List<(int Offset, int Count)> terrainUploadScratch = [];
 
@@ -2318,7 +2327,7 @@ namespace DivisionEngine.Rendering
         /// Result of an offscreen render benchmark.
         /// </summary>
         public sealed class BenchmarkResult(int width, int height, int frames, double averageMs, double medianMs, double p95Ms,
-            ReadbackTimingStats? readbackTiming = null)
+            ReadbackTimingStats? readbackTiming = null, double[]? frameTimesMs = null)
         {
             /// <summary>Render width in pixels.</summary>
             public int Width { get; } = width;
@@ -2336,6 +2345,8 @@ namespace DivisionEngine.Rendering
             public double Fps => AverageMs > 0 ? 1000.0 / AverageMs : 0;
             /// <summary>Readback CPU timing split for the measured frames.</summary>
             public ReadbackTimingStats? ReadbackTiming { get; } = readbackTiming;
+            /// <summary>Per-frame wall times in measured order (warmup excluded).</summary>
+            public double[] FrameTimesMs { get; } = frameTimesMs ?? [];
         }
 
         /// <summary>
@@ -2419,6 +2430,7 @@ namespace DivisionEngine.Rendering
                 asyncColorReadback = wasAsyncReadback;
             }
 
+            double[] frameTimesInOrder = (double[])times.Clone();
             Array.Sort(times);
             double average = 0;
             foreach (double t in times) average += t;
@@ -2428,7 +2440,7 @@ namespace DivisionEngine.Rendering
             double p95 = times[Math.Min(frames - 1, (int)(frames * 0.95))];
             ReadbackTimingStats readbackTiming = BuildReadbackTimingStats(useAsyncReadback, noReadback,
                 waitSamples, copyOutSamples, recordSamples, consumeSamples);
-            return new BenchmarkResult(width, height, frames, average, median, p95, readbackTiming);
+            return new BenchmarkResult(width, height, frames, average, median, p95, readbackTiming, frameTimesInOrder);
         }
 
         private void MoveActiveCamera(float deltaX)
@@ -2800,6 +2812,21 @@ namespace DivisionEngine.Rendering
                 terrainChunkInfoBuffer.SetData(TerrainSystem.AllTerrainChunkInfo);
             long tt2 = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
 
+            if (TerrainSystem.AllTerrainTraversalGrid is { Length: > 0 } traversalGrid)
+            {
+                if (terrainTraversalGridBuffer is null || terrainTraversalGridBuffer.Length != traversalGrid.Length)
+                {
+                    terrainTraversalGridBuffer?.Dispose();
+                    terrainTraversalGridBuffer = Context.CreateBuffer(traversalGrid);
+                    terrainTraversalGridVersion = TerrainSystem.TraversalGridVersion;
+                }
+                else if (terrainTraversalGridVersion != TerrainSystem.TraversalGridVersion)
+                {
+                    terrainTraversalGridBuffer.SetData(traversalGrid);
+                    terrainTraversalGridVersion = TerrainSystem.TraversalGridVersion;
+                }
+            }
+
             terrainUploadScratch.Clear();
             TerrainSystem.ConsumeTerrainUploads(terrainUploadScratch);
             long tt3 = frameProfileEnabled ? Stopwatch.GetTimestamp() : 0;
@@ -3022,6 +3049,10 @@ namespace DivisionEngine.Rendering
                 SDFObjectDTO leafObj = sdfObjDTO[i];
                 leafObj.dsdfLeafWord = -1;
                 if (leafObj.type != 16 || leafObj.dsdfLeafBoundCount <= 0 ||
+                    // The per-ray object mask is 128 bits; an object past it is always
+                    // evaluated by the tail loop, so it must keep all leaves (no word)
+                    // or EvalMaskedCandidate would see an all-zero mask and drop it.
+                    i >= 128 ||
                     dsdfLeafBoundTemplate.Length == 0 ||
                     leafObj.dsdfLeafBoundOffset < 0 ||
                     leafObj.dsdfLeafBoundOffset + leafObj.dsdfLeafBoundCount > dsdfLeafBoundTemplate.Length ||
@@ -3392,6 +3423,10 @@ namespace DivisionEngine.Rendering
                         terrainChunkInfoBuffer = Context?.CreateBuffer(chunkInfo);
                         terrainMetadataBuffer?.Dispose();
                         terrainMetadataBuffer = Context?.CreateStructuredBuffer(metas);
+                        terrainTraversalGridBuffer?.Dispose();
+                        terrainTraversalGridBuffer = Context?.CreateBuffer(
+                            TerrainSystem.AllTerrainTraversalGrid ?? new float[1]);
+                        terrainTraversalGridVersion = TerrainSystem.TraversalGridVersion;
                         rebuildTerrainBuffer = false;
                     }
                     else if (!rebuildTerrainBuffer)
@@ -3440,6 +3475,7 @@ namespace DivisionEngine.Rendering
                     terrainHeightBuffer ??= Context!.CreateBuffer(new float4[1]);
                     terrainChunkInfoBuffer ??= Context!.CreateBuffer(new int4[1]);
                     terrainMetadataBuffer ??= Context!.CreateStructuredBuffer(new TerrainDTO[1]);
+                    terrainTraversalGridBuffer ??= Context!.CreateBuffer(new float[1]);
                     EnsureDsdfBuffers();
 
                     // The SDF camera and dispatch gates (ctssEnabled, runReflection,
@@ -3489,6 +3525,7 @@ namespace DivisionEngine.Rendering
                     sdfShader.SetInt("anyRefraction", anyRefraction ? 1 : 0);
                     sdfShader.SetInt("sdfGroupCount", sdfGroupCount);
                     sdfShader.SetInt("sdfSubBoundsCount", sdfSubBoundsActiveCount);
+                    sdfShader.SetInt("terrainTraversal", TerrainTraversalEnabled ? 1 : 0);
                     SelfAoMode selfAoMode = SelfAoModeOverride ?? EngineSettings.Instance.SelfAmbientOcclusionMode;
                     sdfShader.SetInt("selfAoMode", (int)selfAoMode);
                     sdfShader.SetStructuredBuffer("worldData", SDFRenderSystem.WorldDataBuffer!);
@@ -3522,6 +3559,7 @@ namespace DivisionEngine.Rendering
                     sdfShader.SetBuffer("terrainHeightData", terrainHeightBuffer!);
                     sdfShader.SetBuffer("terrainChunkInfo", terrainChunkInfoBuffer!);
                     sdfShader.SetStructuredBuffer("terrainMetadata", terrainMetadataBuffer!);
+                    sdfShader.SetBuffer("terrainTraversalGrid", terrainTraversalGridBuffer!);
                     sdfShader.SetStructuredBuffer("dsdfNodes", dsdfNodeBuffer!);
                     sdfShader.SetStructuredBuffer("dsdfChains", dsdfChainBuffer!);
                     sdfShader.SetStructuredBuffer("dsdfMaterials", dsdfMaterialBuffer!);
@@ -3983,6 +4021,7 @@ namespace DivisionEngine.Rendering
                         handleShader.SetInt("boundingBoxCount", drawBoundingBoxes ? sceneObjectCount : 0);
                         handleShader.SetStructuredBuffer("sdfObjects", sdfObjBuffer!);
                         handleShader.SetStructuredBuffer("dsdfLeafBounds", sdfLeafBoundsBuffer!);
+                        handleShader.SetStructuredBuffer("terrainMetadata", terrainMetadataBuffer!);
                         handleShader.SetRWTexture2D("renderTexture", currentTexture!);
                         handleShader.SetRWBuffer("handleIdBuffer", handleIdBuffer!);
                         handleShader.Dispatch2D(handleShader.FindKernel("Execute"), texWidth, texHeight);
@@ -4656,6 +4695,7 @@ namespace DivisionEngine.Rendering
             SafeDispose(terrainHeightBuffer, nameof(terrainHeightBuffer));
             SafeDispose(terrainChunkInfoBuffer, nameof(terrainChunkInfoBuffer));
             SafeDispose(terrainMetadataBuffer, nameof(terrainMetadataBuffer));
+            SafeDispose(terrainTraversalGridBuffer, nameof(terrainTraversalGridBuffer));
             SafeDispose(dsdfNodeBuffer, nameof(dsdfNodeBuffer));
             SafeDispose(dsdfChainBuffer, nameof(dsdfChainBuffer));
             SafeDispose(dsdfMaterialBuffer, nameof(dsdfMaterialBuffer));
@@ -4757,6 +4797,8 @@ namespace DivisionEngine.Rendering
             terrainHeightBuffer = null;
             terrainChunkInfoBuffer = null;
             terrainMetadataBuffer = null;
+            terrainTraversalGridBuffer = null;
+            terrainTraversalGridVersion = -1;
             dsdfNodeBuffer = null;
             dsdfChainBuffer = null;
             dsdfMaterialBuffer = null;

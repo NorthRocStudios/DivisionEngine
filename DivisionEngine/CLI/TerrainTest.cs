@@ -75,14 +75,14 @@ namespace DivisionEngine.Editor
                 Usage: DivisionEngine.Editor.exe --cli terrain <command> [options]
 
                 Commands:
-                  unit     Core CPU/GPU terrain checks (height, curves, interpolation,
+                  unit     Core CPU/GPU terrain checks (height, curves, sampling,
                            chunks, LOD, material conversion)
                   gputest  Compare CPU and GPU chunk baking
                   stream   Stream an infinite terrain on the GPU and verify it
                   shot     Render one terrain frame to PNG
                            --out file --width N --height N --fixed-frame N --seed N
                            --textures none|flat|procedural  --infinite  --fixed-quadtree
-                           --no-shadows  --debug-mode N
+                           --no-shadows  --show-bounds  --debug-mode N
                            --pos x,y,z --look x,y,z --fov F
                            --terrain-size/height/seed/scale/octaves/curve-power ...
                   glass    Refraction-over-terrain regression
@@ -142,20 +142,6 @@ namespace DivisionEngine.Editor
                 chunksPerLevel = GetInt(args, "--chunks-per-level", 3),
                 smoothStartDistance = GetFloat(args, "--terrain-smooth", 0f),
             };
-
-            // --interpolation bilinear|hermite (case-insensitive; "bicubic" is the
-            // old name for Hermite and is still accepted so existing scripts work)
-            string interpolation = GetString(args, "--interpolation", "");
-            if (!string.IsNullOrWhiteSpace(interpolation))
-            {
-                if (string.Equals(interpolation, "bicubic", StringComparison.OrdinalIgnoreCase))
-                    terrain.interpolation = SDFTerrain.Interpolation.Hermite;
-                else if (Enum.TryParse(interpolation, ignoreCase: true, out SDFTerrain.Interpolation mode))
-                    terrain.interpolation = mode;
-                else
-                    throw new ArgumentException(
-                        $"--interpolation must be bilinear or hermite (got '{interpolation}').");
-            }
 
             // --terrain-curve-power F builds a simple y = x^F height remap curve for the
             // tools; the editor exposes the full curve field.
@@ -341,7 +327,7 @@ namespace DivisionEngine.Editor
                     && TerrainCurves.IsIdentity(new SDFTerrainMaterial().grassHeightCurve);
             });
 
-            run.Check("Height interpolation is continuous, accurate and returns exact slopes", () =>
+            run.Check("Height helpers are accurate and bilinear sampling returns exact slopes", () =>
             {
                 // Catmull-Rom: control points, C1 continuity, and accuracy against bilinear.
                 float a0 = 3.25f, b0 = -1.5f, c0 = 7.75f, d0 = 0.125f;
@@ -370,41 +356,6 @@ namespace DivisionEngine.Editor
                     bilinearError += math.abs(bilinear - truth);
                 }
                 if (cubicError >= bilinearError * 0.75f) return false;
-
-                // Hermite: accuracy, edge continuity (C1), corner values/slopes and analytic derivatives.
-                float Fx(float x, float z) => 0.9f * math.cos(x * 0.9f) * math.cos(z * 0.8f);
-                float Fz(float x, float z) => -0.8f * math.sin(x * 0.9f) * math.sin(z * 0.8f);
-                float4 P(float x, float z) => new(F(x, z), Fx(x, z), Fz(x, z), 0.5f);
-                float hermiteError = 0f;
-                for (int sample = 0; sample < 100; sample++)
-                {
-                    float tx = 0.05f + sample * 0.0091f, tz = 0.05f + sample * 0.0073f;
-                    hermiteError += math.abs(TerrainRendering.Hermite4(P(2f, 3f), P(3f, 3f), P(2f, 4f), P(3f, 4f), tx, tz, 1f, 1f).x
-                        - F(2f + tx, 3f + tz));
-                }
-                if (hermiteError / 100f > 0.25f * bilinearError / 200f) return false;
-                float4 za = TerrainRendering.Hermite4(P(2f, 2f), P(3f, 2f), P(2f, 3f), P(3f, 3f), 0.37f, 1f, 1f, 1f);
-                float4 zb = TerrainRendering.Hermite4(P(2f, 3f), P(3f, 3f), P(2f, 4f), P(3f, 4f), 0.37f, 0f, 1f, 1f);
-                if (math.abs(za.x - zb.x) > 1e-4f || math.abs(za.z - zb.z) > 1e-4f) return false;
-                float4 p00 = new(1f, 0.5f, -0.25f, 0.5f), p10 = new(4f, -0.75f, 1.5f, 0.5f);
-                float4 p01 = new(2f, 1.25f, 0.75f, 0.5f), p11 = new(6f, 0.25f, -1f, 0.5f);
-                float dx = 0.75f, dz = 1.25f;
-                float4 c00 = TerrainRendering.Hermite4(p00, p10, p01, p11, 0f, 0f, dx, dz);
-                float4 c11 = TerrainRendering.Hermite4(p00, p10, p01, p11, 1f, 1f, dx, dz);
-                if (math.abs(c00.x - p00.x) > 1e-3f || math.abs(c00.y - p00.y) > 1e-2f
-                    || math.abs(c11.x - p11.x) > 1e-3f || math.abs(c11.z - p11.z) > 1e-2f) return false;
-                float maxDx = 0f, maxDz = 0f;
-                const float eps = 1e-3f;
-                for (int s = 0; s < 64; s++)
-                {
-                    float tx = 0.15f + (s % 8) * 0.1f, tz = 0.15f + (s / 8) * 0.1f;
-                    float4 h = TerrainRendering.Hermite4(p00, p10, p01, p11, tx, tz, dx, dz);
-                    maxDx = math.max(maxDx, math.abs(h.y - (TerrainRendering.Hermite4(p00, p10, p01, p11, tx + eps, tz, dx, dz).x
-                        - TerrainRendering.Hermite4(p00, p10, p01, p11, tx - eps, tz, dx, dz).x) / (2f * eps * dx)));
-                    maxDz = math.max(maxDz, math.abs(h.z - (TerrainRendering.Hermite4(p00, p10, p01, p11, tx, tz + eps, dx, dz).x
-                        - TerrainRendering.Hermite4(p00, p10, p01, p11, tx, tz - eps, dx, dz).x) / (2f * eps * dz)));
-                }
-                if (maxDx > 2e-3f || maxDz > 2e-3f) return false;
 
                 // Bilinear derives its normal from the bilinear patch, not the stored analytic slopes.
                 float4 b00 = new(1f, 3f, -2f, 0.2f), b10 = new(4f, 7f, 5f, 0.4f), b01 = new(2f, -4f, 1f, 0.6f), b11 = new(6f, 2f, -3f, 0.8f);
@@ -957,7 +908,7 @@ namespace DivisionEngine.Editor
                     // The camera's own level-0 chunk and its +X neighbour: enough to catch a
                     // wrong batch offset or a chunk written into the wrong toroidal slot. The
                     // reference is the engine's single-chunk GPU bake (what a fixed terrain
-                    // uses), smoothed the same way; the batch path must reproduce it exactly.
+                    // uses); the batch path must reproduce it exactly.
                     // The CPU bake is reported for reference: the erosion filter is a chaotic
                     // feedback loop, so away from the origin the CPU and GPU rounding can
                     // diverge on a few texels (see the note on TerrainRendering.Hash).
@@ -977,7 +928,6 @@ namespace DivisionEngine.Editor
                         float2 origin = new float2(chunkX * levelSize, chunkZ * levelSize);
                         float4[] reference = TerrainSystem.BakeChunkOnGpu(pipeline.Context, meta,
                             origin, levelSize, meta.resolution.x, stride);
-                        TerrainChunkBaker.SmoothSlopes(reference, stride);
                         float4[] cpu = TerrainChunkBaker.BakeChunk(meta, origin, levelSize,
                             meta.resolution.x, stride);
                         int texelBase = meta.bufferOffset + slot * stride * stride;
@@ -1409,6 +1359,9 @@ namespace DivisionEngine.Editor
             if (!pipeline.BindCurrentWorld())
                 throw new InvalidOperationException("Failed to bind the terrain texture world.");
             scene.Pipeline = pipeline;
+
+            if (HasFlag(args, "--show-bounds"))
+                RenderPipeline.ShowBoundingBoxes = true;
 
             WarnIfShaderCacheCold();
             return scene;

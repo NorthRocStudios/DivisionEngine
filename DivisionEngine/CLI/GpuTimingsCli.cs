@@ -52,7 +52,9 @@ namespace DivisionEngine.Editor
             int warmup = GetInt(args, "--warmup", DefaultWarmup);
             int extraObjects = GetInt(args, "--extra-objects", 0);
             int debugMode = GetInt(args, "--debug-mode", 0);
+            float move = GetFloat(args, "--move", 0f);
             string? outPath = GetString(args, "--out");
+            bool terrainInfinite = Array.IndexOf(args, "--terrain-infinite") >= 0;
 
             if (width <= 0 || height <= 0 || frames <= 0)
                 throw new ArgumentException("--width, --height and --frames must be positive.");
@@ -60,22 +62,38 @@ namespace DivisionEngine.Editor
                 throw new ArgumentException("--warmup must be zero or positive.");
             if (extraObjects < 0)
                 throw new ArgumentException("--extra-objects must be zero or positive.");
+            if (!float.IsFinite(move))
+                throw new ArgumentException("--move must be a finite number of world units per frame.");
 
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "divisioncli gputimings: {0}x{1}, {2} frames (+{3} warmup, extraObjects={4}, debugMode={5})",
-                width, height, frames, warmup, extraObjects, debugMode));
+                "divisioncli gputimings: {0}x{1}, {2} frames (+{3} warmup, move={4:F3}, extraObjects={5}, debugMode={6})",
+                width, height, frames, warmup, move, extraObjects, debugMode));
             DivisionCLI.WarnIfShaderCacheCold();
 
             WorldManager.CreateDefaultWorld(makeCurrent: true);
+            if (terrainInfinite)
+            {
+                foreach ((uint _, SDFTerrain terrain) in WorldManager.CurrentWorld!.QueryData<SDFTerrain>())
+                    terrain.infinite = true;
+            }
             OceanScenes.Apply(WorldManager.CurrentWorld!, args);
             FluidScenes.Apply(WorldManager.CurrentWorld!, args);
             OceanFluidScenes.Apply(WorldManager.CurrentWorld!, args);
+            // Terrain attribution hook: matches shot's --no-terrain removal so the same
+            // default scene can be measured with and without the terrain subsystem.
+            if (Array.IndexOf(args, "--no-terrain") >= 0)
+            {
+                List<uint> terrainEntities = [];
+                foreach ((uint id, SDFTerrain _) in WorldManager.CurrentWorld!.QueryData<SDFTerrain>())
+                    terrainEntities.Add(id);
+                foreach (uint id in terrainEntities) WorldManager.CurrentWorld!.DestroyEntity(id);
+            }
             if (extraObjects > 0) AddBenchmarkObjects(extraObjects);
 
             RenderPipeline pipeline = new();
             if (!pipeline.BindCurrentWorld())
                 throw new InvalidOperationException("Failed to bind the current world.");
-            if (debugMode < 0 || debugMode > (int)RenderPipeline.DebugMode.BoundCandidates)
+            if (debugMode < 0 || debugMode > (int)RenderPipeline.DebugMode.TerrainTraversal)
                 throw new ArgumentException("--debug-mode is outside the known RenderPipeline.DebugMode range.");
             pipeline.CurrentDebugMode = (RenderPipeline.DebugMode)debugMode;
             // Apply the same bench toggles as RunBench (--no-ctss, --spp, --no-ser, --sky-preset,
@@ -88,10 +106,11 @@ namespace DivisionEngine.Editor
 
             using GpuTimingCapture capture = new(warmup + frames + 8);
             pipeline.GpuTiming = capture;
+            DivisionEngine.Systems.TerrainSystem.ResetStreamDiagnostics();
             RenderPipeline.BenchmarkResult bench;
             try
             {
-                bench = pipeline.Benchmark(width, height, frames, warmup);
+                bench = pipeline.Benchmark(width, height, frames, warmup, move);
             }
             finally
             {
@@ -168,11 +187,16 @@ namespace DivisionEngine.Editor
                 }
 
                 double span = (double)(maxEnd - minBegin) * 1000.0 / frequency;
+                int measuredIndex = frame.Frame - warmup;
+                double? frameWallMs = measuredIndex >= 0 && measuredIndex < bench.FrameTimesMs.Length
+                    ? Round(bench.FrameTimesMs[measuredIndex])
+                    : null;
                 framePassSumMs.Add(passSum);
                 frameSpanMs.Add(span);
                 frameSamples.Add(new Dictionary<string, object?>
                 {
                     ["frame"] = frame.Frame,
+                    ["wallMs"] = frameWallMs,
                     ["passSumMs"] = Round(passSum),
                     ["spanMs"] = Round(span),
                     ["passesMs"] = samplesByName,
@@ -266,6 +290,9 @@ namespace DivisionEngine.Editor
             double otherMs = bench.AverageMs - passMeanSum;
             double spanMean = Mean(frameSpanMs);
             double otherSpanMs = spanMean - passMeanSum;
+            TerrainDTO traversalMeta = DivisionEngine.Systems.TerrainSystem.AllTerrainMetadata is { Length: > 0 } traversalMetas
+                ? traversalMetas[0]
+                : default;
 
             var summary = new Dictionary<string, object?>
             {
@@ -278,7 +305,33 @@ namespace DivisionEngine.Editor
                 ["frames"] = usedCount,
                 ["requestedFrames"] = frames,
                 ["warmup"] = warmup,
+                ["move"] = Round(move),
                 ["extraObjects"] = extraObjects,
+                ["terrainInfinite"] = terrainInfinite,
+                ["terrain"] = new Dictionary<string, object?>
+                {
+                    ["loadedChunks"] = DivisionEngine.Systems.TerrainSystem.LoadedChunkCount,
+                    ["desiredChunks"] = DivisionEngine.Systems.TerrainSystem.DesiredChunkCount,
+                    ["pendingChunks"] = DivisionEngine.Systems.TerrainSystem.PendingChunkCount,
+                    ["gpuStreamedChunks"] = DivisionEngine.Systems.TerrainSystem.GpuStreamedChunkCount,
+                    ["cpuStreamedChunks"] = DivisionEngine.Systems.TerrainSystem.CpuStreamedChunkCount,
+                    ["gatherTotalMs"] = Round(DivisionEngine.Systems.TerrainSystem.StreamGatherTotalMs),
+                    ["gatherMaxMs"] = Round(DivisionEngine.Systems.TerrainSystem.StreamGatherMaxMs),
+                    ["bakeTotalMs"] = Round(DivisionEngine.Systems.TerrainSystem.StreamBakeTotalMs),
+                    ["bakeMaxMs"] = Round(DivisionEngine.Systems.TerrainSystem.StreamBakeMaxMs),
+                    ["applyTotalMs"] = Round(DivisionEngine.Systems.TerrainSystem.StreamApplyTotalMs),
+                    ["applyMaxMs"] = Round(DivisionEngine.Systems.TerrainSystem.StreamApplyMaxMs),
+                    ["bakeOperations"] = DivisionEngine.Systems.TerrainSystem.StreamBakeOperations,
+                    ["traversalReady"] = traversalMeta.traversalParams.y >= 2f,
+                    ["traversalResolution"] = (int)traversalMeta.traversalParams.y,
+                    ["traversalCellSize"] = Round(traversalMeta.traversalParams.z),
+                    ["traversalOriginLocalX"] = Round(traversalMeta.traversalGridOrigin.x),
+                    ["traversalOriginLocalZ"] = Round(traversalMeta.traversalGridOrigin.y),
+                    ["traversalWorldSpace"] = traversalMeta.worldSpace,
+                    ["traversalRebuildCount"] = DivisionEngine.Systems.TerrainSystem.TraversalRebuildCount,
+                    ["traversalRebuildTotalMs"] = Round(DivisionEngine.Systems.TerrainSystem.TraversalRebuildTotalMs),
+                    ["traversalRebuildMaxMs"] = Round(DivisionEngine.Systems.TerrainSystem.TraversalRebuildMaxMs),
+                },
                 ["debugMode"] = debugMode,
                 ["checkerboard"] = checkerboard,
                 ["preset"] = preset,
@@ -513,6 +566,15 @@ namespace DivisionEngine.Editor
             if (text is null) return fallback;
             if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
                 throw new ArgumentException($"{name} expects an integer, got '{text}'.");
+            return value;
+        }
+
+        private static float GetFloat(string[] args, string name, float fallback)
+        {
+            string? text = GetString(args, name);
+            if (text is null) return fallback;
+            if (!float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out float value))
+                throw new ArgumentException($"{name} expects a number, got '{text}'.");
             return value;
         }
     }

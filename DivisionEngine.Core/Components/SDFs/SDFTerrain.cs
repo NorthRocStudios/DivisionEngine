@@ -23,19 +23,6 @@ namespace DivisionEngine.Components.SDFs
     /// </remarks>
     public class SDFTerrain : IComponent
     {
-        /// <summary>How the baked heightmap is reconstructed between texels.</summary>
-        public enum Interpolation
-        {
-            /// <summary>Classic bilinear filtering. Fast, but shows polygonal ridges.
-            /// Heights and normals both come from the bilinear patch, so the surface
-            /// deliberately reads as flat, faceted rectangles.</summary>
-            Bilinear = 0,
-            /// <summary>Cubic Hermite filtering from the stored analytic slopes
-            /// (Bán &amp; Valasek, "Hermite interpolation of heightmaps", EG 2022).
-            /// C1-continuous surfaces and smooth normals for four texels per sample.</summary>
-            Hermite = 1,
-        }
-
         [Foldout("Terrain Settings", true)]
         [Tooltip("Generate an endless terrain that follows the camera using a quadtree of heightmap chunks")]
         public bool infinite = false;
@@ -88,9 +75,6 @@ namespace DivisionEngine.Components.SDFs
         [EndFoldout] public Curve heightCurve = Curve.Linear(0f, 0f, 1f, 1f);
 
         [Foldout("Heightmap")]
-        [Tooltip("Filtering used between heightmap texels")]
-        public Interpolation interpolation = Interpolation.Bilinear;
-
         [Tooltip("Use a bounded quadtree of streamed heightmap chunks for fixed terrain so " +
             "sub-metre detail follows the camera across the whole square. Disable for the legacy " +
             "single heightmap (texels per side = Heightmap Size)")]
@@ -182,7 +166,6 @@ namespace DivisionEngine.Components.SDFs
             heightLacunarity = heightLacunarity,
             heightGain = heightGain,
             heightCurve = new Curve(heightCurve),
-            interpolation = interpolation,
             fixedQuadtree = fixedQuadtree,
             heightmapSize = heightmapSize,
             levels = levels,
