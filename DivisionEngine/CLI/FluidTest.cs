@@ -28,6 +28,8 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Environment = System.Environment;
 using Math = System.Math;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -36,14 +38,14 @@ namespace DivisionEngine.Editor
         private static int _width = 960;
         private static int _height = 540;
         private static string _outDir = Path.Combine(Environment.CurrentDirectory, "artifacts", "fire-smoke", "fluidtest");
-        private static int _passed;
-        private static int _failed;
 
         public static bool Run(string[] args)
         {
+            CliArgs.Validate(args, new[] { "--width", "--height", "--out", "--out-dir", "--baseline-off" });
+            CliChecks.Reset();
             _width = GetInt(args, "--width", 960);
             _height = GetInt(args, "--height", 540);
-            _outDir = GetString(args, "--out-dir", _outDir);
+            _outDir = GetOutputPath(args, _outDir);
             string baselineOff = GetString(args, "--baseline-off",
                 Path.Combine(Environment.CurrentDirectory, "artifacts", "fire-smoke", "recon", "det-f32-clouds-off-1.png"));
             Directory.CreateDirectory(_outDir);
@@ -69,8 +71,8 @@ namespace DivisionEngine.Editor
                 RenderPipeline.CheckerboardOverride = null;
                 RenderPipeline.DenoiseChannelDebug = 0;
             }
-            Console.WriteLine($"fluidtest: {_passed} passed, {_failed} failed -> {(ok && _failed == 0 ? "PASS" : "FAIL")}");
-            DivisionCLI.SetExitCode(ok && _failed == 0 ? 0 : 1);
+            Console.WriteLine($"fluidtest: {CliChecks.Passed} passed, {CliChecks.Failed} failed -> {(ok && CliChecks.Failed == 0 ? "PASS" : "FAIL")}");
+            DivisionCLI.SetExitCode(ok && CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
@@ -791,51 +793,10 @@ namespace DivisionEngine.Editor
             return true;
         }
 
-        private static void WritePng(float4[] pixels, string path, int width = -1, int height = -1)
-        {
-            if (width < 0) width = _width;
-            if (height < 0) height = _height;
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-            using SKBitmap bitmap = new(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
-            byte[] bytes = new byte[width * height * 4];
-            for (int y = 0; y < height; y++)
-            {
-                for (int x = 0; x < width; x++)
-                {
-                    float4 p = pixels[(height - 1 - y) * width + x];
-                    int i = (y * width + x) * 4;
-                    bytes[i + 0] = (byte)Math.Clamp((int)(p.x * 255f), 0, 255);
-                    bytes[i + 1] = (byte)Math.Clamp((int)(p.y * 255f), 0, 255);
-                    bytes[i + 2] = (byte)Math.Clamp((int)(p.z * 255f), 0, 255);
-                    bytes[i + 3] = 255;
-                }
-            }
-            Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
-            using SKImage image = SKImage.FromBitmap(bitmap);
-            using SKData data = image.Encode(SKEncodedImageFormat.Png, 90);
-            using FileStream stream = File.Create(path);
-            data.SaveTo(stream);
-        }
+        private static void WritePng(float4[] pixels, string path, int width = -1, int height = -1) =>
+            CliPng.Save(path, pixels, width < 0 ? _width : width, height < 0 ? _height : height);
 
-        private static void Check(string name, bool passed)
-        {
-            if (passed) _passed++; else _failed++;
-            Console.WriteLine(passed ? $"  PASS  {name}" : $"  FAIL  {name}");
-        }
 
-        private static string GetString(string[] args, string name, string fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
-        }
 
-        private static int GetInt(string[] args, string name, int fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            if (index >= 0 && index + 1 < args.Length &&
-                int.TryParse(args[index + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
-                return value;
-            return fallback;
-        }
     }
 }

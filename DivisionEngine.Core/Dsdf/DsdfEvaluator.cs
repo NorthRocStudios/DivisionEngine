@@ -292,7 +292,14 @@ namespace DivisionEngine.Dsdf
                         DsdfOpcode.Intersect => MathF.Max(a.Distance, b.Distance),
                         _ => DsdfShapeOps.Smax(a.Distance, b.Distance, prm[0]),
                     };
-                    return new DsdfSample(distance, a.Material);
+                    // SPEC section 5.4: an intersection inherits the material of the
+                    // operand that wins the max (ties keep A, matching the scene shader).
+                    // Smooth intersection stays on A: the reference material pass does
+                    // that, and the scene shader still needs a matching decision.
+                    int material = opcode == DsdfOpcode.Intersect && b.Distance > a.Distance
+                        ? b.Material
+                        : a.Material;
+                    return new DsdfSample(distance, material);
                 }
                 case DsdfOpcode.UnionList:
                 case DsdfOpcode.SmoothUnionList:

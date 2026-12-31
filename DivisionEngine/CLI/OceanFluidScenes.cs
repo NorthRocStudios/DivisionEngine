@@ -18,6 +18,7 @@ using DivisionEngine.MathUtilities;
 using DivisionEngine.Rendering.Atmosphere;
 using DivisionEngine.Rendering.Ocean;
 using Environment = DivisionEngine.Components.Environment;
+using static DivisionEngine.Editor.CliArgs;
 
 namespace DivisionEngine.Editor
 {
@@ -131,7 +132,7 @@ namespace DivisionEngine.Editor
         /// Applies the scene named by <c>--ocean-fluid-scene</c> to <paramref name="world"/>;
         /// does nothing when the flag is absent. Call after <c>OceanScenes.Apply</c> and
         /// <c>FluidScenes.Apply</c> (so this scene owns the stage and camera) and before the
-        /// pipeline binds, in shot, bench and gputimings.
+        /// pipeline binds, in shot and bench.
         /// </summary>
         public static void Apply(World world, string[] args)
         {
@@ -193,7 +194,7 @@ namespace DivisionEngine.Editor
                 hullPosition.z + WakeCabinOffset.z));
 
             // Explicit --pos/--look wins; only frame the scene when neither is present.
-            if (!HasOption(args, "--pos") && !HasOption(args, "--look"))
+            if (!HasFlag(args, "--pos") && !HasFlag(args, "--look"))
                 FrameCamera(world, WakeCameraPosition, WakeCameraLook);
 
             // Clear-midday lighting sets the procedural sky, exposure and sun direction. The
@@ -201,10 +202,10 @@ namespace DivisionEngine.Editor
             // a clean blue sky lets the white wake read and keeps repeated fixed-frame
             // captures deterministic. Explicit sky/cloud switches still win; --clouds on
             // keeps the preset's light deck.
-            if (!HasOption(args, "--sky-preset") && !HasOption(args, "--sky"))
+            if (!HasFlag(args, "--sky-preset") && !HasFlag(args, "--sky"))
             {
                 SkyPresets.Apply(world, "clear-midday");
-                if (!HasOption(args, "--clouds") && !HasOption(args, "--no-clouds"))
+                if (!HasFlag(args, "--clouds") && !HasFlag(args, "--no-clouds"))
                 {
                     foreach ((uint _, CloudSettings clouds) in world.QueryData<CloudSettings>())
                         clouds.cloudsEnabled = false;
@@ -301,14 +302,5 @@ namespace DivisionEngine.Editor
             }
         }
 
-        private static bool HasOption(string[] args, string flag)
-        {
-            for (int i = 0; i < args.Length; i++)
-            {
-                if (args[i] == flag || args[i].StartsWith(flag + "=", StringComparison.Ordinal))
-                    return true;
-            }
-            return false;
-        }
     }
 }

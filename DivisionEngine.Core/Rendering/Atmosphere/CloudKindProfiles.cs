@@ -303,10 +303,12 @@ namespace DivisionEngine.Rendering.Atmosphere
         }
 
         /// <summary>
-        /// One-time migration for worlds saved before kind profiles existed (profile version 0).
-        /// Writes only the five profile-owned generator fields from the layer's current kind so a deliberately
-        /// tuned altitude/thickness/scale/coverage/density is not thrown away; then marks the
-        /// stack version 1. Called before the DTO is built and from the CLI option pass.
+        /// One-time migration for old-format worlds saved before kind profiles existed
+        /// (profile version 0 or missing). Writes only the five profile-owned generator
+        /// fields from the layer's current kind so a deliberately tuned
+        /// altitude/thickness/scale/coverage/density is not thrown away; then marks the
+        /// stack version current. Called once during world load for old-format worlds,
+        /// never from rendering or from fresh CloudSettings defaults.
         /// </summary>
         public static void EnsureMigrated(CloudSettings clouds)
         {

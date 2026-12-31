@@ -26,6 +26,8 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using EngineEnvironment = DivisionEngine.Components.Environment;
 using Math = System.Math;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -40,12 +42,12 @@ namespace DivisionEngine.Editor
         private static int width = 320;
         private static int height = 180;
         private static string testRoot = string.Empty;
-        private static int passed;
-        private static int failed;
 
         /// <summary>Runs the DSDF scene checks.</summary>
         public static bool Run(string[] args)
         {
+            CliArgs.Validate(args, new[] { "--width", "--height", "--out" });
+            CliChecks.Reset();
             width = GetInt(args, "--width", width);
             height = GetInt(args, "--height", height);
             string outDir = GetString(args, "--out",
@@ -136,20 +138,20 @@ namespace DivisionEngine.Editor
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"dsdfscenetest: {ex}");
-                failed++;
+                CliChecks.Failed++;
             }
             finally
             {
                 Teardown();
             }
 
-            return Finish(failed == 0);
+            return Finish(CliChecks.Failed == 0);
         }
 
         private static bool Finish(bool ok)
         {
-            Console.WriteLine($"dsdfscenetest: {passed} passed, {failed} failed");
-            DivisionCLI.SetExitCode(ok && failed == 0 ? 0 : 1);
+            Console.WriteLine($"dsdfscenetest: {CliChecks.Passed} passed, {CliChecks.Failed} failed");
+            DivisionCLI.SetExitCode(ok && CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
@@ -273,67 +275,13 @@ namespace DivisionEngine.Editor
             return changed;
         }
 
-        private static void WritePng(float4[] pixels, string path)
-        {
-            using SKBitmap bitmap = new(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
-            byte[] bytes = new byte[width * height * 4];
-            for (int y = 0; y < height; y++)
-            {
-                for (int x = 0; x < width; x++)
-                {
-                    float4 pixel = pixels[(height - 1 - y) * width + x];
-                    int index = (y * width + x) * 4;
-                    bytes[index + 0] = ToByte(pixel.x);
-                    bytes[index + 1] = ToByte(pixel.y);
-                    bytes[index + 2] = ToByte(pixel.z);
-                    bytes[index + 3] = 255;
-                }
-            }
-            Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
-            using SKImage image = SKImage.FromBitmap(bitmap);
-            using SKData data = image.Encode(SKEncodedImageFormat.Png, 90);
-            using FileStream stream = File.Create(path);
-            data.SaveTo(stream);
-        }
+        private static void WritePng(float4[] pixels, string path) =>
+            CliPng.Save(path, pixels, width, height);
 
         private static byte ToByte(float value) =>
             (byte)Math.Clamp((int)(Math.Clamp(value, 0f, 1f) * 255f), 0, 255);
 
-        private static void Check(string name, bool passed) => Check(name, () => passed);
 
-        private static void Check(string name, Func<bool> check)
-        {
-            try
-            {
-                if (check())
-                {
-                    passed++;
-                    Console.WriteLine($"  PASS  {name}");
-                }
-                else
-                {
-                    failed++;
-                    Console.WriteLine($"  FAIL  {name}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name} ({ex.GetType().Name}: {ex.Message})");
-            }
-        }
 
-        private static string GetString(string[] args, string name, string fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
-        }
-
-        private static int GetInt(string[] args, string name, int fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            return index >= 0 && index + 1 < args.Length &&
-                   int.TryParse(args[index + 1], out int value) ? value : fallback;
-        }
     }
 }

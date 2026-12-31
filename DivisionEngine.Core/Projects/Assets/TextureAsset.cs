@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -19,8 +19,6 @@ namespace DivisionEngine.Projects.Assets
     public class TextureAsset(AssetMetadata metadata) : Asset(metadata)
     {
         // Import settings (populated from metadata during LoadAsync)
-        public TextureSampling Sampling { get; private set; } = TextureSampling.Bilinear;
-        public TextureDimension Dimension { get; private set; } = TextureDimension.Texture2D;
         public int MaxMipmap { get; private set; } = 12;
         public CubemapLayout CubemapLayout { get; private set; } = CubemapLayout.None;
 
@@ -36,17 +34,6 @@ namespace DivisionEngine.Projects.Assets
             {
                 Dictionary<string, object> props = Metadata.CustomProperties ?? [];
 
-                if (props.TryGetValue("Sampling", out object? s))
-                    Sampling = Enum.TryParse(s.ToString(), out TextureSampling samp) ? samp : TextureSampling.Bilinear;
-
-                if (props.TryGetValue("TextureType", out object? t))
-                    Dimension = t.ToString() switch
-                    {
-                        "Texture3D" => TextureDimension.Texture3D,
-                        "Cubemap" => TextureDimension.Cubemap,
-                        _ => TextureDimension.Texture2D
-                    };
-
                 if (props.TryGetValue("MaxMipmap", out object? m) && int.TryParse(m.ToString(), out int mip))
                     MaxMipmap = math.clamp(mip, 0, 16);
 
@@ -54,8 +41,9 @@ namespace DivisionEngine.Projects.Assets
                     Enum.TryParse(layoutObj.ToString(), out CubemapLayout layout))
                     CubemapLayout = layout;
 
-                // Force no mips for cubemaps
-                if (Dimension == TextureDimension.Cubemap) MaxMipmap = 1;
+                // No mip chain for a cubemap layout (the HDRI sampler reads face/atlas
+                // layouts directly; the old Cubemap texture type forced the same setting).
+                if (CubemapLayout != CubemapLayout.None) MaxMipmap = 1;
 
                 IsLoaded = true;
                 return Task.FromResult(true);

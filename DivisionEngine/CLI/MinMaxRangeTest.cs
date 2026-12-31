@@ -20,6 +20,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -30,16 +32,14 @@ namespace DivisionEngine.Editor
     /// </summary>
     internal static class MinMaxRangeTest
     {
-        private static int passed;
-        private static int failed;
         private static PropertiesWindow? owner;
         private static string artifactDirectory = string.Empty;
 
         /// <summary>Runs every range-slider check. Exits 1 when any check fails.</summary>
         public static bool Run(string[] args)
         {
-            passed = 0;
-            failed = 0;
+            CliArgs.Validate(args, new[] { "--ui", "--out" });
+            CliChecks.Reset();
             artifactDirectory = GetString(args, "--out",
                 Path.Combine(System.Environment.CurrentDirectory, "artifacts", "minmax-range"));
 
@@ -62,38 +62,16 @@ namespace DivisionEngine.Editor
             if (HasFlag(args, "--ui"))
                 Check($"Properties window renders to {artifactDirectory}", PropertiesWindowRenders);
             else
-                Console.WriteLine("  SKIP  Properties window render (pass --ui)");
+                CliChecks.Skip("Properties window render", "pass --ui");
 
             Console.WriteLine();
-            Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed}}}");
-            Console.WriteLine(failed == 0 ? "minmaxtest: PASS" : "minmaxtest: FAIL");
+            Console.WriteLine(CliChecks.Json(includeSkipped: true));
+            Console.WriteLine(CliChecks.Failed == 0 ? "minmaxtest: PASS" : "minmaxtest: FAIL");
 
-            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
-        private static void Check(string name, Func<(bool Success, string? Detail)> test)
-        {
-            try
-            {
-                (bool success, string? detail) = test();
-                if (success)
-                {
-                    passed++;
-                    Console.WriteLine($"  PASS  {name}");
-                }
-                else
-                {
-                    failed++;
-                    Console.WriteLine($"  FAIL  {name}: {detail ?? "no detail"}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name}: {ex.GetType().Name}: {ex.Message}");
-            }
-        }
 
         private static (bool, string?) Condition(bool condition, string message) =>
             condition ? (true, null) : (false, message);
@@ -599,13 +577,7 @@ namespace DivisionEngine.Editor
             bitmap.Save(stream, PngBitmapEncoderOptions.Default);
         }
 
-        private static string GetString(string[] args, string name, string fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
-        }
 
-        private static bool HasFlag(string[] args, string name) => Array.IndexOf(args, name) >= 0;
 
         private sealed class RangeProbe : IComponent
         {

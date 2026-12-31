@@ -56,10 +56,4 @@
     <PackageReference Include="System.Management" Version="11.0.1" />
   </ItemGroup>
 
-
-  <ItemGroup>
-    <Folder Include="Components\SDFs\Domains\" />
-    <Folder Include="Components\SDFs\Warps\" />
-  </ItemGroup>
-
 </Project>

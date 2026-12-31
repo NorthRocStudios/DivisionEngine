@@ -89,6 +89,44 @@ jobs:
               throw "Headless CLI checks failed: $($failed -join ', ')"
           }
 
+          # GPU-free headless checks verified not to construct a RenderPipeline or a D3D12
+          # device: project/world state, animation model, property fields, environment
+          # texture-drop lookup, script compilation and the welcome panel. Rendering scenes
+          # stay manual because hosted runners have no hardware GPU.
+          $gpuFreeChecks = @(
+              'worldtest', 'animationtest', 'minmaxtest', 'propertiestest',
+              'environmentdroptest', 'scripttest', 'welcometest'
+          )
+          foreach ($command in $gpuFreeChecks) {
+              $stdout = Join-Path $logDir "$command.log"
+              $stderr = Join-Path $logDir "$command.err"
+              Write-Host "::group::--cli $command"
+
+              # The editor is a WinExe. Start-Process -Wait keeps this step blocked
+              # until the check finishes and gives us its real exit code.
+              $process = Start-Process -FilePath $exe `
+                  -ArgumentList @('--cli', $command) `
+                  -WorkingDirectory $workspace `
+                  -Wait -NoNewWindow -PassThru `
+                  -RedirectStandardOutput $stdout `
+                  -RedirectStandardError $stderr
+
+              if (Test-Path -LiteralPath $stdout) { Get-Content -LiteralPath $stdout }
+              if ((Test-Path -LiteralPath $stderr) -and (Get-Item -LiteralPath $stderr).Length -gt 0) {
+                  Get-Content -LiteralPath $stderr
+              }
+              Write-Host '::endgroup::'
+
+              if ($process.ExitCode -ne 0) {
+                  Write-Host "::error title=Headless check failed::$command exited with code $($process.ExitCode)."
+                  $failed += "$command ($($process.ExitCode))"
+              }
+          }
+
+          if ($failed.Count -gt 0) {
+              throw "GPU-free CLI checks failed: $($failed -join ', ')"
+          }
+
       - name: Upload failure logs
         if: failure()
         uses: actions/upload-artifact@v7

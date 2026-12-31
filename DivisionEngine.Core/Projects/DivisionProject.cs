@@ -6,6 +6,7 @@
 // for full license terms.
 //
 using DivisionEngine.Animations;
+using System.Text.Json.Serialization;
 
 namespace DivisionEngine.Projects
 {
@@ -14,6 +15,15 @@ namespace DivisionEngine.Projects
     /// </summary>
     public class DivisionProject
     {
+        /// <summary>Current on-disk project format version written by this build.</summary>
+        public const int CurrentFormatVersion = 1;
+
+        /// <summary>
+        /// On-disk format version. Missing or 0 means the project was written before
+        /// format versioning and is treated as an old-format project for one-time migrations.
+        /// </summary>
+        public int FormatVersion { get; set; }
+
         public string Name { get; set; }
         public string Version { get; set; }
         public DateTime LastSaved { get; set; }
@@ -59,6 +69,7 @@ namespace DivisionEngine.Projects
 
         public DivisionProject(string name)
         {
+            FormatVersion = CurrentFormatVersion;
             Name = name;
             Version = "1.0.0";
             LastSaved = DateTime.Now;
@@ -225,6 +236,15 @@ namespace DivisionEngine.Projects
         /// </summary>
         public string? LockTargetName { get; set; }
 
+        /// <summary>
+        /// Identifier of the world that owns a locked entity: the world asset's GUID when
+        /// known, otherwise its project-relative file path. Null for asset locks and for
+        /// layouts written before locks carried their world; those fall back to the active
+        /// world when restored. Optional so older layouts keep loading unchanged.
+        /// </summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? LockWorldId { get; set; }
+
         /// <summary>Creates a deep copy of this state.</summary>
         public EditorWindowStateData Clone() => new()
         {
@@ -234,6 +254,7 @@ namespace DivisionEngine.Projects
             LockKind = LockKind,
             LockTargetId = LockTargetId,
             LockTargetName = LockTargetName,
+            LockWorldId = LockWorldId,
         };
     }
 

@@ -589,33 +589,35 @@ namespace DivisionEngine
             return blend / math.max(blend.x + blend.y + blend.z, EPSILON);
         }
 
-        private float4 SampleTriplanarMip(int textureId, float3 localPos, float3 blend, float scale, float mipLevel, float4 fallback)
+        private float4 SampleTriplanarMip(int textureId, float3 localPos, float3 blend, float scale,
+            float2 uvOffset, float mipLevel, float4 fallback)
         {
-            float4 colX = SampleTextureTrilinear(textureId, localPos.yz * scale, mipLevel, fallback);
-            float4 colY = SampleTextureTrilinear(textureId, localPos.xz * scale, mipLevel, fallback);
-            float4 colZ = SampleTextureTrilinear(textureId, localPos.xy * scale, mipLevel, fallback);
+            float4 colX = SampleTextureTrilinear(textureId, localPos.yz * scale + uvOffset, mipLevel, fallback);
+            float4 colY = SampleTextureTrilinear(textureId, localPos.xz * scale + uvOffset, mipLevel, fallback);
+            float4 colZ = SampleTextureTrilinear(textureId, localPos.xy * scale + uvOffset, mipLevel, fallback);
             return colX * blend.x + colY * blend.y + colZ * blend.z;
         }
 
-        private float SampleTriplanarScalarMip(int textureId, float3 localPos, float3 blend, float scale, float mipLevel, float fallback)
+        private float SampleTriplanarScalarMip(int textureId, float3 localPos, float3 blend, float scale,
+            float2 uvOffset, float mipLevel, float fallback)
         {
-            return SampleTriplanarMip(textureId, localPos, blend, scale, mipLevel, fallback * new float4(1f)).r;
+            return SampleTriplanarMip(textureId, localPos, blend, scale, uvOffset, mipLevel, fallback * new float4(1f)).r;
         }
 
         /// <summary>
         /// Triplanar normal map sample with mipmapping.
         /// </summary>
         private float3 SampleNormalTriplanarMip(int textureId, float3 localPos, float3 localNormal, float3 blend,
-            float scale, float strength, float mipLevel)
+            float scale, float2 uvOffset, float strength, float mipLevel)
         {
             if (textureId < 0) return localNormal;
 
             float4 flat = new float4(0.5f, 0.5f, 1f, 1f);
 
             // Use trilinear/mipmapped sampling for each axis
-            float4 mapX = SampleTextureTrilinear(textureId, localPos.yz * scale, mipLevel, flat);
-            float4 mapY = SampleTextureTrilinear(textureId, localPos.xz * scale, mipLevel, flat);
-            float4 mapZ = SampleTextureTrilinear(textureId, localPos.xy * scale, mipLevel, flat);
+            float4 mapX = SampleTextureTrilinear(textureId, localPos.yz * scale + uvOffset, mipLevel, flat);
+            float4 mapY = SampleTextureTrilinear(textureId, localPos.xz * scale + uvOffset, mipLevel, flat);
+            float4 mapZ = SampleTextureTrilinear(textureId, localPos.xy * scale + uvOffset, mipLevel, flat);
 
             float3 tX = new float3((mapX.r * 2f - 1f) * strength, (mapX.g * 2f - 1f) * strength, mapX.b);
             float3 tY = new float3((mapY.r * 2f - 1f) * strength, (mapY.g * 2f - 1f) * strength, mapY.b);
@@ -1736,6 +1738,12 @@ namespace DivisionEngine
             result.aoValues = new float3(
                 sdf.aoValues.x * math.clamp(material.Occlusion, 0f, 1f),
                 sdf.aoValues.y, sdf.aoValues.z);
+            // DSDF emission is carried in the DTO colour/strength pair (matching the preview's
+            // Emission.rgb * EmissionStrength). The bound DSDF material replaces any fallback
+            // SDFMaterial emissive map, so clear the texture id to keep the two from stacking.
+            result.emissionColor = material.Emission.rgb;
+            result.emissionStrength = material.EmissionStrength;
+            result.emissionTexMetaID = -1;
             if (result.hasRefraction == 1 && material.Transmission > 0.001f)
             {
                 result.absorptionColor = material.AbsorptionColor;
@@ -3598,6 +3606,7 @@ namespace DivisionEngine
 
             // Cone tangent to the emitter's bounding sphere: the sphere's radius for a
             // spherical light, the rectangle's half diagonal for a rectangular one.
+            // tMax is the distance from the receiver to the tangent point on that sphere.
             float emitterRadius = isRect ? math.length(halfExtent) : math.max(light.radius, EPSILON);
             float3 origin = hitPoint + finalNormal * shadowBias;
             float tMax = math.sqrt(math.max(centerDistance * centerDistance - emitterRadius * emitterRadius, EPSILON));
@@ -3605,9 +3614,26 @@ namespace DivisionEngine
             float m = 1f;
             int occluderObject = -1;
             float occluderT = 0f;
-            if (traceShadows && centerDistance > emitterRadius * 1.01f)
-                m = MinimalTangentCone(origin, axisDir, emitterRadius / tMax, tMax, light.epsilon,
-                    excludeID, out occluderObject, out occluderT);
+            if (traceShadows)
+            {
+                if (centerDistance > emitterRadius * 1.01f)
+                {
+                    m = MinimalTangentCone(origin, axisDir, emitterRadius / tMax, tMax, light.epsilon,
+                        excludeID, out occluderObject, out occluderT);
+                }
+                else
+                {
+                    // The receiver is inside the emitter's bounding sphere, so no tangent cone
+                    // exists. A rectangular emitter can still be shadowed here: a receiver may
+                    // be outside the rectangle but inside its half-diagonal bounding sphere.
+                    // March a zero-width cone (a shadow ray) to the light centre instead. With
+                    // tanAlpha0 = 0 the relative radius is f / EPSILON, so a caster on the axis
+                    // drives m to -1 and the light is blocked; the rectangle path then tests
+                    // its samples against that occluder's plane proxy as usual.
+                    m = MinimalTangentCone(origin, axisDir, 0f, centerDistance, light.epsilon,
+                        excludeID, out occluderObject, out occluderT);
+                }
+            }
 
             if (!isRect)
             {
@@ -3691,37 +3717,56 @@ namespace DivisionEngine
         private void SampleSurfaceMaterial(
             float3 hitPoint, float3 geoNormal, SDFObjectDTO sdf, float depth,
             out float3 localPos, out float3 blend, out float3 albedo,
-            out float metallic, out float roughness, out float3 finalNormal)
+            out float metallic, out float roughness, out float3 finalNormal, out float3 emission)
         {
             localPos = ShaderMath.WorldToLocalPoint(hitPoint, sdf.position, sdf.rotation, sdf.scaling);
             float3 localGeoNormal = WorldNormalToLocal(geoNormal, sdf);
+            // DSDF materials carry their emission colour/strength in the DTO; regular
+            // materials have a black emissionColor and sample the emissive map below.
+            float3 materialEmission = sdf.emissionColor * sdf.emissionStrength;
             // Most objects, including all three objects in the default world, have no
             // texture maps. Triplanar weights are expensive (three vector powers) and
             // every sample helper would immediately return its fallback, so take the
             // untextured material straight from the DTO. The normal round-trip is kept
             // identical to the untextured normal-map path.
             if (sdf.albedoTexMetaID < 0 && sdf.normalTexMetaID < 0 &&
-                sdf.roughTexMetaID < 0 && sdf.metalTexMetaID < 0)
+                sdf.roughTexMetaID < 0 && sdf.metalTexMetaID < 0 && sdf.emissionTexMetaID < 0)
             {
                 blend = new float3(0f);
                 albedo = sdf.color.rgb;
                 metallic = sdf.metallic;
                 roughness = math.max(sdf.roughness, 0.045f);
                 finalNormal = LocalNormalToWorld(localGeoNormal, sdf);
+                emission = materialEmission;
                 return;
             }
             blend = TriplanarWeights(localGeoNormal, sdf.triplanarBlend);
             float scale = math.rcp(math.max(sdf.texTilingOffset.x, EPSILON));
+            float2 uvOffset = sdf.texTilingOffset.zw;
 
             float mipLevel = 0f;
-            if (sdf.albedoTexMetaID >= 0)
-                mipLevel = EstimateMipLevel(depth, scale, textureMetadata[sdf.albedoTexMetaID].resolution);
+            // Mip selection follows the albedo map when present; an emission-only material
+            // falls back to the emissive map so it does not sample at full resolution forever.
+            int primaryTex = sdf.albedoTexMetaID >= 0 ? sdf.albedoTexMetaID : sdf.emissionTexMetaID;
+            if (primaryTex >= 0)
+                mipLevel = EstimateMipLevel(depth, scale, textureMetadata[primaryTex].resolution);
 
-            albedo = SampleTriplanarMip(sdf.albedoTexMetaID, localPos, blend, scale, mipLevel, sdf.color).rgb;
-            metallic = SampleTriplanarScalarMip(sdf.metalTexMetaID, localPos, blend, scale, mipLevel, sdf.metallic);
-            roughness = math.max(SampleTriplanarScalarMip(sdf.roughTexMetaID, localPos, blend, scale, mipLevel, sdf.roughness), 0.045f);
+            albedo = SampleTriplanarMip(sdf.albedoTexMetaID, localPos, blend, scale, uvOffset, mipLevel, sdf.color).rgb;
+            metallic = SampleTriplanarScalarMip(sdf.metalTexMetaID, localPos, blend, scale, uvOffset, mipLevel, sdf.metallic);
+            roughness = math.max(SampleTriplanarScalarMip(sdf.roughTexMetaID, localPos, blend, scale, uvOffset, mipLevel, sdf.roughness), 0.045f);
 
-            float3 localFinalNormal = SampleNormalTriplanarMip(sdf.normalTexMetaID, localPos, localGeoNormal, blend, scale, sdf.normalStrength, mipLevel);
+            // Same emission semantics as the DSDF previews: rgb * strength, and a zero
+            // strength or black colour contributes nothing. A regular material's emission
+            // comes from its emissive map; DSDF materials use materialEmission above.
+            emission = materialEmission;
+            if (sdf.emissionTexMetaID >= 0)
+            {
+                float4 emissive = SampleTriplanarMip(sdf.emissionTexMetaID, localPos, blend, scale, uvOffset,
+                    mipLevel, new float4(0f, 0f, 0f, 1f));
+                emission += emissive.rgb * sdf.emissionStrength;
+            }
+
+            float3 localFinalNormal = SampleNormalTriplanarMip(sdf.normalTexMetaID, localPos, localGeoNormal, blend, scale, uvOffset, sdf.normalStrength, mipLevel);
             finalNormal = LocalNormalToWorld(localFinalNormal, sdf);
         }
 
@@ -4637,6 +4682,7 @@ namespace DivisionEngine
             float metallic;
             float roughness;
             float terrainAO = 1f;
+            float3 emission = new float3(0f);
 
             if (sdf.type == 9 && sdf.terrainDataIndex >= 0 && sdf.terrainDataIndex < terrainMetadata.Length)
             {
@@ -4657,7 +4703,7 @@ namespace DivisionEngine
                     : FastNormalSingleObject(hitPoint, sdf);
                 if (math.dot(normal, rayDir) > 0f) normal = -normal;
                 SampleSurfaceMaterial(hitPoint, normal, sdf, viewDistance,
-                    out _, out _, out albedo, out metallic, out roughness, out finalNormal);
+                    out _, out _, out albedo, out metallic, out roughness, out finalNormal, out emission);
             }
 
             float aoValue = CalculateAmbientOcclusion(sdf, hitPoint, normal, terrainAO);
@@ -4678,7 +4724,8 @@ namespace DivisionEngine
             float3 directLight = CalculateLighting(hitPoint, normal, finalNormal, -rayDir,
                 new int2(sdf.shadowEffects.x, 0), sdf.shadowType, sdf.specular, sdf.reflectance, albedo, metallic, roughAlpha,
                 sdf.entityID, shadowBias, new int2(0, 0));
-            return ambientBase * aoValue + directLight;
+            // Emission is self-issued radiance, so it bypasses AO, shadows and Fresnel.
+            return ambientBase * aoValue + directLight + emission;
         }
 
         /// <summary>
@@ -4695,11 +4742,13 @@ namespace DivisionEngine
         /// <param name="metallic">Surface metallic.</param>
         /// <param name="roughness">Surface roughness.</param>
         /// <param name="terrainAO">Terrain self-occlusion (1 for non-terrain).</param>
+        /// <param name="emission">Self-emitted radiance (DSDF emission colour * strength and/or sampled emissive map).</param>
         private void ShadeHit(SDFObjectDTO sdf, float3 hitPoint, float3 rayDir, float depth,
             out float3 normal, out float3 finalNormal, out float3 albedo, out float metallic,
-            out float roughness, out float terrainAO)
+            out float roughness, out float terrainAO, out float3 emission)
         {
             terrainAO = 1f;
+            emission = new float3(0f);
             if (sdf.type == 9 && sdf.terrainDataIndex >= 0 && sdf.terrainDataIndex < terrainMetadata.Length)
             {
                 // Terrain reads its height field once and derives both the normal
@@ -4721,7 +4770,7 @@ namespace DivisionEngine
                     : FastNormalSingleObject(hitPoint, sdf);
                 if (math.dot(normal, rayDir) > 0f) normal = -normal;
                 SampleSurfaceMaterial(hitPoint, normal, sdf, depth,
-                    out _, out _, out albedo, out metallic, out roughness, out finalNormal);
+                    out _, out _, out albedo, out metallic, out roughness, out finalNormal, out emission);
             }
         }
 
@@ -4900,8 +4949,6 @@ namespace DivisionEngine
             out int primaryFlags, out float reflectionWeight, out float3 hitPosition,
             out int hitObjectIndex, out uint hitEntityId)
         {
-            float3 surfaceColor = new float3(0f);
-            float3 firstHitLighting = new float3(0f);
             float3 viewDir = -rayDir;
             outputNormal = new float3(0f);
             totalDist = 0f;
@@ -4932,7 +4979,8 @@ namespace DivisionEngine
             SDFObjectDTO sdf = sdfObjects[closestObjIndex];
             sdf = ResolveDsdfMaterial(sdf, hitPoint);
             ShadeHit(sdf, hitPoint, rayDir, depth, out float3 normal, out float3 finalNormal,
-                out float3 albedo, out float metallic, out float roughness, out float terrainAO);
+                out float3 albedo, out float metallic, out float roughness, out float terrainAO,
+                out float3 emission);
             float roughAlpha = roughness * roughness;
             float cosTheta = math.max(math.dot(normal, viewDir), 0f);
 
@@ -4970,8 +5018,10 @@ namespace DivisionEngine
             // the penumbra (a lighter area outside the shadow). It also let ambient exceed 1.
             float3 ambientLight = ambientBase * aoValue;
 
-            surfaceColor = directLight;
-            firstHitLighting += ambientLight + directLight;
+            // Direct light is added exactly once here. Glass/refractive surfaces scale the
+            // same ambient + direct total by Fresnel below; the reflection and refraction
+            // kernels add their own light from the G-buffer.
+            float3 firstHitLighting = ambientLight + directLight;
 
             // Reflection bookkeeping. The reflection kernel re-derives the lobe from the
             // G-buffer, so this only records the weight the denoiser uses and whether a
@@ -4999,10 +5049,12 @@ namespace DivisionEngine
                 }
             }
 
-            // surfaceColor is the direct light at the first hit; the engine has always
-            // added it a second time at the end for non-refractive surfaces.
             if (isRefractive) baseColor = firstHitLighting * fresnel;
-            else baseColor = firstHitLighting + surfaceColor;
+            else baseColor = firstHitLighting;
+            // Emission is added once on every primary hit, unscaled by AO or Fresnel: it is
+            // radiance the surface emits, not light it receives. The reflection/refraction
+            // kernels handle emission of the surfaces they hit.
+            baseColor += emission;
 
 
             return baseColor;
@@ -5074,7 +5126,7 @@ namespace DivisionEngine
             else
             {
                 SampleSurfaceMaterial(hitPoint, normal, sdf, depth,
-                    out _, out _, out albedo, out metallic, out roughness, out finalNormal);
+                    out _, out _, out albedo, out metallic, out roughness, out finalNormal, out _);
             }
 
             if (math.dot(normal, rayDir) > 0f) normal = -normal;
@@ -5199,14 +5251,22 @@ namespace DivisionEngine
                 SDFObjectDTO hitSdf = sdfObjects[closestObjIndex];
                 hitSdf = ResolveDsdfMaterial(hitSdf, bounceHit);
                 ShadeHit(hitSdf, bounceHit, rayDir, bounceDepth, out float3 hitNormal, out float3 hitFinalNormal,
-                    out float3 hitAlbedo, out float hitMetallic, out float hitRoughness, out float hitTerrainAO);
+                    out float3 hitAlbedo, out float hitMetallic, out float hitRoughness, out float hitTerrainAO,
+                    out float3 hitEmission);
                 float hitRoughAlpha = hitRoughness * hitRoughness;
                 float hitShadowBias = hitSdf.type == 9 ? 0.15f : EPSILON * REFLECTION_BIAS;
+                // Reflections.reflectionShadows controls shadow rays for the surfaces seen in
+                // the reflection. When the reflecting object has it off, keep the hit
+                // surface's caster state (x) but clear its receiver bit (y) so reflected
+                // surfaces are shaded without shadow rays; direct lighting is unaffected.
+                int2 reflectionShadowEffects = sdf.reflectionShadows != 0
+                    ? hitSdf.shadowEffects
+                    : new int2(hitSdf.shadowEffects.x, 0);
                 float3 directLight = CalculateLighting(bounceHit, hitNormal, hitFinalNormal, -rayDir,
-                    hitSdf.shadowEffects, hitSdf.shadowType, hitSdf.specular, hitSdf.reflectance,
+                    reflectionShadowEffects, hitSdf.shadowType, hitSdf.specular, hitSdf.reflectance,
                     hitAlbedo, hitMetallic, hitRoughAlpha, hitSdf.entityID, hitShadowBias, pixel);
 
-                secondaryLighting += contribution * (ambientLight + directLight);
+                secondaryLighting += contribution * (ambientLight + directLight + hitEmission);
 
                 if (hitSdf.hasReflection == 0) break;
                 if (bounce == hitSdf.reflectionMaxBounces - 1) break;
@@ -5519,8 +5579,10 @@ namespace DivisionEngine
             float metallic;
             float roughness;
             float terrainAO;
+            float3 emission;
             ShadeHit(secondarySdf, secondaryPoint, rayDir, secondaryDistance,
-                out secondaryNormal, out finalNormal, out albedo, out metallic, out roughness, out terrainAO);
+                out secondaryNormal, out finalNormal, out albedo, out metallic, out roughness, out terrainAO,
+                out emission);
 
             float aoValue = CalculateAmbientOcclusion(secondarySdf, secondaryPoint, secondaryNormal, terrainAO);
 
@@ -5533,7 +5595,7 @@ namespace DivisionEngine
             // Half of the pixel is taken to lie on each side of the reconstructed edge. The
             // paper refines this with visibility masks; a 50/50 split already reproduces the
             // 4x-SSAA behaviour SER is documented to match.
-            color = ambientLight + directLight;
+            color = ambientLight + directLight + emission;
             weight = 0.5f;
         }
 
@@ -5559,7 +5621,7 @@ namespace DivisionEngine
                 if (math.length(worldData[0].mainLightDir) > 0f)
                 {
                     SampleSurfaceMaterial(hitPoint, normal, sdf, depth,
-                        out _, out _, out float3 albedo, out float metallic, out float roughness, out float3 finalNormal);
+                        out _, out _, out float3 albedo, out float metallic, out float roughness, out float3 finalNormal, out _);
                     float roughAlpha = roughness * roughness;
 
                     float NoL = math.max(math.dot(finalNormal, worldData[0].mainLightDir), 0f);

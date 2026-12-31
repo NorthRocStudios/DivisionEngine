@@ -6,7 +6,7 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
-// `DivisionEngine.Editor.exe --cli terrain <command>` - terrain tests, benchmark and capture.
+// `DivisionEngine.Editor.exe --cli terrain <command>` - terrain tests and capture.
 //
 
 using System;
@@ -27,6 +27,8 @@ using DivisionEngine.Rendering.Terrain;
 using DivisionEngine.Systems;
 using SkiaSharp;
 using Environment = DivisionEngine.Components.Environment;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliPng;
 
 namespace DivisionEngine.Editor
 {
@@ -40,7 +42,6 @@ namespace DivisionEngine.Editor
             {
                 switch (command)
                 {
-                    case "bench": return RunBench(args);
                     case "unit": return RunUnit(args);
                     case "gputest": return RunGpuTest(args);
                     case "stream": return RunStream(args);
@@ -87,38 +88,15 @@ namespace DivisionEngine.Editor
                            --terrain-size/height/seed/scale/octaves/curve-power ...
                   glass    Refraction-over-terrain regression
                            --width N --height N --out dir --glass-radius F
-                  bench    CPU chunk-bake benchmark (--chunk N --iterations N)
                   help     Show this message
                 """);
         }
 
         #region options
 
-        private static string GetString(string[] args, string name, string fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
-        }
 
-        private static int GetInt(string[] args, string name, int fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            if (index >= 0 && index + 1 < args.Length &&
-                int.TryParse(args[index + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
-                return value;
-            return fallback;
-        }
 
-        private static float GetFloat(string[] args, string name, float fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            if (index >= 0 && index + 1 < args.Length &&
-                float.TryParse(args[index + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out float value))
-                return value;
-            return fallback;
-        }
 
-        private static bool HasFlag(string[] args, string name) => Array.IndexOf(args, name) >= 0;
 
         private static SDFTerrain MakeTerrain(string[] args)
         {
@@ -682,37 +660,6 @@ namespace DivisionEngine.Editor
 
         #endregion
 
-        #region bench
-
-        private static bool RunBench(string[] args)
-        {
-            int chunk = GetInt(args, "--chunk", 96);
-            int iterations = GetInt(args, "--iterations", 3);
-            SDFTerrain terrain = MakeTerrain(args);
-            TerrainDTO meta = TerrainSystem.CreateMetadata(terrain, default);
-            int stride = chunk + 2;
-
-            // Warm up the JIT.
-            TerrainChunkBaker.BakeChunk(meta, new float2(0f, 0f), 32f, chunk, stride);
-
-            double best = double.MaxValue;
-            for (int i = 0; i < iterations; i++)
-            {
-                System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
-                TerrainChunkBaker.BakeChunk(meta, new float2(i * 32f, 0f), 32f, chunk, stride);
-                watch.Stop();
-                best = System.Math.Min(best, watch.Elapsed.TotalMilliseconds);
-            }
-
-            int texels = stride * stride;
-            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "{{\"chunk\":{0},\"texels\":{1},\"erosion\":{2},\"bestMs\":{3:F2},\"msPerTexel\":{4:F4},\"chunksPerSecond\":{5:F2}}}",
-                chunk, texels, terrain.erosion, best, best / texels, 1000.0 / best));
-            DivisionCLI.SetExitCode(0);
-            return true;
-        }
-
-        #endregion
         #region gputest
 
         private static bool RunGpuTest(string[] args)
@@ -1062,29 +1009,6 @@ namespace DivisionEngine.Editor
 
         private static void WarnIfShaderCacheCold() => DivisionCLI.WarnIfShaderCacheCold();
 
-        private static void SavePng(string path, int width, int height, float4[] pixels)
-        {
-            using SKBitmap bitmap = new(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
-            byte[] bytes = new byte[width * height * 4];
-            for (int y = 0; y < height; y++)
-            {
-                for (int x = 0; x < width; x++)
-                {
-                    float4 p = pixels[(height - 1 - y) * width + x];
-                    int i = (y * width + x) * 4;
-                    bytes[i + 0] = (byte)System.Math.Clamp((int)(p.x * 255f), 0, 255);
-                    bytes[i + 1] = (byte)System.Math.Clamp((int)(p.y * 255f), 0, 255);
-                    bytes[i + 2] = (byte)System.Math.Clamp((int)(p.z * 255f), 0, 255);
-                    bytes[i + 3] = 255;
-                }
-            }
-            System.Runtime.InteropServices.Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-            using SKImage image = SKImage.FromBitmap(bitmap);
-            using SKData data = image.Encode(SKEncodedImageFormat.Png, 95);
-            using FileStream stream = File.Create(path);
-            data.SaveTo(stream);
-        }
 
         #endregion
         #region terrain textures

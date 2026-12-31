@@ -71,9 +71,9 @@
 // 9. Clock/env: oceanTime = worldData.time * oceanTimeScale (seconds; worldData.time
 //    is the frame clock in seconds, so --fixed-frame 32 at 1/60 s is 0.5333 s).
 //    worldData.mainLightDir points TOWARD the sun. Wind exists only as
-//    Environment.windDirection (float2, not normalised), windStrength (0..1) and
-//    windFrequency; there is no TimeOfDay, sunDirection or Wind class. Never hash
-//    time into a state signature.
+//    Environment.windDirection (float2, not normalised) and windStrength (0..1);
+//    there is no TimeOfDay, sunDirection or Wind class. Never hash time into a
+//    state signature.
 // 10. World anchor: oceanLevel is a world-Y datum in metres (default 0).
 // 11. SDF contact: after Execute writes primaryPosition and the bit-6 ocean flag,
 //     SDFShader3D.ExecuteOceanProximity loops the SDF objects once at each adopted hit
@@ -91,6 +91,7 @@
 //
 using DivisionEngine.Components;
 using DivisionEngine.Graphics;
+using DivisionEngine.Systems;
 
 namespace DivisionEngine.Rendering
 {
@@ -195,35 +196,26 @@ namespace DivisionEngine.Rendering
             if (ocean is null || !ocean.oceanEnabled) return false;
             if (CurrentDebugMode != DebugMode.None) return false;
 
-            // The frame's ray camera is whichever Camera is active (SDFRenderSystem reads
-            // cameraOrigin from it). In the editor's editing view that is the dedicated
-            // EditorCamera and the scene Camera's isActive is off (EditorCameraSystem), so
-            // requiring the first post-process camera to be active blocked the editing view.
-            // Check for any enabled active camera instead; CTSS settings still come from
-            // the first post-process camera, the same one the SDF pass uses for enableCtss.
-            if (!HasActiveCamera()) return false;
-            (Camera? camera, _, _) = FindPostProcessCamera();
+            // Use the frame's single camera identity (SDFRenderSystem.SelectFrameCamera). In
+            // the editor's editing view the active EditorCamera supplies the view while the
+            // enabled scene camera supplies the CTSS settings, so requiring the settings
+            // camera itself to be active would block the editing view. ViewIsActive is false
+            // only when no enabled camera is active (the fallback path), matching the old
+            // "missing/inactive camera" gate.
+            SDFRenderSystem.FrameCamera? frame = ResolveFrameCamera();
+            if (frame is not { } camera || !camera.ViewIsActive) return false;
 
-            // Same condition as ctssDebugViewForComposite in RenderFrame, which is
-            // declared after the call site; recompute it here because the gate runs first.
-            if (camera is not null && camera.enableCtss &&
-                (camera.debugCTSS == Camera.AntiAliasingDebugMode.CtssSamples ||
-                 camera.debugCTSS == Camera.AntiAliasingDebugMode.CtssCoverage))
+            // Same condition as ctssDebugView in RenderFrame, which is declared after the
+            // call site; recompute it here because the gate runs first.
+            Camera settingsCamera = camera.SettingsCamera;
+            if (settingsCamera.enableCtss &&
+                (settingsCamera.debugCTSS == Camera.AntiAliasingDebugMode.CtssSamples ||
+                 settingsCamera.debugCTSS == Camera.AntiAliasingDebugMode.CtssCoverage))
                 return false;
 
             if (worldData.skyType != (int)Components.Environment.SkyType.Procedural) return false;
             if (IsOrbitalView(worldData)) return false;
             return true;
-        }
-
-        /// <summary>True when the active world has at least one enabled, active Camera.</summary>
-        private bool HasActiveCamera()
-        {
-            World? world = RenderActiveWorld ?? boundWorld;
-            if (world == null) return false;
-            foreach ((uint id, Camera camera) in world.QueryData<Camera>())
-                if (world.IsEntityEnabled(id) && camera.isActive) return true;
-            return false;
         }
 
         /// <summary>
@@ -251,6 +243,37 @@ namespace DivisionEngine.Rendering
             oceanFoamInputWriteDummy?.Dispose();
             oceanFoamInputWriteDummy = null;
             DisposeOceanSeascapeResources();
+        }
+
+        /// <summary>
+        /// Releases the full-resolution ocean targets while the ocean is off or its
+        /// OceanSettings component is gone, keeping only the small 1x1 stand-ins and dummies.
+        /// Mirrors the denoiser's ReleaseDenoiseTargets(): the next ocean-enabled frame
+        /// reallocates on demand, so toggling the ocean off does not retain snapshots, foam
+        /// inputs, the proximity target or the FFT/foam-history targets for the session.
+        /// </summary>
+        private void ReleaseOceanIdleTargets()
+        {
+            oceanDepthBeforeTex?.Dispose();
+            oceanDepthBeforeTex = null;
+            oceanColorBeforeTex?.Dispose();
+            oceanColorBeforeTex = null;
+            oceanMaterialBeforeTex?.Dispose();
+            oceanMaterialBeforeTex = null;
+            oceanProximityTex?.Dispose();
+            oceanProximityTex = null;
+            oceanFoamInputTexA?.Dispose();
+            oceanFoamInputTexA = null;
+            oceanFoamInputTexB?.Dispose();
+            oceanFoamInputTexB = null;
+            // FFT cascades/scratch and the persistent foam history are full-resolution too;
+            // the tiny dummy buffers and the foam dummy survive for state-off bindings.
+            DisposeOceanSpectrumResources();
+            ReleaseOceanFoamState();
+            oceanSpectrumSetup = null;
+            oceanSpectrumSetupReady = false;
+            oceanSpectrumSetupSignature = 0;
+            oceanSpectrumFallbackLogged = false;
         }
 
         /// <summary>

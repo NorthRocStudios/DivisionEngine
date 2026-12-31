@@ -12,6 +12,7 @@ using DivisionEngine.Input;
 using DivisionEngine.MathLib;
 using DivisionEngine.MathUtilities;
 using DivisionEngine.Rendering;
+using DivisionEngine.Systems;
 using System;
 
 namespace DivisionEngine.Editor.Systems
@@ -34,6 +35,16 @@ namespace DivisionEngine.Editor.Systems
         // Last pointer position the hover picking data was requested for.
         private static int lastHoverPixelX = -1;
         private static int lastHoverPixelY = -1;
+
+        // A mouse press is resolved only against a readback requested at the press: the
+        // click is pending until that readback is fresh for the latest completed frame, so a
+        // handle drag never starts from a stale handle/icon map. clickHandled keeps one press
+        // from being re-evaluated every tick while the button stays down.
+        private static bool pendingClick;
+        private static bool clickHandled;
+        private static int pendingClickToken;
+        private static int pendingClickPixelX;
+        private static int pendingClickPixelY;
 
         // Translation state
         private static float3 currentPosition;
@@ -174,27 +185,60 @@ namespace DivisionEngine.Editor.Systems
 
             // Start dragging
             bool mouseDown = InputSystem.IsMousePressed(MouseCode.Left);
-            if (mouseDown && !IsDragging)
+            if (!mouseDown)
             {
-                // Make sure the click is picked against a readback that includes the
-                // current frame (one frame of latency at most, not a stale buffer).
-                RenderPipeline.Instance!.RequestIdReadback();
+                clickHandled = false;
+                pendingClick = false;
+            }
 
-                // Icons are drawn above the gizmo and are selectable; don't start a
-                // transform drag through one. EntitySelectionSystem turns the click
-                // into the selection once the readback is current.
-                if (RenderPipeline.Instance.HasIdReadback &&
-                    pixelX >= 0 && pixelX < width && pixelY >= 0 && pixelY < height &&
-                    RenderPipeline.Instance.TryGetIconAtPosition(pixelX, pixelY, out _))
-                    return;
-
-                uint handleId = 0;
+            bool startDragNow = false;
+            uint handleId = 0;
+            if (pendingClick)
+            {
+                int clickX = pendingClickPixelX;
+                int clickY = pendingClickPixelY;
+                if (clickX < 0 || clickX >= width || clickY < 0 || clickY >= height)
+                {
+                    pendingClick = false;
+                }
+                else if (RenderPipeline.Instance!.TryPickPixel(clickX, clickY, pendingClickToken,
+                        out RenderPipeline.IdPick pick))
+                {
+                    pendingClick = false;
+                    // Icons are drawn above the gizmo and are selectable; don't start a
+                    // transform drag through one. EntitySelectionSystem turns the click into
+                    // the selection from the same fresh readback.
+                    if (!pick.IconHit && pick.HandleId > 0)
+                    {
+                        handleId = pick.HandleId;
+                        startDragNow = true;
+                    }
+                }
+                else if (mouseDown)
+                {
+                    // A later frame superseded the requested readback before the UI thread
+                    // observed it; ask again so the pending click still resolves fresh.
+                    pendingClickToken = RenderPipeline.Instance!.RequestIdReadback();
+                }
+            }
+            else if (mouseDown && !IsDragging && !clickHandled)
+            {
+                // Resolve the press against a readback requested now; never pick handles or
+                // icons from an older frame. clickHandled keeps one click to one resolution.
+                clickHandled = true;
                 if (pixelX >= 0 && pixelX < width && pixelY >= 0 && pixelY < height)
-                    handleId = RenderPipeline.Instance.GetHandleAtPosition(pixelX, pixelY);
+                {
+                    pendingClick = true;
+                    pendingClickPixelX = pixelX;
+                    pendingClickPixelY = pixelY;
+                    pendingClickToken = RenderPipeline.Instance!.RequestIdReadback();
+                }
+            }
 
+            if (startDragNow)
+            {
                 // Get camera data first (needed for all operations)
-                Transform? camTransform = GetMainCamera();
-                if (camTransform == null)
+                if (!TryGetFrameCamera(out Transform camTransform, out Camera opticsCamera))
                 {
                     Debug.Error("HandleInteraction: No camera found");
                     return;
@@ -271,7 +315,7 @@ namespace DivisionEngine.Editor.Systems
                     };
 
                     var (planeU, planeV) = GetRingBasis(handleId);
-                    float3 rayDir = GetMouseRayDir(mousePos, camTransform, GetMainCameraComponent());
+                    float3 rayDir = GetMouseRayDir(mousePos, camTransform, opticsCamera);
                     float angle = ComputeRingAngle(cameraPosition, rayDir, entityTransform!.position, rotationAxis, planeU, planeV);
                     if (!float.IsNaN(angle)) lastAngle = angle;
 
@@ -354,11 +398,10 @@ namespace DivisionEngine.Editor.Systems
                     // Rotation
                     else if (selectedHandle >= 8 && selectedHandle <= 10)
                     {
-                        Camera? cam = GetMainCameraComponent();
-                        if (cam != null)
+                        if (TryGetFrameCamera(out Transform viewTransform, out Camera viewOptics))
                         {
                             var (planeU, planeV) = GetRingBasis(selectedHandle);
-                            float3 rayDir = GetMouseRayDir(mousePos, GetMainCamera()!, cam);
+                            float3 rayDir = GetMouseRayDir(mousePos, viewTransform, viewOptics);
                             float currentAngle = ComputeRingAngle(cameraPosition, rayDir, transform.position, rotationAxis, planeU, planeV);
 
                             if (!float.IsNaN(currentAngle))
@@ -486,15 +529,23 @@ namespace DivisionEngine.Editor.Systems
             );
         }
 
-        private static Transform? GetMainCamera()
+        /// <summary>
+        /// The frame's single camera identity: the view transform supplies the ray origin/basis
+        /// and the settings camera supplies the FOV the renderer used. In the editor's editing
+        /// view that pairs the editor camera's view with the previewed scene camera's optics.
+        /// </summary>
+        private static bool TryGetFrameCamera(out Transform viewTransform, out Camera opticsCamera)
         {
             World? world = RenderPipeline.Instance?.RenderActiveWorld ?? WorldManager.CurrentWorld;
-            if (world == null) return null;
-
-            foreach (var (_, transform, camera) in world.QueryData<Transform, Camera>())
-                if (camera.isActive)
-                    return transform;
-            return null;
+            if (SDFRenderSystem.SelectFrameCamera(world) is { } frameCamera)
+            {
+                viewTransform = frameCamera.ViewTransform;
+                opticsCamera = frameCamera.SettingsCamera;
+                return true;
+            }
+            viewTransform = null!;
+            opticsCamera = null!;
+            return false;
         }
 
         private static (float3 u, float3 v) GetRingBasis(uint handleId) => handleId switch
@@ -504,13 +555,6 @@ namespace DivisionEngine.Editor.Systems
             10 => (new float3(1, 0, 0), new float3(0, 1, 0)),
             _ => (new float3(1, 0, 0), new float3(0, 1, 0))
         };
-
-        private static Camera? GetMainCameraComponent()
-        {
-            foreach (var (_, camera) in W.QueryData<Camera>())
-                if (camera.isActive) return camera;
-            return null;
-        }
 
         private static float3 GetMouseRayDir(float2 mousePos, Transform camTransform, Camera? camera)
         {

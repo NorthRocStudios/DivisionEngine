@@ -10,18 +10,19 @@ using System.Globalization;
 using DivisionEngine.Components;
 using DivisionEngine.Rendering.Fluid;
 using Environment = DivisionEngine.Components.Environment;
+using static DivisionEngine.Editor.CliArgs;
 
 namespace DivisionEngine.Editor
 {
     /// <summary>
-    /// Shared <c>--fluid*</c> option handling for shot, bench and gputimings. Strictly
+    /// Shared <c>--fluid*</c> option handling for shot and bench. Strictly
     /// validates the fluid flag namespace, configures the active world's FluidSettings,
     /// applies explicit overrides after any preset/scene choice, and echoes the effective
     /// state on its own <c>fluid:</c> line. Off means no component mutation and no GPU work.
     /// </summary>
     internal static class FluidCli
     {
-        private static readonly string[] AllowedFlags =
+        internal static readonly string[] AllowedFlags =
         [
             "--fluid", "--fluid-scene", "--fluid-quality", "--fluid-at", "--fluid-size",
             "--fluid-debug", "--fluid-paused", "--fluid-seed", "--fluid-reset",
@@ -29,29 +30,7 @@ namespace DivisionEngine.Editor
             "--fluid-iterations", "--fluid-substeps", "--fluid-trace-scale", "--fluid-view-steps", "--fluid-resolution",
         ];
 
-        private static string? GetValue(string[] args, string flag, out bool present)
-        {
-            present = false;
-            string prefix = flag + "=";
-            for (int i = 0; i < args.Length; i++)
-            {
-                if (args[i].Equals(flag, StringComparison.Ordinal))
-                {
-                    present = true;
-                    if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
-                        throw new ArgumentException($"{flag} expects a value.");
-                    return args[i + 1];
-                }
-                if (args[i].StartsWith(prefix, StringComparison.Ordinal))
-                {
-                    present = true;
-                    return args[i].Substring(prefix.Length);
-                }
-            }
-            return null;
-        }
 
-        private static bool HasFlag(string[] args, string flag) => Array.IndexOf(args, flag) >= 0;
 
         private static FluidSettings? FindExistingFluidSettings(World world)
         {

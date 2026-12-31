@@ -90,6 +90,14 @@ namespace DivisionEngine.Serialization
         {
             Type componentType = component.GetType();
             bool isOceanSettings = component is OceanSettings;
+            // New CloudSettings default to the current profile version; an old save that
+            // has no cloudProfileVersion key must still look unmigrated to the load-time
+            // migration (which is the only place the profile rewrite may run).
+            if (component is CloudSettings legacyClouds &&
+                !properties.ContainsKey(nameof(CloudSettings.cloudProfileVersion)))
+            {
+                legacyClouds.cloudProfileVersion = 0;
+            }
             int retiredOceanFields = 0;
             float? legacyWaterOptics = null;
             float4? legacyWaterDeep = null;

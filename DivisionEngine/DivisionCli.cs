@@ -24,6 +24,8 @@ using DivisionEngine.Rendering;
 using DivisionEngine.Rendering.Atmosphere;
 using DivisionEngine.Rendering.Ocean;
 using DivisionEngine.Settings;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliPng;
 
 namespace DivisionEngine.Editor
 {
@@ -94,8 +96,7 @@ namespace DivisionEngine.Editor
         /// <summary>
         /// Warns when the shader cache has no D3D12 <c>.dxil</c> bytecode. Compiling the
         /// raymarch shader takes minutes with DXC, and it happens inside the first rendered
-        /// frame, so a cold run otherwise looks like a hang with no output. Stale D3D11
-        /// <c>.dxbc</c> files do not count as a warm cache and are reported separately.
+        /// frame, so a cold run otherwise looks like a hang with no output.
         /// </summary>
         internal static void WarnIfShaderCacheCold()
         {
@@ -107,21 +108,17 @@ namespace DivisionEngine.Editor
                 return;
             }
 
-            // Same check as the renderer's startup warning: the D3D12 backend only counts
-            // *.dxil, so an old D3D11 *.dxbc cache must not hide a cold D3D12 cache.
-            bool cold = RenderPipeline.IsShaderCacheCold(out bool hasLegacyCache);
+            // Same check as the renderer's startup warning.
+            bool cold = RenderPipeline.IsShaderCacheCold();
 
             if (cold)
                 Console.WriteLine("note: cold shader cache - compiling shaders, the first frame can take " +
                                   "several minutes (this is normal on a fresh checkout or after a shader edit)");
-
-            if (hasLegacyCache)
-                Console.WriteLine("note: legacy D3D11 .dxbc shader cache files are present but ignored by the " +
-                                  "D3D12 backend; delete them or use Edit > Clear Shader Cache to reclaim the space");
         }
 
         internal static bool RunBench(string[] args)
         {
+            CliRenderOptions.ValidateBench(args);
             int width = GetInt(args, "--width", 1280);
             int height = GetInt(args, "--height", 720);
             int frames = GetInt(args, "--frames", 120);
@@ -297,6 +294,7 @@ namespace DivisionEngine.Editor
 
         internal static bool RunShot(string[] args)
         {
+            CliRenderOptions.ValidateShot(args);
             int width = GetInt(args, "--width", 1280);
             int height = GetInt(args, "--height", 720);
             string outPath = GetString(args, "--out", Path.Combine(System.Environment.CurrentDirectory, "artifacts", "shot.png"));
@@ -385,7 +383,7 @@ namespace DivisionEngine.Editor
             // The ocean-fluid scene runs last so its stage/camera/sky win when scene flags combine.
             OceanFluidScenes.Apply(world, args);
 
-            // Same terrain attribution/validation switch as gputimings: keep the default
+            // Terrain attribution/validation switch: keep the default
             // world and camera but switch its terrain to the infinite clipmap.
             if (HasFlag(args, "--terrain-infinite"))
             {
@@ -599,34 +597,6 @@ namespace DivisionEngine.Editor
         /// Writes a frame buffer as a top-down RGBA PNG, creating the output directory.
         /// Shared by the final --out image and the --shot-frames sequence frames.
         /// </summary>
-        private static void SavePng(string path, float4[] pixels, int width, int height)
-        {
-            if (pixels.Length != width * height)
-                throw new InvalidOperationException(
-                    $"Pixels buffer has {pixels.Length} entries, expected {width}x{height}.");
-
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-            using SKBitmap bitmap = new(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
-            byte[] bytes = new byte[width * height * 4];
-            for (int y = 0; y < height; y++)
-            {
-                for (int x = 0; x < width; x++)
-                {
-                    float4 p = pixels[(height - 1 - y) * width + x];
-                    int i = (y * width + x) * 4;
-                    bytes[i + 0] = (byte)System.Math.Clamp((int)(p.x * 255f), 0, 255);
-                    bytes[i + 1] = (byte)System.Math.Clamp((int)(p.y * 255f), 0, 255);
-                    bytes[i + 2] = (byte)System.Math.Clamp((int)(p.z * 255f), 0, 255);
-                    bytes[i + 3] = 255;
-                }
-            }
-            Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
-
-            using SKImage image = SKImage.FromBitmap(bitmap);
-            using SKData data = image.Encode(SKEncodedImageFormat.Png, 90);
-            using FileStream fs = File.Create(path);
-            data.SaveTo(fs);
-        }
 
         /// <summary>
         /// Compares two PNG renders per channel and reports the maximum difference.
@@ -635,6 +605,7 @@ namespace DivisionEngine.Editor
         /// </summary>
         internal static bool RunCompare(string[] args)
         {
+            CliArgs.Validate(args, ["--a", "--b", "--tolerance", "--diff"]);
             string a = GetString(args, "--a", "");
             string b = GetString(args, "--b", "");
             int tolerance = GetInt(args, "--tolerance", 2);
@@ -642,6 +613,8 @@ namespace DivisionEngine.Editor
 
             if (a.Length == 0 || b.Length == 0)
                 throw new ArgumentException("compare requires --a <golden.png> and --b <candidate.png>.");
+            if (tolerance < 0)
+                throw new ArgumentException("--tolerance must be zero or positive.");
 
             using SKBitmap golden = DecodePng(a);
             using SKBitmap candidate = DecodePng(b);
@@ -678,6 +651,7 @@ namespace DivisionEngine.Editor
 
             if (diff is not null)
             {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(diffPath!))!);
                 using SKBitmap diffBitmap = new(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
                 Marshal.Copy(diff, 0, diffBitmap.GetPixels(), diff.Length);
                 using SKImage diffImage = SKImage.FromBitmap(diffBitmap);
@@ -687,8 +661,8 @@ namespace DivisionEngine.Editor
             }
 
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "{{\"golden\":\"{0}\",\"candidate\":\"{1}\",\"width\":{2},\"height\":{3},\"tolerance\":{4},\"maxDiff\":{5},\"badPixels\":{6},\"over8\":{7},\"over32\":{8},\"meanDiff\":{9:F4},\"totalPixels\":{10}}}",
-                a.Replace("\\", "/"), b.Replace("\\", "/"), width, height, tolerance, maxDiff, badPixels,
+                "{{\"golden\":{0},\"candidate\":{1},\"width\":{2},\"height\":{3},\"tolerance\":{4},\"maxDiff\":{5},\"badPixels\":{6},\"over8\":{7},\"over32\":{8},\"meanDiff\":{9:F4},\"totalPixels\":{10}}}",
+                JsonString(a.Replace("\\", "/")), JsonString(b.Replace("\\", "/")), width, height, tolerance, maxDiff, badPixels,
                 over8, over32, totalDiff / (width * height), width * height));
 
             if (badPixels > 0)
@@ -733,48 +707,6 @@ namespace DivisionEngine.Editor
             byte[] bytes = new byte[bitmap.Width * bitmap.Height * 4];
             Marshal.Copy(bitmap.GetPixels(), bytes, 0, bytes.Length);
             return bytes;
-        }
-
-        internal static bool RunSkyProbe()
-        {
-            WorldManager.CreateDefaultWorld(makeCurrent: true);
-            World world = WorldManager.CurrentWorld!;
-            Console.WriteLine("skyprobe for default world:");
-
-            foreach ((uint _, EngineEnvironment environment) in world.QueryData<EngineEnvironment>())
-            {
-                Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                    "  environment: skyType={0} skyIntensity={1:F2} sunIntensity={2:F2} sunColor=({3:F2},{4:F2},{5:F2}) discSize={6:F3} falloff={7:F3} planetR={8:F0} atmosH={9:F0} density={10:F2} exposure={11:F2}",
-                    environment.skyType, environment.skyIntensity, environment.sunIntensity,
-                    environment.sunColor.x, environment.sunColor.y, environment.sunColor.z,
-                    environment.sunDiscSize, environment.sunFalloff, environment.planetRadius,
-                    environment.atmosphereHeight, environment.atmosphereDensity, environment.atmosphereExposure));
-                break;
-            }
-
-            foreach ((uint id, Transform transform) in world.QueryData<Transform>())
-            {
-                if (!world.HasComponent<DirectionalLight>(id)) continue;
-                float3 dir = transform.rotation.RotateVector(new float3(0f, 0f, -1f)).Normalize();
-                Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                    "  sun: entity={0} pos=({1:F2},{2:F2},{3:F2}) mainLightDir=({4:F3},{5:F3},{6:F3})",
-                    id, transform.position.x, transform.position.y, transform.position.z,
-                    dir.x, dir.y, dir.z));
-                break;
-            }
-
-            ExitCode = 0;
-            return true;
-        }
-
-        internal static bool RunInfo()
-        {
-            Console.WriteLine("Division Engine CLI");
-            Console.WriteLine($"Runtime: {System.Environment.Version}");
-            Console.WriteLine($"OS: {System.Environment.OSVersion}");
-            Console.WriteLine($"Project loaded: {ProjectManager.IsCurrentLoaded}");
-            ExitCode = 0;
-            return true;
         }
 
         /// <summary>
@@ -1032,23 +964,15 @@ namespace DivisionEngine.Editor
                     clouds = new CloudSettings();
                     world.AddComponent(environmentEntityId, clouds);
                 }
-                // Old worlds: fill the kind-profile fields from each layer's current kind
-                // without overwriting the tuned legacy fields. Fresh settings are a no-op
-                // because their literals already match the profiles.
-                CloudKindProfiles.EnsureMigrated(clouds);
-                int cloudIndex = Array.IndexOf(args, "--clouds");
-                if (cloudIndex >= 0)
+                string? cloudsText = GetOptionalValueAllowBare(args, "--clouds");
+                if (cloudsText is not null)
                 {
-                    bool enabled = true;
-                    if (cloudIndex + 1 < args.Length && !args[cloudIndex + 1].StartsWith("--"))
+                    bool enabled = cloudsText.Trim().ToLowerInvariant() switch
                     {
-                        enabled = args[cloudIndex + 1].Trim().ToLowerInvariant() switch
-                        {
-                            "on" or "true" or "1" or "yes" => true,
-                            "off" or "false" or "0" or "no" => false,
-                            _ => throw new ArgumentException("--clouds expects on or off."),
-                        };
-                    }
+                        "on" or "true" or "1" or "yes" => true,
+                        "off" or "false" or "0" or "no" => false,
+                        _ => throw new ArgumentException("--clouds expects on or off."),
+                    };
                     clouds.cloudsEnabled = enabled;
                 }
                 if (HasFlag(args, "--no-clouds")) clouds.cloudsEnabled = false;
@@ -1265,17 +1189,6 @@ namespace DivisionEngine.Editor
                 if (cloudHistoryWeightCap is not null)
                     RenderPipeline.CloudHistoryWeightCapOverride = cloudHistoryWeightCap.Value;
 
-                string? cloudSkyLegacy = GetOptionalString(args, "--cloud-sky-legacy");
-                if (cloudSkyLegacy is not null)
-                {
-                    RenderPipeline.CloudSkyLegacyOverride = cloudSkyLegacy.Trim().ToLowerInvariant() switch
-                    {
-                        "1" or "on" or "true" or "yes" => true,
-                        "0" or "off" or "false" or "no" => false,
-                        _ => throw new ArgumentException("--cloud-sky-legacy expects on or off."),
-                    };
-                }
-
                 // Cloud trace resolution scale. 1 = full-res (default); 0.5 traces at
                 // ceil(W*.5) x ceil(H*.5). Resolve stays full-res.
                 float? cloudRes = GetOptionalFloat(args, "--cloud-res");
@@ -1390,7 +1303,7 @@ namespace DivisionEngine.Editor
         /// that is not one of these (or a <c>--flag=value</c> form of one) is rejected so a
         /// misspelled flag cannot silently run with the ocean off.
         /// </summary>
-        private static readonly string[] OceanFlagNames =
+        internal static readonly string[] OceanFlagNames =
         [
             "--ocean", "--no-ocean", "--ocean-quality", "--ocean-seed", "--ocean-level",
             "--ocean-time-scale", "--ocean-wave-scale",
@@ -1434,83 +1347,6 @@ namespace DivisionEngine.Editor
             "--ocean-sun-glitter-strength", "--ocean-sun-glitter-clamp", "--ocean-wind-roughness",
         ];
 
-        /// <summary>
-        /// Ocean flags that were retired with the Seascape generator, Gerstner sets, Detail
-        /// Normals, foam advection, dispersive/Airy layer, Subsurface Scattering, Horizon
-        /// Blend and the 2D wave-shadow march. Old scripts get a targeted error instead of the generic unknown-flag one.
-        /// </summary>
-        private static readonly Dictionary<string, string> RetiredOceanFlags = new(StringComparer.Ordinal)
-        {
-            ["--ocean-wave-source"] = "the wave source is always the spectral FFT field; remove the flag (use --ocean-preset for authoring)",
-            ["--ocean-chop"] = "Seascape chop was retired; use --ocean-spectrum-chop 0..2",
-            ["--ocean-detail-strength"] = "Seascape detail normals were retired; use --ocean-gain-detail 0..4 and --ocean-normal-gain",
-            ["--ocean-detail-scale"] = "Seascape detail normals were retired; use --ocean-gain-detail 0..4 and --ocean-normal-gain",
-            ["--ocean-detail-octaves"] = "Seascape detail normals were retired; use --ocean-gain-detail 0..4 and --ocean-normal-gain",
-            ["--no-ocean-detail"] = "Seascape detail normals were retired; use --ocean-gain-detail 0 (and --ocean-normal-gain 0) to disable spectral detail",
-            ["--ocean-foam-decay"] = "foam advection was retired; stateless fold/crest foam remains",
-            ["--ocean-foam-diffusion"] = "foam advection was retired; stateless fold/crest foam remains",
-            ["--ocean-foam-wind-drift"] = "foam advection was retired; stateless fold/crest foam remains",
-            ["--ocean-foam-orbital"] = "foam advection was retired; stateless fold/crest foam remains",
-            ["--ocean-foam-domain"] = "foam advection was retired; stateless fold/crest foam remains",
-            ["--ocean-foam-inject"] = "foam advection was retired; stateless fold/crest foam remains",
-            ["--ocean-foam-state"] = "the separate Ocean Foam State path was retired; persistence is now part of Crest Foam (use --ocean-foam-fade / --ocean-foam-drift)",
-            ["--no-ocean-foam-state"] = "the separate Ocean Foam State path was retired; disable foam with --ocean-foam 0",
-            ["--ocean-foam-state-coverage"] = "use --ocean-foam-coverage (Sea State coverage target, 0..1)",
-            ["--ocean-foam-state-fade"] = "use --ocean-foam-fade",
-            ["--ocean-foam-state-strength"] = "Crest Foam injection is fixed; use --ocean-foam (master) and --ocean-foam-coverage",
-            ["--ocean-foam-state-flow"] = "use --ocean-foam-drift",
-            ["--ocean-foam-max-distance"] = "foam now renders at every distance; far lace scales with the pixel footprint instead of cutting off",
-            ["--ocean-shore-depth"] = "depth-tested water adoption is always on; remove the flag",
-            ["--no-ocean-shore-depth"] = "depth-tested water adoption is always on; remove the flag",
-            ["--ocean-wave-shadow"] = "wave self-shadows were removed 2026-12-29; trough/lee AO remains the only wave self-shading",
-            ["--ocean-water-optics"] = "Beer-Lambert water optics is always on; remove the flag (tune --ocean-deep-color / --ocean-water-absorption / --ocean-water-scattering / --ocean-shallow-color)",
-            ["--ocean-water-deep-color"] = "the separate water deep colour was retired; use --ocean-deep-color",
-        };
-
-        /// <summary>Returns the retirement hint for a retired ocean flag (including family prefixes).</summary>
-        private static bool TryGetRetiredOceanFlag(string arg, out string hint)
-        {
-            string name = arg;
-            int equals = arg.IndexOf('=');
-            if (equals > 0) name = arg[..equals];
-            if (RetiredOceanFlags.TryGetValue(name, out string? known))
-            {
-                hint = known;
-                return true;
-            }
-            if (name.StartsWith("--ocean-gerstner", StringComparison.Ordinal) ||
-                name.StartsWith("--no-ocean-gerstner", StringComparison.Ordinal))
-            {
-                hint = "Gerstner wave sets were retired; the ocean is the spectral FFT cascade field (use --ocean-preset for authoring)";
-                return true;
-            }
-            if (name.StartsWith("--ocean-foam-advect", StringComparison.Ordinal) ||
-                name.StartsWith("--no-ocean-foam-advect", StringComparison.Ordinal))
-            {
-                hint = "foam advection was retired; stateless fold/crest foam remains";
-                return true;
-            }
-            if (name.StartsWith("--ocean-sim", StringComparison.Ordinal) ||
-                name.StartsWith("--no-ocean-sim", StringComparison.Ordinal))
-            {
-                hint = "the dispersive Airy/eWave residual layer was retired; Ocean Fluid feedback is transported internally";
-                return true;
-            }
-            if (name.StartsWith("--ocean-sss", StringComparison.Ordinal) ||
-                name.StartsWith("--no-ocean-sss", StringComparison.Ordinal))
-            {
-                hint = "Subsurface Scattering was retired";
-                return true;
-            }
-            if (name.StartsWith("--ocean-horizon-blend", StringComparison.Ordinal))
-            {
-                hint = "Horizon Blend was retired";
-                return true;
-            }
-            hint = string.Empty;
-            return false;
-        }
-
         /// <summary>CLI controls for the ocean settings component.</summary>
         private static void ApplyOceanOptions(string[] args)
         {
@@ -1526,10 +1362,6 @@ namespace DivisionEngine.Editor
                 int equals = arg.IndexOf('=');
                 if (equals > 0 && arg.Substring(0, equals) != "--no-ocean" &&
                     Array.IndexOf(OceanFlagNames, arg.Substring(0, equals)) >= 0) continue;
-                // Retired-prefix hints (e.g. --ocean-sss*) run after the allowlist so new
-                // active flags such as --ocean-sss-strength are not mistaken for retired ones.
-                if (TryGetRetiredOceanFlag(arg, out string retiredHint))
-                    throw new ArgumentException($"Ocean flag '{arg}' was retired: {retiredHint}.");
                 throw new ArgumentException(
                     $"Unknown ocean flag '{arg}'. Valid: {string.Join(", ", OceanFlagNames)}");
             }
@@ -1563,7 +1395,7 @@ namespace DivisionEngine.Editor
 
             // Spectral presets are applied before the explicit flags so explicit values win.
             string presetEcho = "none";
-            string? presetText = GetOceanOptionValue(args, "--ocean-preset");
+            string? presetText = GetOptionalString(args, "--ocean-preset");
             if (presetText is not null)
             {
                 string normalizedPreset = OceanWavePresets.Normalize(presetText)
@@ -1572,27 +1404,12 @@ namespace DivisionEngine.Editor
                 presetEcho = normalizedPreset;
             }
 
-            int oceanIndex = Array.IndexOf(args, "--ocean");
-            if (oceanIndex >= 0)
-            {
-                string? oceanValue = null;
-                if (oceanIndex + 1 < args.Length && !args[oceanIndex + 1].StartsWith("--", StringComparison.Ordinal))
-                    oceanValue = args[oceanIndex + 1];
-                ocean.oceanEnabled = ParseOceanToggle("--ocean", oceanValue ?? "on");
-            }
-            else
-            {
-                const string oceanEqualsPrefix = "--ocean=";
-                for (int i = 0; i < args.Length; i++)
-                {
-                    if (!args[i].StartsWith(oceanEqualsPrefix, StringComparison.Ordinal)) continue;
-                    ocean.oceanEnabled = ParseOceanToggle("--ocean", args[i].Substring(oceanEqualsPrefix.Length));
-                    break;
-                }
-            }
+            string? oceanText = GetOptionalValueAllowBare(args, "--ocean");
+            if (oceanText is not null)
+                ocean.oceanEnabled = ParseOceanToggle("--ocean", oceanText);
             if (HasFlag(args, "--no-ocean")) ocean.oceanEnabled = false;
 
-            string? quality = GetOceanOptionValue(args, "--ocean-quality");
+            string? quality = GetOptionalString(args, "--ocean-quality");
             if (quality is not null)
             {
                 ocean.oceanQuality = quality.Trim().ToLowerInvariant() switch
@@ -1604,7 +1421,7 @@ namespace DivisionEngine.Editor
                 };
             }
 
-            string? seedText = GetOceanOptionValue(args, "--ocean-seed");
+            string? seedText = GetOptionalString(args, "--ocean-seed");
             if (seedText is not null)
             {
                 if (!int.TryParse(seedText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int seed))
@@ -1612,29 +1429,29 @@ namespace DivisionEngine.Editor
                 ocean.oceanSeed = System.Math.Clamp(seed, 0, 1000000);
             }
 
-            string? levelText = GetOceanOptionValue(args, "--ocean-level");
+            string? levelText = GetOptionalString(args, "--ocean-level");
             if (levelText is not null)
                 ocean.oceanLevel = ParseOceanFloat("--ocean-level", levelText, -1000f, 1000f);
 
-            string? timeScaleText = GetOceanOptionValue(args, "--ocean-time-scale");
+            string? timeScaleText = GetOptionalString(args, "--ocean-time-scale");
             if (timeScaleText is not null)
                 ocean.oceanTimeScale = ParseOceanFloat("--ocean-time-scale", timeScaleText, 0f, 4f);
 
-            string? waveScaleText = GetOceanOptionValue(args, "--ocean-wave-scale");
+            string? waveScaleText = GetOptionalString(args, "--ocean-wave-scale");
             if (waveScaleText is not null)
                 ocean.oceanWaveScale = ParseOceanFloat("--ocean-wave-scale", waveScaleText, 0f, 4f);
 
-            string? waveHeightText = GetOceanOptionValue(args, "--ocean-wave-height");
+            string? waveHeightText = GetOptionalString(args, "--ocean-wave-height");
             if (waveHeightText is not null)
                 ocean.oceanWaveHeight = ParseOceanFloat("--ocean-wave-height", waveHeightText, 0f, 6f);
 
-            string? windDirectionText = GetOceanOptionValue(args, "--ocean-wind-direction-deg");
+            string? windDirectionText = GetOptionalString(args, "--ocean-wind-direction-deg");
             if (windDirectionText is not null)
                 ocean.oceanWindDirectionDeg = ParseOceanFloat("--ocean-wind-direction-deg", windDirectionText, 0f, 360f);
 
             // Spectral wave authoring. All fields are clamped to their OceanSettings
             // ranges; --ocean-preset above supplies the calibrated starting point.
-            string? spectrumModelText = GetOceanOptionValue(args, "--ocean-spectrum-model");
+            string? spectrumModelText = GetOptionalString(args, "--ocean-spectrum-model");
             if (spectrumModelText is not null)
             {
                 ocean.oceanSpectrumModel = spectrumModelText.Trim().ToLowerInvariant() switch
@@ -1645,60 +1462,60 @@ namespace DivisionEngine.Editor
                     _ => throw new ArgumentException($"--ocean-spectrum-model expects jonswap, pm or phillips, got '{spectrumModelText}'."),
                 };
             }
-            string? fetchText = GetOceanOptionValue(args, "--ocean-fetch-m");
+            string? fetchText = GetOptionalString(args, "--ocean-fetch-m");
             if (fetchText is not null)
                 ocean.oceanFetchM = ParseOceanFloat("--ocean-fetch-m", fetchText, 1000f, 500000f);
-            string? swellHeightText = GetOceanOptionValue(args, "--ocean-swell-height");
+            string? swellHeightText = GetOptionalString(args, "--ocean-swell-height");
             if (swellHeightText is not null)
                 ocean.oceanSwellHeightM = ParseOceanFloat("--ocean-swell-height", swellHeightText, 0f, 6f);
-            string? swellPeriodText = GetOceanOptionValue(args, "--ocean-swell-period");
+            string? swellPeriodText = GetOptionalString(args, "--ocean-swell-period");
             if (swellPeriodText is not null)
                 ocean.oceanSwellPeriodS = ParseOceanFloat("--ocean-swell-period", swellPeriodText, 2f, 30f);
-            string? swellDirectionText = GetOceanOptionValue(args, "--ocean-swell-direction-deg");
+            string? swellDirectionText = GetOptionalString(args, "--ocean-swell-direction-deg");
             if (swellDirectionText is not null)
                 ocean.oceanSwellDirectionDeg = ParseOceanFloat("--ocean-swell-direction-deg", swellDirectionText, 0f, 360f);
-            string? swellSpreadText = GetOceanOptionValue(args, "--ocean-swell-spread-deg");
+            string? swellSpreadText = GetOptionalString(args, "--ocean-swell-spread-deg");
             if (swellSpreadText is not null)
                 ocean.oceanSwellSpreadDeg = ParseOceanFloat("--ocean-swell-spread-deg", swellSpreadText, 5f, 90f);
-            string? alignmentText = GetOceanOptionValue(args, "--ocean-alignment");
+            string? alignmentText = GetOptionalString(args, "--ocean-alignment");
             if (alignmentText is not null)
                 ocean.oceanSpectrumAlignment = ParseOceanFloat("--ocean-alignment", alignmentText, 0f, 1f);
-            string? turbulenceText = GetOceanOptionValue(args, "--ocean-turbulence");
+            string? turbulenceText = GetOptionalString(args, "--ocean-turbulence");
             if (turbulenceText is not null)
                 ocean.oceanSpectrumTurbulence = ParseOceanFloat("--ocean-turbulence", turbulenceText, 0f, 1f);
-            string? spectrumChopText = GetOceanOptionValue(args, "--ocean-spectrum-chop");
+            string? spectrumChopText = GetOptionalString(args, "--ocean-spectrum-chop");
             if (spectrumChopText is not null)
                 ocean.oceanSpectrumChop = ParseOceanFloat("--ocean-spectrum-chop", spectrumChopText, 0f, 2f);
-            string? foldStartText = GetOceanOptionValue(args, "--ocean-fold-start");
+            string? foldStartText = GetOptionalString(args, "--ocean-fold-start");
             if (foldStartText is not null)
                 ocean.oceanSpectrumFoldStart = ParseOceanFloat("--ocean-fold-start", foldStartText, -1f, 1f);
-            string? foldSoftnessText = GetOceanOptionValue(args, "--ocean-fold-softness");
+            string? foldSoftnessText = GetOptionalString(args, "--ocean-fold-softness");
             if (foldSoftnessText is not null)
                 ocean.oceanSpectrumFoldSoftness = ParseOceanFloat("--ocean-fold-softness", foldSoftnessText, 0.01f, 1f);
-            string? foldFoamText = GetOceanOptionValue(args, "--ocean-fold-foam");
+            string? foldFoamText = GetOptionalString(args, "--ocean-fold-foam");
             if (foldFoamText is not null)
                 ocean.oceanSpectrumFoldFoam = ParseOceanFloat("--ocean-fold-foam", foldFoamText, 0f, 1f);
-            string? gainSwellText = GetOceanOptionValue(args, "--ocean-gain-swell");
+            string? gainSwellText = GetOptionalString(args, "--ocean-gain-swell");
             if (gainSwellText is not null)
                 ocean.oceanSpectrumGainSwell = ParseOceanFloat("--ocean-gain-swell", gainSwellText, 0f, 4f);
-            string? gainWindText = GetOceanOptionValue(args, "--ocean-gain-wind");
+            string? gainWindText = GetOptionalString(args, "--ocean-gain-wind");
             if (gainWindText is not null)
                 ocean.oceanSpectrumGainWind = ParseOceanFloat("--ocean-gain-wind", gainWindText, 0f, 4f);
-            string? gainRippleText = GetOceanOptionValue(args, "--ocean-gain-ripple");
+            string? gainRippleText = GetOptionalString(args, "--ocean-gain-ripple");
             if (gainRippleText is not null)
                 ocean.oceanSpectrumGainRipple = ParseOceanFloat("--ocean-gain-ripple", gainRippleText, 0f, 4f);
-            string? gainDetailText = GetOceanOptionValue(args, "--ocean-gain-detail");
+            string? gainDetailText = GetOptionalString(args, "--ocean-gain-detail");
             if (gainDetailText is not null)
                 ocean.oceanSpectrumGainDetail = ParseOceanFloat("--ocean-gain-detail", gainDetailText, 0f, 4f);
 
             // Horizontal scale authoring: master along-travel wavelength multiplier plus
             // per-cascade wavelength (along) and width (across) scales. 1 = base.
-            string? horizontalScaleText = GetOceanOptionValue(args, "--ocean-spectrum-horizontal-scale");
+            string? horizontalScaleText = GetOptionalString(args, "--ocean-spectrum-horizontal-scale");
             if (horizontalScaleText is not null)
                 ocean.oceanSpectrumHorizontalScale = ParseOceanFloat("--ocean-spectrum-horizontal-scale", horizontalScaleText, 0.25f, 4f);
             void ApplyCascadeScale(string flag, Action<float> setter)
             {
-                string? text = GetOceanOptionValue(args, flag);
+                string? text = GetOptionalString(args, flag);
                 if (text is not null) setter(ParseOceanFloat(flag, text, 0.25f, 4f));
             }
             ApplyCascadeScale("--ocean-wavelength-scale-0", v => ocean.oceanSpectrumWavelengthScale0 = v);
@@ -1717,69 +1534,69 @@ namespace DivisionEngine.Editor
             // Cascade envelopes: Curve.Parse text with x = cascade/5 and y = multiplier; an
             // empty/cleared curve means identity 1.0. Invalid text is rejected rather than silently
             // turning into an empty curve (Curve.Parse would do that).
-            string? amplitudeCurveText = GetOceanOptionValue(args, "--ocean-amplitude-curve");
+            string? amplitudeCurveText = GetOptionalString(args, "--ocean-amplitude-curve");
             if (amplitudeCurveText is not null)
             {
                 if (!Curve.TryParse(amplitudeCurveText, out Curve? amplitudeCurve) || amplitudeCurve is null)
                     throw new ArgumentException("--ocean-amplitude-curve expects Curve.Parse text, e.g. (Curve:Clamp:Clamp:0,1,0,0,0.33333334,0.33333334,None;1,2,0,0,0.33333334,0.33333334,None).");
                 ocean.oceanSpectrumAmplitudeCurve = amplitudeCurve;
             }
-            string? wavelengthCurveText = GetOceanOptionValue(args, "--ocean-wavelength-curve");
+            string? wavelengthCurveText = GetOptionalString(args, "--ocean-wavelength-curve");
             if (wavelengthCurveText is not null)
             {
                 if (!Curve.TryParse(wavelengthCurveText, out Curve? wavelengthCurve) || wavelengthCurve is null)
                     throw new ArgumentException("--ocean-wavelength-curve expects Curve.Parse text, e.g. (Curve:Clamp:Clamp:0,1,0,0,0.33333334,0.33333334,None;1,0.8,0,0,0.33333334,0.33333334,None).");
                 ocean.oceanSpectrumWavelengthCurve = wavelengthCurve;
             }
-            string? lodBiasText = GetOceanOptionValue(args, "--ocean-lod-bias");
+            string? lodBiasText = GetOptionalString(args, "--ocean-lod-bias");
             if (lodBiasText is not null)
                 ocean.oceanSpectrumLodBias = ParseOceanFloat("--ocean-lod-bias", lodBiasText, 0.25f, 4f);
-            string? normalGainText = GetOceanOptionValue(args, "--ocean-normal-gain");
+            string? normalGainText = GetOptionalString(args, "--ocean-normal-gain");
             if (normalGainText is not null)
                 ocean.oceanSpectrumNormalGain = ParseOceanFloat("--ocean-normal-gain", normalGainText, 0f, 3f);
-            string? shallowAttenText = GetOceanOptionValue(args, "--ocean-shallow-wave-attenuation");
+            string? shallowAttenText = GetOptionalString(args, "--ocean-shallow-wave-attenuation");
             if (shallowAttenText is not null)
                 ocean.oceanShallowWaveAttenuation = ParseOceanFloat("--ocean-shallow-wave-attenuation", shallowAttenText, 0f, 1f);
-            string? shallowsDepthText = GetOceanOptionValue(args, "--ocean-shallows-max-depth");
+            string? shallowsDepthText = GetOptionalString(args, "--ocean-shallows-max-depth");
             if (shallowsDepthText is not null)
                 ocean.oceanShallowsMaxDepthM = ParseOceanFloat("--ocean-shallows-max-depth", shallowsDepthText, 1f, 100f);
-            string? waveAoText = GetOceanOptionValue(args, "--ocean-wave-ao");
+            string? waveAoText = GetOptionalString(args, "--ocean-wave-ao");
             if (waveAoText is not null)
                 ocean.oceanSpectrumWaveAo = ParseOceanFloat("--ocean-wave-ao", waveAoText, 0f, 1f);
-            string? cloudShadowText = GetOceanOptionValue(args, "--ocean-cloud-shadow");
+            string? cloudShadowText = GetOptionalString(args, "--ocean-cloud-shadow");
             if (cloudShadowText is not null)
                 ocean.oceanSpectrumCloudShadow = ParseOceanFloat("--ocean-cloud-shadow", cloudShadowText, 0f, 1f);
 
             // Reflection block: --ocean-reflection on|off (or --no-ocean-reflection)
             // is the A/B switch; gain 0..2, deep colour rgb in 0..1, sun highlight 0..4.
-            string? reflectionText = GetOceanOptionValue(args, "--ocean-reflection");
+            string? reflectionText = GetOptionalString(args, "--ocean-reflection");
             if (reflectionText is not null)
                 ocean.oceanReflectionEnabled = ParseOceanToggle("--ocean-reflection", reflectionText);
             if (HasFlag(args, "--no-ocean-reflection")) ocean.oceanReflectionEnabled = false;
 
-            string? reflectionGainText = GetOceanOptionValue(args, "--ocean-reflection-gain");
+            string? reflectionGainText = GetOptionalString(args, "--ocean-reflection-gain");
             if (reflectionGainText is not null)
                 ocean.oceanReflectionGain = ParseOceanFloat("--ocean-reflection-gain", reflectionGainText, 0f, 2f);
 
-            string? fresnelCapText = GetOceanOptionValue(args, "--ocean-fresnel-cap");
+            string? fresnelCapText = GetOptionalString(args, "--ocean-fresnel-cap");
             if (fresnelCapText is not null)
                 ocean.oceanFresnelCap = ParseOceanFloat("--ocean-fresnel-cap", fresnelCapText, 0.1f, 1f);
-            string? reflRoughText = GetOceanOptionValue(args, "--ocean-reflection-roughness");
+            string? reflRoughText = GetOptionalString(args, "--ocean-reflection-roughness");
             if (reflRoughText is not null)
                 ocean.oceanReflectionRoughness = ParseOceanFloat("--ocean-reflection-roughness", reflRoughText, 0f, 1f);
 
             // SDF-depth screen-space reflection: on/off switch, hit strength and ray length.
-            string? ssrText = GetOceanOptionValue(args, "--ocean-ssr");
+            string? ssrText = GetOptionalString(args, "--ocean-ssr");
             if (ssrText is not null) ocean.oceanSsrEnabled = ParseOceanToggle("--ocean-ssr", ssrText);
             if (HasFlag(args, "--no-ocean-ssr")) ocean.oceanSsrEnabled = false;
-            string? ssrStrengthText = GetOceanOptionValue(args, "--ocean-ssr-strength");
+            string? ssrStrengthText = GetOptionalString(args, "--ocean-ssr-strength");
             if (ssrStrengthText is not null)
                 ocean.oceanSsrStrength = ParseOceanFloat("--ocean-ssr-strength", ssrStrengthText, 0f, 1f);
-            string? ssrMaxDistanceText = GetOceanOptionValue(args, "--ocean-ssr-max-distance");
+            string? ssrMaxDistanceText = GetOptionalString(args, "--ocean-ssr-max-distance");
             if (ssrMaxDistanceText is not null)
                 ocean.oceanSsrMaxDistanceM = ParseOceanFloat("--ocean-ssr-max-distance", ssrMaxDistanceText, 10f, 2000f);
 
-            string? deepColorText = GetOceanOptionValue(args, "--ocean-deep-color");
+            string? deepColorText = GetOptionalString(args, "--ocean-deep-color");
             if (deepColorText is not null)
             {
                 string[] parts = deepColorText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -1798,13 +1615,13 @@ namespace DivisionEngine.Editor
                 ocean.oceanDeepColor = new float4(components[0], components[1], components[2], 1f);
             }
 
-            string? sunHighlightText = GetOceanOptionValue(args, "--ocean-sun-highlight-strength");
+            string? sunHighlightText = GetOptionalString(args, "--ocean-sun-highlight-strength");
             if (sunHighlightText is not null)
                 ocean.oceanSunHighlightStrength = ParseOceanFloat(
                     "--ocean-sun-highlight-strength", sunHighlightText, 0f, 4f);
 
             // Ocean debug view switch (views 1..6).
-            string? oceanDebugText = GetOceanOptionValue(args, "--ocean-debug");
+            string? oceanDebugText = GetOptionalString(args, "--ocean-debug");
             if (oceanDebugText is not null)
             {
                 if (!int.TryParse(oceanDebugText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int oceanDebugView))
@@ -1814,7 +1631,7 @@ namespace DivisionEngine.Editor
 
             // --ocean-time pins the ocean clock and the sea-state gust; the static is
             // per-invocation (reset at the top of ApplyTestRenderOptions).
-            string? oceanTimeText = GetOceanOptionValue(args, "--ocean-time");
+            string? oceanTimeText = GetOptionalString(args, "--ocean-time");
             if (oceanTimeText is not null)
             {
                 if (!float.TryParse(oceanTimeText, NumberStyles.Float, CultureInfo.InvariantCulture, out float oceanTimePin) ||
@@ -1828,7 +1645,7 @@ namespace DivisionEngine.Editor
             string sceneName = OceanScenes.ActiveName(args);
 
             // sea-state coupling fields.
-            string? seaStateText = GetOceanOptionValue(args, "--ocean-sea-state");
+            string? seaStateText = GetOptionalString(args, "--ocean-sea-state");
             if (seaStateText is not null)
             {
                 ocean.oceanSeaState = seaStateText.Trim().ToLowerInvariant() switch
@@ -1838,19 +1655,19 @@ namespace DivisionEngine.Editor
                     _ => throw new ArgumentException($"--ocean-sea-state expects auto or off, got '{seaStateText}'."),
                 };
             }
-            string? windSpeedText = GetOceanOptionValue(args, "--ocean-wind-speed");
+            string? windSpeedText = GetOptionalString(args, "--ocean-wind-speed");
             if (windSpeedText is not null)
                 ocean.oceanWindSpeed = ParseOceanFloat("--ocean-wind-speed", windSpeedText, -1f, 40f);
-            string? gustStrengthText = GetOceanOptionValue(args, "--ocean-gust-strength");
+            string? gustStrengthText = GetOptionalString(args, "--ocean-gust-strength");
             if (gustStrengthText is not null)
                 ocean.oceanGustStrength = ParseOceanFloat("--ocean-gust-strength", gustStrengthText, 0f, 1f);
-            string? gustRateText = GetOceanOptionValue(args, "--ocean-gust-rate");
+            string? gustRateText = GetOptionalString(args, "--ocean-gust-rate");
             if (gustRateText is not null)
                 ocean.oceanGustRate = ParseOceanFloat("--ocean-gust-rate", gustRateText, 0.01f, 0.5f);
-            string? foamCoverageText = GetOceanOptionValue(args, "--ocean-foam-coverage");
+            string? foamCoverageText = GetOptionalString(args, "--ocean-foam-coverage");
             if (foamCoverageText is not null)
                 ocean.oceanFoamCoverage = ParseOceanFloat("--ocean-foam-coverage", foamCoverageText, -1f, 1f);
-            string? foamCoverageCurveText = GetOceanOptionValue(args, "--ocean-foam-coverage-curve");
+            string? foamCoverageCurveText = GetOptionalString(args, "--ocean-foam-coverage-curve");
             if (foamCoverageCurveText is not null)
             {
                 if (!Curve.TryParse(foamCoverageCurveText, out Curve? foamCoverageCurve) || foamCoverageCurve is null)
@@ -1859,46 +1676,46 @@ namespace DivisionEngine.Editor
             }
 
             // Shoreline block: depth testing is always on; shallow tint and soft waterline.
-            string? shallowTintText = GetOceanOptionValue(args, "--ocean-shallow-tint");
+            string? shallowTintText = GetOptionalString(args, "--ocean-shallow-tint");
             if (shallowTintText is not null)
                 ocean.oceanShallowTint = ParseOceanFloat("--ocean-shallow-tint", shallowTintText, 0f, 1f);
-            string? shallowDepthText = GetOceanOptionValue(args, "--ocean-shallow-depth");
+            string? shallowDepthText = GetOptionalString(args, "--ocean-shallow-depth");
             if (shallowDepthText is not null)
                 ocean.oceanShallowDepthM = ParseOceanFloat("--ocean-shallow-depth", shallowDepthText, 0.1f, 50f);
-            string? shallowColorText = GetOceanOptionValue(args, "--ocean-shallow-color");
+            string? shallowColorText = GetOptionalString(args, "--ocean-shallow-color");
             if (shallowColorText is not null)
             {
                 float3 shallowRgb = ParseOceanVector3("--ocean-shallow-color", shallowColorText, 0f, 1f);
                 ocean.oceanShallowColor = new float4(shallowRgb.x, shallowRgb.y, shallowRgb.z, 1f);
             }
-            string? shoreFadeText = GetOceanOptionValue(args, "--ocean-shore-fade");
+            string? shoreFadeText = GetOptionalString(args, "--ocean-shore-fade");
             if (shoreFadeText is not null)
                 ocean.oceanShoreFadeM = ParseOceanFloat("--ocean-shore-fade", shoreFadeText, 0f, 5f);
 
             // Water optics block: Beer-Lambert is always on; absorption/scattering/path are
             // the only tuning knobs and the single deep scatter colour is --ocean-deep-color.
-            string? absorptionText = GetOceanOptionValue(args, "--ocean-water-absorption");
+            string? absorptionText = GetOptionalString(args, "--ocean-water-absorption");
             if (absorptionText is not null)
                 ocean.oceanWaterAbsorption = ParseOceanVector3("--ocean-water-absorption", absorptionText, 0f, 20f);
-            string? scatteringText = GetOceanOptionValue(args, "--ocean-water-scattering");
+            string? scatteringText = GetOptionalString(args, "--ocean-water-scattering");
             if (scatteringText is not null)
                 ocean.oceanWaterScattering = ParseOceanVector3("--ocean-water-scattering", scatteringText, 0f, 20f);
-            string? waterMaxPathText = GetOceanOptionValue(args, "--ocean-water-max-path");
+            string? waterMaxPathText = GetOptionalString(args, "--ocean-water-max-path");
             if (waterMaxPathText is not null)
                 ocean.oceanWaterMaxPathM = ParseOceanFloat("--ocean-water-max-path", waterMaxPathText, 1f, 400f);
-            string? sssStrengthText = GetOceanOptionValue(args, "--ocean-sss-strength");
+            string? sssStrengthText = GetOptionalString(args, "--ocean-sss-strength");
             if (sssStrengthText is not null)
                 ocean.oceanSssStrength = ParseOceanFloat("--ocean-sss-strength", sssStrengthText, 0f, 0.5f);
-            string? sssTintText = GetOceanOptionValue(args, "--ocean-sss-tint");
+            string? sssTintText = GetOptionalString(args, "--ocean-sss-tint");
             if (sssTintText is not null)
                 ocean.oceanSssTint = new float4(ParseOceanVector3("--ocean-sss-tint", sssTintText, 0f, 4f), 1f);
-            string? sssBaseText = GetOceanOptionValue(args, "--ocean-sss-base");
+            string? sssBaseText = GetOptionalString(args, "--ocean-sss-base");
             if (sssBaseText is not null)
                 ocean.oceanSssBase = ParseOceanFloat("--ocean-sss-base", sssBaseText, 0f, 4f);
-            string? sssSunText = GetOceanOptionValue(args, "--ocean-sss-sun");
+            string? sssSunText = GetOptionalString(args, "--ocean-sss-sun");
             if (sssSunText is not null)
                 ocean.oceanSssSun = ParseOceanFloat("--ocean-sss-sun", sssSunText, 0f, 10f);
-            string? sssFalloffText = GetOceanOptionValue(args, "--ocean-sss-sun-falloff");
+            string? sssFalloffText = GetOptionalString(args, "--ocean-sss-sun-falloff");
             if (sssFalloffText is not null)
                 ocean.oceanSssSunFallOff = ParseOceanFloat("--ocean-sss-sun-falloff", sssFalloffText, 1f, 16f);
 
@@ -1907,7 +1724,7 @@ namespace DivisionEngine.Editor
             // G/B over (far - near): at far 10000 that quantises to 39 m/LSB and the 1-4 /
             // 4-16 m bands cannot be measured at all. Band captures use a closer far clip;
             // normal captures keep the default far clip.
-            string? depthFarText = GetOceanOptionValue(args, "--ocean-depth-far");
+            string? depthFarText = GetOptionalString(args, "--ocean-depth-far");
             if (depthFarText is not null)
             {
                 float depthFar = ParseOceanFloat("--ocean-depth-far", depthFarText, 1f, 10000f);
@@ -1919,80 +1736,80 @@ namespace DivisionEngine.Editor
 
             // Crest foam block: master 0..1 (--no-ocean-foam alias), threshold +
             // softness, crest/slope band, patch/detail noise scales and detail strength.
-            string? foamText = GetOceanOptionValue(args, "--ocean-foam");
+            string? foamText = GetOptionalString(args, "--ocean-foam");
             if (foamText is not null)
                 ocean.oceanFoam = ParseOceanFloat("--ocean-foam", foamText, 0f, 1f);
             if (HasFlag(args, "--no-ocean-foam")) ocean.oceanFoam = 0f;
-            string? foamThresholdText = GetOceanOptionValue(args, "--ocean-foam-threshold");
+            string? foamThresholdText = GetOptionalString(args, "--ocean-foam-threshold");
             if (foamThresholdText is not null)
                 ocean.oceanFoamThreshold = ParseOceanFloat("--ocean-foam-threshold", foamThresholdText, 0f, 1f);
-            string? foamSoftnessText = GetOceanOptionValue(args, "--ocean-foam-softness");
+            string? foamSoftnessText = GetOptionalString(args, "--ocean-foam-softness");
             if (foamSoftnessText is not null)
                 ocean.oceanFoamSoftness = ParseOceanFloat("--ocean-foam-softness", foamSoftnessText, 0.01f, 1f);
-            string? foamCrestStartText = GetOceanOptionValue(args, "--ocean-foam-crest-start");
+            string? foamCrestStartText = GetOptionalString(args, "--ocean-foam-crest-start");
             if (foamCrestStartText is not null)
                 ocean.oceanFoamCrestStart = ParseOceanFloat("--ocean-foam-crest-start", foamCrestStartText, 0f, 2f);
-            string? foamCrestSpanText = GetOceanOptionValue(args, "--ocean-foam-crest-span");
+            string? foamCrestSpanText = GetOptionalString(args, "--ocean-foam-crest-span");
             if (foamCrestSpanText is not null)
                 ocean.oceanFoamCrestSpan = ParseOceanFloat("--ocean-foam-crest-span", foamCrestSpanText, 0.05f, 3f);
-            string? foamSlopeStartText = GetOceanOptionValue(args, "--ocean-foam-slope-start");
+            string? foamSlopeStartText = GetOptionalString(args, "--ocean-foam-slope-start");
             if (foamSlopeStartText is not null)
                 ocean.oceanFoamSlopeStart = ParseOceanFloat("--ocean-foam-slope-start", foamSlopeStartText, 0f, 2f);
-            string? foamSlopeFullText = GetOceanOptionValue(args, "--ocean-foam-slope-full");
+            string? foamSlopeFullText = GetOptionalString(args, "--ocean-foam-slope-full");
             if (foamSlopeFullText is not null)
                 ocean.oceanFoamSlopeFull = ParseOceanFloat("--ocean-foam-slope-full", foamSlopeFullText, 0.05f, 3f);
-            string? foamPatchScaleText = GetOceanOptionValue(args, "--ocean-foam-patch-scale");
+            string? foamPatchScaleText = GetOptionalString(args, "--ocean-foam-patch-scale");
             if (foamPatchScaleText is not null)
                 ocean.oceanFoamPatchScaleM = ParseOceanFloat("--ocean-foam-patch-scale", foamPatchScaleText, 5f, 200f);
-            string? foamDetailScaleText = GetOceanOptionValue(args, "--ocean-foam-detail-scale");
+            string? foamDetailScaleText = GetOptionalString(args, "--ocean-foam-detail-scale");
             if (foamDetailScaleText is not null)
                 ocean.oceanFoamDetailScaleM = ParseOceanFloat("--ocean-foam-detail-scale", foamDetailScaleText, 0.5f, 30f);
-            string? foamDetailStrengthText = GetOceanOptionValue(args, "--ocean-foam-detail-strength");
+            string? foamDetailStrengthText = GetOptionalString(args, "--ocean-foam-detail-strength");
             if (foamDetailStrengthText is not null)
                 ocean.oceanFoamDetailStrength = ParseOceanFloat("--ocean-foam-detail-strength", foamDetailStrengthText, 0f, 1f);
-            string? foamWindStretchText = GetOceanOptionValue(args, "--ocean-foam-wind-stretch");
+            string? foamWindStretchText = GetOptionalString(args, "--ocean-foam-wind-stretch");
             if (foamWindStretchText is not null)
                 ocean.oceanFoamWindStretch = ParseOceanFloat("--ocean-foam-wind-stretch", foamWindStretchText, 1f, 8f);
-            string? foamBubblesText = GetOceanOptionValue(args, "--ocean-foam-bubbles");
+            string? foamBubblesText = GetOptionalString(args, "--ocean-foam-bubbles");
             if (foamBubblesText is not null)
                 ocean.oceanFoamBubbles = ParseOceanFloat("--ocean-foam-bubbles", foamBubblesText, 0f, 1f);
-            string? foamResidualText = GetOceanOptionValue(args, "--ocean-foam-residual");
+            string? foamResidualText = GetOptionalString(args, "--ocean-foam-residual");
             if (foamResidualText is not null)
                 ocean.oceanFoamResidual = ParseOceanFloat("--ocean-foam-residual", foamResidualText, 0f, 1f);
-            string? foamCapScaleText = GetOceanOptionValue(args, "--ocean-foam-cap-scale");
+            string? foamCapScaleText = GetOptionalString(args, "--ocean-foam-cap-scale");
             if (foamCapScaleText is not null)
                 ocean.oceanFoamCapScaleM = ParseOceanFloat("--ocean-foam-cap-scale", foamCapScaleText, 1f, 20f);
-            string? shoreFoamText = GetOceanOptionValue(args, "--ocean-shore-foam")
-                ?? GetOceanOptionValue(args, "--ocean-contact-foam");
+            string? shoreFoamText = GetOptionalString(args, "--ocean-shore-foam")
+                ?? GetOptionalString(args, "--ocean-contact-foam");
             if (shoreFoamText is not null)
                 ocean.oceanShoreFoam = ParseOceanFloat("--ocean-shore-foam", shoreFoamText, 0f, 1f);
-            string? foamShoreDepthText = GetOceanOptionValue(args, "--ocean-foam-shore-depth")
-                ?? GetOceanOptionValue(args, "--ocean-contact-reach");
+            string? foamShoreDepthText = GetOptionalString(args, "--ocean-foam-shore-depth")
+                ?? GetOptionalString(args, "--ocean-contact-reach");
             if (foamShoreDepthText is not null)
                 ocean.oceanFoamShoreDepthM = ParseOceanFloat("--ocean-foam-shore-depth", foamShoreDepthText, 0.2f, 10f);
             // Unified Crest Foam persistence controls: how quickly history fades and how
             // strongly it drifts with the wind. The old opt-in state flags above are retired.
-            string? foamFadeText = GetOceanOptionValue(args, "--ocean-foam-fade");
+            string? foamFadeText = GetOptionalString(args, "--ocean-foam-fade");
             if (foamFadeText is not null)
                 ocean.oceanFoamFadePerS = ParseOceanFloat("--ocean-foam-fade", foamFadeText, 0.05f, 4f);
-            string? foamDriftText = GetOceanOptionValue(args, "--ocean-foam-drift");
+            string? foamDriftText = GetOptionalString(args, "--ocean-foam-drift");
             if (foamDriftText is not null)
                 ocean.oceanFoamDrift = ParseOceanFloat("--ocean-foam-drift", foamDriftText, 0f, 4f);
 
             // Sun glitter block: enabled switch (alias --ocean-glitter), strength and clamp.
-            string? sunGlitterText = GetOceanOptionValue(args, "--ocean-sun-glitter");
-            if (sunGlitterText is null) sunGlitterText = GetOceanOptionValue(args, "--ocean-glitter");
+            string? sunGlitterText = GetOptionalString(args, "--ocean-sun-glitter");
+            if (sunGlitterText is null) sunGlitterText = GetOptionalString(args, "--ocean-glitter");
             if (sunGlitterText is not null)
                 ocean.oceanSunGlitterEnabled = ParseOceanToggle("--ocean-sun-glitter", sunGlitterText);
             if (HasFlag(args, "--no-ocean-sun-glitter") || HasFlag(args, "--no-ocean-glitter"))
                 ocean.oceanSunGlitterEnabled = false;
-            string? sunGlitterStrengthText = GetOceanOptionValue(args, "--ocean-sun-glitter-strength");
+            string? sunGlitterStrengthText = GetOptionalString(args, "--ocean-sun-glitter-strength");
             if (sunGlitterStrengthText is not null)
                 ocean.oceanSunGlitterStrength = ParseOceanFloat("--ocean-sun-glitter-strength", sunGlitterStrengthText, 0f, 4f);
-            string? sunGlitterClampText = GetOceanOptionValue(args, "--ocean-sun-glitter-clamp");
+            string? sunGlitterClampText = GetOptionalString(args, "--ocean-sun-glitter-clamp");
             if (sunGlitterClampText is not null)
                 ocean.oceanSunGlitterClamp = ParseOceanFloat("--ocean-sun-glitter-clamp", sunGlitterClampText, 1f, 256f);
-            string? windRoughText = GetOceanOptionValue(args, "--ocean-wind-roughness");
+            string? windRoughText = GetOptionalString(args, "--ocean-wind-roughness");
             if (windRoughText is not null)
                 ocean.oceanWindRoughness = ParseOceanFloat("--ocean-wind-roughness", windRoughText, 0f, 1f);
 
@@ -2129,24 +1946,6 @@ namespace DivisionEngine.Editor
             return System.Math.Clamp(value, min, max);
         }
 
-        /// <summary>Reads an ocean option as either "--flag value" or "--flag=value"; null when absent.</summary>
-        private static string? GetOceanOptionValue(string[] args, string flag)
-        {
-            string equalsPrefix = flag + "=";
-            for (int i = 0; i < args.Length; i++)
-            {
-                if (args[i].Equals(flag, StringComparison.Ordinal))
-                {
-                    if (i + 1 >= args.Length)
-                        throw new ArgumentException($"{flag} expects a value.");
-                    return args[i + 1];
-                }
-                if (args[i].StartsWith(equalsPrefix, StringComparison.Ordinal))
-                    return args[i].Substring(equalsPrefix.Length);
-            }
-            return null;
-        }
-
         /// <summary>
         /// Per-layer numeric cloud flags: CLI suffix, CloudSettings field suffix
         /// (cloud{layer}{Field}) and the editor's [Range] bounds, which the CLI clamps to.
@@ -2212,7 +2011,7 @@ namespace DivisionEngine.Editor
             RenderPipeline.OceanFluidDiagnostics = false;
             // the checkerboard override is per-invocation too. Without this reset,
             // a previous --checkerboard or --no-checkerboard would leak into the next
-            // command in the same process (bench/gputimings now share the override).
+            // command in the same process (bench and shot share the override).
             RenderPipeline.CheckerboardOverride = null;
             // the colour readback mode override is per-invocation too; reset so a
             // previous --readback cannot leak into the next command in the same process.
@@ -2244,14 +2043,13 @@ namespace DivisionEngine.Editor
             RenderPipeline.CloudAerialOverride = null;
             RenderPipeline.CloudShapeV2Override = null;
             RenderPipeline.CloudLayerUnionOverride = null;
-            // clip/depth/k/cap/legacy overrides are per-invocation as well.
+            // clip/depth/k/cap overrides are per-invocation as well.
             RenderPipeline.CloudTemporalClipOverride = null;
             RenderPipeline.CloudTemporalDepthOverride = null;
             RenderPipeline.CloudTemporalDepthToleranceOverride = null;
             RenderPipeline.CloudTemporalDepthWeightOverride = null;
             RenderPipeline.CloudTemporalClipKOverride = null;
             RenderPipeline.CloudHistoryWeightCapOverride = null;
-            RenderPipeline.CloudSkyLegacyOverride = null;
             // cloud trace resolution scale is per-invocation too.
             RenderPipeline.CloudResolutionScaleOverride = null;
             // atmosphere LUT cadence override is per-invocation as well.
@@ -2267,7 +2065,7 @@ namespace DivisionEngine.Editor
             // DeterministicCapture = true (see CheckerboardRenderingEnabled), so a look
             // capture can run the real checkerboard path deterministically.
             // --no-checkerboard is the negative alias shared by shot, bench and
-            // gputimings. It sets an explicit off override, so a benchmark can turn the
+            // shot. It sets an explicit off override, so a benchmark can turn the
             // editor default off without pretending to be a deterministic capture.
             // Combining it with --checkerboard is rejected rather than silently resolved.
             string? checkerboardText = GetOptionalString(args, "--checkerboard");
@@ -2279,7 +2077,7 @@ namespace DivisionEngine.Editor
                 RenderPipeline.CheckerboardOverride = ParseOceanToggle("--checkerboard", checkerboardText);
 
             // --readback sync|async selects the colour readback path for the
-            // embedded editor live loop and bench/gputimings (offline/deterministic captures
+            // bench and the embedded editor live loop (offline/deterministic captures
             // always stay synchronous). It is a per-invocation override; the compiled default
             // applies when the flag and DIVISION_READBACK are absent.
             string? readbackText = GetOptionalString(args, "--readback");
@@ -2379,7 +2177,7 @@ namespace DivisionEngine.Editor
                 }
             }
 
-            // Test-only effect toggles for the A1 dispatch gates (shot/bench/gputimings all
+            // Test-only effect toggles for the A1 dispatch gates (shot and bench all
             // go through here): clear every Reflections / Refractions flag so the scene has
             // no reflection or refraction rays to trace.
             if (HasFlag(args, "--no-reflections") && WorldManager.CurrentWorld is not null)
@@ -2440,109 +2238,5 @@ namespace DivisionEngine.Editor
             }
         }
 
-        /// <summary>
-        /// Regression for the A1 dispatch gate's stale-target clear: switch the default world's
-        /// reflections/refractions off mid-run (same pipeline, same targets, no history reset)
-        /// and confirm the reflection channel is cleared instead of keeping the last frame.
-        /// </summary>
-        internal static bool RunGateSwitchTest(string[] args)
-        {
-            int width = GetInt(args, "--width", 640);
-            int height = GetInt(args, "--height", 360);
-            RenderPipeline.DeterministicCapture = true;
-            RenderPipeline.FrameCountOverride = 0;
-            MathUtilities.Random.Seed(12345);
-            WorldManager.CreateDefaultWorld(makeCurrent: true);
-            World world = WorldManager.CurrentWorld!;
-            RenderPipeline renderPipeline = new();
-            if (!renderPipeline.BindCurrentWorld())
-                throw new InvalidOperationException("gateswitchtest: BindCurrentWorld failed.");
-
-            // Warm up so the gate has real reflections to show before the switch.
-            renderPipeline.RenderFixedFrames(width, height, 6, 1.0 / 60.0);
-            RenderPipeline.DenoiseChannelDebug = 1;
-            double before = MaxLuminance(renderPipeline.RenderFixedFrames(width, height, 2, 1.0 / 60.0));
-
-            foreach ((uint _, Reflections reflections) in world.QueryData<Reflections>())
-                reflections.hasReflections = false;
-            foreach ((uint _, Refractions refractions) in world.QueryData<Refractions>())
-                refractions.hasRefractions = false;
-
-            // Re-render without any reflection/refraction rays. If the gate is correct the
-            // stale targets are cleared, so their channel debug must now be black.
-            double after = MaxLuminance(renderPipeline.RenderFixedFrames(width, height, 4, 1.0 / 60.0));
-            RenderPipeline.DenoiseChannelDebug = 0;
-            bool pass = before > 0.01 && after < 0.001;
-            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "gateswitchtest: reflection channel max before={0:F4}, after switch={1:F4} -> {2}",
-                before, after, pass ? "PASS" : "FAIL"));
-            RenderPipeline.FrameCountOverride = null;
-            RenderPipeline.DeterministicCapture = false;
-            SetExitCode(pass ? 0 : 1);
-            return true;
-        }
-
-        private static double MaxLuminance(float4[]? pixels)
-        {
-            if (pixels == null) return 0.0;
-            double max = 0.0;
-            for (int i = 0; i < pixels.Length; i++)
-            {
-                float4 pixel = pixels[i];
-                double lum = (pixel.x + pixel.y + pixel.z) / 3.0;
-                if (lum > max) max = lum;
-            }
-            return max;
-        }
-
-        private static string GetString(string[] args, string name, string fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
-        }
-
-        private static string? GetOptionalString(string[] args, string name)
-        {
-            int index = Array.IndexOf(args, name);
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
-        }
-
-        private static int? GetOptionalInt(string[] args, string name)
-        {
-            int index = Array.IndexOf(args, name);
-            if (index >= 0 && index + 1 < args.Length &&
-                int.TryParse(args[index + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
-                return value;
-            return null;
-        }
-
-        private static bool HasFlag(string[] args, string name) => Array.IndexOf(args, name) >= 0;
-
-        private static int GetInt(string[] args, string name, int fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            if (index >= 0 && index + 1 < args.Length &&
-                int.TryParse(args[index + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
-                return value;
-            return fallback;
-        }
-
-        private static float GetFloat(string[] args, string name, float fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            if (index >= 0 && index + 1 < args.Length &&
-                float.TryParse(args[index + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out float value))
-                return value;
-            return fallback;
-        }
-
-        private static float? GetOptionalFloat(string[] args, string name)
-        {
-            int index = Array.IndexOf(args, name);
-            if (index >= 0 && index + 1 < args.Length &&
-                float.TryParse(args[index + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out float value))
-                return value;
-            return null;
-        }
     }
 }

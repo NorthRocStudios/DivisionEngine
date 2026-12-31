@@ -11,6 +11,7 @@ using DivisionEngine.Nodes.Values;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -21,16 +22,14 @@ namespace DivisionEngine.Editor
     /// </summary>
     internal static class NodeGraphTest
     {
-        private static int passed;
-        private static int failed;
 
         /// <summary>Runs the node graph checks.</summary>
         /// <param name="args">CLI arguments (unused).</param>
         /// <returns>True when the command was handled.</returns>
         public static bool Run(string[] args)
         {
-            passed = 0;
-            failed = 0;
+            CliArgs.Validate(args, Array.Empty<string>());
+            CliChecks.Reset();
             Console.WriteLine("divisioncli nodetest: node graph model checks");
 
             Check("registry discovers built-in nodes", RegistryDiscoversNodes);
@@ -52,33 +51,11 @@ namespace DivisionEngine.Editor
             Check("unknown node types fail to load", UnknownTypesFail);
 
             Console.WriteLine();
-            Console.WriteLine($"nodetest: {passed} passed, {failed} failed");
-            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            Console.WriteLine($"nodetest: {CliChecks.Passed} passed, {CliChecks.Failed} failed");
+            DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
-        private static void Check(string name, Func<(bool Success, string? Detail)> test)
-        {
-            try
-            {
-                (bool success, string? detail) = test();
-                if (success)
-                {
-                    passed++;
-                    Console.WriteLine($"  PASS  {name}");
-                }
-                else
-                {
-                    failed++;
-                    Console.WriteLine($"  FAIL  {name}: {detail ?? "no detail"}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name}: {ex}");
-            }
-        }
 
         private static (bool, string?) RegistryDiscoversNodes()
         {
@@ -95,9 +72,6 @@ namespace DivisionEngine.Editor
             string[] missing = [.. expected.Where(typeName => !all.Any(r => r.NodeType.Name == typeName))];
             if (missing.Length > 0) return (false, $"missing registrations: {string.Join(", ", missing)}");
 
-            NodeTypeRegistration math = all.First(r => r.NodeType == typeof(MathNode));
-            if (!math.Hidden || math.MenuPath != "Math/Math")
-                return (false, $"legacy merged Math node is still visible ({math.MenuPath}, hidden={math.Hidden})");
             if (all.First(r => r.NodeType == typeof(AddNode)).Hidden)
                 return (false, "AddNode is hidden from the add menu");
             if (all.First(r => r.NodeType == typeof(DivideNode)).Hidden)
@@ -110,6 +84,7 @@ namespace DivisionEngine.Editor
             string[] retired =
             [
                 "SdfSphereNode", "SdfBoxNode", "SdfUnionNode", "SdfPreviewNode", "SineWaveNode",
+                "MathNode", "DsdfBoxNode", "DsdfSubtractNode", "DsdfIntersectNode",
             ];
             string[] stillPresent = [.. retired.Where(typeName => all.Any(r => r.NodeType.Name == typeName))];
             if (stillPresent.Length > 0)

@@ -16,6 +16,7 @@ using DivisionEngine.MathUtilities;
 using DivisionEngine.Rendering.Atmosphere;
 using DivisionEngine.Rendering.Fluid;
 using Environment = DivisionEngine.Components.Environment;
+using static DivisionEngine.Editor.CliArgs;
 
 namespace DivisionEngine.Editor
 {
@@ -24,34 +25,17 @@ namespace DivisionEngine.Editor
     /// Each scene builds a small SDF stage (ground, props, optional foreground rock),
     /// frames the camera, anchors the fluid domain at the origin and enables the matching
     /// preset. Explicit --pos/--look and --fluid* overrides still win. Works in shot, bench
-    /// and gputimings so the same world is a clean off/on comparison.
+    /// and bench so the same world is a clean off/on comparison.
     /// </summary>
     internal static class FluidScenes
     {
         public static readonly string[] Names = ["campfire", "chimney", "candle", "explosion", "steam"];
 
-        private static string? GetValue(string[] args, string flag)
-        {
-            string prefix = flag + "=";
-            for (int i = 0; i < args.Length; i++)
-            {
-                if (args[i].Equals(flag, StringComparison.Ordinal))
-                {
-                    if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
-                        throw new ArgumentException($"{flag} expects a scene name ({string.Join(", ", Names)}).");
-                    return args[i + 1];
-                }
-                if (args[i].StartsWith(prefix, StringComparison.Ordinal))
-                    return args[i].Substring(prefix.Length);
-            }
-            return null;
-        }
 
-        private static bool HasOption(string[] args, string flag) => Array.IndexOf(args, flag) >= 0;
 
         public static void Apply(World world, string[] args)
         {
-            string? raw = GetValue(args, "--fluid-scene");
+            string? raw = GetOptionalString(args, "--fluid-scene");
             if (raw == null) return;
             string name = raw.Trim().ToLowerInvariant();
             if (name == "steamvent") name = "steam";
@@ -116,13 +100,13 @@ namespace DivisionEngine.Editor
                     break;
             }
 
-            if (!HasOption(args, "--pos") && !HasOption(args, "--look"))
+            if (!HasFlag(args, "--pos") && !HasFlag(args, "--look"))
                 FrameCamera(world, cameraPosition, lookTarget);
 
             // A staged showcase defaults to clear midday with clouds (blue-hour for the night
             // candle). Explicit --sky/--sky-preset/--clouds switches still apply afterwards.
-            if (!HasOption(args, "--sky-preset") && !HasOption(args, "--sky") && !HasOption(args, "--clouds") &&
-                !HasOption(args, "--no-clouds"))
+            if (!HasFlag(args, "--sky-preset") && !HasFlag(args, "--sky") && !HasFlag(args, "--clouds") &&
+                !HasFlag(args, "--no-clouds"))
             {
                 SkyPresets.Apply(world, name == "candle" ? "blue-hour" : "clear-midday");
                 // The night candle scene reads better without a cloud deck: the dusk sky

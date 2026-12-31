@@ -248,9 +248,16 @@ namespace DivisionEngine.Editor.Windowing
                     uint.TryParse(state.LockTargetId, NumberStyles.Integer, CultureInfo.InvariantCulture,
                         out uint entityId))
                 {
-                    properties.RestoreLock(PropertiesLockKind.Entity, entityId, null);
+                    // Restore the world the lock was saved against. Layouts written before
+                    // LockWorldId existed have no world id and fall back to the active world.
+                    bool worldSpecified = !string.IsNullOrWhiteSpace(state.LockWorldId);
+                    World? world = worldSpecified
+                        ? WorldManager.FindLoadedWorld(state.LockWorldId, state.LockWorldId!)
+                        : WorldManager.CurrentWorld;
+                    properties.RestoreLock(PropertiesLockKind.Entity, entityId, null, world,
+                        worldSpecified);
                     properties.SetLockTargetName(state.LockTargetName);
-                    if (WorldManager.CurrentWorld is { } world && world.EntityExists(entityId))
+                    if (world != null && world.EntityExists(entityId))
                     {
                         string name = world.TryGetEntityName(entityId);
                         properties.SetLockTargetName(string.IsNullOrWhiteSpace(name)
@@ -309,11 +316,13 @@ namespace DivisionEngine.Editor.Windowing
 
             string kind;
             string? targetId;
+            string? lockWorldId = null;
             switch (properties.LockKind)
             {
                 case PropertiesLockKind.Entity:
                     kind = "entity";
                     targetId = properties.LockedEntityId.ToString(CultureInfo.InvariantCulture);
+                    lockWorldId = GetWorldIdentifier(properties.LockedEntityWorld);
                     break;
                 case PropertiesLockKind.Asset:
                     kind = "asset";
@@ -331,7 +340,20 @@ namespace DivisionEngine.Editor.Windowing
                 LockKind = kind,
                 LockTargetId = targetId,
                 LockTargetName = properties.LockTargetName,
+                LockWorldId = lockWorldId,
             };
+        }
+
+        /// <summary>
+        /// Stable identifier for a locked target's world: the asset GUID once the world is
+        /// registered, otherwise its project-relative file path. Null when the world has no
+        /// file yet, in which case the lock falls back to the active world on restore.
+        /// </summary>
+        private static string? GetWorldIdentifier(World? world)
+        {
+            WorldFile? file = world?.File;
+            if (file == null) return null;
+            return string.IsNullOrWhiteSpace(file.AssetId) ? file.RelativePath : file.AssetId;
         }
 
         /// <summary>

@@ -60,7 +60,8 @@ namespace DivisionEngine.Nodes.Values
 
     /// <summary>
     /// Splits a vector3 into float components.
-    /// </summary>    [NodeMenuItem("Math/Split Vector 3", Description = "Splits a vector3 into components.", Icon = "CallSplit")]
+    /// </summary>
+    [NodeMenuItem("Math/Split Vector 3", Description = "Splits a vector3 into components.", Icon = "CallSplit")]
     public sealed class SplitVector3Node : Node
     {
         /// <summary>Creates a vector split node.</summary>

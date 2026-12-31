@@ -31,6 +31,8 @@ using System.Threading;
 using EngineEnvironment = DivisionEngine.Components.Environment;
 using Environment = System.Environment;
 using Transform = DivisionEngine.Components.Transform;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -42,9 +44,6 @@ namespace DivisionEngine.Editor
     /// </summary>
     internal static class MultiWorldTest
     {
-        private static int passed;
-        private static int failed;
-        private static int skipped;
 
         private static string testRoot = string.Empty;
         private static string projectDirectory = string.Empty;
@@ -132,11 +131,10 @@ namespace DivisionEngine.Editor
         /// <summary>Runs every multi-world check. Exits 1 when any check fails.</summary>
         public static bool Run(string[] args)
         {
+            CliArgs.Validate(args, new[] { "--ui", "--out" });
+            CliChecks.Reset();
             Console.WriteLine("divisioncli multiworldtest: additive worlds, scoped systems and combined renderer checks");
 
-            passed = 0;
-            failed = 0;
-            skipped = 0;
 
             renderWindow = HasFlag(args, "--ui");
             artifactDirectory = GetString(args, "--out",
@@ -184,10 +182,10 @@ namespace DivisionEngine.Editor
             }
 
             Console.WriteLine();
-            Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed},\"skipped\":{skipped}}}");
-            Console.WriteLine(failed == 0 ? "multiworldtest: PASS" : "multiworldtest: FAIL");
+            Console.WriteLine(CliChecks.Json(includeSkipped: true));
+            Console.WriteLine(CliChecks.Failed == 0 ? "multiworldtest: PASS" : "multiworldtest: FAIL");
 
-            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
@@ -1280,33 +1278,7 @@ namespace DivisionEngine.Editor
 
         #region helpers
 
-        private static void Check(string name, Func<bool> check)
-        {
-            try
-            {
-                if (check())
-                {
-                    passed++;
-                    Console.WriteLine($"  PASS  {name}");
-                }
-                else
-                {
-                    failed++;
-                    Console.WriteLine($"  FAIL  {name}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name} ({ex.GetType().Name}: {ex.Message})");
-            }
-        }
 
-        private static void Skip(string name, string reason)
-        {
-            skipped++;
-            Console.WriteLine($"  SKIP  {name} ({reason})");
-        }
 
         private static bool Fail(string detail)
         {
@@ -1394,14 +1366,7 @@ namespace DivisionEngine.Editor
             return messages.Count == 0 ? "no error diagnostics" : string.Join(" | ", messages);
         }
 
-        private static bool HasFlag(string[] args, string flag) =>
-            args.Any(arg => string.Equals(arg, flag, StringComparison.OrdinalIgnoreCase));
 
-        private static string GetString(string[] args, string option, string fallback)
-        {
-            int index = Array.FindIndex(args, arg => string.Equals(arg, option, StringComparison.OrdinalIgnoreCase));
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
-        }
 
         private static void Pump()
         {

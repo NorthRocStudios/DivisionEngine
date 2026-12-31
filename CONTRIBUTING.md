@@ -57,9 +57,14 @@ reload from the driver cache on later launches.
 
 ## The test scenes are the test suite
 
-There are a handful of unit tests in `DivisionEngine.Core/Tests` covering data and systems,
-but the rendering story is the CLI. It renders fixed scenes and writes reference images plus
-timing logs into `artifacts/`. Those scenes are the project's real regression tests:
+The rendering story is the CLI; there is no unit-test project. It renders fixed scenes and
+writes reference images plus timing logs into `artifacts/`. Those scenes are the project's
+real regression tests:
+
+Every command accepts both `--flag value` and `--flag=value`. Missing or malformed option
+values are errors, and commands with an enumerable option set (including `bench`, `shot`,
+`compare` and the headless test commands) reject unknown options instead of silently
+ignoring typos.
 
 ```powershell
 DivisionEngine.Editor.exe --cli help          # list every command
@@ -67,12 +72,11 @@ DivisionEngine.Editor.exe --cli compute info  # D3D12 device, shader models, wor
 DivisionEngine.Editor.exe --cli compute compile --no-create --verbose  # DXC compile (default O2)
 DivisionEngine.Editor.exe --cli compute compile --no-create --opt0 --verbose  # fast Od compile
 DivisionEngine.Editor.exe --cli compute selftest  # GPU/CPU probe checks
-DivisionEngine.Editor.exe --cli compute featuretest  # groupshared, wave, work graphs, async, uploads
 DivisionEngine.Editor.exe --cli selftest      # the broad one
 DivisionEngine.Editor.exe --cli aotest        # self-ambient-occlusion (off / SDF samples / ray marched)
 DivisionEngine.Editor.exe --cli ctsstest      # cone-traced supersampling
 DivisionEngine.Editor.exe --cli smaatest      # subpixel morphological anti-aliasing
-DivisionEngine.Editor.exe --cli taatest       # temporal anti-aliasing
+DivisionEngine.Editor.exe --cli taatest       # temporal anti-aliasing (quality and camera settings round-trip)
 DivisionEngine.Editor.exe --cli denoisetest   # reflection/refraction denoiser
 DivisionEngine.Editor.exe --cli arealighttest # area light soft shadows
 DivisionEngine.Editor.exe --cli shadowtest
@@ -81,17 +85,18 @@ DivisionEngine.Editor.exe --cli primitivetest # SDF primitive components, includ
 DivisionEngine.Editor.exe --cli repetitiontest # generic SDF domain repetition components (box / rotational, primitives + DSDF)
 DivisionEngine.Editor.exe --cli geometrytest  # DSDF format + Geometry Editor (nodes, graph import/export, preview)
 DivisionEngine.Editor.exe --cli windowtest    # dock layouts, built-in presets, custom layouts
-DivisionEngine.Editor.exe --cli worldtest     # world assets, save state and the World window
-DivisionEngine.Editor.exe --cli multiworldtest # additive worlds: scoped systems, combined rendering, persistence, play mode
+DivisionEngine.Editor.exe --cli worldtest [--ui] # world assets, save state (World window checks need --ui)
+DivisionEngine.Editor.exe --cli multiworldtest [--ui] # additive worlds: scoped systems, combined rendering, persistence, play mode (World window check needs --ui)
 DivisionEngine.Editor.exe --cli newprojecttest # File > New: save, default world/layout, renderer rebind
 DivisionEngine.Editor.exe --cli welcometest   # startup welcome screen: banner, version, links, dismissal
 DivisionEngine.Editor.exe --cli environmentdroptest # environment texture drops: material lookup, object ID picking, undo
+DivisionEngine.Editor.exe --cli enabledtest [--ui] [--render] # Enabled component checks (editor chrome needs --ui, GPU draw gate needs --render)
 DivisionEngine.Editor.exe --cli dsdfscenetest # DSDF scene import, instancing and exact-path rendering
-DivisionEngine.Editor.exe --cli curvetest     # animation curve evaluation and serialization
+DivisionEngine.Editor.exe --cli curvetest [--ui] # animation curve evaluation and serialization (inspector render needs --ui)
 DivisionEngine.Editor.exe --cli minmaxtest [--ui] # [MinMaxRange] two-handle sliders for 2D vectors
 DivisionEngine.Editor.exe --cli propertiestest [--ui] # Properties field editors: slider/number sync, range clamping, label wrapping
-DivisionEngine.Editor.exe --cli animationtest # animation timeline model, keying, preview, playback and window UI
-DivisionEngine.Editor.exe --cli posttest      # lens distortion, chromatic aberration and colour curves
+DivisionEngine.Editor.exe --cli animationtest [--ui] # animation timeline model, keying, preview, playback (window UI needs --ui)
+DivisionEngine.Editor.exe --cli posttest [--ui] # lens distortion, chromatic aberration and colour curves (inspector previews need --ui)
 DivisionEngine.Editor.exe --cli custompost    # custom post-process effects end to end
 DivisionEngine.Editor.exe --cli bench         # timings
 DivisionEngine.Editor.exe --cli compare       # diff against a reference
@@ -111,9 +116,15 @@ correct.
 
 `.github/workflows/ci.yml` runs on pull requests, pushes to `master`, and manual
 dispatches. It builds the solution in `Release` on `windows-latest` with the .NET 10 SDK,
-then runs the GPU-free headless checks: `selftest`, `nodetest`, `assettest`, `curvetest`,
-and `windowtest`. The rendering scenes are not part of CI: they need a hardware D3D12
-GPU, and shader compilation alone can take minutes on a hosted runner. The migrated engine
+then runs two loops of GPU-free headless checks. The first is `selftest`, `nodetest`,
+`assettest`, `curvetest`, and `windowtest`; the second is `worldtest`, `animationtest`,
+`minmaxtest`, `propertiestest`, `environmentdroptest`, `scripttest`, and `welcometest`.
+The commands run in headless mode: optional `--ui` editor-window checks for `worldtest`,
+`animationtest`, `minmaxtest`, `propertiestest` and `curvetest` are skipped and reported
+in each command's JSON `skipped` count; they are not part of CI. The rendering scenes
+(`taatest`, `aotest`, `ctsstest`, `smaatest`, `denoisetest`, `arealighttest`, `shadowtest` and
+the other capture commands) are not part of CI: they need a hardware D3D12 GPU, and shader
+compilation alone can take minutes on a hosted runner. The migrated engine
 requires `NorthRoc.DivisionCompute` 1.0.0 (or the sibling project reference); the older 0.9.0
 and 0.5.1 packages are not API-compatible with the current sources. Hosted CI has no sibling
 checkout, so it forces the packaged 1.0.0 fallback (`-p:UsePackagedDivisionCompute=true` on
@@ -125,7 +136,10 @@ Run the same gate locally from the repository root:
 ```powershell
 dotnet build DivisionEngine.sln --configuration Release
 $cli = 'DivisionEngine\bin\Release\net10.0\DivisionEngine.Editor.exe'
-foreach ($check in 'selftest', 'nodetest', 'assettest', 'curvetest', 'windowtest') {
+$checks = 'selftest', 'nodetest', 'assettest', 'curvetest', 'windowtest',
+          'worldtest', 'animationtest', 'minmaxtest', 'propertiestest',
+          'environmentdroptest', 'scripttest', 'welcometest'
+foreach ($check in $checks) {
     $process = Start-Process -FilePath $cli -ArgumentList '--cli', $check -Wait -NoNewWindow -PassThru
     if ($process.ExitCode -ne 0) { throw "$check failed (exit $($process.ExitCode))" }
 }
@@ -283,10 +297,10 @@ The switches below matter when measuring or isolating compile behavior:
 | `DIVISION_PROFILE_FRAME=1` | Log per-frame setup/SDF/post/readback timings |
 | `DIVISION_BENCH_NO_READBACK=1` | Skip the colour readback in `bench` (GPU-time diagnostic; output is not produced) |
 
-**Edit > Clear Shader Cache and Recompile** deletes the on-disk `.dxil` (and legacy `.dxbc`)
-bytecode, drops the in-memory shaders and re-runs the cold-start path (on-demand compiles plus
+**Edit > Clear Shader Cache and Recompile** deletes the on-disk `.dxil` bytecode (and any
+leftover `.dxbc` files from older builds), drops the in-memory shaders and re-runs the cold-start path (on-demand compiles plus
 the background preload). Use it when a "cold" time needs to be measured after the cache has
-warmed up; `tools/measure-shader-compile.ps1` is the headless equivalent.
+warmed up; `--cli compute compile --verbose --no-create` is the headless equivalent.
 
 `--cli compute compile --verbose --no-create` measures the DXC stage only; D3D12
 pipeline-state (PSO) creation is timed separately and reported as `create` when it is enabled.

@@ -95,6 +95,7 @@ namespace DivisionEngine.Editor
         private KeyPane keyPane = KeyPane.DopeSheet;
         private AnimationProperty? curveProperty;
         private AnimationChannel? curveChannel;
+        private string? curveClipId;
         private bool attached;
         private bool suppressSequenceSelection;
         private bool suppressChannelSelection;
@@ -634,9 +635,10 @@ namespace DivisionEngine.Editor
             statusTimer?.Stop();
             FlushCurveEdit();
             preview.Hide();
-            if (ReferenceEquals(AnimationPlaybackSystem.ActiveSequence, sequence))
-                AnimationPlaybackSystem.SetActive(null, null);
-            AnimationRecordService.Configure(null, null, null);
+            // Playback and auto-key are owned by AnimationWorkspace, not by this view: a dock
+            // tab is unloaded whenever another tab is selected, and hiding the Animation tab
+            // must not stop the sequence or disarm recording. The workspace clears them on
+            // project close (or the user turns recording off explicitly).
         }
 
         private void SetFocusSafe() => Dispatcher.UIThread.Post(() => timeline?.Focus(), DispatcherPriority.Loaded);
@@ -664,8 +666,9 @@ namespace DivisionEngine.Editor
             timeline.EditSession = editSession;
             dopeSheet.EditSession = editSession;
 
-            AnimationPlaybackSystem.SetActive(target, world);
-            AnimationRecordService.Configure(target, world, target == null ? null : () => target.Playhead);
+            // Playback and recording belong to the workspace; keep them in step with the world
+            // this window resolved without clearing them on detach.
+            AnimationWorkspace.SyncServices();
 
             RefreshSequenceCombo();
             RefreshSequenceUi();
@@ -731,8 +734,7 @@ namespace DivisionEngine.Editor
             world = resolved;
             timeline.World = world;
             dopeSheet.World = world;
-            AnimationPlaybackSystem.SetActive(sequence, world);
-            AnimationRecordService.Configure(sequence, world, () => sequence.Playhead);
+            AnimationWorkspace.SyncServices();
         }
 
         // ============================== transport ================================
@@ -909,7 +911,10 @@ namespace DivisionEngine.Editor
 
         private void OnCurveRequested(AnimationProperty property, AnimationChannel channel)
         {
-            SetKeyPane(KeyPane.Curves);
+            // SetKeyPane already forwards a dope-sheet selection into OpenCurvesForSelection;
+            // re-entering it from here would recurse when the user switches to the Curves pane
+            // with a dope-sheet row selected.
+            if (keyPane != KeyPane.Curves) SetKeyPane(KeyPane.Curves);
             CurveChannelItem? match = curveChannels.FirstOrDefault(item =>
                 ReferenceEquals(item.Channel, channel));
             if (match == null) return;
@@ -946,8 +951,6 @@ namespace DivisionEngine.Editor
                 if (EditorSettings.Instance.ResetPlayheadOnStop)
                     sequence.SetPlayhead(sequence.InPoint);
 
-                AnimationPlaybackSystem.SetActive(sequence, world);
-                AnimationRecordService.Configure(sequence, world, () => sequence.Playhead);
                 preview.Show(sequence, world);
                 UpdateTimecode();
                 timeline.InvalidateVisual();
@@ -1117,7 +1120,13 @@ namespace DivisionEngine.Editor
                 {
                     channelCombo.SelectedItem = curveChannels[0];
                 }
-                curveEmptyText.IsVisible = curveChannels.Count == 0;
+                curveEmptyText.IsVisible = curveChannel == null;
+                if (curveChannel == null)
+                {
+                    curveEmptyText.Text = curveChannels.Count == 0
+                        ? "Select an animated channel to edit its curve."
+                        : "Select a channel to edit its curve.";
+                }
             }
         }
 
@@ -1142,9 +1151,10 @@ namespace DivisionEngine.Editor
         {
             AnimationProperty? selectedProperty = curveProperty;
             AnimationChannel? selectedChannel = curveChannel;
+            string? selectedClipId = curveClipId;
             curveChannels.Clear();
 
-            AnimationClip? clip = timeline.SelectedClips.FirstOrDefault() ?? dopeSheet.ActiveClip;
+            AnimationClip? clip = CurrentCurveClip();
             if (clip != null)
             {
                 foreach (AnimationProperty property in clip.Properties)
@@ -1154,8 +1164,7 @@ namespace DivisionEngine.Editor
 
             suppressChannelSelection = true;
             channelCombo.ItemsSource = curveChannels.ToList();
-            CurveChannelItem? restore = curveChannels.FirstOrDefault(item =>
-                ReferenceEquals(item.Channel, selectedChannel));
+            CurveChannelItem? restore = FindCurveChannel(selectedClipId, selectedProperty, selectedChannel);
             channelCombo.SelectedItem = restore;
             suppressChannelSelection = false;
 
@@ -1163,11 +1172,82 @@ namespace DivisionEngine.Editor
             {
                 LoadCurve(restore);
             }
-            else if (curveChannels.Count == 0)
+            else
             {
+                // The old channel reference is gone: the clip switched, or undo replaced the
+                // clip's property/channel instances. Never keep editing the detached curve;
+                // clear the selection and disable the canvas until a live channel is chosen.
+                curveProperty = null;
+                curveChannel = null;
+                curveClipId = null;
                 ClearCurveCanvas();
             }
-            curveEmptyText.IsVisible = curveChannels.Count == 0;
+
+            curveEmptyText.IsVisible = restore == null;
+            if (restore == null)
+            {
+                curveEmptyText.Text = curveChannels.Count == 0
+                    ? "Select an animated channel to edit its curve."
+                    : "Select a channel to edit its curve.";
+            }
+        }
+
+        /// <summary>Clip whose channels the Curves pane currently lists.</summary>
+        private AnimationClip? CurrentCurveClip() =>
+            timeline.SelectedClips.FirstOrDefault() ?? dopeSheet.ActiveClip;
+
+        /// <summary>
+        /// Finds the live equivalent of a previous curve selection. Undo replaces property
+        /// and channel instances when a snapshot is copied back into the sequence, so the
+        /// match uses clip ID plus property/channel identity; a clip switch has no match and
+        /// clears the editor instead of editing a channel from the previous clip.
+        /// </summary>
+        private CurveChannelItem? FindCurveChannel(string? clipId, AnimationProperty? property,
+            AnimationChannel? channel)
+        {
+            if (property == null || channel == null) return null;
+
+            CurveChannelItem? live = curveChannels.FirstOrDefault(item =>
+                ReferenceEquals(item.Channel, channel));
+            if (live != null) return live;
+
+            AnimationClip? clip = CurrentCurveClip();
+            if (clip == null || string.IsNullOrEmpty(clipId) ||
+                !string.Equals(clip.Id, clipId, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            return curveChannels.FirstOrDefault(item =>
+                string.Equals(item.Property.ComponentType, property.ComponentType, StringComparison.Ordinal) &&
+                string.Equals(item.Property.FieldName, property.FieldName, StringComparison.Ordinal) &&
+                item.Channel.Index == channel.Index &&
+                string.Equals(item.Channel.Name, channel.Name, StringComparison.Ordinal));
+        }
+
+        /// <summary>True when the track owning the edited curve is locked.</summary>
+        private bool IsCurveTrackLocked()
+        {
+            AnimationClip? clip = CurrentCurveClip();
+            if (clip == null) return false;
+            return (FindTrackOf(clip) ?? dopeSheet.Track)?.Locked == true;
+        }
+
+        /// <summary>True when the curve selection still points at a live channel in the clip.</summary>
+        private bool IsCurveChannelLive()
+        {
+            if (curveChannel == null) return false;
+            AnimationClip? clip = CurrentCurveClip();
+            if (clip == null || string.IsNullOrEmpty(curveClipId) ||
+                !string.Equals(clip.Id, curveClipId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            foreach (AnimationProperty property in clip.Properties)
+                foreach (AnimationChannel channel in property.Channels)
+                    if (ReferenceEquals(channel, curveChannel)) return true;
+            return false;
         }
 
         private void ClearCurveChannels()
@@ -1175,6 +1255,7 @@ namespace DivisionEngine.Editor
             curveChannels.Clear();
             curveChannel = null;
             curveProperty = null;
+            curveClipId = null;
             ClearCurveCanvas();
         }
 
@@ -1182,6 +1263,7 @@ namespace DivisionEngine.Editor
         {
             curveCanvas.SetCurve(new Curve(), frame: false);
             curveCanvas.IsEnabled = false;
+            curveCanvas.IsHitTestVisible = false;
         }
 
         private void LoadCurve(CurveChannelItem item)
@@ -1189,8 +1271,13 @@ namespace DivisionEngine.Editor
             FlushCurveEdit();
             curveProperty = item.Property;
             curveChannel = item.Channel;
+            curveClipId = CurrentCurveClip()?.Id;
             curveEmptyText.IsVisible = false;
-            curveCanvas.IsEnabled = true;
+            // A locked track is read-only: its curve can be inspected, but the canvas must
+            // not accept key edits.
+            bool locked = IsCurveTrackLocked();
+            curveCanvas.IsEnabled = !locked;
+            curveCanvas.IsHitTestVisible = !locked;
             curveCanvas.SetCurve(item.Channel.Curve.Clone(), frame: true);
             UpdateClipLabel();
         }
@@ -1198,6 +1285,20 @@ namespace DivisionEngine.Editor
         private void OnCurveEdited(object? sender, CurveChangedEventArgs e)
         {
             if (curveChannel == null || sequence == null || editSession == null) return;
+            if (!IsCurveChannelLive())
+            {
+                // The canvas still held a curve for a channel that is no longer part of the
+                // live clip. Drop the stale reference and rebuild rather than writing into a
+                // detached channel object.
+                RebuildCurveChannels();
+                return;
+            }
+            if (IsCurveTrackLocked())
+            {
+                SetStatus("Track is locked.");
+                RebuildCurveChannels();
+                return;
+            }
             editSession.Begin();
             curveChannel.Curve.PreWrapMode = e.Curve.PreWrapMode;
             curveChannel.Curve.PostWrapMode = e.Curve.PostWrapMode;

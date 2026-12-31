@@ -20,6 +20,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -31,18 +32,16 @@ namespace DivisionEngine.Editor
     /// </summary>
     internal static class NewProjectTest
     {
-        private static int passed;
-        private static int failed;
         private static string testRoot = string.Empty;
         private static RenderPipeline renderer = null!;
 
         /// <summary>Runs the File &gt; New checks. Exits 1 when any check fails.</summary>
         public static bool Run(string[] args)
         {
+            CliArgs.Validate(args, Array.Empty<string>());
+            CliChecks.Reset();
             Console.WriteLine("divisioncli newprojecttest: File > New saves the project and resets the editor");
 
-            passed = 0;
-            failed = 0;
             testRoot = Path.Combine(Path.GetTempPath(), $"DivisionEngineNewProjectTest_{Guid.NewGuid():N}");
 
             try
@@ -56,7 +55,7 @@ namespace DivisionEngine.Editor
             }
             catch (Exception ex)
             {
-                failed++;
+                CliChecks.Failed++;
                 Console.Error.WriteLine($"newprojecttest: {ex}");
             }
             finally
@@ -65,10 +64,10 @@ namespace DivisionEngine.Editor
             }
 
             Console.WriteLine();
-            Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed}}}");
-            Console.WriteLine(failed == 0 ? "newprojecttest: PASS" : "newprojecttest: FAIL");
+            Console.WriteLine(CliChecks.Json(includeSkipped: true));
+            Console.WriteLine(CliChecks.Failed == 0 ? "newprojecttest: PASS" : "newprojecttest: FAIL");
 
-            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
@@ -211,27 +210,6 @@ namespace DivisionEngine.Editor
 
         #region helpers
 
-        private static void Check(string name, Func<bool> check)
-        {
-            try
-            {
-                if (check())
-                {
-                    passed++;
-                    Console.WriteLine($"  PASS  {name}");
-                }
-                else
-                {
-                    failed++;
-                    Console.WriteLine($"  FAIL  {name}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name} ({ex.GetType().Name}: {ex.Message})");
-            }
-        }
 
         private static bool Fail(string detail)
         {

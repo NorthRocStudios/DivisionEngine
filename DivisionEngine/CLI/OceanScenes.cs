@@ -15,6 +15,7 @@ using DivisionEngine.Components.SDFs;
 using DivisionEngine.Components.SDFs.Effects;
 using DivisionEngine.MathUtilities;
 using Environment = DivisionEngine.Components.Environment;
+using static DivisionEngine.Editor.CliArgs;
 
 namespace DivisionEngine.Editor
 {
@@ -140,7 +141,7 @@ namespace DivisionEngine.Editor
             if (ocean is not null) ocean.oceanLevel = scene.OceanLevel;
 
             // Explicit --pos/--look wins; only frame the scene when neither is present.
-            if (!HasOption(args, "--pos") && !HasOption(args, "--look"))
+            if (!HasFlag(args, "--pos") && !HasFlag(args, "--look"))
             {
                 foreach ((uint id, Transform transform) in world.QueryData<Transform>())
                 {
@@ -181,14 +182,5 @@ namespace DivisionEngine.Editor
             return ocean;
         }
 
-        private static bool HasOption(string[] args, string flag)
-        {
-            for (int i = 0; i < args.Length; i++)
-            {
-                if (args[i] == flag || args[i].StartsWith(flag + "=", StringComparison.Ordinal))
-                    return true;
-            }
-            return false;
-        }
     }
 }

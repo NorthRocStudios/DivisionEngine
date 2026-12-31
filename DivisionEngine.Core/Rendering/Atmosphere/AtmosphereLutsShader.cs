@@ -175,9 +175,6 @@ namespace DivisionEngine.Rendering.Atmosphere
         public int cloudMsOctaves;
         public int cloudLightConeTapMult;
 
-        // Debug-only old-formula A/B switch (DIVISION_DEBUG_LIGHT_LEGACY=1).
-        public int cloudLightLegacy;
-
         // Debug-only ambient-occlusion A/B switch (--cloud-ao 0|1; default on).
         public int cloudAo;
         // Debug-only cloud-shape-v2 A/B switch (--cloud-shape-v2 on|off; default on).
@@ -1325,7 +1322,7 @@ namespace DivisionEngine.Rendering.Atmosphere
                     d = DeckDensity(layer, h, f, altitude, useDetail, footKm, noiseScale);
             }
             // Cheap-light erosion compensation only; the detail-visible view density is unchanged.
-            if (!useDetail && cloudLightLegacy == 0 && layer.erosion > 0.001f)
+            if (!useDetail && layer.erosion > 0.001f)
                 d = CloudGenera.LightErosionComp(d, layer.density, layer.erosion);
             return d;
         }
@@ -1343,13 +1340,13 @@ namespace DivisionEngine.Rendering.Atmosphere
             int tapMult = cloudLightConeTapMult < 1 ? 1 : cloudLightConeTapMult;
             taps *= tapMult;
             float stepLen = layer.thickness / (3.5f * tapMult);
-            float coneJitter = cloudLightLegacy != 0 ? math.frac(lightJitter + layer.seed * 0.173f) : 0.5f;
+            float coneJitter = 0.5f;
             float farJitter = math.frac(lightJitter * 1.618f + layer.seed * 0.291f + 0.37f);
             float tau = 0f;
             for (int i = 0; i < taps; i++)
             {
                 float t = stepLen * (i + 0.08f + 0.84f * coneJitter);
-                bool detailLight = cloudLightLegacy == 0 && cloudQuality == 2 && i < CloudGenera.DETAIL_LIGHT_TAPS * tapMult
+                bool detailLight = cloudQuality == 2 && i < CloudGenera.DETAIL_LIGHT_TAPS * tapMult
                     && viewDistanceKm < CloudGenera.DETAIL_LIGHT_VIEW_KM;
                 float d = CloudDensityAt(layer, pos + sunDir * t, detailLight,
                     detailLight ? viewDistanceKm : 0f, stepLen);
@@ -1420,9 +1417,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             float horizonBlend = orbital != 0 ? 1f : math.saturate(
                 (camAlt - (layer.baseAltitude - CloudGenera.INSIDE_CLOUD_ALTITUDE_BLEND_KM)) /
                 CloudGenera.INSIDE_CLOUD_ALTITUDE_BLEND_KM);
-            float belowHorizonFade = cloudLightLegacy == 0
-                ? CloudGenera.CloudHorizonFade(layer.kind, rd.y)
-                : math.smoothstep(0.01f, 0.10f, rd.y);
+            float belowHorizonFade = CloudGenera.CloudHorizonFade(layer.kind, rd.y);
             horizonFade = math.lerp(belowHorizonFade, 1f, horizonBlend);
             if (horizonFade <= 0.001f) return false;
 
@@ -1630,9 +1625,8 @@ namespace DivisionEngine.Rendering.Atmosphere
                         float tau = lightTau * math.lerp(1.0f, 0.15f, soft);
                         float ao = cloudAo != 0
                             ? CloudGenera.AmbientOcclusion(f, dens, layer.density, layer.coverage, soft) : 1f;
-                        float3 src = cloudLightLegacy != 0
-                            ? CloudGenera.CloudLightSourceLegacy(cosSunView, tau, soft, sunTrans, skyRadiance, f)
-                            : CloudGenera.CloudLightSource(cosSunView, tau, soft, sunTrans, skyRadiance, f, ao, cloudMsOctaves);
+                        float3 src = CloudGenera.CloudLightSource(cosSunView, tau, soft, sunTrans,
+                            skyRadiance, f, ao, cloudMsOctaves);
                         sigmaTotal += sigma;
                         sigmaSource += sigma * src;
                         sigmaF += sigma * f;
@@ -1731,9 +1725,7 @@ namespace DivisionEngine.Rendering.Atmosphere
             float horizonBlend = orbitalView != 0 ? 1f : math.saturate(
                 (camAlt - (layer.baseAltitude - CloudGenera.INSIDE_CLOUD_ALTITUDE_BLEND_KM)) /
                 CloudGenera.INSIDE_CLOUD_ALTITUDE_BLEND_KM);
-            float belowHorizonFade = cloudLightLegacy != 0
-                ? math.smoothstep(0.01f, 0.10f, rd.y)
-                : CloudGenera.CloudHorizonFade(layer.kind, rd.y);
+            float belowHorizonFade = CloudGenera.CloudHorizonFade(layer.kind, rd.y);
             float horizonFade = math.lerp(belowHorizonFade, 1f, horizonBlend);
             if (horizonFade <= 0.001f) return new float3(0f);
 
@@ -1842,9 +1834,8 @@ namespace DivisionEngine.Rendering.Atmosphere
                         float ao = cloudAo != 0
                             ? CloudGenera.AmbientOcclusion(f, dens, layer.density, layer.coverage, soft)
                             : 1f;
-                        float3 source = cloudLightLegacy != 0
-                            ? CloudGenera.CloudLightSourceLegacy(cosSunView, tau, soft, sunTrans, skyRadiance, f)
-                            : CloudGenera.CloudLightSource(cosSunView, tau, soft, sunTrans, skyRadiance, f, ao, cloudMsOctaves);
+                        float3 source = CloudGenera.CloudLightSource(cosSunView, tau, soft, sunTrans,
+                            skyRadiance, f, ao, cloudMsOctaves);
                         // </cloud-parity:light>
 
                         float segTrans = math.exp(-sigma * stepLen);

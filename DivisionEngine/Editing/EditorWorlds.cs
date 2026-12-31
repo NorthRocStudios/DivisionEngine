@@ -186,6 +186,9 @@ internal static class EditorWorlds
         {
             PropertiesWindow.LoadWorldData(WorldManager.CurrentWorld);
         }
+        // A locked inspector pinned to the closed world must revalidate to its missing-target
+        // placeholder instead of continuing to show cards from a world that is no longer live.
+        PropertiesWindow.RefreshLockedWindows();
         return true;
     }
 

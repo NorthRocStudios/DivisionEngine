@@ -145,15 +145,6 @@ namespace DivisionEngine.Components.SDFs
         [Range(0f, 1f)]
         [EndFoldout] public float erosionNormalization = 0.5f;
 
-        [Foldout("Ridge Noise")]
-        [Range(0f, 1f)] public float ridgeBlend = 0f;
-        [Range(0f, 2f)]
-        [EndFoldout] public float ridgeWeight = 0.5f;
-
-        [Foldout("Edge Falloff")]
-        [Range(0f, 1f)]
-        [EndFoldout] public float edgeFalloff = 0.1f;
-
         public IComponent Clone() => new SDFTerrain
         {
             infinite = infinite,
@@ -185,9 +176,6 @@ namespace DivisionEngine.Components.SDFs
             erosionGain = erosionGain,
             erosionCellScale = erosionCellScale,
             erosionNormalization = erosionNormalization,
-            ridgeBlend = ridgeBlend,
-            ridgeWeight = ridgeWeight,
-            edgeFalloff = edgeFalloff,
         };
     }
 }

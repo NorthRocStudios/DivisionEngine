@@ -15,6 +15,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -25,8 +26,6 @@ namespace DivisionEngine.Editor
     /// </summary>
     internal static class AssetMoveTest
     {
-        private static int passed;
-        private static int failed;
 
         private static string testRoot = string.Empty;
         private static string projectDirectory = string.Empty;
@@ -48,6 +47,8 @@ namespace DivisionEngine.Editor
         /// <summary>Runs every asset-move check. Exits 1 when any check fails.</summary>
         public static bool Run(string[] args)
         {
+            CliArgs.Validate(args, Array.Empty<string>());
+            CliChecks.Reset();
             Console.WriteLine("divisioncli assettest: asset move and drag payload checks");
 
             try
@@ -87,8 +88,8 @@ namespace DivisionEngine.Editor
                 Check("rename preserves script GUID and compile target", RenameScriptPreservesMetadata);
                 Check("metadata survives a project close and reopen", ProjectReopenKeepsMetadata);
 
-                Console.WriteLine($"assettest: {passed} passed, {failed} failed");
-                DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+                Console.WriteLine($"assettest: {CliChecks.Passed} passed, {CliChecks.Failed} failed");
+                DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
                 return true;
             }
             finally
@@ -97,27 +98,6 @@ namespace DivisionEngine.Editor
             }
         }
 
-        private static void Check(string name, Func<bool> check)
-        {
-            try
-            {
-                if (check())
-                {
-                    passed++;
-                    Console.WriteLine($"  PASS  {name}");
-                }
-                else
-                {
-                    failed++;
-                    Console.WriteLine($"  FAIL  {name}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name} ({ex.GetType().Name}: {ex.Message})");
-            }
-        }
 
         #region setup
 

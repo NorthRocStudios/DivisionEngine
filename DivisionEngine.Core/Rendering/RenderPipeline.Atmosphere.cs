@@ -187,7 +187,6 @@ namespace DivisionEngine.Rendering
         private static CloudLayerDTO[] GetCloudLayerData(Components.CloudSettings? clouds)
         {
             if (clouds == null) return [];
-            CloudKindProfiles.EnsureMigrated(clouds);
             int count = Math.Clamp(clouds.cloudLayerCount, 0, 4);
             if (count == 0) return [];
             List<CloudLayerDTO> layers = new(count);
@@ -341,13 +340,6 @@ namespace DivisionEngine.Rendering
             return rKm >= orbitalStartKm;
         }
 
-        // Debug-only A/B switch: 1 runs the legacy single-lobe direct formula.
-        // Env var only; not a CloudSettings field and not hashed into temporal state.
-        private static int CloudLightLegacyDebug()
-        {
-            return (System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_LIGHT_LEGACY") is "1" or "true") ? 1 : 0;
-        }
-
         // Debug-only ambient-occlusion A/B switch. --cloud-ao 0|1 sets the override
         // (DivisionCli); DIVISION_DEBUG_CLOUD_AO=0 is an equivalent env fallback for ad-hoc
         // captures. null / unset = AO on. Not a CloudSettings field; its value IS hashed into
@@ -490,17 +482,6 @@ namespace DivisionEngine.Rendering
         private static float CloudHistoryWeightCapValue()
         {
             return Math.Clamp(CloudHistoryWeightCapOverride ?? CloudHistoryWeightCap, 0.5f, 0.94f);
-        }
-
-        // A/B switch: --cloud-sky-legacy 1 runs the legacy single Execute kernel.
-        // Env fallback DIVISION_DEBUG_CLOUD_SKY_LEGACY; default 0 = TraceClouds -> ResolveClouds.
-        public static bool? CloudSkyLegacyOverride { get; set; }
-
-        private static int CloudSkyLegacyDebug()
-        {
-            if (CloudSkyLegacyOverride is bool forced) return forced ? 1 : 0;
-            string? env = System.Environment.GetEnvironmentVariable("DIVISION_DEBUG_CLOUD_SKY_LEGACY");
-            return env is "1" or "on" or "true" or "yes" ? 1 : 0;
         }
 
         // Cloud trace resolution scale (--cloud-res 0.5|0.75|1; default 1 = full-res,
@@ -801,7 +782,6 @@ namespace DivisionEngine.Rendering
             // Cloud-lighting tuning fields (CloudSettings): octaves + cone tap multiplier.
             shader.SetInt("cloudMsOctaves", System.Math.Clamp(clouds?.cloudMsOctaves ?? 4, 1, 8));
             shader.SetInt("cloudLightConeTapMult", System.Math.Clamp(clouds?.cloudLightConeTapMult ?? 2, 1, 4));
-            shader.SetInt("cloudLightLegacy", CloudLightLegacyDebug());
             shader.SetInt("cloudAo", CloudAoDebug());
             shader.SetInt("cloudShapeV2", CloudShapeV2Debug());
             shader.SetInt("cloudLayerUnion", CloudLayerUnionDebug());
@@ -840,7 +820,6 @@ namespace DivisionEngine.Rendering
             cadenceHash.Add(budget.CloudShadowMapSize);
             cadenceHash.Add(budget.LightTapCap);
             cadenceHash.Add(BitConverter.SingleToInt32Bits(budget.LodBias));
-            cadenceHash.Add(CloudLightLegacyDebug());
             int lutSignature = cadenceHash.ToHashCode();
             int cadenceCallIndex = atmosphereLutCadenceCallIndex++;
             bool lutRebuild = lutCadence <= 1 || !atmosphereLutCadenceSignatureSet ||
@@ -1186,8 +1165,6 @@ namespace DivisionEngine.Rendering
             int resolveKernel = shader.FindKernel("ResolveClouds");
             int traceHalfKernel = shader.FindKernel("TraceCloudsHalf");
             int resolveHalfKernel = shader.FindKernel("ResolveCloudsHalf");
-            int legacyKernel = shader.FindKernel("Execute");
-            bool wantLegacy = CloudSkyLegacyDebug() != 0;
             Components.Environment? env = GetActiveAtmosphereEnvironment();
             Components.CloudSettings? clouds = GetActiveCloudSettings();
             CloudLayerDTO[] cloudLayerData = GetCloudLayerData(clouds);
@@ -1244,11 +1221,11 @@ namespace DivisionEngine.Rendering
 
             // Half-res trace runs only while clouds are on with an enabled layer.
             // Clear-sky / clouds-off / no-layer paths force the full-res scale so the clear
-            // Hillaire sky stays byte-identical to the pre-09 output. Debug maps and the
-            // legacy Execute kernel also stay full-res.
+            // Hillaire sky stays byte-identical to the pre-09 output. Debug maps also stay
+            // full-res.
             float requestedCloudRes = CloudResolutionScaleValue(cloudBudget);
             bool cloudHalfRes = requestedCloudRes < 0.999f && clouds != null && clouds.cloudsEnabled &&
-                anyEnabledLayer && CloudSkyLegacyDebug() == 0 && CloudAoMapDebug() == 0 &&
+                anyEnabledLayer && CloudAoMapDebug() == 0 &&
                 CloudAerialMapDebug() == 0 && traceHalfKernel >= 0 && resolveHalfKernel >= 0;
             float cloudResScale = cloudHalfRes ? requestedCloudRes : 1f;
             int cloudRawWidth = cloudHalfRes
@@ -1382,7 +1359,6 @@ namespace DivisionEngine.Rendering
             // Tier uniforms for the view trace.
             shader.SetFloat("cloudLodBias", cloudBudget.LodBias);
             shader.SetInt("cloudLightTapCap", cloudBudget.LightTapCap);
-            shader.SetInt("cloudLightLegacy", CloudLightLegacyDebug());
             shader.SetInt("cloudAo", CloudAoDebug());
             shader.SetInt("cloudShapeV2", CloudShapeV2Debug());
             shader.SetInt("cloudLayerUnion", CloudLayerUnionDebug());
@@ -1409,48 +1385,33 @@ namespace DivisionEngine.Rendering
             shader.SetTexture3D("aerialPerspective", atmosphereAerialPerspectiveLut);
             shader.SetRWTexture2D("outputTexture", atmosphereCompositeTex);
 
-            if (wantLegacy && legacyKernel < 0)
-                Debug.Warning("Renderer: --cloud-sky-legacy was requested but SkyDetailShader has no Execute kernel; using the split kernels.");
-            if (wantLegacy && legacyKernel >= 0)
-            {
-                TimedDispatch2D(gpuTiming, shader, legacyKernel, texWidth, texHeight,
-                    GpuTimingCapture.SlotSkyDetailExecute);
-            }
-            else if (traceKernel >= 0 && resolveKernel >= 0)
-            {
-                int useTraceKernel = cloudHalfRes ? traceHalfKernel : traceKernel;
-                int useResolveKernel = cloudHalfRes ? resolveHalfKernel : resolveKernel;
-                // TraceClouds: raw targets are the two UAV writes; the two SRV read fields
-                // must point elsewhere (DivisionShader treats every bound field as used and
-                // rejects the same resource bound as both SRV and UAV in one dispatch).
-                shader.SetTexture2D("cloudRawRead", atmosphereCloudRawParkTex!);
-                shader.SetTexture2D("cloudRawDepthRead", atmosphereCloudRawParkTex!);
-                shader.SetRWTexture2D("cloudRawWrite", atmosphereCloudRawTex!);
-                shader.SetRWTexture2D("cloudRawDepthWrite", atmosphereCloudRawDepthTex!);
-                TimedDispatch2D(gpuTiming, shader, useTraceKernel, cloudRawWidth, cloudRawHeight,
-                    GpuTimingCapture.SlotSkyDetailTrace);
-
-                // ResolveClouds: raw targets are SRV reads; park the two UAV write fields.
-                // All four fields are set on every dispatch because the binding dictionary
-                // persists across dispatches and frames.
-                shader.SetRWTexture2D("cloudRawWrite", atmosphereCloudRawParkTex!);
-                shader.SetRWTexture2D("cloudRawDepthWrite", atmosphereCloudRawParkTex!);
-                shader.SetTexture2D("cloudRawRead", atmosphereCloudRawTex!);
-                shader.SetTexture2D("cloudRawDepthRead", atmosphereCloudRawDepthTex!);
-                TimedDispatch2D(gpuTiming, shader, useResolveKernel, texWidth, texHeight,
-                    GpuTimingCapture.SlotSkyDetailResolve);
-            }
-            else if (legacyKernel >= 0)
-            {
-                Debug.Warning("Renderer: SkyDetailShader split kernels missing; falling back to the legacy Execute kernel (clear the shader cache).");
-                TimedDispatch2D(gpuTiming, shader, legacyKernel, texWidth, texHeight,
-                    GpuTimingCapture.SlotSkyDetailExecute);
-            }
-            else
+            if (traceKernel < 0 || resolveKernel < 0)
             {
                 throw new InvalidOperationException(
-                    "SkyDetailShader has neither TraceClouds/ResolveClouds nor the legacy Execute kernel; clear the shader cache.");
+                    "SkyDetailShader is missing TraceClouds/ResolveClouds; clear the shader cache.");
             }
+
+            int useTraceKernel = cloudHalfRes ? traceHalfKernel : traceKernel;
+            int useResolveKernel = cloudHalfRes ? resolveHalfKernel : resolveKernel;
+            // TraceClouds: raw targets are the two UAV writes; the two SRV read fields
+            // must point elsewhere (DivisionShader treats every bound field as used and
+            // rejects the same resource bound as both SRV and UAV in one dispatch).
+            shader.SetTexture2D("cloudRawRead", atmosphereCloudRawParkTex!);
+            shader.SetTexture2D("cloudRawDepthRead", atmosphereCloudRawParkTex!);
+            shader.SetRWTexture2D("cloudRawWrite", atmosphereCloudRawTex!);
+            shader.SetRWTexture2D("cloudRawDepthWrite", atmosphereCloudRawDepthTex!);
+            TimedDispatch2D(gpuTiming, shader, useTraceKernel, cloudRawWidth, cloudRawHeight,
+                GpuTimingCapture.SlotSkyDetailTrace);
+
+            // ResolveClouds: raw targets are SRV reads; park the two UAV write fields.
+            // All four fields are set on every dispatch because the binding dictionary
+            // persists across dispatches and frames.
+            shader.SetRWTexture2D("cloudRawWrite", atmosphereCloudRawParkTex!);
+            shader.SetRWTexture2D("cloudRawDepthWrite", atmosphereCloudRawParkTex!);
+            shader.SetTexture2D("cloudRawRead", atmosphereCloudRawTex!);
+            shader.SetTexture2D("cloudRawDepthRead", atmosphereCloudRawDepthTex!);
+            TimedDispatch2D(gpuTiming, shader, useResolveKernel, texWidth, texHeight,
+                GpuTimingCapture.SlotSkyDetailResolve);
             atmosphereCloudHistoryFlip ^= 1;
             if (temporalWanted)
             {

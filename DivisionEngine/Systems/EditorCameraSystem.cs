@@ -7,6 +7,7 @@
 //
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using DivisionEngine.Components;
 using DivisionEngine.Input;
 using DivisionEngine.MathUtilities;
@@ -21,6 +22,12 @@ namespace DivisionEngine.Editor.Systems
     public class EditorCameraSystem : SystemBase
     {
         public override SystemScope Scope => SystemScope.App;
+
+        // TimeSystem.DeltaTime is the play simulation clock, which is zero while the engine is
+        // stopped (edit mode) or paused. EditorUpdate still runs the editor camera in those
+        // states, so edit-mode keyboard movement measures its own real-time frame delta.
+        private static readonly Stopwatch EditorFrameClock = Stopwatch.StartNew();
+        private static double lastEditorFrameSeconds;
 
         public override void EditorUpdate()
         {
@@ -171,7 +178,7 @@ namespace DivisionEngine.Editor.Systems
 
         private static void HandleKeyboardMovement(Transform transform, EditorCamera editorCamera)
         {
-            float deltaTime = TimeSystem.DeltaTimeF;
+            float deltaTime = GetEditorMovementDelta();
             float speed = editorCamera.movementSpeed * deltaTime;
 
             if (InputSystem.IsPressed(KeyCode.ShiftLeft) || InputSystem.IsPressed(KeyCode.ShiftRight))
@@ -199,6 +206,22 @@ namespace DivisionEngine.Editor.Systems
             editorCamera.movementSpeed += InputSystem.ScrollDelta.y * editorCamera.movementSpeed * 0.05f;
             position = position.Add(movement);
             transform.position = position;
+        }
+
+        /// <summary>
+        /// Frame delta for editor-camera movement. Uses the play simulation delta while the
+        /// engine is actually simulating; in edit mode and while play is paused that clock is
+        /// frozen, so a clamped wall-clock delta keeps WASD navigation real-time.
+        /// </summary>
+        private static float GetEditorMovementDelta()
+        {
+            double now = EditorFrameClock.Elapsed.TotalSeconds;
+            double wallDelta = now - lastEditorFrameSeconds;
+            lastEditorFrameSeconds = now;
+
+            if (EngineCore.IsRunning && !EngineCore.IsPaused) return TimeSystem.DeltaTimeF;
+            if (double.IsNaN(wallDelta) || wallDelta <= 0d) return 0f;
+            return (float)System.Math.Min(wallDelta, 0.1);
         }
 
         private static void HandleMouseLook(Transform transform, EditorCamera editorCamera)

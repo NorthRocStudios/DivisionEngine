@@ -181,12 +181,12 @@ foreach ($symbol in $requiredInBoth) {
     if (-not $lutsText.Contains($symbol)) { $failures.Add("AtmosphereLutsShader is missing shared call/constant: $symbol") }
 }
 
-# Light transport: both shaders must call the shared two-octave light helper and
-# carry the debug legacy switch; no old inline phase lobes may survive.
+# Light transport: both shaders must call the shared two-octave light helper;
+# no old inline phase lobes may survive.
 $lightSymbols = @(
-    'CloudGenera.CloudLightSource(', 'CloudGenera.CloudLightSourceLegacy(',
+    'CloudGenera.CloudLightSource(',
     'CloudGenera.LightErosionComp(',
-    'CloudGenera.DETAIL_LIGHT_TAPS', 'CloudGenera.DETAIL_LIGHT_VIEW_KM', 'cloudLightLegacy',
+    'CloudGenera.DETAIL_LIGHT_TAPS', 'CloudGenera.DETAIL_LIGHT_VIEW_KM',
     'CloudGenera.CloudHorizonFade(', 'CloudGenera.AmbientOcclusion(', 'cloudAo',
     'cloudShapeV2', 'cloudLayerUnion'
 )
@@ -224,7 +224,7 @@ if ($generaText -match '(?m)^\s*(private|public|internal)\s+(?:static\s+)?(?:Tex
 $requiredApi = @('Cdf', 'Cover', 'WindFrame', 'Footprint', 'LodWeight', 'LodVisible', 'DetailHi', 'WispHi',
     'Erode', 'WispMix', 'DeckCellMix', 'DeckBaseSoft', 'DeckTopSoft', 'LightConeTaps', 'DefaultSteps',
     'CloudPhase', 'CloudSphereRange',
-    'CloudTwoOctaveMs', 'CloudPowder', 'CloudAmbient', 'CloudLightSource', 'CloudLightSourceLegacy',
+    'CloudTwoOctaveMs', 'CloudPowder', 'CloudAmbient', 'CloudLightSource',
     'LightErosionComp', 'DeckWispMix', 'ErodeValue', 'InsideCloudMaxSpan', 'AmbientOcclusion',
     'ShapeAmplitude', 'CumulusTopSlab', 'ErodeValueV2', 'DetailCurlFade', 'AltocumulusTopSlab',
     'StratocumulusTopSlab', 'StratocumulusWispMix', 'StratusTopSlab',

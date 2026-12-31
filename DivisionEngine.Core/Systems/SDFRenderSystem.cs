@@ -45,7 +45,8 @@ namespace DivisionEngine.Systems
         public sealed record RenderPacket(
             SDFWorldDTO WorldData,
             SDFObjectDTO[] Objects,
-            SDFLightDTO[] Lights);
+            SDFLightDTO[] Lights,
+            FrameCamera? Camera);
 
         /// <summary>
         /// Identifies the world and entity behind one entry of the combined object array.
@@ -63,6 +64,12 @@ namespace DivisionEngine.Systems
             public SDFObjectDTO[] Objects { get; init; } = [];
             public SDFLightDTO[] Lights { get; init; } = [];
             public RenderObjectRef[] ObjectRefs { get; init; } = [];
+            /// <summary>
+            /// Camera identity the packet's world data was gathered with. The render pipeline
+            /// uses this exact identity for the frame's CTSS/post/ocean gates so the rendered
+            /// image and its optics can never come from different cameras within one frame.
+            /// </summary>
+            public FrameCamera? Camera { get; init; }
         }
 
         private static readonly Dictionary<World, RenderPacket> packets = [];
@@ -97,15 +104,16 @@ namespace DivisionEngine.Systems
             World? world = World ?? WorldContext.Current;
             if (world == null) return;
 
+            FrameCamera? frameCamera = SelectFrameCamera(world);
             (SDFWorldDTO worldData, SDFObjectDTO[] objects, SDFLightDTO[] lights) =
-                GetFullWorldSDFData(world);
+                GetFullWorldSDFData(world, frameCamera);
 
             // Compatibility view for single-world callers/tests: the last world to render.
             PreparedWorldDTO = worldData;
             PreparedSDFObjectsDTO = objects;
             PreparedLightsDTO = lights;
 
-            lock (packetLock) packets[world] = new RenderPacket(worldData, objects, lights);
+            lock (packetLock) packets[world] = new RenderPacket(worldData, objects, lights, frameCamera);
         }
 
         /// <summary>Removes a world's prepared packet, e.g. when it is unloaded.</summary>
@@ -199,6 +207,7 @@ namespace DivisionEngine.Systems
                 Objects = objects,
                 Lights = lights,
                 ObjectRefs = refs,
+                Camera = source.Packet.Camera,
             };
         }
 
@@ -224,6 +233,188 @@ namespace DivisionEngine.Systems
         }
 
         /// <summary>
+        /// The single camera identity a frame renders with. <see cref="ViewTransform"/> and
+        /// <see cref="ViewCamera"/> supply the ray origin/basis; <see cref="SettingsTransform"/>,
+        /// <see cref="SettingsCamera"/> and <see cref="PostProcess"/> supply clip planes, FOV,
+        /// ray-step limits, CTSS/anti-aliasing and post-processing. They are the same entity
+        /// except in the editor's editing view, where the free-flying editor camera supplies
+        /// the view while the enabled scene camera supplies the optics it previews.
+        /// </summary>
+        public readonly record struct FrameCamera(
+            World World,
+            uint ViewEntityId,
+            Transform ViewTransform,
+            Camera ViewCamera,
+            uint SettingsEntityId,
+            Transform? SettingsTransform,
+            Camera SettingsCamera,
+            PostProcessing? PostProcess,
+            bool IsEditorView)
+        {
+            /// <summary>
+            /// True when the view camera was enabled and marked active when the identity was
+            /// resolved. Frozen with the selection so a mid-frame toggle cannot change gates.
+            /// </summary>
+            public bool ViewIsActive { get; init; }
+        }
+
+        /// <summary>
+        /// True when <paramref name="entityId"/> is the editor's dedicated view camera. The
+        /// editor camera is identified by its fixed id or its <see cref="EditorCamera"/>
+        /// component, matching how the editor camera system and the renderer treat it.
+        /// </summary>
+        public static bool IsEditorCamera(World world, uint entityId)
+            => entityId == EditorCamera.EditorCameraId || world.HasComponent<EditorCamera>(entityId);
+
+        /// <summary>
+        /// Resolves the frame's render camera once. This is the shared selection used by the
+        /// SDF packet, the render pipeline (CTSS, post, ocean, TAA jitter), DOF autofocus,
+        /// terrain streaming and editor picking/gizmo ray math so every consumer sees the
+        /// same camera identity:
+        /// <list type="bullet">
+        /// <item>The view camera is the best enabled active scene camera (preferring one
+        /// carrying <see cref="Player"/>, then one with <see cref="PostProcessing"/>), else
+        /// the active editor camera, else the best enabled scene camera, else the enabled
+        /// editor camera.</item>
+        /// <item>The settings camera is the view camera when that is a scene camera. In the
+        /// editor's editing view (the view camera is the editor camera) it is the best enabled
+        /// scene camera, falling back to the editor camera when the scene has no camera.</item>
+        /// </list>
+        /// Disabled entities are never selected. Returns null when no enabled camera with a
+        /// transform exists.
+        /// </summary>
+        public static FrameCamera? SelectFrameCamera(World? world)
+        {
+            if (world is null) return null;
+
+            uint bestSceneId = 0, bestActiveSceneId = 0, bestEditorId = 0, bestActiveEditorId = 0;
+            Transform? bestSceneTransform = null, bestActiveSceneTransform = null;
+            Transform? bestEditorTransform = null, bestActiveEditorTransform = null;
+            Camera? bestSceneCamera = null, bestActiveSceneCamera = null;
+            Camera? bestEditorCamera = null, bestActiveEditorCamera = null;
+            PostProcessing? bestScenePost = null;
+            int bestSceneRank = int.MaxValue;
+            int bestActiveSceneRank = int.MaxValue;
+
+            foreach ((uint id, Transform transform, Camera camera) in world.QueryData<Transform, Camera>())
+            {
+                if (!world.IsEntityEnabled(id)) continue;
+
+                if (IsEditorCamera(world, id))
+                {
+                    if (bestEditorId == 0)
+                    {
+                        bestEditorId = id;
+                        bestEditorTransform = transform;
+                        bestEditorCamera = camera;
+                    }
+                    if (camera.isActive && bestActiveEditorId == 0)
+                    {
+                        bestActiveEditorId = id;
+                        bestActiveEditorTransform = transform;
+                        bestActiveEditorCamera = camera;
+                    }
+                    continue;
+                }
+
+                PostProcessing? post = world.GetComponent<PostProcessing>(id);
+                int rank = SceneCameraRank(world, id, camera, post);
+                if (rank < bestSceneRank)
+                {
+                    bestSceneRank = rank;
+                    bestSceneId = id;
+                    bestSceneTransform = transform;
+                    bestSceneCamera = camera;
+                    bestScenePost = post;
+                }
+                if (camera.isActive && rank < bestActiveSceneRank)
+                {
+                    bestActiveSceneRank = rank;
+                    bestActiveSceneId = id;
+                    bestActiveSceneTransform = transform;
+                    bestActiveSceneCamera = camera;
+                }
+            }
+
+            // The active scene camera is the gameplay view. In the editor's editing view
+            // EditorCameraSystem deactivates scene cameras and activates the editor camera,
+            // so the active editor camera is the view. When nothing is active (headless
+            // scenes with no editor camera system), fall back to the best enabled scene
+            // camera and finally the editor camera.
+            uint viewId;
+            Transform viewTransform;
+            Camera viewCamera;
+            if (bestActiveSceneCamera is not null)
+            {
+                viewId = bestActiveSceneId;
+                viewTransform = bestActiveSceneTransform!;
+                viewCamera = bestActiveSceneCamera;
+            }
+            else if (bestActiveEditorCamera is not null)
+            {
+                viewId = bestActiveEditorId;
+                viewTransform = bestActiveEditorTransform!;
+                viewCamera = bestActiveEditorCamera;
+            }
+            else if (bestSceneCamera is not null)
+            {
+                viewId = bestSceneId;
+                viewTransform = bestSceneTransform!;
+                viewCamera = bestSceneCamera;
+            }
+            else if (bestEditorCamera is not null)
+            {
+                viewId = bestEditorId;
+                viewTransform = bestEditorTransform!;
+                viewCamera = bestEditorCamera;
+            }
+            else
+            {
+                return null;
+            }
+
+            if (!IsEditorCamera(world, viewId))
+            {
+                PostProcessing? viewPost = world.GetComponent<PostProcessing>(viewId);
+                return new FrameCamera(world, viewId, viewTransform, viewCamera,
+                    viewId, viewTransform, viewCamera, viewPost, IsEditorView: false)
+                {
+                    ViewIsActive = viewCamera.isActive,
+                };
+            }
+
+            // Editor view: optics and post settings come from the enabled scene camera being
+            // previewed; with no enabled scene camera the editor camera's own settings are used.
+            if (bestSceneCamera is not null)
+            {
+                return new FrameCamera(world, viewId, viewTransform, viewCamera,
+                    bestSceneId, bestSceneTransform, bestSceneCamera, bestScenePost, IsEditorView: true)
+                {
+                    ViewIsActive = viewCamera.isActive,
+                };
+            }
+            return new FrameCamera(world, viewId, viewTransform, viewCamera,
+                viewId, viewTransform, viewCamera, world.GetComponent<PostProcessing>(viewId),
+                IsEditorView: true)
+            {
+                ViewIsActive = viewCamera.isActive,
+            };
+        }
+
+        /// <summary>
+        /// Preference order for scene cameras: active with Player controls and post-processing,
+        /// active with Player, active with post-processing, any active, then the same order for
+        /// inactive cameras. Lower is better; the first camera in query order wins ties.
+        /// </summary>
+        private static int SceneCameraRank(World world, uint id, Camera camera, PostProcessing? post)
+        {
+            bool player = world.HasComponent<Player>(id);
+            bool hasPost = post is not null;
+            int order = player ? (hasPost ? 0 : 1) : (hasPost ? 2 : 3);
+            return camera.isActive ? order : order + 4;
+        }
+
+        /// <summary>
         /// Translates the world to a GPU-relevant format.
         /// </summary>
         /// <returns>ECS world information as data buffers</returns>
@@ -239,6 +430,13 @@ namespace DivisionEngine.Systems
         /// world is currently active in the editor.
         /// </summary>
         public static (SDFWorldDTO, SDFObjectDTO[], SDFLightDTO[]) GetFullWorldSDFData(World world)
+            => GetFullWorldSDFData(world, SelectFrameCamera(world));
+
+        /// <summary>
+        /// Translates one specific world using an already-resolved camera identity.
+        /// </summary>
+        private static (SDFWorldDTO, SDFObjectDTO[], SDFLightDTO[]) GetFullWorldSDFData(
+            World world, FrameCamera? resolvedCamera)
         {
             using WorldContext.Scope scope = WorldContext.Enter(world);
 
@@ -246,65 +444,31 @@ namespace DivisionEngine.Systems
             List<SDFObjectDTO> sdfObjects = [];
             List<SDFLightDTO> sdfLights = [];
 
-            // Time
-            worldData.time = (float)TimeSystem.Time;
+            // Visual clock: the renderer's frame clock, not the simulation clock. Simulation
+            // time stops while the engine is stopped or paused, but wind, ocean, foam and other
+            // time-driven shading must keep animating in the editor and on pause screens.
+            worldData.time = (float)RenderPipeline.Time;
 
-            // Gather camera data
-            bool sceneCameraFound = false;
-            foreach (var (cameraId, transform, camera) in W.QueryData<Transform, Camera>())
+            // The frame's single camera identity (shared with the render pipeline, terrain
+            // streaming, DOF and editor picking). The view camera supplies origin/basis; the
+            // settings camera supplies clip planes, FOV and ray steps. In the editor's editing
+            // view the editor camera is the view and an enabled scene camera supplies the
+            // optics it previews; with no enabled scene camera the editor camera's settings
+            // are the fallback so a deleted/switched-off camera never leaves zero clip planes.
+            if (resolvedCamera is { } frameCamera)
             {
-                // A switched-off entity contributes nothing to the frame, camera included.
-                if (!W.IsEntityEnabled(cameraId)) continue;
+                Transform view = frameCamera.ViewTransform;
+                worldData.cameraOrigin = view.position;
+                worldData.camForward = view.Forward;
+                worldData.camRight = view.Right;
+                worldData.camUp = view.Up;
 
-                // Camera transform
-                if (camera.isActive)
-                {
-                    worldData.cameraOrigin = transform.position;
-                    worldData.camForward = transform.Forward;
-                    worldData.camRight = transform.Right;
-                    worldData.camUp = transform.Up;
-                }
-
-                if (cameraId != EditorCamera.EditorCameraId)
-                {
-                    sceneCameraFound = true;
-
-                    // Camera distances
-                    worldData.nearPlane = camera.nearClip;
-                    worldData.farPlane = camera.farClip;
-                    worldData.camScreenDist = CameraSystem.FovToScreenDistance(camera); // Calc camera screen distance
-
-                    // Ray step counts
-                    worldData.maxRaySteps = camera.maxRaySteps;
-                    worldData.maxShadowRaySteps = camera.maxShadowRaySteps;
-                }
-            }
-
-            // A scene camera that does not exist (deleted or switched off) must not leave the
-            // zero clip planes and screen distance behind: the shader divides by the screen
-            // distance and normalizes depth by the clip range, so the viewport would collapse.
-            // The editor camera's own view settings are the sensible stand-in, exactly what an
-            // otherwise camera-less scene renders with.
-            if (!sceneCameraFound)
-            {
-                Camera? fallbackCamera = null;
-                foreach ((uint id, Camera candidate) in W.QueryData<Camera>())
-                {
-                    if (id != EditorCamera.EditorCameraId && !W.HasComponent<EditorCamera>(id)) continue;
-                    if (!W.IsEntityEnabled(id)) continue;
-
-                    fallbackCamera = candidate;
-                    break;
-                }
-
-                if (fallbackCamera != null)
-                {
-                    worldData.nearPlane = fallbackCamera.nearClip;
-                    worldData.farPlane = fallbackCamera.farClip;
-                    worldData.camScreenDist = CameraSystem.FovToScreenDistance(fallbackCamera);
-                    worldData.maxRaySteps = fallbackCamera.maxRaySteps;
-                    worldData.maxShadowRaySteps = fallbackCamera.maxShadowRaySteps;
-                }
+                Camera settings = frameCamera.SettingsCamera;
+                worldData.nearPlane = settings.nearClip;
+                worldData.farPlane = settings.farClip;
+                worldData.camScreenDist = CameraSystem.FovToScreenDistance(settings);
+                worldData.maxRaySteps = settings.maxRaySteps;
+                worldData.maxShadowRaySteps = settings.maxShadowRaySteps;
             }
 
             // Gather post-process data
@@ -316,19 +480,6 @@ namespace DivisionEngine.Systems
                 {
                     worldData.enableAces = postProcess.enableAcesTonemapper ? 1 : 0;
                 }
-            }
-
-            // Gather fog data
-            foreach (var (id, fog) in W.QueryData<VolumetricFog>())
-            {
-                if (!W.IsEntityEnabled(id)) continue;
-
-                worldData.fogDensity = fog.density;
-                worldData.fogColor = fog.color;
-                worldData.fogAbsorption = fog.absorption;
-                worldData.fogScattering = fog.scattering;
-                worldData.fogAnisotropy = fog.anisotropy;
-                break; // Use first fog component
             }
 
             // Gather environment data
@@ -361,7 +512,6 @@ namespace DivisionEngine.Systems
                 // Wind
                 worldData.windDirection = environment.windDirection;
                 worldData.windStrength = environment.windStrength;
-                worldData.windFrequency = environment.windFrequency;
                 break; // Use first environment
             }
 
@@ -484,6 +634,9 @@ namespace DivisionEngine.Systems
                     shadowType = 1,
                     shadowEffects = new int2(1, 1),
                     shadowDistances = new float3(0f, 100f, 40f),
+                    // No emission until a material supplies it; -1 keeps an object with no
+                    // SDFMaterial from sampling texture 0 as its emissive map.
+                    emissionTexMetaID = -1,
                 };
 
                 // 1/max(scaling): the world-distance multiplier ObjectSDF needs. scaling is
@@ -519,7 +672,6 @@ namespace DivisionEngine.Systems
                     curSDF.absorptionColor = refract.absorptionColor;
                     curSDF.absorptionDistance = math.max(refract.absorptionDistance, 0.001f);
                     curSDF.refractionMaxSteps = refract.maxRaySteps;
-                    curSDF.refractMaxRecursion = refract.maxRecursionTraces;
                 }
 
                 // Material
@@ -531,11 +683,10 @@ namespace DivisionEngine.Systems
                     curSDF.albedoTexMetaID = GetTexMetaID(mat.albedoMap);
                     curSDF.normalTexMetaID = GetTexMetaID(mat.normalMap);
                     curSDF.normalStrength = mat.normalStrength;
-                    curSDF.displaceTexMetaID = GetTexMetaID(mat.heightMap);
-                    curSDF.displaceStrength = mat.displaceStrength;
                     curSDF.roughTexMetaID = GetTexMetaID(mat.roughnessMap);
                     curSDF.metalTexMetaID = GetTexMetaID(mat.metallicMap);
                     curSDF.emissionTexMetaID = GetTexMetaID(mat.emissiveMap);
+                    curSDF.emissionStrength = mat.emissionStrength;
                     curSDF.texTilingOffset = new float4(mat.uvScale.x, mat.uvScale.y, mat.uvOffset.x, mat.uvOffset.y);
                     curSDF.triplanarBlend = mat.triplanarBlend;
 

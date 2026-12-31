@@ -14,6 +14,15 @@ namespace DivisionEngine.Serialization
     /// </summary>
     public class WorldData
     {
+        /// <summary>Current on-disk world format version written by this build.</summary>
+        public const int CurrentFormatVersion = 1;
+
+        /// <summary>
+        /// On-disk format version. Missing or 0 means the world was written before
+        /// format versioning and is treated as an old-format world for one-time migrations.
+        /// </summary>
+        public int FormatVersion { get; set; }
+
         /// <summary>
         /// Name of world.
         /// </summary>
@@ -47,6 +56,7 @@ namespace DivisionEngine.Serialization
         /// <param name="world">World object to serialize</param>
         public WorldData(World world)
         {
+            FormatVersion = CurrentFormatVersion;
             Name = world.Name;
             NextEntityId = world.NextEntityId;
             Entities = [];

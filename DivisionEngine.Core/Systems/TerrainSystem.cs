@@ -279,6 +279,10 @@ namespace DivisionEngine.Systems
                 TerrainState state = stateOrder[i];
                 if (!ReferenceEquals(state.World, world)) continue;
 
+                // Drop any in-flight GPU stream batch owned by this terrain before removing
+                // it, otherwise the single readback owner would keep pointing at a state that
+                // no longer exists and every other terrain would wait for it forever.
+                CancelPendingGpuStream(state);
                 state.Pending.Clear();
                 state.Desired.Clear();
                 while (state.Completed.TryDequeue(out _)) { }
@@ -327,6 +331,7 @@ namespace DivisionEngine.Systems
         private static void ReleaseAllTerrainState()
         {
             if (stateOrder.Count == 0 && terrainStates.Count == 0 &&
+                streamPendingState is null &&
                 (AllTerrainData?.Length ?? 0) == 0 &&
                 (AllTerrainMetadata?.Length ?? 0) == 0 &&
                 (AllTerrainChunkInfo?.Length ?? 0) == 0)
@@ -339,6 +344,11 @@ namespace DivisionEngine.Systems
                 state.Desired.Clear();
                 while (state.Completed.TryDequeue(out _)) { }
             }
+            // The single readback owner may already have been removed from stateOrder (its
+            // world was unloaded earlier this frame), so clear it explicitly as well.
+            if (streamPendingState is not null)
+                CancelPendingGpuStream(streamPendingState);
+            foreach (TerrainState state in terrainStates.Values) state.PendingGpu = null;
             stateOrder.Clear();
             terrainStates.Clear();
             pendingUploads.Clear();
@@ -368,9 +378,11 @@ namespace DivisionEngine.Systems
         /// <summary>
         /// Releases the static terrain GPU shaders and their context references without
         /// dropping the heightmap state. Called by the render pipeline while the compute
-        /// context is still alive (before it is disposed for device loss or shutdown): the
-        /// shaders belong to the old context, and the next GPU bake recreates them on the
-        /// replacement context. Defensive against a removed device.
+        /// context is still alive (before it is disposed for device loss or shutdown, and on
+        /// Reload Shaders so edited terrain shaders are recompiled): the shaders belong to
+        /// the old bytecode/context, and the next GPU bake recreates them. Any in-flight
+        /// stream readback is drained and its ownership cleared so the next update relaunches
+        /// the batch. Defensive against a removed device.
         /// </summary>
         public static void ReleaseGpuShaders()
         {
@@ -697,9 +709,6 @@ namespace DivisionEngine.Systems
             hash.Add(t.erosionGain);
             hash.Add(t.erosionCellScale);
             hash.Add(t.erosionNormalization);
-            hash.Add(t.ridgeBlend);
-            hash.Add(t.ridgeWeight);
-            hash.Add(t.edgeFalloff);
             return hash.ToHashCode();
         }
 
@@ -1078,6 +1087,11 @@ namespace DivisionEngine.Systems
             int stride = state.Stride;
             int chunkTexels = stride * stride;
 
+            // Apply any CPU-fallback chunks that finished since the last fallback frame. The
+            // GPU path skips keys still in state.Pending, so without this drain a single
+            // fallback frame would strand its baked chunks forever once the GPU path resumed.
+            DrainCompletedCpuChunks(state, dirtyRanges, budget);
+
             // Finish a previous asynchronous batch first. TryConsume is non-blocking: if the
             // copy is still in flight, keep the current chunks and check again next frame.
             if (state.PendingGpu is { } pending)
@@ -1141,8 +1155,21 @@ namespace DivisionEngine.Systems
 
             long streamT0 = Stopwatch.GetTimestamp();
             // Another terrain's batch owns the single readback pair; wait for it instead
-            // of enqueueing a second copy.
-            if (streamPendingState is not null && !ReferenceEquals(streamPendingState, state)) return true;
+            // of enqueueing a second copy. A dangling owner (unloaded/destroyed terrain) is
+            // dropped here so it cannot stall GPU streaming for the rest of the session.
+            if (streamPendingState is not null && !ReferenceEquals(streamPendingState, state))
+            {
+                if (!terrainStates.ContainsValue(streamPendingState) ||
+                    !stateOrder.Contains(streamPendingState) ||
+                    streamPendingState.PendingGpu is null)
+                {
+                    CancelPendingGpuStream(streamPendingState);
+                }
+                else
+                {
+                    return true;
+                }
+            }
             List<TerrainChunkRequest> requests = [];
             List<TerrainChunkKey> requestKeys = [];
             List<int> requestSlots = [];
@@ -1314,19 +1341,34 @@ namespace DivisionEngine.Systems
             }
 
             // Apply a bounded number of finished chunks per frame.
+            DrainCompletedCpuChunks(state, dirtyRanges,
+                System.Math.Max(1, state.Settings.chunksPerFrame));
+        }
+
+        /// <summary>
+        /// Applies finished CPU-fallback chunk bakes. Shared by the CPU path and the GPU path
+        /// so completed fallback work is never stranded when the GPU path takes over again.
+        /// Results from an older terrain epoch are ignored entirely: their Pending/InFlight
+        /// bookkeeping was already reset by InitializeTerrain, so touching the counters would
+        /// corrupt a newer batch's state.
+        /// </summary>
+        private static int DrainCompletedCpuChunks(TerrainState state,
+            List<(int Offset, int Count)> dirtyRanges, int limit)
+        {
             int applied = 0;
-            while (applied < System.Math.Max(1, state.Settings.chunksPerFrame)
-                && state.Completed.TryDequeue(out ChunkResult? result))
+            while (applied < limit && state.Completed.TryDequeue(out ChunkResult? result))
             {
+                if (result.Epoch != state.Epoch) continue;
+
                 state.InFlight = System.Math.Max(0, state.InFlight - 1);
                 state.Pending.Remove(result.Key);
-                if (result.Epoch != state.Epoch) continue;
                 if (!IsDesired(state, result.Key)) continue;
 
                 ApplyChunk(state, result.Key, result.Slot, result.Data, dirtyRanges);
                 CpuStreamedChunkCount++;
                 applied++;
             }
+            return applied;
         }
 
         /// <summary>
@@ -1620,58 +1662,15 @@ namespace DivisionEngine.Systems
 
         private static float3 GetCameraPosition()
         {
-            // All enabled worlds stream around the same rendered view. Enter the active
-            // (camera-owning) world explicitly: this method runs inside each world's Render
-            // scope, so W would otherwise resolve to the world being streamed.
+            // All enabled worlds stream around the same rendered view, using the frame's
+            // single camera identity (shared with SDFRenderSystem, the render pipeline, DOF
+            // and picking). In the editor's editing view the editor camera is the view; in
+            // play mode it is the active gameplay camera (preferring Player controls). Query
+            // the active (camera-owning) world explicitly: this method runs inside each
+            // world's Render scope, so W would otherwise resolve to the world being streamed.
             World? viewWorld = RenderPipeline.Instance?.RenderActiveWorld ?? WorldManager.CurrentWorld;
-            WorldContext.Scope viewScope = default;
-            if (viewWorld != null) viewScope = WorldContext.Enter(viewWorld);
-
-            try
-            {
-            float3 result = new float3(0f, 0f, 0f);
-            bool hasFallback = false;
-
-            // The quadtree must follow the camera the render window is actually showing.
-            // In the editor that is the free-flying editor camera while editing (and while
-            // a play session is paused, because EditorCameraSystem re-activates it then).
-            // During play mode and in a player build the rendering camera is the gameplay
-            // ("main") camera, so the editor camera must not drag the terrain away from it.
-            bool editorView = !EngineCore.IsInPlayMode || EngineCore.IsPaused;
-            if (editorView)
-            {
-                foreach ((uint id, Transform transform, Camera camera) in W.QueryData<Transform, Camera>())
-                {
-                    if (id == EditorCamera.EditorCameraId || W.HasComponent<EditorCamera>(id))
-                        return transform.position;
-                }
-            }
-
-            // Gameplay camera selection. Prefer the camera with Player controls when
-            // there are several, exactly like the audio listener.
-            foreach ((uint id, Transform transform, Camera camera) in W.QueryData<Transform, Camera>())
-            {
-                if (id == EditorCamera.EditorCameraId || W.HasComponent<EditorCamera>(id)) continue;
-                if (W.HasComponent<Player>(id)) return transform.position;
-                if (!hasFallback)
-                {
-                    result = transform.position;
-                    hasFallback = true;
-                }
-            }
-            if (hasFallback) return result;
-
-            // No gameplay camera at all: keep the old active-camera fallback so a
-            // camera-less editor scene still streams around something sensible.
-            foreach ((uint id, Transform transform, Camera camera) in W.QueryData<Transform, Camera>())
-                if (camera.isActive) return transform.position;
-
-            return result;
-            }
-            finally
-            {
-                if (viewWorld != null) viewScope.Dispose();
-            }
+            return SDFRenderSystem.SelectFrameCamera(viewWorld)?.ViewTransform.position
+                ?? new float3(0f, 0f, 0f);
         }
 
         private static void RebuildGlobalBuffers()

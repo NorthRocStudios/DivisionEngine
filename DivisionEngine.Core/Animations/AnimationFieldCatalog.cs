@@ -286,9 +286,19 @@ namespace DivisionEngine.Animations
     public static class AnimationFieldCatalog
     {
         private static readonly ConcurrentDictionary<Type, IReadOnlyList<AnimatableField>> FieldCache = new();
-        private static readonly ConcurrentDictionary<string, Type?> TypeCache = new(StringComparer.Ordinal);
+        private static readonly ConcurrentDictionary<string, Type> TypeCache = new(StringComparer.Ordinal);
         private static readonly Regex WordSplit = new(@"(\p{Ll}|\d)(\p{Lu})", RegexOptions.Compiled);
         private static readonly Regex AcronymSplit = new(@"(\p{Lu}+)(\p{Lu}\p{Ll})", RegexOptions.Compiled);
+
+        static AnimationFieldCatalog()
+        {
+            // Script types live in a collectible load context that is replaced on every
+            // recompile. Cached Type/FieldInfo entries would keep binding to the superseded
+            // assembly (and keep it alive); drop both caches whenever new scripts load.
+            ScriptCompilationPipeline.ScriptsLoaded += OnScriptsLoaded;
+        }
+
+        private static void OnScriptsLoaded(ScriptLoadContext context) => ClearTypeCache();
 
         /// <summary>
         /// Every animatable field of a component type, in declaration order. Results are
@@ -334,7 +344,16 @@ namespace DivisionEngine.Animations
         public static Type? ResolveComponentType(string? fullName)
         {
             if (string.IsNullOrWhiteSpace(fullName)) return null;
-            return TypeCache.GetOrAdd(fullName, static name => ResolveTypeSlow(name));
+            if (TypeCache.TryGetValue(fullName, out Type? cached)) return cached;
+
+            // Resolve through ScriptAssemblyScope rather than walking the AppDomain: stale
+            // collectible script assemblies must never shadow the currently loaded types.
+            Type? resolved = ScriptAssemblyScope.ResolveType(fullName);
+
+            // Never cache a miss. Scripts can still be compiling when a sequence is opened;
+            // caching null would leave that track permanently un-bindable for the session.
+            if (resolved != null) TypeCache[fullName] = resolved;
+            return resolved;
         }
 
         /// <summary>Human-readable component name, e.g. "SDF Marching Box".</summary>
@@ -357,8 +376,15 @@ namespace DivisionEngine.Animations
             return System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(spaced);
         }
 
-        /// <summary>Clears cached type lookups after scripts recompile.</summary>
-        public static void ClearTypeCache() => TypeCache.Clear();
+        /// <summary>
+        /// Clears cached type and field lookups after scripts recompile. Called from
+        /// <see cref="ScriptCompilationPipeline.ScriptsLoaded"/>.
+        /// </summary>
+        public static void ClearTypeCache()
+        {
+            TypeCache.Clear();
+            FieldCache.Clear();
+        }
 
         private static IReadOnlyList<AnimatableField> BuildFields(Type componentType)
         {
@@ -479,27 +505,6 @@ namespace DivisionEngine.Animations
             for (int i = 0; i < axes.Length; i++)
                 channels[i] = new AnimatableField.ChannelInfo(i, axes[i].ToString(), $"{displayName} {axes[i]}");
             return channels;
-        }
-
-        private static Type? ResolveTypeSlow(string fullName)
-        {
-            Type? resolved = Type.GetType(fullName, throwOnError: false);
-            if (resolved != null) return resolved;
-
-            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                if (assembly.IsDynamic) continue;
-                try
-                {
-                    resolved = assembly.GetType(fullName, throwOnError: false);
-                }
-                catch (Exception)
-                {
-                    continue;
-                }
-                if (resolved != null) return resolved;
-            }
-            return null;
         }
 
         private static string StripArity(string name)

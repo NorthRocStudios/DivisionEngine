@@ -38,6 +38,9 @@ using EngineEnvironment = DivisionEngine.Components.Environment;
 using Environment = System.Environment;
 using Math = System.Math;
 using Transform = DivisionEngine.Components.Transform;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliPng;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -50,9 +53,6 @@ namespace DivisionEngine.Editor
     /// </summary>
     internal static class EnabledTest
     {
-        private static int passed;
-        private static int failed;
-        private static int skipped;
 
         private static bool renderEditorChrome;
         private static bool renderFrame;
@@ -67,11 +67,10 @@ namespace DivisionEngine.Editor
         /// <summary>Runs every Enabled-component check. Exits 1 when any check fails.</summary>
         public static bool Run(string[] args)
         {
+            CliArgs.Validate(args, new[] { "--ui", "--render", "--out" });
+            CliChecks.Reset();
             Console.WriteLine("divisioncli enabledtest: Enabled component checks");
 
-            passed = 0;
-            failed = 0;
-            skipped = 0;
 
             renderEditorChrome = HasFlag(args, "--ui");
             renderFrame = HasFlag(args, "--render");
@@ -87,7 +86,7 @@ namespace DivisionEngine.Editor
             Check("disabled entity leaves the rendered object list", GeometryGating);
             Check("disabled light leaves the light list", LightGating);
             Check("disabled camera contributes no camera data", CameraGating);
-            Check("disabled environment, fog and post-process are ignored", SceneComponentGating);
+        Check("disabled environment and post-process are ignored", SceneComponentGating);
             Check("disabled terrain is dropped by the terrain system", TerrainGating);
 
             Check("disabled audio source stops and resumes", AudioGating);
@@ -105,40 +104,14 @@ namespace DivisionEngine.Editor
                     "pass --render to run the GPU check");
 
             Console.WriteLine();
-            Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed},\"skipped\":{skipped}}}");
-            Console.WriteLine(failed == 0 ? "enabledtest: PASS" : "enabledtest: FAIL");
+            Console.WriteLine(CliChecks.Json(includeSkipped: true));
+            Console.WriteLine(CliChecks.Failed == 0 ? "enabledtest: PASS" : "enabledtest: FAIL");
 
-            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
-        private static void Check(string name, Func<bool> check)
-        {
-            try
-            {
-                if (check())
-                {
-                    passed++;
-                    Console.WriteLine($"  PASS  {name}");
-                }
-                else
-                {
-                    failed++;
-                    Console.WriteLine($"  FAIL  {name}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name} ({ex.GetType().Name}: {ex.Message})");
-            }
-        }
 
-        private static void Skip(string name, string reason)
-        {
-            skipped++;
-            Console.WriteLine($"  SKIP  {name} ({reason})");
-        }
 
         #region component behaviour
 
@@ -367,9 +340,6 @@ namespace DivisionEngine.Editor
                 ambientStrength = 2f,
             });
 
-            uint fogEntity = world.CreateEntity("Fog");
-            world.AddComponent(fogEntity, new VolumetricFog { density = 0.75f });
-
             uint postEntity = world.CreateEntity("Post");
             world.AddComponent(postEntity, new PostProcessing { enableAcesTonemapper = true });
 
@@ -378,23 +348,18 @@ namespace DivisionEngine.Editor
             {
                 SDFWorldDTO live = PrepareWorld();
                 bool applied = Near(live.skyColor.x, 0.5f)
-                    && Near(live.fogDensity, 0.75f)
                     && live.enableAces == 1;
 
                 SetEnabled(world, environmentEntity, false);
-                SetEnabled(world, fogEntity, false);
                 SetEnabled(world, postEntity, false);
                 SDFWorldDTO off = PrepareWorld();
                 bool ignored = Near(off.skyColor.x, 0f)
-                    && Near(off.fogDensity, 0f)
                     && off.enableAces == 0;
 
                 SetEnabled(world, environmentEntity, true);
-                SetEnabled(world, fogEntity, true);
                 SetEnabled(world, postEntity, true);
                 SDFWorldDTO back = PrepareWorld();
                 bool restored = Near(back.skyColor.x, 0.5f)
-                    && Near(back.fogDensity, 0.75f)
                     && back.enableAces == 1;
 
                 return applied && ignored && restored;
@@ -939,44 +904,13 @@ namespace DivisionEngine.Editor
         private static SDFWorldDTO PrepareWorld() =>
             SDFRenderSystem.GetFullWorldSDFData().Item1;
 
-        private static void WritePng(float4[] pixels, int width, int height, string path)
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-
-            using SKBitmap bitmap = new(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
-            byte[] bytes = new byte[width * height * 4];
-            for (int y = 0; y < height; y++)
-            {
-                for (int x = 0; x < width; x++)
-                {
-                    float4 p = pixels[(height - 1 - y) * width + x];
-                    int i = (y * width + x) * 4;
-                    bytes[i + 0] = (byte)Math.Clamp((int)(p.x * 255f), 0, 255);
-                    bytes[i + 1] = (byte)Math.Clamp((int)(p.y * 255f), 0, 255);
-                    bytes[i + 2] = (byte)Math.Clamp((int)(p.z * 255f), 0, 255);
-                    bytes[i + 3] = 255;
-                }
-            }
-            System.Runtime.InteropServices.Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
-
-            using SKImage image = SKImage.FromBitmap(bitmap);
-            using SKData data = image.Encode(SKEncodedImageFormat.Png, 90);
-            using FileStream stream = File.Create(path);
-            data.SaveTo(stream);
-        }
 
         private static bool Near(float a, float b) => Math.Abs(a - b) < 1e-4f;
 
         private static bool Near(float3 a, float3 b) =>
             Near(a.x, b.x) && Near(a.y, b.y) && Near(a.z, b.z);
 
-        private static string GetString(string[] args, string name, string fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
-        }
 
-        private static bool HasFlag(string[] args, string name) => Array.IndexOf(args, name) >= 0;
 
         #endregion
     }

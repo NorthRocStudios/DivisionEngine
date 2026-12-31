@@ -130,6 +130,21 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
+        /// True when the camera's AA debug selector currently shows a debug view owned by
+        /// another anti-aliasing stage (CTSS, FXAA or SMAA). TAA must not accumulate over
+        /// those views; TAA's own TaaMotion/TaaHistory debug views are not suppressed.
+        /// This is the single classification used by the pipeline's TAA activation decision
+        /// and by <see cref="Process"/>.
+        /// </summary>
+        public static bool IsTaaSuppressedByAaDebug(Camera camera)
+            => camera.debugCTSS is Camera.AntiAliasingDebugMode.CtssSamples
+                or Camera.AntiAliasingDebugMode.CtssCoverage
+                or Camera.AntiAliasingDebugMode.FxaaThreshold
+                or Camera.AntiAliasingDebugMode.FxaaDirection
+                or Camera.AntiAliasingDebugMode.SmaaEdges
+                or Camera.AntiAliasingDebugMode.SmaaWeights;
+
+        /// <summary>
         /// True when the curve blend is enabled and at least one colour-correction curve
         /// departs from a straight 0..1 ramp.
         /// </summary>
@@ -175,6 +190,12 @@ namespace DivisionEngine.Rendering
         /// <param name="frameHeight">Frame height in pixels.</param>
         /// <param name="settings">The camera's post-processing settings.</param>
         /// <param name="camera">The camera being rendered.</param>
+        /// <param name="resolveTaa">
+        /// The pipeline's single TAA activation decision for this frame: true only when the
+        /// camera enables TAA, the post stage runs for the normal view (no debug mode or post
+        /// failure) and no CTSS/FXAA/SMAA debug view owns the image. When false the TAA
+        /// resolve is skipped, its history is released and the caller applied no jitter.
+        /// </param>
         /// <param name="customEffects">
         /// Enabled custom post-process components on the camera, already sorted in
         /// chain order. Null or empty when the camera has none.
@@ -198,6 +219,7 @@ namespace DivisionEngine.Rendering
             int frameHeight,
             PostProcessing settings,
             Camera camera,
+            bool resolveTaa,
             IReadOnlyList<CustomPostProcessComponent>? customEffects = null,
             CameraFrame view = default,
             float2 frameJitter = default,
@@ -226,18 +248,22 @@ namespace DivisionEngine.Rendering
             bool taaDebug = camera.enableTaa &&
                 camera.debugCTSS is Camera.AntiAliasingDebugMode.TaaMotion
                     or Camera.AntiAliasingDebugMode.TaaHistory;
-            if (camera.enableTaa && depthNormals != null)
+            bool taaRequested = resolveTaa && camera.enableTaa;
+            if (taaRequested && depthNormals is not null)
             {
                 RWTexture2D<float4> target = Target();
                 RWTexture2D<float4> spare = ReferenceEquals(target, texA) ? texB! : texA!;
                 current = RunTaa(current, target, spare, depthNormals, frameWidth, frameHeight,
                     camera, view, frameJitter, frameIndex);
             }
-            else if (taaActive)
+            else if (taaActive || taaHistoryA is not null || taaHistoryB is not null ||
+                taaPrevDepthNormals is not null)
             {
-                // The stage did not run this frame (TAA was switched off or the depth buffer
-                // went away), so the accumulated history no longer describes this image.
-                ResetTaaHistory();
+                // TAA did not resolve this frame (disabled, an AA debug view owns the image,
+                // the depth buffer went away, or the post stage was skipped), so the history
+                // no longer describes this image and the full-resolution history targets are
+                // released rather than retained while TAA is off.
+                ReleaseTaaResources();
             }
 
             if (settings.enableDepthOfField && hasDepth && depthNormals != null)
@@ -498,6 +524,23 @@ namespace DivisionEngine.Rendering
             taaHasPreviousView = false;
             taaPreviousFrameIndex = int.MinValue;
             taaActive = false;
+        }
+
+        /// <summary>
+        /// Drops the temporal anti-aliasing history and frees the full-resolution history
+        /// targets (two RGBA32F histories plus the previous-depth copy). The pipeline calls
+        /// this whenever TAA will not resolve the frame, so a disabled, debug-view or
+        /// post-failed frame does not keep those targets resident.
+        /// </summary>
+        public void ReleaseTaaResources()
+        {
+            taaHistoryA?.Dispose();
+            taaHistoryA = null;
+            taaHistoryB?.Dispose();
+            taaHistoryB = null;
+            taaPrevDepthNormals?.Dispose();
+            taaPrevDepthNormals = null;
+            ResetTaaHistory();
         }
 
         /// <summary>
@@ -809,10 +852,12 @@ namespace DivisionEngine.Rendering
                         shader.SetFloat("aspect", frameWidth / (float)frameHeight);
                         continue;
                     case "time":
-                        shader.SetFloat("time", TimeSystem.TimeF);
+                        // Visual clock: custom post-process animations keep running while the
+                        // simulation clock is stopped or paused (editor editing view, pause).
+                        shader.SetFloat("time", (float)RenderPipeline.Time);
                         continue;
                     case "deltaTime":
-                        shader.SetFloat("deltaTime", TimeSystem.DeltaTimeF);
+                        shader.SetFloat("deltaTime", (float)RenderPipeline.DeltaTime);
                         continue;
                     case "frameCount":
                         shader.SetInt("frameCount", TimeSystem.FrameCount);
@@ -994,6 +1039,22 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
+        /// Drops every compiled shader owned by the stage (built-in and custom post shaders)
+        /// while keeping render targets and TAA history. Called on the render thread before
+        /// the next post-process invocation after the pipeline's ReloadShaders, so the stage
+        /// recompiles the new bytecode on first use.
+        /// </summary>
+        public void ClearShaderCache()
+        {
+            foreach (DivisionShader shader in shaders.Values)
+                shader.Dispose();
+            shaders.Clear();
+
+            DisposeCustomShaders();
+            customRegistryVersion = -1;
+        }
+
+        /// <summary>
         /// Bakes the four colour-correction curves into a 256x1 RGBA LUT, where each texel
         /// holds the final red/green/blue value for one input level. The master curve is
         /// composed into each channel on the CPU so the shader only needs one lookup per
@@ -1087,13 +1148,7 @@ namespace DivisionEngine.Rendering
             smaaEdges = null;
             smaaWeights?.Dispose();
             smaaWeights = null;
-            taaHistoryA?.Dispose();
-            taaHistoryA = null;
-            taaHistoryB?.Dispose();
-            taaHistoryB = null;
-            taaPrevDepthNormals?.Dispose();
-            taaPrevDepthNormals = null;
-            ResetTaaHistory();
+            ReleaseTaaResources();
         }
 
         /// <inheritdoc/>

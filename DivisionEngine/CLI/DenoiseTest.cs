@@ -24,6 +24,8 @@ using DivisionEngine.Rendering;
 using DivisionEngine.Systems;
 using SkiaSharp;
 using Environment = DivisionEngine.Components.Environment;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliPng;
 
 namespace DivisionEngine.Editor
 {
@@ -198,6 +200,7 @@ namespace DivisionEngine.Editor
         /// <summary>Runs the <c>--cli denoisetest</c> command.</summary>
         public static bool Run(string[] args)
         {
+            CliArgs.Validate(args, new[] { "--width", "--height", "--fixed-frame", "--spp", "--reference-spp", "--glass-cutoff", "--rough-cutoff", "--rough-sphere", "--no-temporal", "--motion", "--out", "--no-gates", "--nan-test", "--donut-test" });
             int width = GetInt(args, "--width", 640);
             int height = GetInt(args, "--height", 360);
             int frames = GetInt(args, "--fixed-frame", 2);
@@ -1246,28 +1249,6 @@ namespace DivisionEngine.Editor
             Console.WriteLine($"denoisetest: wrote images to {outputDirectory}");
         }
 
-        private static void SavePng(string path, float4[] pixels, int width, int height)
-        {
-            using SKBitmap bitmap = new(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
-            byte[] bytes = new byte[width * height * 4];
-            for (int y = 0; y < height; y++)
-            {
-                for (int x = 0; x < width; x++)
-                {
-                    float4 p = pixels[(height - 1 - y) * width + x];
-                    int i = (y * width + x) * 4;
-                    bytes[i + 0] = (byte)System.Math.Clamp((int)(p.x * 255f), 0, 255);
-                    bytes[i + 1] = (byte)System.Math.Clamp((int)(p.y * 255f), 0, 255);
-                    bytes[i + 2] = (byte)System.Math.Clamp((int)(p.z * 255f), 0, 255);
-                    bytes[i + 3] = 255;
-                }
-            }
-            Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
-            using SKImage image = SKImage.FromBitmap(bitmap);
-            using SKData data = image.Encode(SKEncodedImageFormat.Png, 100);
-            using FileStream stream = File.Create(path);
-            data.SaveTo(stream);
-        }
 
         private static void SaveDifference(string path, float4[] a, float4[] b, int width, int height)
         {
@@ -1281,16 +1262,6 @@ namespace DivisionEngine.Editor
             SavePng(path, diff, width, height);
         }
 
-        private static void SaveMask(string path, bool[] mask, int width, int height)
-        {
-            float4[] pixels = new float4[width * height];
-            for (int i = 0; i < pixels.Length; i++)
-            {
-                float value = mask[i] ? 1f : 0f;
-                pixels[i] = new float4(value, value, value, 1f);
-            }
-            SavePng(path, pixels, width, height);
-        }
 
         private static void SaveRoughness(string path, float[] roughness, int width, int height)
         {
@@ -1307,31 +1278,9 @@ namespace DivisionEngine.Editor
 
         #region args
 
-        private static int GetInt(string[] args, string name, int fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            if (index >= 0 && index + 1 < args.Length &&
-                int.TryParse(args[index + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
-                return value;
-            return fallback;
-        }
 
-        private static float GetFloat(string[] args, string name, float fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            if (index >= 0 && index + 1 < args.Length &&
-                float.TryParse(args[index + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out float value))
-                return value;
-            return fallback;
-        }
 
-        private static string? GetString(string[] args, string name, string? fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
-        }
 
-        private static bool HasFlag(string[] args, string name) => Array.IndexOf(args, name) >= 0;
 
         #endregion args
     }

@@ -35,10 +35,6 @@ namespace DivisionEngine.Components.SDFs.Effects
         /// Maximum number of refraction ray steps for this material.
         /// </summary>
         public int maxRaySteps = 196;
-        /// <summary>
-        /// Maximum number of refraction objects included in the trace.
-        /// </summary>
-        [Range(1, 16)] public int maxRecursionTraces = 4;
 
         public IComponent Clone() => new Refractions
         {
@@ -46,7 +42,6 @@ namespace DivisionEngine.Components.SDFs.Effects
             absorptionColor = absorptionColor,
             absorptionDistance = absorptionDistance,
             hasRefractions = hasRefractions,
-            maxRecursionTraces = maxRecursionTraces,
         };
     }
 }

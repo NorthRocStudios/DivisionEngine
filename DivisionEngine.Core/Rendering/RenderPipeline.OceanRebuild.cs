@@ -93,6 +93,14 @@ namespace DivisionEngine.Rendering
             // nothing.
             if (!OceanPassEnabled(worldData))
             {
+                // The ocean is disabled or its OceanSettings component is gone: release the
+                // full-resolution snapshots, foam inputs, proximity target and FFT/foam
+                // history instead of keeping them resident until device teardown. A
+                // re-enable reallocates on the next ocean-enabled frame.
+                Components.OceanSettings? currentOcean = GetActiveOceanSettings();
+                if (currentOcean is null || !currentOcean.oceanEnabled)
+                    ReleaseOceanIdleTargets();
+
                 // Ocean Fluid only acts while the ocean pass is enabled. Release rather
                 // than park: toggling the ocean off drops the FLIP/SDF allocations.
                 ReleaseOceanFluidIfIdle();

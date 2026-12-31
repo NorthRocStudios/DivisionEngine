@@ -39,8 +39,8 @@ namespace DivisionEngine.Components
         [Range(0f, 1f)] public float cloudShadowStrength = 0.55f;
         [Tooltip("Cloud-only temporal accumulation strength; 0 = off (clear sky is never accumulated)")]
         [Range(0f, 1f)] public float cloudTemporalStrength = 1f;
-        [Tooltip("Internal: cloud kind-profile migration version (0 = not yet migrated; old worlds)")]
-        [HideInEditor] public int cloudProfileVersion = 0;
+        [Tooltip("Internal: cloud kind-profile migration version (current = no migration needed; 0 = old world)")]
+        [HideInEditor] public int cloudProfileVersion = CloudKindProfiles.CurrentVersion;
 
         [Tooltip("Altocumulus wisp-detail blend weight: 0 = base detail path, 1 = full fine wisp erosion")]
         [Range(0f, 1f)] [EndFoldout] public float cloudDetailWisp = 0.32f;

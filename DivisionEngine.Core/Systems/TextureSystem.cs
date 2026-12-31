@@ -132,6 +132,7 @@ namespace DivisionEngine.Systems
             // resetting the flag used to let two loads run concurrently and then race
             // to overwrite the texture buffer.
             AssetDatabase.AssetsUpdated += OnAssetsUpdated;
+            AssetDatabase.AssetChanged += OnAssetChanged;
             ProjectManager.ProjectLoaded += OnProjectLoaded;
             ProjectManager.ProjectClosing += OnProjectClosing;
             ProjectManager.ProjectClosed += OnProjectClosed;
@@ -143,6 +144,7 @@ namespace DivisionEngine.Systems
             subscribed = false;
 
             AssetDatabase.AssetsUpdated -= OnAssetsUpdated;
+            AssetDatabase.AssetChanged -= OnAssetChanged;
             ProjectManager.ProjectLoaded -= OnProjectLoaded;
             ProjectManager.ProjectClosing -= OnProjectClosing;
             ProjectManager.ProjectClosed -= OnProjectClosed;
@@ -168,6 +170,19 @@ namespace DivisionEngine.Systems
             // MarkDirty takes loadSync and the documented lock order is loadSync first,
             // so it is called after knownTextureLock is released.
             if (changed) MarkDirty();
+        }
+
+        /// <summary>
+        /// Reacts to per-asset change events. Overwriting a texture in place changes its
+        /// bytes but not the set of texture ids, so <see cref="OnAssetsUpdated"/>'s id-set
+        /// comparison deliberately ignores it; this is the path that makes overwritten PNGs
+        /// reload. Removals/additions are handled by the id-set comparison, and a
+        /// move/rename keeps the same bytes, so only Updated marks the buffer dirty here.
+        /// </summary>
+        private static void OnAssetChanged(AssetMetadata asset, AssetChangeKind kind)
+        {
+            if (asset.Type != AssetType.Texture) return;
+            if (kind == AssetChangeKind.Updated) MarkDirty();
         }
 
         private static void OnProjectLoaded()

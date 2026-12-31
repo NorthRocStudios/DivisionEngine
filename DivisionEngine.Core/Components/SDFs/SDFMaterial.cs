@@ -45,19 +45,19 @@ namespace DivisionEngine.Components.SDFs
         [Tooltip("Bump map for this material")]
         public AssetRef<TextureAsset> normalMap = default;
         public float normalStrength = 1f;
-        public AssetRef<TextureAsset> heightMap = default;
-        public float displaceStrength = 1f;
         [Tooltip("Roughness texture for this material")]
         public AssetRef<TextureAsset> roughnessMap = default;
         [Tooltip("Metallic texture for this material")]
         public AssetRef<TextureAsset> metallicMap = default;
         [Tooltip("Emission texture for this material")]
         public AssetRef<TextureAsset> emissiveMap = default;
+        [Tooltip("Multiplier on the emission texture; 0 disables emission")]
+        [Min(0f)] public float emissionStrength = 1f;
 
         [Header("UV Scale / Offset")]
-        [Tooltip("Texture pixel scale")]
+        [Tooltip("Texture tiling in world units per repeat (only X is used)")]
         public float2 uvScale = new float2(1f, 1f);
-        [Tooltip("Texture pixel offset")]
+        [Tooltip("Texture-space UV offset applied to the albedo, normal, roughness, metallic and emissive maps")]
         public float2 uvOffset = float2.zero;
         [Tooltip("How smooth the blend is between each side of the texture")]
         public float triplanarBlend = 1f;
@@ -125,11 +125,10 @@ namespace DivisionEngine.Components.SDFs
             albedoMap = albedoMap,
             normalMap = normalMap,
             normalStrength = normalStrength,
-            heightMap = heightMap,
-            displaceStrength = displaceStrength,
             roughnessMap = roughnessMap,
             metallicMap = metallicMap,
             emissiveMap = emissiveMap,
+            emissionStrength = emissionStrength,
             uvScale = uvScale,
             uvOffset = uvOffset,
             triplanarBlend = triplanarBlend,

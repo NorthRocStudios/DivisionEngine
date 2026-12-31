@@ -5,8 +5,8 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
-// `DivisionEngine.Editor.exe --cli compute <command>` - tooling for the
-// ComputeSharp to DivisionCompute migration.
+// `DivisionEngine.Editor.exe --cli compute <command>` - DivisionCompute developer
+// tooling: device info, shader listing, compilation and GPU-vs-CPU self-tests.
 //
 //   info      Print the DivisionCompute device and runtime info.
 //   list      List the [Shader] structs in the loaded engine assemblies.
@@ -31,6 +31,7 @@ using M2 = DivisionEngine.MathLib.float2;
 using M3 = DivisionEngine.MathLib.float3;
 using M4 = DivisionEngine.MathLib.float4;
 using DivisionEngine.Editor.CLI;
+using static DivisionEngine.Editor.CliArgs;
 
 namespace DivisionEngine.Editor
 {
@@ -61,7 +62,6 @@ namespace DivisionEngine.Editor
                     case "list": return RunList(args);
                     case "compile": return RunCompile(args);
                     case "selftest": return RunSelfTest(args);
-                    case "featuretest": return FeatureTestRun.Run(args);
                     case "help":
                     case "--help":
                     case "-h":
@@ -94,9 +94,10 @@ namespace DivisionEngine.Editor
                 Commands:
                   info      Show the DivisionCompute device, adapter, and shader count
                   list      List [Shader] structs, their resources and kernels
-                            Options: --filter <text>
+                            Options: --filter <text>  (repeatable; matches any)
                   compile   Translate and compile shaders; fails on any error
-                            Options: --filter <text> --hlsl <dir> --print-hlsl --verbose
+                            Options: --filter <text>  (repeatable; matches any)
+                                     --hlsl <dir> --print-hlsl --verbose
                                      --translate-only
                                      --skip-opt/--opt0 --opt1 --opt2 --opt3
                                      (default: engine Shader Optimization Level, O2)
@@ -108,9 +109,6 @@ namespace DivisionEngine.Editor
                             DIVISION_DISABLE_SHADER_CACHE=1 to always recompile.
                   selftest  Run probe shaders and compare GPU output with the CPU reference
                             Options: --iterations N --out <dir> --verbose
-                  featuretest  Exercise 0.9.0 features: groupshared, wave/SM6.5, work graphs,
-                               async queues, command lists, fences and partial buffer uploads
-                            Options: --filter <text> --verbose --debug-layer --warp
                   help      Show this message
 
                 'selftest' renders at 256x192 with every probe, so the CPU reference and the
@@ -166,8 +164,8 @@ namespace DivisionEngine.Editor
 
         private static bool RunList(string[] args)
         {
-            string? filter = GetString(args, "--filter", null);
-            List<Type> shaders = FilterShaders(DiscoverShaderTypes(), filter);
+            string[] filters = GetFilters(args);
+            List<Type> shaders = FilterShaders(DiscoverShaderTypes(), filters);
 
             if (shaders.Count == 0)
                 Console.WriteLine("No [Shader] structs found.");
@@ -229,9 +227,9 @@ namespace DivisionEngine.Editor
 
         private static bool RunCompile(string[] args)
         {
-            string? filter = GetString(args, "--filter", null);
-            string? hlslDirectory = GetString(args, "--hlsl", null);
-            string? cacheDirectory = GetString(args, "--cache-dir", null);
+            string[] filters = GetFilters(args);
+            string? hlslDirectory = GetOptionalString(args, "--hlsl");
+            string? cacheDirectory = GetOptionalString(args, "--cache-dir");
             bool printHlsl = HasFlag(args, "--print-hlsl");
             bool verbose = HasFlag(args, "--verbose");
             // Pipeline-state creation runs the driver's DXIL compiler and can dominate a
@@ -250,7 +248,7 @@ namespace DivisionEngine.Editor
             else if (HasFlag(args, "--opt3")) compileFlags = ShaderFlags.OptimizationLevel3;
 
             DivisionShaderModel shaderModel = RenderPipeline.ResolveShaderModel();
-            string? requestedModel = GetString(args, "--shader-model", null);
+            string? requestedModel = GetOptionalString(args, "--shader-model");
             if (requestedModel is not null)
             {
                 if (!RenderPipeline.TryParseShaderModel(requestedModel, out shaderModel))
@@ -277,7 +275,7 @@ namespace DivisionEngine.Editor
             if (hlslDirectory is not null)
                 Directory.CreateDirectory(hlslDirectory);
 
-            List<Type> shaders = FilterShaders(DiscoverShaderTypes(), filter);
+            List<Type> shaders = FilterShaders(DiscoverShaderTypes(), filters);
             if (shaders.Count == 0)
             {
                 Console.WriteLine("No [Shader] structs found to compile.");
@@ -466,7 +464,7 @@ namespace DivisionEngine.Editor
         private static bool RunSelfTest(string[] args)
         {
             int iterations = Math.Max(1, GetInt(args, "--iterations", 20));
-            string? outDirectory = GetString(args, "--out", null);
+            string? outDirectory = GetOptionalString(args, "--out");
             bool verbose = HasFlag(args, "--verbose");
 
             if (outDirectory is not null)
@@ -1882,8 +1880,6 @@ namespace DivisionEngine.Editor
                 {
                     if (!type.IsValueType || type.IsGenericTypeDefinition) continue;
                     if (type.GetCustomAttribute<ShaderAttribute>() is null) continue;
-                    // Test-only feature probes are compiled explicitly by `compute featuretest`.
-                    if (type.GetCustomAttribute<FeatureProbeAttribute>() is not null) continue;
                     if (type.GetCustomAttribute<System.Runtime.CompilerServices.CompilerGeneratedAttribute>() is not null) continue;
                     types.Add(type);
                 }
@@ -1892,30 +1888,37 @@ namespace DivisionEngine.Editor
             return [.. types.OrderBy(t => t.Name, StringComparer.Ordinal)];
         }
 
-        private static List<Type> FilterShaders(List<Type> shaders, string? filter)
+        private static List<Type> FilterShaders(List<Type> shaders, IReadOnlyList<string> filters)
         {
-            if (string.IsNullOrWhiteSpace(filter)) return shaders;
-            return [.. shaders.Where(s =>
+            if (filters.Count == 0) return shaders;
+            return [.. shaders.Where(s => filters.Any(filter =>
                 s.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
-                (s.FullName?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false))];
+                (s.FullName?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false)))];
         }
 
-        private static string? GetString(string[] args, string name, string? fallback)
+        /// <summary>
+        /// Collects every value of the repeatable --filter option in command-line order.
+        /// Missing or empty values are errors instead of silently dropping the filter.
+        /// </summary>
+        private static string[] GetFilters(string[] args)
         {
-            int index = Array.IndexOf(args, name);
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
+            List<string> filters = [];
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (!string.Equals(args[i], "--filter", StringComparison.Ordinal)) continue;
+                if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                    throw new ArgumentException("--filter requires a shader name or substring.");
+                string filter = args[i + 1];
+                if (string.IsNullOrWhiteSpace(filter))
+                    throw new ArgumentException("--filter requires a non-empty shader name or substring.");
+                filters.Add(filter);
+                i++;
+            }
+            return [.. filters];
         }
 
-        private static int GetInt(string[] args, string name, int fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            if (index >= 0 && index + 1 < args.Length &&
-                int.TryParse(args[index + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
-                return value;
-            return fallback;
-        }
 
-        private static bool HasFlag(string[] args, string name) => Array.IndexOf(args, name) >= 0;
+
 
         #endregion discovery and argument helpers
 

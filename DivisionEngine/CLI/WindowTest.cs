@@ -21,6 +21,7 @@ using DivisionEngine.Serialization;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -31,12 +32,12 @@ namespace DivisionEngine.Editor
     /// </summary>
     internal static class WindowTest
     {
-        private static int passed;
-        private static int failed;
 
         /// <summary>Runs every windowing check. Exits 1 when any check fails.</summary>
         public static bool Run(string[] args)
         {
+            CliArgs.Validate(args, Array.Empty<string>());
+            CliChecks.Reset();
             Console.WriteLine("divisioncli windowtest: dockable window layout checks");
 
             Check("default layout matches the classic four panels", DefaultLayoutShape);
@@ -85,8 +86,8 @@ namespace DivisionEngine.Editor
             Check("automatic tasks cannot be cleared through user paths", AutomaticTaskRemoval);
             Check("background shader preload covers ocean and cloud shaders", PreloadCoversOceanAndCloud);
 
-            Console.WriteLine($"windowtest: {passed} passed, {failed} failed");
-            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            Console.WriteLine($"windowtest: {CliChecks.Passed} passed, {CliChecks.Failed} failed");
+            DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
@@ -253,28 +254,6 @@ namespace DivisionEngine.Editor
             return null;
         }
 
-        private static void Check(string name, Func<string?> check)
-        {
-            try
-            {
-                string? error = check();
-                if (error == null)
-                {
-                    passed++;
-                    Console.WriteLine($"  PASS  {name}");
-                }
-                else
-                {
-                    failed++;
-                    Console.WriteLine($"  FAIL  {name}: {error}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name}: {ex.GetType().Name}: {ex.Message}");
-            }
-        }
 
         private static string? Expect(bool condition, string message) => condition ? null : message;
 

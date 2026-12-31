@@ -26,6 +26,9 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliPng;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -202,11 +205,11 @@ namespace DivisionEngine.Editor
             }
             """;
 
-        private static int passed;
-        private static int failed;
 
         public static bool Run(string[] args)
         {
+            CliArgs.Validate(args, new[] { "--width", "--height" });
+            CliChecks.Reset();
             int width = GetInt(args, "--width", 640);
             int height = GetInt(args, "--height", 360);
             string artifactRoot = Path.Combine(
@@ -216,8 +219,6 @@ namespace DivisionEngine.Editor
             Console.WriteLine($"custompost: lens distortion end-to-end test at {width}x{height}");
             Console.WriteLine($"custompost: project {projectDirectory}");
 
-            passed = 0;
-            failed = 0;
 
             try
             {
@@ -230,18 +231,18 @@ namespace DivisionEngine.Editor
                     out bool recoveredAfterFix);
 
                 Console.WriteLine();
-                Console.WriteLine($"custompost: {passed} passed, {failed} failed");
+                Console.WriteLine($"custompost: {CliChecks.Passed} passed, {CliChecks.Failed} failed");
                 Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                     "{{\"pass\":{0},\"width\":{1},\"height\":{2},\"camera\":{3}," +
                     "\"distortionMaxDiff\":{4},\"distortionChangedPct\":{5:F2}," +
                     "\"centerPixelDiff\":{6},\"disabledExact\":{7}," +
                     "\"reloadChanged\":{8},\"errorReported\":{9},\"recovered\":{10}}}",
-                    failed == 0, width, height, cameraEntity,
+                    CliChecks.Failed == 0, width, height, cameraEntity,
                     distortion.MaxDiff, distortion.Changed * 100.0 / distortion.TotalPixels,
                     centerPixelDifference, disabledIsExact, reloadChanged,
                     errorWasReportedAndIsolated, recoveredAfterFix));
 
-                DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+                DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
             }
             catch (Exception ex)
             {
@@ -852,56 +853,8 @@ namespace DivisionEngine.Editor
             return true;
         }
 
-        private static void SavePng(string path, int width, int height, float4[] pixels)
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
 
-            using SKBitmap bitmap = new(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
-            byte[] bytes = new byte[width * height * 4];
-            for (int y = 0; y < height; y++)
-            {
-                for (int x = 0; x < width; x++)
-                {
-                    float4 p = pixels[(height - 1 - y) * width + x];
-                    int offset = (y * width + x) * 4;
-                    bytes[offset + 0] = (byte)System.Math.Clamp((int)(p.x * 255f), 0, 255);
-                    bytes[offset + 1] = (byte)System.Math.Clamp((int)(p.y * 255f), 0, 255);
-                    bytes[offset + 2] = (byte)System.Math.Clamp((int)(p.z * 255f), 0, 255);
-                    bytes[offset + 3] = 255;
-                }
-            }
 
-            Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
-            using SKImage image = SKImage.FromBitmap(bitmap);
-            using SKData data = image.Encode(SKEncodedImageFormat.Png, 95);
-            using FileStream stream = File.Create(path);
-            data.SaveTo(stream);
-        }
-
-        private static void Check(string name, bool condition)
-        {
-            if (condition)
-            {
-                passed++;
-                Console.WriteLine($"  PASS  {name}");
-            }
-            else
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name}");
-            }
-        }
-
-        private static int GetInt(string[] args, string name, int fallback)
-        {
-            for (int i = 0; i + 1 < args.Length; i++)
-            {
-                if (!string.Equals(args[i], name, StringComparison.OrdinalIgnoreCase)) continue;
-                if (int.TryParse(args[i + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
-                    return value;
-            }
-            return fallback;
-        }
 
         #endregion
     }

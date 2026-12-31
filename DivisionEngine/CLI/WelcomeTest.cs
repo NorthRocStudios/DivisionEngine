@@ -24,6 +24,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -34,8 +36,6 @@ namespace DivisionEngine.Editor
     /// </summary>
     internal static class WelcomeTest
     {
-        private static int passed;
-        private static int failed;
         private static string artifactDirectory = string.Empty;
         private static string testRoot = string.Empty;
         private static WelcomeScreen screen = null!;
@@ -47,10 +47,10 @@ namespace DivisionEngine.Editor
         /// <summary>Runs the welcome screen checks. Exits 1 when any check fails.</summary>
         public static bool Run(string[] args)
         {
+            CliArgs.Validate(args, new[] { "--out" });
+            CliChecks.Reset();
             Console.WriteLine("divisioncli welcometest: startup welcome panel, dismissal and links");
 
-            passed = 0;
-            failed = 0;
             artifactDirectory = GetString(args, "--out",
                 Path.Combine(Environment.CurrentDirectory, "artifacts", "welcome"));
             testRoot = Path.Combine(Path.GetTempPath(), $"DivisionEngineWelcomeTest_{Guid.NewGuid():N}");
@@ -117,7 +117,7 @@ namespace DivisionEngine.Editor
             }
             catch (Exception ex)
             {
-                failed++;
+                CliChecks.Failed++;
                 Console.Error.WriteLine($"welcometest: {ex}");
             }
             finally
@@ -126,10 +126,10 @@ namespace DivisionEngine.Editor
             }
 
             Console.WriteLine();
-            Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed}}}");
-            Console.WriteLine(failed == 0 ? "welcometest: PASS" : "welcometest: FAIL");
+            Console.WriteLine(CliChecks.Json(includeSkipped: true));
+            Console.WriteLine(CliChecks.Failed == 0 ? "welcometest: PASS" : "welcometest: FAIL");
 
-            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
@@ -497,27 +497,6 @@ namespace DivisionEngine.Editor
             return true;
         }
 
-        private static void Check(string name, Func<bool> check)
-        {
-            try
-            {
-                if (check())
-                {
-                    passed++;
-                    Console.WriteLine($"  PASS  {name}");
-                }
-                else
-                {
-                    failed++;
-                    Console.WriteLine($"  FAIL  {name}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name} ({ex.GetType().Name}: {ex.Message})");
-            }
-        }
 
         private static bool Fail(string detail)
         {
@@ -595,11 +574,6 @@ namespace DivisionEngine.Editor
             }
         }
 
-        private static string GetString(string[] args, string name, string fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
-        }
 
         #endregion
     }

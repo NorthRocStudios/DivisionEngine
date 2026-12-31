@@ -52,14 +52,6 @@ namespace DivisionEngine.Rendering
         // Wind Properties
         public float2 windDirection; // 8b
         public float windStrength; // 4b
-        public float windFrequency; // 4b
-
-        // Fog Properties
-        public float fogDensity; // 4b
-        public float4 fogColor; // 16b
-        public float fogAbsorption; // 4b
-        public float fogScattering; // 4b
-        public float fogAnisotropy; // 4b
 
         // Water Properties
         /// <summary>Water surface height (world Y) used to skip entirely submerged grass when the
@@ -95,12 +87,15 @@ namespace DivisionEngine.Rendering
         public int albedoTexMetaID; // 4b
         public int normalTexMetaID; // 4b
         public float normalStrength; // 4b
-        public int displaceTexMetaID; // 4b
-        public float displaceStrength; // 4b
         public int roughTexMetaID; // 4b
         public int metalTexMetaID; // 4b
         public int emissionTexMetaID; // 4b
-        public float4 texTilingOffset; // 16b - xy is tiling, zw is offsets
+        /// <summary>
+        /// UV transform for the triplanar texture maps: x is the uniform tiling scale
+        /// (scale = 1/x is applied to every projection), y is reserved, zw is the UV offset
+        /// added in texture space to albedo, normal, roughness, metallic and emissive samples.
+        /// </summary>
+        public float4 texTilingOffset; // 16b
         public float triplanarBlend; // 4b
         public float4 color; // 16b
         public float metallic; // 4b
@@ -132,7 +127,6 @@ namespace DivisionEngine.Rendering
         public float reflectRayStepFalloff; // 4b
         public int reflectionMaxBounces; // 4b
         public int refractionMaxSteps; // 4b
-        public int refractMaxRecursion; // 4b
 
         // Denoising / reflection budget
         /// <summary>
@@ -223,6 +217,15 @@ namespace DivisionEngine.Rendering
         /// apart from that radius.
         /// </summary>
         public float4 repetitionLimits;
+
+        // Self-emission. Appended after every pre-existing field so old layouts and shaders
+        // stay put. DSDF materials set emissionColor from their material row; regular
+        // materials leave it black and use emissionTexMetaID instead. In both cases the
+        // final emitted radiance is emission * emissionStrength (0 disables emission).
+        /// <summary>Emitted colour (RGB) for DSDF materials; black for regular materials.</summary>
+        public float3 emissionColor;
+        /// <summary>Multiplier on emission (DSDF colour and/or sampled emissive map); 0 disables.</summary>
+        public float emissionStrength;
     }
 
     /// <summary>

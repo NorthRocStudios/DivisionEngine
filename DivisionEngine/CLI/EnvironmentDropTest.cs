@@ -13,6 +13,7 @@ using DivisionEngine.Rendering;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -29,12 +30,12 @@ namespace DivisionEngine.Editor
         private static uint materialEntity;
         private static uint terrainEntity;
 
-        private static int passed;
-        private static int failed;
 
         /// <summary>Runs every environment texture-drop check. Exits 1 when any check fails.</summary>
         public static bool Run(string[] args)
         {
+            CliArgs.Validate(args, Array.Empty<string>());
+            CliChecks.Reset();
             Console.WriteLine("divisioncli environmentdroptest: environment texture-drop checks");
 
             try
@@ -70,33 +71,11 @@ namespace DivisionEngine.Editor
                 WorldManager.ClearAllWorlds();
             }
 
-            Console.WriteLine($"environmentdroptest: {passed} passed, {failed} failed");
-            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            Console.WriteLine($"environmentdroptest: {CliChecks.Passed} passed, {CliChecks.Failed} failed");
+            DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
-        private static void Check(string name, Func<string?> check)
-        {
-            try
-            {
-                string? error = check();
-                if (error == null)
-                {
-                    passed++;
-                    Console.WriteLine($"  PASS  {name}");
-                }
-                else
-                {
-                    failed++;
-                    Console.WriteLine($"  FAIL  {name}: {error}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name}: {ex.GetType().Name}: {ex.Message}");
-            }
-        }
 
         /// <summary>
         /// The Environment window builds its Debug Mode items from this table. Guard both
@@ -105,7 +84,7 @@ namespace DivisionEngine.Editor
         /// </summary>
         private static string? DebugModeSelectorListsEveryShaderView()
         {
-            int[] expectedValues = [0, 1, 2, 3, 4, 5, 6, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 33, 34, 35];
+            int[] expectedValues = [0, 1, 2, 3, 4, 5, 6, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 33, 34, 35, 36, 37];
             RenderPipeline.DebugModeOption[] options = [.. RenderPipeline.DebugModeOptions];
             int[] actualValues = [.. options.Select(option => (int)option.Mode).OrderBy(value => value)];
             if (!actualValues.SequenceEqual(expectedValues))

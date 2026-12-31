@@ -22,6 +22,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -33,17 +34,54 @@ namespace DivisionEngine.Editor
     /// </summary>
     internal static class GeometryTest
     {
-        private static int passed;
-        private static int failed;
         private static string assetDirectory = string.Empty;
+
+        private const int ExpectedConformanceAssets = 6;
+        private const int ExpectedConformanceSamplesPerAsset = 12;
+        private const int ExpectedConformanceSamples =
+            ExpectedConformanceAssets * ExpectedConformanceSamplesPerAsset;
+
+        // Published conformance.json still encodes the prototype hex-prism formula, which
+        // subtracts the prism radius a second time (reference/dsdf.py:714-716). The engine
+        // uses the corrected bounded formula pinned by DemoLibraryTest.HexPrismIsBounded.
+        // The three synthetic samples contain hex prisms, so these vectors are expected to
+        // differ until OPS/reference/conformance.json are reconciled upstream. Keep the
+        // override table explicit: every entry is checked against the published value and
+        // the current engine value, and stale or unexpected mismatches fail this test.
+        private const string HexPrismDeviation =
+            "hex-prism correction (OPS/reference still use the doubled-radius formula)";
+
+        private static readonly Dictionary<(string Asset, int Sample), (double Published, double Engine, string Reason)>
+            KnownConformanceDeviations = new()
+            {
+                [("synthetic_1991.dsdf", 5)] = (-0.071281, -0.067883788, HexPrismDeviation),
+                [("synthetic_1991.dsdf", 6)] = (-0.129152, -0.129004054, HexPrismDeviation),
+                [("synthetic_1991.dsdf", 8)] = (0.171444, 0.171535706, HexPrismDeviation),
+                [("synthetic_1991.dsdf", 9)] = (0.434862, 0.438957306, HexPrismDeviation),
+                [("synthetic_1991.dsdf", 10)] = (0.823836, 0.862183132, HexPrismDeviation),
+                [("synthetic_233.dsdf", 1)] = (0.091704, 0.228821558, HexPrismDeviation),
+                [("synthetic_233.dsdf", 3)] = (0.289269, 0.340948985, HexPrismDeviation),
+                [("synthetic_233.dsdf", 4)] = (0.023359, 0.050648315, HexPrismDeviation),
+                [("synthetic_233.dsdf", 5)] = (-0.00815, -0.007537471, HexPrismDeviation),
+                [("synthetic_233.dsdf", 7)] = (0.803048, 0.886501578, HexPrismDeviation),
+                [("synthetic_233.dsdf", 8)] = (0.323233, 0.323660710, HexPrismDeviation),
+                [("synthetic_233.dsdf", 9)] = (0.465539, 0.511519832, HexPrismDeviation),
+                [("synthetic_233.dsdf", 10)] = (0.861853, 0.991630922, HexPrismDeviation),
+                [("synthetic_794.dsdf", 0)] = (0.054051, 0.069284616, HexPrismDeviation),
+                [("synthetic_794.dsdf", 1)] = (0.085674, 0.117961574, HexPrismDeviation),
+                [("synthetic_794.dsdf", 4)] = (-0.071696, -0.067369016, HexPrismDeviation),
+                [("synthetic_794.dsdf", 5)] = (-0.042078, -0.040856379, HexPrismDeviation),
+                [("synthetic_794.dsdf", 9)] = (0.445068, 0.454252298, HexPrismDeviation),
+                [("synthetic_794.dsdf", 10)] = (0.823836, 0.942143228, HexPrismDeviation),
+            };
 
         /// <summary>Runs the geometry/DSDF checks.</summary>
         /// <param name="args">CLI arguments (unused).</param>
         /// <returns>True when the command was handled.</returns>
         public static bool Run(string[] args)
         {
-            passed = 0;
-            failed = 0;
+            CliArgs.Validate(args, Array.Empty<string>());
+            CliChecks.Reset();
             assetDirectory = Path.Combine(AppContext.BaseDirectory, "CLI", "TestAssets");
             Console.WriteLine("divisioncli geometrytest: DSDF format + Geometry Editor checks");
             Console.WriteLine($"  assets: {assetDirectory}");
@@ -58,11 +96,13 @@ namespace DivisionEngine.Editor
             Check("unknown opcodes degrade to a union", UnknownOpcodeDegrades);
             Check("hash-consed evaluator bounds a diamond DAG", EvaluatorHashConses);
             Check("evaluator matches published conformance vectors", EvaluatorMatchesConformance);
+            Check("hard intersect uses the winning operand material", HardIntersectMaterialFollowsWinner);
             Check("DSDF document imports into a node graph", DocumentImportsIntoGraph);
             Check("imported graph evaluates to the same field", ImportedGraphEvaluates);
             Check("graph exports back to a conforming .dsdf", GraphExportsConformingDocument);
             Check("materials and controls survive graph round trips", MaterialsAndControlsRoundTrip);
             Check("spec material fields round-trip", SpecMaterialFieldsRoundTrip);
+            Check("emission strength scales and zero disables preview emission", EmissionStrengthAffectsPreview);
             Check("numeric upstream nodes are baked into constants", NumericNodesAreBaked);
             Check("node closure formulas agree with the document evaluator", ClosureAgreesWithEvaluator);
             Check("link matches the published sdLink formula", LinkMatchesPublishedFormula);
@@ -73,6 +113,7 @@ namespace DivisionEngine.Editor
             Check("compute shader renders the DSDF preview", ComputePreviewRenders);
             Check("preview BRDF responds to metallic, roughness and emission", PreviewBrdfResponds);
             Check("cancelled preview renders never surface exceptions", PreviewCancellationIsSilent);
+            Check("Split Vector 3 node is registered and loadable", SplitVector3NodeIsRegistered);
             Check("node catalogs separate geometry from shared base nodes", NodeCatalogsAreScoped);
             Check("merged Boolean nodes preserve imported operations", MergedBooleanRoundTrip);
             Check("geometry export coerces polymorphic math values", MathToGeometryParameterCoercion);
@@ -80,36 +121,14 @@ namespace DivisionEngine.Editor
             Check("Geometry Editor document actions round-trip a .dsdf", EditorDocumentActionsRoundTrip);
 
             Console.WriteLine();
-            Console.WriteLine($"geometrytest: {passed} passed, {failed} failed");
-            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            Console.WriteLine($"geometrytest: {CliChecks.Passed} passed, {CliChecks.Failed} failed");
+            DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
         private static GeometryPreviewCamera PreviewCamera(float yaw, float pitch, float distance, float3? target = null)
             => new() { Target = target ?? default, Yaw = yaw, Pitch = pitch, Distance = distance };
 
-        private static void Check(string name, Func<(bool Success, string? Detail)> test)
-        {
-            try
-            {
-                (bool success, string? detail) = test();
-                if (success)
-                {
-                    passed++;
-                    Console.WriteLine($"  PASS  {name}");
-                }
-                else
-                {
-                    failed++;
-                    Console.WriteLine($"  FAIL  {name}: {detail ?? "no detail"}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name}: {ex}");
-            }
-        }
 
         private static (bool, string?) OperatorTableCoversFormat()
         {
@@ -330,22 +349,45 @@ namespace DivisionEngine.Editor
         {
             using JsonDocument conformance = JsonDocument.Parse(
                 File.ReadAllText(Path.Combine(assetDirectory, "conformance.json")));
-            double worstError = 0;
+            JsonProperty[] sections = conformance.RootElement.EnumerateObject().ToArray();
+            if (sections.Length != ExpectedConformanceAssets)
+                return (false, $"conformance.json contains {sections.Length} assets, expected " +
+                               $"{ExpectedConformanceAssets}");
+
+            List<string> failures = [];
             int checkedAssets = 0;
             int checkedSamples = 0;
-            foreach (string asset in new[] { "frog.dsdf", "synthetic_233.dsdf", "rock_from_mesh_smooth.dsdf" })
+            int knownDeviations = 0;
+            foreach (JsonProperty section in sections)
             {
+                string asset = section.Name;
                 string path = Path.Combine(assetDirectory, asset);
-                if (!File.Exists(path)) return (false, $"missing test asset {asset}");
+                if (!File.Exists(path))
+                {
+                    failures.Add($"missing test asset {asset}");
+                    continue;
+                }
+
+                JsonElement expected = section.Value;
+                if (!expected.TryGetProperty("samples", out JsonElement samples) ||
+                    samples.ValueKind != JsonValueKind.Array)
+                {
+                    failures.Add($"{asset}: conformance entry has no samples array");
+                    continue;
+                }
+
+                int sampleCount = samples.GetArrayLength();
+                if (sampleCount != ExpectedConformanceSamplesPerAsset)
+                    failures.Add($"{asset}: expected {ExpectedConformanceSamplesPerAsset} conformance " +
+                                 $"vectors, found {sampleCount}");
+
                 DsdfDocument document = DsdfReader.ReadFile(path).Document;
                 DsdfEvaluator evaluator = new(document);
-                if (!conformance.RootElement.TryGetProperty(asset, out JsonElement expected))
-                    return (false, $"no conformance entry for {asset}");
-
                 double worstAssetError = 0;
                 int worstIndex = -1;
                 int assetSamples = 0;
-                foreach (JsonElement sample in expected.GetProperty("samples").EnumerateArray())
+                int assetDeviations = 0;
+                foreach (JsonElement sample in samples.EnumerateArray())
                 {
                     JsonElement point = sample[0];
                     float3 p = new(point[0].GetSingle(), point[1].GetSingle(), point[2].GetSingle());
@@ -357,21 +399,73 @@ namespace DivisionEngine.Editor
                         worstAssetError = error;
                         worstIndex = assetSamples;
                     }
-                    worstError = Math.Max(worstError, error);
+
                     double tolerance = 1e-6 + 1e-5 * Math.Abs(target);
-                    if (error > tolerance)
-                        return (false,
+                    bool isKnown = KnownConformanceDeviations.TryGetValue((asset, assetSamples), out var known);
+                    if (error <= tolerance)
+                    {
+                        if (isKnown)
+                            failures.Add($"{asset} sample {assetSamples}: recorded {known.Reason} " +
+                                         "deviation now matches the published value; remove the stale override");
+                    }
+                    else if (!isKnown)
+                    {
+                        failures.Add(
                             $"{asset} sample {assetSamples} at ({p.x},{p.y},{p.z}): " +
                             $"expected {target:0.######}, got {actual:0.######}, " +
                             $"error {error:0.######E+00} exceeds {tolerance:0.######E+00}");
+                    }
+                    else
+                    {
+                        bool publishedStale = Math.Abs(target - known.Published) >
+                                              1e-6 + 1e-5 * Math.Abs(known.Published);
+                        bool engineChanged = Math.Abs(actual - known.Engine) >
+                                             2e-4 + 1e-5 * Math.Abs(known.Engine);
+                        if (publishedStale)
+                            failures.Add($"{asset} sample {assetSamples}: known-deviation override is stale " +
+                                         $"(published {target:0.######} != recorded {known.Published:0.######}); " +
+                                         "update or remove the override");
+                        else if (engineChanged)
+                            failures.Add($"{asset} sample {assetSamples}: engine value {actual:0.######} differs " +
+                                         $"from the recorded known-deviation value {known.Engine:0.######} " +
+                                         $"(published {target:0.######}); investigate before accepting");
+                        else
+                        {
+                            knownDeviations++;
+                            assetDeviations++;
+                            Console.WriteLine($"      known deviation {asset} sample {assetSamples}: " +
+                                              $"published {target:0.######}, engine {actual:0.000000} ({known.Reason})");
+                        }
+                    }
+
                     checkedSamples++;
                     assetSamples++;
                 }
+
                 Console.WriteLine($"    {asset,-28} worst {worstAssetError:0.####E+00} " +
-                                  $"(sample {worstIndex}, {assetSamples} points)");
+                                  $"(sample {worstIndex}, {assetSamples} points, {assetDeviations} known)");
                 checkedAssets++;
             }
-            return (checkedSamples > 0, $"no samples checked across {checkedAssets} assets (worst {worstError:0.######})");
+
+            if (failures.Count > 0)
+            {
+                int shown = Math.Min(6, failures.Count);
+                string detail = string.Join(" | ", failures.Take(shown));
+                if (failures.Count > shown) detail += $" (+{failures.Count - shown} more)";
+                return (false, detail);
+            }
+
+            if (checkedAssets != ExpectedConformanceAssets || checkedSamples != ExpectedConformanceSamples)
+                return (false, $"conformance coverage was {checkedAssets} assets / {checkedSamples} vectors; " +
+                               $"expected {ExpectedConformanceAssets} / {ExpectedConformanceSamples}");
+
+            if (knownDeviations != KnownConformanceDeviations.Count)
+                return (false, $"accepted {knownDeviations} known deviation(s) but " +
+                               $"{KnownConformanceDeviations.Count} are recorded; update the override table");
+
+            Console.WriteLine($"    conformance coverage: {checkedAssets} assets, {checkedSamples} vectors, " +
+                              $"{knownDeviations} documented hex-prism deviation(s)");
+            return (true, null);
         }
 
         private static (bool, string?) DocumentImportsIntoGraph()
@@ -898,7 +992,7 @@ namespace DivisionEngine.Editor
             Vector3Node offset = new() { X = 10, Y = 240 };
             offset.FindPort("X", NodePortDirection.Input)!.DefaultValue = 0.4f;
             DsdfSphereNode sphere = new() { X = 300, Y = 10 };
-            DsdfBoxNode box = new() { X = 300, Y = 150 };
+            DsdfRoundedBoxNode box = new() { X = 300, Y = 150 };
             box.ApplyParameters([0.6f, 0.6f, 0.6f, 0.05f]);
             DsdfSmoothUnionNode union = new() { X = 590, Y = 80 };
             DsdfTranslateNode translate = new() { X = 860, Y = 80 };
@@ -1014,17 +1108,134 @@ namespace DivisionEngine.Editor
                 cancellation.Cancel();
             }
 
+            bool completed;
             try
             {
-                Task.WaitAll([.. renders], TimeSpan.FromSeconds(15));
+                completed = Task.WaitAll([.. renders], TimeSpan.FromSeconds(15));
             }
             catch (AggregateException ex)
             {
                 return (false, "a cancelled preview render threw: " + ex.Flatten().InnerExceptions[0].Message);
             }
 
+            if (!completed)
+            {
+                int running = renders.Count(task => !task.IsCompleted);
+                string states = string.Join(", ", renders.Select(task => task.Status));
+                return (false, $"preview renders did not finish within 15 s " +
+                               $"({running} of {renders.Count} still running; states: {states})");
+            }
+
             Task? faulted = renders.FirstOrDefault(task => task.IsFaulted);
             return (faulted is null, faulted?.Exception?.GetBaseException().Message);
+        }
+
+        private static (bool, string?) HardIntersectMaterialFollowsWinner()
+        {
+            // SPEC section 5.4: an intersection inherits the material of the operand that
+            // wins the max. Two overlapping unit spheres with different materials: at
+            // x = -0.7 the right-hand sphere (material 1) is farther out and must win; at
+            // x = +0.7 the left-hand sphere (material 0) wins; at the centre the tie keeps A.
+            DsdfDocument document = new();
+            document.Materials.Add(new DsdfMaterial { Name = "A", BaseColor = new float4(1f, 0f, 0f, 1f) });
+            document.Materials.Add(new DsdfMaterial { Name = "B", BaseColor = new float4(0f, 0f, 1f, 1f) });
+            int aSphere = document.Emit(DsdfOpcode.Sphere, [1f]);
+            int aTranslate = document.Emit(DsdfOpcode.Translate, [-0.4f, 0f, 0f], [aSphere]);
+            int a = document.Emit(DsdfOpcode.SetMaterial, [0f], [aTranslate]);
+            int bSphere = document.Emit(DsdfOpcode.Sphere, [1f]);
+            int bTranslate = document.Emit(DsdfOpcode.Translate, [0.4f, 0f, 0f], [bSphere]);
+            int b = document.Emit(DsdfOpcode.SetMaterial, [1f], [bTranslate]);
+            document.Root = document.Emit(DsdfOpcode.Intersect, [], [a, b]);
+
+            DsdfEvaluator evaluator = new(document);
+            if (!evaluator.TryCreateFastShape(out SdfShape? shape) || shape is null)
+                return (false, "the intersection did not compile to a fast shape");
+
+            foreach ((float3 point, int expectedMaterial, float expectedDistance) in new[]
+                     {
+                         (new float3(-0.7f, 0f, 0f), 1, 0.1f),
+                         (new float3(0.7f, 0f, 0f), 0, 0.1f),
+                         (new float3(0f, 0f, 0f), 0, -0.6f),
+                     })
+            {
+                DsdfSample cpu = evaluator.EvaluateSample(point);
+                SdfShapeSample closure = shape.Sample(point);
+                if (cpu.Material != expectedMaterial)
+                    return (false, $"CPU evaluator material at ({point.x},{point.y},{point.z}) was " +
+                                   $"{cpu.Material}, expected {expectedMaterial}");
+                if (closure.Material != expectedMaterial)
+                    return (false, $"shape closure material at ({point.x},{point.y},{point.z}) was " +
+                                   $"{closure.Material}, expected {expectedMaterial}");
+                if (MathF.Abs(cpu.Distance - expectedDistance) > 1e-4f)
+                    return (false, $"CPU distance at ({point.x},{point.y},{point.z}) was " +
+                                   $"{cpu.Distance}, expected {expectedDistance}");
+                if (MathF.Abs(closure.Distance - expectedDistance) > 1e-4f)
+                    return (false, $"closure distance at ({point.x},{point.y},{point.z}) was " +
+                                   $"{closure.Distance}, expected {expectedDistance}");
+            }
+            return (true, null);
+        }
+
+        private static (bool, string?) EmissionStrengthAffectsPreview()
+        {
+            // Preview emission is emission * emission_strength: strength 0 disables it and a
+            // larger strength brightens it. Exercise the CPU preview renderer so this check
+            // needs no GPU; the GPU preview uses the same material fields.
+            static byte[] Render(float emissionStrength, float emission)
+            {
+                DsdfDocument document = new();
+                int sphere = document.Emit(DsdfOpcode.Sphere, [1f]);
+                document.Materials.Add(new DsdfMaterial
+                {
+                    Name = "emissive",
+                    BaseColor = new float4(0.2f, 0.4f, 0.6f, 1f),
+                    Metallic = 0f,
+                    Roughness = 0.8f,
+                    Emission = new float4(emission, emission * 0.5f, emission * 0.2f, 1f),
+                    EmissionStrength = emissionStrength,
+                });
+                document.Root = document.Emit(DsdfOpcode.SetMaterial, [0f], [sphere]);
+                DsdfEvaluator evaluator = new(document);
+                evaluator.TryCreateFastShape(out SdfShape? fastShape);
+                return GeometryPreviewRenderer.RenderDocument(document, evaluator,
+                    PreviewCamera(0.55f, 0.28f, 3.2f), 96, 72, default, fastShape);
+            }
+
+            static long Brightness(byte[] pixels)
+            {
+                long total = 0;
+                for (int i = 0; i + 3 < pixels.Length; i += 4) total += pixels[i] + pixels[i + 1] + pixels[i + 2];
+                return total;
+            }
+
+            byte[] disabled = Render(0f, 2f);
+            byte[] black = Render(1f, 0f);
+            byte[] unit = Render(1f, 2f);
+            byte[] strong = Render(6f, 2f);
+            if (!disabled.AsSpan().SequenceEqual(black))
+                return (false, "emission_strength 0 did not disable emission");
+            if (Brightness(unit) <= Brightness(black))
+                return (false, "emission did not brighten the surface at strength 1");
+            if (Brightness(strong) <= Brightness(unit))
+                return (false, "emission_strength 6 was not brighter than strength 1");
+            return (true, null);
+        }
+
+        private static (bool, string?) SplitVector3NodeIsRegistered()
+        {
+            NodeTypeRegistry.EnsureAssembly(typeof(Node).Assembly);
+            NodeTypeRegistration? registration = NodeTypeRegistry.GetRegistration(typeof(SplitVector3Node));
+            if (registration is null)
+                return (false, "SplitVector3Node has no node-menu registration");
+            if (registration.Hidden)
+                return (false, "SplitVector3Node is registered as hidden");
+            if (!NodeTypeRegistry.TryCreate(registration.TypeId, out Node? node, out string? error) ||
+                node is not SplitVector3Node split)
+                return (false, error ?? "registered type did not create a SplitVector3Node");
+            if (split.Inputs.Count != 1 || split.Outputs.Count != 3)
+                return (false, $"SplitVector3Node has {split.Inputs.Count} input(s) and " +
+                               $"{split.Outputs.Count} output(s), expected 1 and 3");
+            return (true, null);
         }
 
         private static (bool, string?) NodeCatalogsAreScoped()
@@ -1049,6 +1260,7 @@ namespace DivisionEngine.Editor
                 typeof(AsinNode), typeof(AcosNode), typeof(AtanNode),
                 typeof(Vector3Node), typeof(Vector4Node), typeof(ColorNode),
                 typeof(QuaternionToEulerNode), typeof(EulerToQuaternionNode),
+                typeof(SplitVector3Node),
             ];
             foreach (Type type in shared)
             {
@@ -1076,18 +1288,6 @@ namespace DivisionEngine.Editor
             if (!geometryTypes.Contains(typeof(DsdfOnionNode)) ||
                 !geometryTypes.Contains(typeof(DsdfSliceNode)))
                 return (false, "geometry editor is missing the Onion or Slice modifier node");
-
-            // Superseded variants stay loadable but must not clutter the add menu.
-            Type[] hiddenTypes =
-            [
-                typeof(DsdfBoxNode), typeof(DsdfSubtractNode), typeof(DsdfIntersectNode),
-                typeof(MathNode),
-            ];
-            foreach (Type hidden in hiddenTypes)
-            {
-                if (baseTypes.Contains(hidden) || geometryTypes.Contains(hidden))
-                    return (false, $"superseded node type {hidden.Name} is still in a catalog");
-            }
 
             // Exactly one material operator and no duplicate catalog entries. There is one
             // Set Material node; the starter graph must not create a second "Material"

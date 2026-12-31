@@ -28,6 +28,8 @@ using System.Runtime.InteropServices;
 // DivisionEngine.MathUtilities also defines a Math type; the test's arithmetic is all
 // double-precision scalar work, so bind the name to the framework one.
 using Math = System.Math;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliPng;
 
 namespace DivisionEngine.Editor
 {
@@ -63,6 +65,7 @@ namespace DivisionEngine.Editor
         /// <summary>Runs the <c>--cli taatest</c> command.</summary>
         public static bool Run(string[] args)
         {
+            CliArgs.Validate(args, new[] { "--width", "--height", "--frames", "--out" });
             int width = GetInt(args, "--width", 640);
             int height = GetInt(args, "--height", 360);
             int frames = GetInt(args, "--frames", 16);
@@ -199,7 +202,7 @@ namespace DivisionEngine.Editor
             // Restore a 640x360 render so every snapshot below has the same size.
             Render(pipeline, width, height, 1);
 
-            string? outputDirectory = GetString(args, "--out", null);
+            string? outputDirectory = GetOptionalString(args, "--out");
             if (!string.IsNullOrWhiteSpace(outputDirectory))
             {
                 Directory.CreateDirectory(outputDirectory);
@@ -345,7 +348,20 @@ namespace DivisionEngine.Editor
 
             // The new fields must survive the two paths an editor camera takes: a world
             // snapshot (Clone) and the component dictionary used by the project format.
-            bool settingsRoundTrip = CameraSettingsRoundTrip(camera, out string roundTripDetail);
+            // Use a dedicated non-default probe: the render camera has already had
+            // anti-aliasing disabled above, and round-tripping the shipped defaults would
+            // still pass if Clone or component serialization dropped a TAA field.
+            Camera settingsProbe = CreateTaaSettingsProbe();
+            bool settingsProbeIsNonDefault = TaaSettingsProbeIsNonDefault(settingsProbe, out string probeDetail);
+            bool settingsRoundTrip;
+            string roundTripDetail;
+            if (settingsProbeIsNonDefault)
+                settingsRoundTrip = CameraSettingsRoundTrip(settingsProbe, out roundTripDetail);
+            else
+            {
+                settingsRoundTrip = false;
+                roundTripDetail = "probe settings are still at their defaults (" + probeDetail + ")";
+            }
 
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "{{\"width\":{0},\"height\":{1},\"frames\":{2},\"edgePixels\":{3}," +
@@ -431,6 +447,45 @@ namespace DivisionEngine.Editor
             camera.enableTaa = false;
             camera.enableCtss = enableCtss;
             camera.debugCTSS = Camera.AntiAliasingDebugMode.Disabled;
+        }
+
+        /// <summary>
+        /// Builds a camera whose TAA fields all differ from the shipped defaults. The
+        /// round-trip check must run on this probe: the render camera has anti-aliasing
+        /// disabled before the check, so a default-valued round-trip cannot detect a field
+        /// that Clone or component serialization drops.
+        /// </summary>
+        private static Camera CreateTaaSettingsProbe() => new()
+        {
+            enableTaa = true,
+            taaJitterScale = 0.5f,
+            taaHistoryWeight = 0.8f,
+            taaClampScale = 2.5f,
+            taaSharpness = 0.35f,
+            taaDepthTolerance = 0.2f,
+            taaNormalTolerance = 0.75f,
+            taaMotionAdaptation = 0.25f,
+            debugCTSS = Camera.AntiAliasingDebugMode.TaaMotion,
+        };
+
+        /// <summary>
+        /// Fails when any TAA field in the probe is still at its default: such a probe would
+        /// make the round-trip check vacuous again if a field is removed from serialization.
+        /// </summary>
+        private static bool TaaSettingsProbeIsNonDefault(Camera probe, out string detail)
+        {
+            Camera defaults = new();
+            if (!probe.enableTaa) { detail = "enableTaa"; return false; }
+            if (probe.taaJitterScale == defaults.taaJitterScale) { detail = "taaJitterScale"; return false; }
+            if (probe.taaHistoryWeight == defaults.taaHistoryWeight) { detail = "taaHistoryWeight"; return false; }
+            if (probe.taaClampScale == defaults.taaClampScale) { detail = "taaClampScale"; return false; }
+            if (probe.taaSharpness == defaults.taaSharpness) { detail = "taaSharpness"; return false; }
+            if (probe.taaDepthTolerance == defaults.taaDepthTolerance) { detail = "taaDepthTolerance"; return false; }
+            if (probe.taaNormalTolerance == defaults.taaNormalTolerance) { detail = "taaNormalTolerance"; return false; }
+            if (probe.taaMotionAdaptation == defaults.taaMotionAdaptation) { detail = "taaMotionAdaptation"; return false; }
+            if (probe.debugCTSS == defaults.debugCTSS) { detail = "debugCTSS"; return false; }
+            detail = "ok";
+            return true;
         }
 
         /// <summary>
@@ -586,35 +641,7 @@ namespace DivisionEngine.Editor
             return dilated;
         }
 
-        private static void SavePng(string path, float4[] pixels, int width, int height)
-        {
-            using SKBitmap bitmap = new(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
-            byte[] bytes = new byte[width * height * 4];
-            for (int y = 0; y < height; y++)
-            {
-                for (int x = 0; x < width; x++)
-                {
-                    float4 p = pixels[(height - 1 - y) * width + x];
-                    int i = (y * width + x) * 4;
-                    bytes[i + 0] = (byte)Math.Clamp((int)(p.x * 255f), 0, 255);
-                    bytes[i + 1] = (byte)Math.Clamp((int)(p.y * 255f), 0, 255);
-                    bytes[i + 2] = (byte)Math.Clamp((int)(p.z * 255f), 0, 255);
-                    bytes[i + 3] = 255;
-                }
-            }
-            Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
-            using SKImage image = SKImage.FromBitmap(bitmap);
-            using SKData data = image.Encode(SKEncodedImageFormat.Png, 100);
-            using FileStream stream = File.Create(path);
-            data.SaveTo(stream);
-        }
 
-        private static void SaveLuma(string path, float[] luma, int width, int height)
-        {
-            float4[] pixels = new float4[width * height];
-            for (int i = 0; i < pixels.Length; i++) pixels[i] = new float4(luma[i], luma[i], luma[i], 1f);
-            SavePng(path, pixels, width, height);
-        }
 
         /// <summary>
         /// Writes a float4 image as raw little-endian RGBA floats (x fastest) so the exact
@@ -636,30 +663,7 @@ namespace DivisionEngine.Editor
             File.WriteAllBytes(path, bytes);
         }
 
-        private static void SaveMask(string path, bool[] mask, int width, int height)
-        {
-            float4[] pixels = new float4[width * height];
-            for (int i = 0; i < pixels.Length; i++)
-            {
-                float v = mask[i] ? 1f : 0f;
-                pixels[i] = new float4(v, v, v, 1f);
-            }
-            SavePng(path, pixels, width, height);
-        }
 
-        private static int GetInt(string[] args, string name, int fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            if (index >= 0 && index + 1 < args.Length &&
-                int.TryParse(args[index + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
-                return value;
-            return fallback;
-        }
 
-        private static string? GetString(string[] args, string name, string? fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
-        }
     }
 }

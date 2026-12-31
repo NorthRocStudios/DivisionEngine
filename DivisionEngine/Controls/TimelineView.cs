@@ -302,8 +302,14 @@ namespace DivisionEngine.Editor
         public void DeleteSelectedClips()
         {
             if (sequence == null) return;
-            List<AnimationClip> clips = [.. SelectedClips];
-            if (clips.Count == 0) return;
+            List<AnimationClip> selected = [.. SelectedClips];
+            if (selected.Count == 0) return;
+            List<AnimationClip> clips = [.. selected.Where(clip => TrackOf(clip) is { Locked: false })];
+            if (clips.Count == 0)
+            {
+                StatusMessage?.Invoke("Track is locked.");
+                return;
+            }
             BeginEdit();
             foreach (AnimationClip clip in clips)
                 foreach (AnimationTrack track in sequence.Tracks)
@@ -318,14 +324,20 @@ namespace DivisionEngine.Editor
         public void DuplicateSelectedClips()
         {
             if (sequence == null) return;
-            List<AnimationClip> clips = [.. SelectedClips];
-            if (clips.Count == 0) return;
+            List<AnimationClip> selected = [.. SelectedClips];
+            if (selected.Count == 0) return;
+            List<AnimationClip> clips = [.. selected.Where(clip => TrackOf(clip) is { Locked: false })];
+            if (clips.Count == 0)
+            {
+                StatusMessage?.Invoke("Track is locked.");
+                return;
+            }
             BeginEdit();
             List<AnimationClip> copies = [];
             foreach (AnimationClip clip in clips)
             {
                 AnimationTrack? track = TrackOf(clip);
-                if (track == null || track.Locked) continue;
+                if (track == null) continue;
                 float start = Math.Min(sequence.Duration - clip.Length, clip.Start + clip.Length);
                 if (track.ClipOverlapping(start, start + clip.Length) != null) continue;
                 AnimationClip copy = clip.Clone();
@@ -349,18 +361,24 @@ namespace DivisionEngine.Editor
             if (sequence == null) return;
             float time = sequence.Playhead;
             List<(AnimationTrack Track, AnimationClip Clip)> targets = [];
-            foreach (AnimationClip selected in SelectedClips)
+            List<AnimationClip> selected = [.. SelectedClips];
+            foreach (AnimationClip clip in selected)
             {
-                AnimationTrack? track = TrackOf(selected);
-                if (track != null && time > selected.Start + sequence.FrameDuration &&
-                    time < selected.End - sequence.FrameDuration)
+                AnimationTrack? track = TrackOf(clip);
+                if (track != null && !track.Locked && time > clip.Start + sequence.FrameDuration &&
+                    time < clip.End - sequence.FrameDuration)
                 {
-                    targets.Add((track, selected));
+                    targets.Add((track, clip));
                 }
             }
             if (targets.Count == 0)
             {
-                StatusMessage?.Invoke("Move the playhead inside a selected clip to split it.");
+                bool lockedUnderPlayhead = selected.Any(clip =>
+                    TrackOf(clip) is { Locked: true } && time > clip.Start + sequence.FrameDuration &&
+                    time < clip.End - sequence.FrameDuration);
+                StatusMessage?.Invoke(lockedUnderPlayhead
+                    ? "Track is locked."
+                    : "Move the playhead inside a selected clip to split it.");
                 return;
             }
 
@@ -439,7 +457,12 @@ namespace DivisionEngine.Editor
         /// <param name="length">Clip length in seconds.</param>
         public void AddClip(AnimationTrack track, float time, float length)
         {
-            if (sequence == null || track.Locked) return;
+            if (sequence == null) return;
+            if (track.Locked)
+            {
+                StatusMessage?.Invoke("Track is locked.");
+                return;
+            }
             float start = Math.Clamp(sequence.SnapToFrame(time), 0f, Math.Max(0f, sequence.Duration - sequence.FrameDuration));
             float end = Math.Min(sequence.Duration, start + Math.Max(sequence.FrameDuration, length));
             if (track.ClipOverlapping(start, end) != null)

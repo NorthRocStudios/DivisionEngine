@@ -50,8 +50,12 @@ namespace DivisionEngine.Editor
         /// Ends a capture and pushes one undo entry when the sequence actually changed.
         /// </summary>
         /// <param name="description">Undo description, e.g. "Move clip".</param>
+        /// <param name="autoKeyCommit">
+        /// True when auto-key wrote the keys for a scene edit. Such a commit is grouped with
+        /// the scene command and does not trigger an editor-wide undo refresh.
+        /// </param>
         /// <returns>True when an undo entry was pushed.</returns>
-        public bool Commit(string description)
+        public bool Commit(string description, bool autoKeyCommit = false)
         {
             if (before == null) return false;
 
@@ -62,7 +66,7 @@ namespace DivisionEngine.Editor
             if (string.Equals(Serialize.Default(snapshot), Serialize.Default(after), StringComparison.Ordinal))
                 return false;
 
-            UndoManager.Execute(new AnimationSequenceCommand(sequence, snapshot, after, description));
+            UndoManager.Execute(new AnimationSequenceCommand(sequence, snapshot, after, description, autoKeyCommit));
             return true;
         }
     }

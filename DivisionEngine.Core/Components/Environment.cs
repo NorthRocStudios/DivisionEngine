@@ -109,7 +109,6 @@ namespace DivisionEngine.Components
         [Header("Wind")]
         public float2 windDirection = new float2(0.5f, 0.5f);
         [Range(0f, 1f)] public float windStrength = 0.3f;
-        [Range(0f, 10f)] public float windFrequency = 1.6f;
 
         public IComponent Clone() => new Environment
         {
@@ -141,7 +140,6 @@ namespace DivisionEngine.Components
             sunShaftStrength = sunShaftStrength,
             windDirection = windDirection,
             windStrength = windStrength,
-            windFrequency = windFrequency,
         };
     }
 }

@@ -20,11 +20,6 @@ namespace DivisionEngine.Nodes.Geometry
     [DsdfOperator(DsdfOpcode.Sphere)]
     public sealed class DsdfSphereNode : DsdfGeometryNode { }
 
-    /// <summary>Box primitive node.</summary>
-    [NodeCatalogHidden]
-    [DsdfOperator(DsdfOpcode.Box)]
-    public sealed class DsdfBoxNode : DsdfGeometryNode { }
-
     /// <summary>
     /// Box primitive node with an optional corner radius. A radius of zero is an exact
     /// box, so this is the catalog's single box authoring node.
@@ -152,19 +147,9 @@ namespace DivisionEngine.Nodes.Geometry
     [DsdfOperator(DsdfOpcode.SmoothUnion)]
     public sealed class DsdfSmoothUnionNode : DsdfGeometryNode { }
 
-    /// <summary>Subtraction node. Superseded in the add menu by the combined Boolean node.</summary>
-    [NodeCatalogHidden]
-    [DsdfOperator(DsdfOpcode.Subtract)]
-    public sealed class DsdfSubtractNode : DsdfGeometryNode { }
-
     /// <summary>Smooth subtraction node.</summary>
     [DsdfOperator(DsdfOpcode.SmoothSubtract)]
     public sealed class DsdfSmoothSubtractNode : DsdfGeometryNode { }
-
-    /// <summary>Intersection node. Superseded in the add menu by the combined Boolean node.</summary>
-    [NodeCatalogHidden]
-    [DsdfOperator(DsdfOpcode.Intersect)]
-    public sealed class DsdfIntersectNode : DsdfGeometryNode { }
 
     /// <summary>Smooth intersection node.</summary>
     [DsdfOperator(DsdfOpcode.SmoothIntersect)]
@@ -505,6 +490,12 @@ namespace DivisionEngine.Nodes.Geometry
                     if (attribute is null) continue;
                     found.TryAdd(attribute.Opcode, type);
                 }
+                // Three old dedicated node types were removed; their opcodes still have a
+                // canonical editor representation: Box is a RoundedBox with zero rounding,
+                // and Subtract/Intersect are the merged Boolean node's Operation values.
+                found[DsdfOpcode.Box] = typeof(DsdfRoundedBoxNode);
+                found[DsdfOpcode.Subtract] = typeof(DsdfUnionNode);
+                found[DsdfOpcode.Intersect] = typeof(DsdfUnionNode);
                 types = found;
                 missing = [.. DsdfOperators.All.Select(info => info.Opcode).Where(op => !found.ContainsKey(op))];
             }

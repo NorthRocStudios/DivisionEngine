@@ -20,6 +20,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -55,15 +57,13 @@ namespace DivisionEngine.Editor
         private static readonly string[] AllLabels =
             [ShortLabel, LongLabel, IntLabel, DenoiseLabel, SunLabel, LegacyLabel, PlainLabel];
 
-        private static int passed;
-        private static int failed;
         private static string artifactDirectory = string.Empty;
 
         /// <summary>Runs every Properties field-editor check. Exits 1 when any check fails.</summary>
         public static bool Run(string[] args)
         {
-            passed = 0;
-            failed = 0;
+            CliArgs.Validate(args, new[] { "--ui", "--out" });
+            CliChecks.Reset();
             artifactDirectory = Path.GetFullPath(GetString(args, "--out",
                 Path.Combine(System.Environment.CurrentDirectory, "artifacts", "properties-fields")));
 
@@ -89,38 +89,16 @@ namespace DivisionEngine.Editor
             if (HasFlag(args, "--ui"))
                 Check($"Properties window screenshots render to {artifactDirectory}", ScreenshotsRender);
             else
-                Console.WriteLine("  SKIP  Properties window screenshots (pass --ui)");
+                CliChecks.Skip("Properties window screenshots", "pass --ui");
 
             Console.WriteLine();
-            Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed}}}");
-            Console.WriteLine(failed == 0 ? "propertiestest: PASS" : "propertiestest: FAIL");
+            Console.WriteLine(CliChecks.Json(includeSkipped: true));
+            Console.WriteLine(CliChecks.Failed == 0 ? "propertiestest: PASS" : "propertiestest: FAIL");
 
-            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
-        private static void Check(string name, Func<(bool Success, string? Detail)> test)
-        {
-            try
-            {
-                (bool success, string? detail) = test();
-                if (success)
-                {
-                    passed++;
-                    Console.WriteLine($"  PASS  {name}");
-                }
-                else
-                {
-                    failed++;
-                    Console.WriteLine($"  FAIL  {name}: {detail ?? "no detail"}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name}: {ex.GetType().Name}: {ex.Message}");
-            }
-        }
 
         private static (bool, string?) ProbeRowsBuild()
         {
@@ -938,17 +916,7 @@ namespace DivisionEngine.Editor
             bitmap.Save(stream, PngBitmapEncoderOptions.Default);
         }
 
-        private static string GetString(string[] args, string name, string fallback)
-        {
-            for (int i = 0; i < args.Length - 1; i++)
-            {
-                if (string.Equals(args[i], name, StringComparison.OrdinalIgnoreCase))
-                    return args[i + 1];
-            }
-            return fallback;
-        }
 
-        private static bool HasFlag(string[] args, string name) => Array.IndexOf(args, name) >= 0;
 
         private sealed record FieldRow(
             TextBlock Label,

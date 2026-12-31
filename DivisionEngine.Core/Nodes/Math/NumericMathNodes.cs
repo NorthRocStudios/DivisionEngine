@@ -299,47 +299,4 @@ namespace DivisionEngine.Nodes.Math
                 return MathF.Abs(denominator) < 1e-8f ? 0f : (value - a) / denominator;
             });
     }
-
-    /// <summary>Legacy merged math node kept loadable for older graphs.</summary>
-    [NodeCatalogHidden]
-    [NodeMenuItem("Math/Math", Description = "Legacy merged math node.", Icon = "Calculator")]
-    public sealed class MathNode : Node
-    {
-        /// <summary>Creates a legacy merged math node.</summary>
-        public MathNode()
-        {
-            Name = "Math";
-            AddInput("A", 0f, min: -1_000_000, max: 1_000_000, step: 0.01);
-            AddInput("B", 0f, min: -1_000_000, max: 1_000_000, step: 0.01);
-            AddOutput<float>("Result");
-        }
-
-        /// <summary>Arithmetic operation performed by the legacy node.</summary>
-        [NodeProperty(DisplayName = "Operation")]
-        public ArithmeticOperation Operation { get; set; } = ArithmeticOperation.Add;
-
-        /// <inheritdoc />
-        public override object? Evaluate(NodeEvaluationContext context, NodePort? output)
-        {
-            float a = context.GetInput<float>("A");
-            float b = context.GetInput<float>("B");
-            return Operation switch
-            {
-                ArithmeticOperation.Subtract => a - b,
-                ArithmeticOperation.Multiply => a * b,
-                _ => a + b,
-            };
-        }
-    }
-
-    /// <summary>Operations supported by the legacy <see cref="MathNode"/>.</summary>
-    public enum ArithmeticOperation
-    {
-        /// <summary>A + B.</summary>
-        Add,
-        /// <summary>A - B.</summary>
-        Subtract,
-        /// <summary>A * B.</summary>
-        Multiply,
-    }
 }

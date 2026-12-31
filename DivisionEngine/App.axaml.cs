@@ -177,9 +177,9 @@ namespace DivisionEngine.Editor
                 // editor window is closed.
                 desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
 
-                // Install the Roslyn compiler so projects compile scripts as they
-                // load. Doing this here (rather than in ProjectManager) keeps the
-                // engine core free of a Roslyn dependency.
+                // Install the Roslyn compiler so projects compile scripts as they load.
+                // Core already references Roslyn and the Player installs the same compiler in
+                // its startup path; doing it here wires the editor's script pipeline.
                 ScriptCompilationPipeline.SetCompiler(new RoslynScriptCompiler());
 
                 // DivisionCompute shader compilation messages go to the editor console
@@ -259,11 +259,12 @@ namespace DivisionEngine.Editor
         }
 
         /// <summary>
-        /// Runs the ECS main loop in the editor, referencing EngineCore.
+        /// Pumps the editor's ECS/engine loop from the UI dispatcher.
         /// </summary>
         private void StartEditorEngineLoop()
         {
-            // Create Avalonia editor integrated engine loop
+            // EngineCore.RunFrame advances simulation from its own wall clock and fixed-step
+            // accumulator; this timer only decides how often the editor pumps frames.
             DispatcherTimer engineTimer = new DispatcherTimer
             {
                 Interval = TimeSpan.FromMilliseconds(EngineCoreFrameTime / 2)
@@ -285,14 +286,15 @@ namespace DivisionEngine.Editor
         }
 
         /// <summary>
-        /// Sets up input handling for the Division Engine editor.
+        /// Installs the window-level keyboard handlers that feed input state and route editor
+        /// shortcuts for the main window, floating dock windows and dialogs.
         /// </summary>
         /// <param name="desktop">The desktop application lifetime for Avalonia UI.</param>
-        private static async void SetupAvaloniaInput(IClassicDesktopStyleApplicationLifetime desktop)
+        private static void SetupAvaloniaInput(IClassicDesktopStyleApplicationLifetime desktop)
         {
-            // Avalonia input handling
-            desktop.MainWindow!.KeyUp += (s, e) => UserInput?.SetKeyUp(EditorInput.AvaloniaToKeyCode(e.Key));
-            desktop.MainWindow.KeyDown += (s, e) => UserInput?.SetKeyDown(EditorInput.AvaloniaToKeyCode(e.Key));
+            // Class handlers on Window cover every top-level editor window, not just the main
+            // window; EditorControlsSystem decides which shortcuts the focused control owns.
+            EditorControlsSystem.Install();
         }
     }
 }

@@ -19,6 +19,8 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using Environment = System.Environment;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -68,14 +70,12 @@ namespace DivisionEngine.Editor
             }
             """;
 
-        private static int passed;
-        private static int failed;
 
         /// <summary>Runs the script pipeline checks. Exits 1 when any check fails.</summary>
         public static bool Run(string[] args)
         {
-            passed = 0;
-            failed = 0;
+            CliArgs.Validate(args, new[] { "--out", "--project" });
+            CliChecks.Reset();
 
             Console.WriteLine("divisioncli scripttest: runtime script compilation pipeline checks");
 
@@ -98,7 +98,7 @@ namespace DivisionEngine.Editor
             }
             catch (Exception ex)
             {
-                failed++;
+                CliChecks.Failed++;
                 Console.Error.WriteLine($"scripttest: FAILED with an exception: {ex}");
             }
             finally
@@ -106,8 +106,8 @@ namespace DivisionEngine.Editor
                 if (ProjectManager.IsCurrentLoaded) ProjectManager.CloseProject();
             }
 
-            Console.WriteLine($"scripttest: {passed} passed, {failed} failed");
-            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            Console.WriteLine($"scripttest: {CliChecks.Passed} passed, {CliChecks.Failed} failed");
+            DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
@@ -688,7 +688,7 @@ namespace DivisionEngine.Editor
             string sourceAssets = Path.Combine(sourceProject, "Assets");
             if (!Directory.Exists(sourceAssets))
             {
-                failed++;
+                CliChecks.Failed++;
                 Console.Error.WriteLine($"scripttest: '{sourceProject}' has no Assets folder.");
                 return;
             }
@@ -1109,28 +1109,8 @@ namespace DivisionEngine.Editor
             return string.Join(Environment.NewLine, result.Diagnostics.Select(d => "    " + d));
         }
 
-        private static void Check(string name, bool condition, string message = "")
-        {
-            if (condition)
-            {
-                passed++;
-                Console.WriteLine($"  PASS  {name}");
-            }
-            else
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name}: {message}");
-            }
-        }
 
-        private static string GetString(string[] args, string name, string fallback) =>
-            GetOptionalString(args, name) ?? fallback;
 
-        private static string? GetOptionalString(string[] args, string name)
-        {
-            int index = Array.IndexOf(args, name);
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
-        }
 
         #endregion
     }

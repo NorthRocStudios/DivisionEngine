@@ -134,6 +134,7 @@ namespace DivisionEngine.Dsdf
                     {
                         BaseColor = material.BaseColor,
                         Emission = material.Emission,
+                        EmissionStrength = material.EmissionStrength,
                         Metallic = material.Metallic,
                         Roughness = material.Roughness,
                     };

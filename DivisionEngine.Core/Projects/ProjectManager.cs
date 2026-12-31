@@ -8,6 +8,7 @@
 using DivisionEngine.Components;
 using DivisionEngine.Projects.Assets;
 using DivisionEngine.Projects.Scripting;
+using DivisionEngine.Rendering.Atmosphere;
 using DivisionEngine.Serialization;
 using DivisionEngine.Settings;
 
@@ -179,6 +180,11 @@ namespace DivisionEngine.Projects
                 if (CurrentProjectData != null) Debug.Info("Project Manager: Loaded project settings.");
                 else CurrentProjectData = new DivisionProject(CurrentProjectName!); // Create new project data if none exists
 
+                // One-time project-layout migrations only apply to projects written before the
+                // explicit format version existed. Current-format projects skip them.
+                bool legacyProjectFormat =
+                    CurrentProjectData.FormatVersion < DivisionProject.CurrentFormatVersion;
+
                 // Animation sequences are plain data edited by the animation window; clamp
                 // their ranges and clip windows against their own duration so a hand-edited
                 // or older project file cannot put the timeline in an invalid state.
@@ -186,8 +192,9 @@ namespace DivisionEngine.Projects
                     sequence.Normalize();
 
 				// Worlds are project assets. Projects written by older builds kept one
-				// next to the project file, so move those into Assets/Worlds first.
-				WorldStore.MigrateLegacyWorlds();
+				// next to the project file, so move those into Assets/Worlds first. This is
+				// a one-time old-format migration, gated on the project format version.
+				if (legacyProjectFormat) WorldStore.MigrateLegacyWorlds();
 
 				List<ProjectWorldEntry> entries = WorldStore.ReadProjectWorldEntries(out string? activePath);
 				List<PendingWorld> snapshots = [];
@@ -533,15 +540,19 @@ namespace DivisionEngine.Projects
 					world.AddComponentFromData(entityData.Id, componentData);
 			}
 
-			// Worlds saved before fire/smoke existed have no FluidSettings, so the feature
-			// would be invisible when one of them is opened. Add a default-off card to the
-			// Environment; Bind() below takes its snapshot afterwards, so old worlds still
-			// open clean and only become dirty when the user actually edits or saves them.
-			WorldTemplates.EnsureFluidSettings(world);
-			// Worlds saved before the ocean feature existed have no OceanSettings either, so
-			// the Ocean controls and the Ocean Fluid foldout would be missing. Add the
-			// default-off card to the Environment for the same reason, still before Bind().
-			WorldTemplates.EnsureOceanSettings(world);
+			// Old-format worlds predate the FluidSettings/OceanSettings components and the
+			// cloud kind-profile fields. Patch them once here, before Bind() snapshots the
+			// world, so untouched old worlds still open clean. Current-format worlds skip
+			// this entirely: a component the user removed must stay removed.
+			bool legacyWorldFormat = worldData.FormatVersion < WorldData.CurrentFormatVersion;
+			if (legacyWorldFormat)
+			{
+				// Add the settings cards default-off so old worlds keep rendering as before.
+				WorldTemplates.EnsureFluidSettings(world);
+				WorldTemplates.EnsureOceanSettings(world);
+				foreach ((uint _, CloudSettings clouds) in world.QueryData<CloudSettings>())
+					CloudKindProfiles.EnsureMigrated(clouds);
+			}
 
 			// The editor camera is viewport state that WorldData deliberately leaves out.
 			if (editorCamera != null)
@@ -873,6 +884,7 @@ namespace DivisionEngine.Projects
                 if (projectData == null) return false;
                 projectData.Name = projName;
                 projectData.LastSaved = DateTime.Now;
+                projectData.FormatVersion = DivisionProject.CurrentFormatVersion;
 
                 if (!ForceValidateProjectDirectory(projName, targetDir)) return false;
 
@@ -969,6 +981,7 @@ namespace DivisionEngine.Projects
                 {
                     CurrentProjectData.Name = projName;
                     CurrentProjectData.LastSaved = DateTime.Now;
+                    CurrentProjectData.FormatVersion = DivisionProject.CurrentFormatVersion;
                 }
                 else CurrentProjectData = new DivisionProject(projName);
 
@@ -1079,6 +1092,9 @@ namespace DivisionEngine.Projects
         private static void InitializeAssetSystem()
         {
             // Initialize the asset database
+            // Dispose any previous manager first so its AssetChanged subscription is removed
+            // before the new project's manager takes over.
+            AssetManager?.Dispose();
             AssetManager = new AssetManager(); // Create asset manager instance
             AssetDatabase.Initialize();
             WorldStore.AttachAssetNotifications();
@@ -1129,7 +1145,10 @@ namespace DivisionEngine.Projects
             WorldStore.DetachAssetNotifications();
             AssetDatabase.StopFileWatcher();
             AssetDatabase.SaveAll();
-            AssetManager?.UnloadAll();
+            // Dispose (not just UnloadAll): the manager must unsubscribe from AssetDatabase's
+            // static AssetChanged event so the outgoing project's cache cannot react to the
+            // next project's asset events.
+            AssetManager?.Dispose();
 
             // Now safe to forget the world
             WorldManager.ClearAllWorlds();

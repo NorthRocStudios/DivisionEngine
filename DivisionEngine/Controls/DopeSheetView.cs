@@ -226,6 +226,7 @@ namespace DivisionEngine.Editor
         public int KeySelected()
         {
             if (clip == null || track == null || sequence == null) return 0;
+            if (!EnsureTrackUnlocked()) return 0;
             World? targetWorld = world ?? AnimationWorkspace.ResolveWorld(sequence);
             if (targetWorld == null || track.BoundEntityId is not { } entityId) return 0;
 
@@ -267,6 +268,7 @@ namespace DivisionEngine.Editor
         public bool AddKeyAtSequenceTime(float sequenceTime)
         {
             if (clip == null || sequence == null) return false;
+            if (!EnsureTrackUnlocked()) return false;
             List<(AnimationProperty Property, AnimationChannel Channel)> targets = [];
             if (selectedChannel != null && selectedProperty != null)
             {
@@ -303,6 +305,7 @@ namespace DivisionEngine.Editor
         public void DeleteSelectedKeys()
         {
             if (selectedKeys.Count == 0) return;
+            if (!EnsureTrackUnlocked()) return;
             BeginEdit();
             foreach (IGrouping<AnimationChannel, KeyRef> group in selectedKeys.GroupBy(key => key.Channel))
             {
@@ -321,6 +324,7 @@ namespace DivisionEngine.Editor
         public void NudgeSelectedKeys(int frames)
         {
             if (selectedKeys.Count == 0 || sequence == null) return;
+            if (!EnsureTrackUnlocked()) return;
             float delta = frames * sequence.FrameDuration;
             BeginEdit();
             foreach (IGrouping<AnimationChannel, KeyRef> group in selectedKeys.GroupBy(key => key.Channel))
@@ -648,6 +652,12 @@ namespace DivisionEngine.Editor
                     selectedKeys.Add(keyHit);
                 }
 
+                if (!EnsureTrackUnlocked())
+                {
+                    e.Handled = true;
+                    InvalidateVisual();
+                    return;
+                }
                 BeginKeyDrag(point);
                 e.Pointer.Capture(this);
                 e.Handled = true;
@@ -846,6 +856,13 @@ namespace DivisionEngine.Editor
         private void ShowContextMenu(Point point)
         {
             ContextMenu menu = EditorMenus.Create();
+            bool locked = track?.Locked == true;
+            void AddEdit(string header, MaterialIconKind icon, Action action, IBrush? foreground = null)
+            {
+                MenuItem editItem = EditorMenus.HeaderItem(header, icon, action, foreground);
+                editItem.IsEnabled = !locked;
+                menu.Items.Add(editItem);
+            }
             int rowIndex = RowIndexAt(point);
             Row? row = rowIndex >= 0 ? rows[rowIndex] : null;
             KeyRef? hit = row != null ? FindKeyAt(row, point) : null;
@@ -859,15 +876,15 @@ namespace DivisionEngine.Editor
                 }
                 selectedProperty = row!.Property;
                 selectedChannel = row.Channel;
-                menu.Items.Add(EditorMenus.HeaderItem("Delete Keys", MaterialIconKind.Delete,
-                    DeleteSelectedKeys, EditorColor.FromRGB(220, 120, 110)));
+                AddEdit("Delete Keys", MaterialIconKind.Delete,
+                    DeleteSelectedKeys, EditorColor.FromRGB(220, 120, 110));
                 menu.Items.Add(new Separator());
-                menu.Items.Add(EditorMenus.HeaderItem("Smooth (Auto Tangents)", MaterialIconKind.ChartBellCurveCumulative,
-                    () => SetSelectedInterpolation(InterpolationMode.Smooth)));
-                menu.Items.Add(EditorMenus.HeaderItem("Flat", MaterialIconKind.Minus,
-                    () => SetSelectedInterpolation(InterpolationMode.Flat)));
-                menu.Items.Add(EditorMenus.HeaderItem("Linear", MaterialIconKind.ChartLine,
-                    () => SetSelectedInterpolation(InterpolationMode.Linear)));
+                AddEdit("Smooth (Auto Tangents)", MaterialIconKind.ChartBellCurveCumulative,
+                    () => SetSelectedInterpolation(InterpolationMode.Smooth));
+                AddEdit("Flat", MaterialIconKind.Minus,
+                    () => SetSelectedInterpolation(InterpolationMode.Flat));
+                AddEdit("Linear", MaterialIconKind.ChartLine,
+                    () => SetSelectedInterpolation(InterpolationMode.Linear));
                 menu.Items.Add(new Separator());
                 if (row.Channel != null)
                     menu.Items.Add(EditorMenus.HeaderItem("Edit Curve", MaterialIconKind.ChartLine,
@@ -878,21 +895,21 @@ namespace DivisionEngine.Editor
                 selectedProperty = row.Property;
                 selectedChannel = row.Channel;
                 SelectionChanged?.Invoke();
-                menu.Items.Add(EditorMenus.HeaderItem("Add Key at Playhead", MaterialIconKind.KeyPlus,
-                    () => AddKeyAtPlayhead()));
-                menu.Items.Add(EditorMenus.HeaderItem("Key Current Value", MaterialIconKind.Keyboard,
-                    () => KeySelected()));
+                AddEdit("Add Key at Playhead", MaterialIconKind.KeyPlus,
+                    () => AddKeyAtPlayhead());
+                AddEdit("Key Current Value", MaterialIconKind.Keyboard,
+                    () => KeySelected());
                 menu.Items.Add(new Separator());
-                menu.Items.Add(EditorMenus.HeaderItem("Delete Channel", MaterialIconKind.Delete,
-                    DeleteSelectedChannelRow, EditorColor.FromRGB(220, 120, 110)));
+                AddEdit("Delete Channel", MaterialIconKind.Delete,
+                    DeleteSelectedChannelRow, EditorColor.FromRGB(220, 120, 110));
                 if (row.Channel != null)
                     menu.Items.Add(EditorMenus.HeaderItem("Edit Curve", MaterialIconKind.ChartLine,
                         () => CurveRequested?.Invoke(row.Property, row.Channel)));
             }
             else
             {
-                menu.Items.Add(EditorMenus.HeaderItem("Add Key at Playhead", MaterialIconKind.KeyPlus,
-                    () => AddKeyAtPlayhead()));
+                AddEdit("Add Key at Playhead", MaterialIconKind.KeyPlus,
+                    () => AddKeyAtPlayhead());
             }
 
             menu.Placement = PlacementMode.Pointer;
@@ -909,6 +926,7 @@ namespace DivisionEngine.Editor
         private void SetSelectedInterpolation(InterpolationMode mode)
         {
             if (selectedKeys.Count == 0) return;
+            if (!EnsureTrackUnlocked()) return;
             BeginEdit();
             foreach (IGrouping<AnimationChannel, KeyRef> group in selectedKeys.GroupBy(key => key.Channel))
             {
@@ -960,6 +978,7 @@ namespace DivisionEngine.Editor
         private void DeleteSelectedChannelRow()
         {
             if (clip == null || selectedProperty == null) return;
+            if (!EnsureTrackUnlocked()) return;
             BeginEdit();
             if (selectedChannel != null)
             {
@@ -986,6 +1005,17 @@ namespace DivisionEngine.Editor
                 component == null) return 0f;
             if (!AnimationBinder.TryGetField(property, out AnimatableField? field) || field == null) return 0f;
             return field.GetChannelValue(component, channel.Index);
+        }
+
+        /// <summary>
+        /// Rejects an edit when the owning track is locked and reports it in the status strip.
+        /// Selection and inspection stay available; every key/curve mutation goes through here.
+        /// </summary>
+        private bool EnsureTrackUnlocked()
+        {
+            if (track?.Locked != true) return true;
+            StatusMessage?.Invoke("Track is locked.");
+            return false;
         }
 
         private bool IsRowSelected(Row row)

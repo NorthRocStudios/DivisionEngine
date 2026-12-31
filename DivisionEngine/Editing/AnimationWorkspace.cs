@@ -28,6 +28,8 @@ namespace DivisionEngine.Editor
     {
         private static readonly List<AnimationSequence> scratchSequences = [];
         private static AnimationSequence? activeSequence;
+        private static AnimationSequence? boundServiceSequence;
+        private static World? boundServiceWorld;
         private static bool initialized;
 
         /// <summary>Raised when sequences are added, removed or renamed.</summary>
@@ -63,12 +65,17 @@ namespace DivisionEngine.Editor
             EnsureInitialized();
             IReadOnlyList<AnimationSequence> sequences = Sequences;
 
-            if (activeSequence != null && sequences.Contains(activeSequence)) return activeSequence;
+            if (activeSequence != null && sequences.Contains(activeSequence))
+            {
+                SyncServices();
+                return activeSequence;
+            }
 
             string? savedId = ProjectManager.CurrentProjectData?.ActiveSequenceId;
             activeSequence = (sequences.FirstOrDefault(sequence => sequence.Id == savedId)
                              ?? sequences.FirstOrDefault()) ?? CreateSequence("Sequence 1", notify: false);
             SyncActiveToProject();
+            SyncServices();
             ActiveChanged?.Invoke(activeSequence);
             return activeSequence;
         }
@@ -111,11 +118,13 @@ namespace DivisionEngine.Editor
             if (ReferenceEquals(activeSequence, sequence))
             {
                 SyncActiveToProject();
+                SyncServices();
                 return;
             }
 
             activeSequence = sequence;
             SyncActiveToProject();
+            SyncServices();
             ActiveChanged?.Invoke(sequence);
         }
 
@@ -132,6 +141,7 @@ namespace DivisionEngine.Editor
             {
                 activeSequence = GetMutableSequences().FirstOrDefault();
                 SyncActiveToProject();
+                SyncServices();
                 ActiveChanged?.Invoke(activeSequence);
             }
             SequencesChanged?.Invoke();
@@ -168,6 +178,26 @@ namespace DivisionEngine.Editor
         /// <summary>Notifies listeners that sequence content changed outside their own edits.</summary>
         public static void NotifyChanged() => SequencesChanged?.Invoke();
 
+        /// <summary>
+        /// Points sequence playback and auto-key at the active sequence and the world it
+        /// resolves to. The workspace owns these services instead of the animation view, so
+        /// hiding the Animation tab (which unloads its view) cannot stop playback or disarm
+        /// recording. Called whenever the active sequence or its world changes.
+        /// </summary>
+        public static void SyncServices()
+        {
+            AnimationSequence? target = activeSequence;
+            World? targetWorld = target == null ? null : AnimationBinder.ResolveWorld(target);
+            if (ReferenceEquals(target, boundServiceSequence) &&
+                ReferenceEquals(targetWorld, boundServiceWorld)) return;
+
+            boundServiceSequence = target;
+            boundServiceWorld = targetWorld;
+            AnimationPlaybackSystem.SetActive(target, targetWorld);
+            AnimationRecordService.Configure(target, targetWorld,
+                target == null ? null : () => target.Playhead);
+        }
+
         /// <summary>Resolves the world a sequence animates.</summary>
         /// <param name="sequence">Sequence to resolve.</param>
         public static World? ResolveWorld(AnimationSequence sequence) => AnimationBinder.ResolveWorld(sequence);
@@ -187,8 +217,18 @@ namespace DivisionEngine.Editor
         /// <summary>Clears cached state. Used by tests between offscreen editor instances.</summary>
         public static void ResetForTests()
         {
+            if (initialized)
+            {
+                ProjectManager.ProjectLoaded -= OnProjectChanged;
+                ProjectManager.ProjectClosed -= OnProjectChanged;
+                WorldManager.WorldsChanged -= OnWorldsChanged;
+            }
             scratchSequences.Clear();
             activeSequence = null;
+            boundServiceSequence = null;
+            boundServiceWorld = null;
+            AnimationPlaybackSystem.SetActive(null, null);
+            AnimationRecordService.Configure(null, null, null);
             initialized = false;
         }
 
@@ -218,13 +258,17 @@ namespace DivisionEngine.Editor
             initialized = true;
             ProjectManager.ProjectLoaded += OnProjectChanged;
             ProjectManager.ProjectClosed += OnProjectChanged;
+            WorldManager.WorldsChanged += OnWorldsChanged;
         }
 
         private static void OnProjectChanged()
         {
             activeSequence = null;
+            SyncServices();
             ActiveChanged?.Invoke(null);
             SequencesChanged?.Invoke();
         }
+
+        private static void OnWorldsChanged() => SyncServices();
     }
 }

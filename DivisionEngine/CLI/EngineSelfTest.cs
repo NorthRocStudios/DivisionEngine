@@ -19,6 +19,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using System.Threading;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -34,13 +35,10 @@ namespace DivisionEngine.Editor
     /// </remarks>
     internal static class EngineSelfTest
     {
-        private static int passed;
-        private static int failed;
 
         internal static bool Run()
         {
-            passed = 0;
-            failed = 0;
+            CliChecks.Reset();
 
             Console.WriteLine("Division Engine self test");
 
@@ -65,36 +63,18 @@ namespace DivisionEngine.Editor
                 CheckRepetitionComponents);
             Check("World queries survive mutation while enumerating", CheckQuerySnapshot);
             Check("Log list is safe under concurrent writes", CheckLogConcurrency);
+            Check("CLI args accept --flag=value, case-insensitive names and repeated values", CheckCliArgsParsing);
+            Check("CLI args reject missing values and invalid numbers", CheckCliArgsErrors);
+            Check("CLI args reject unknown options while accepting render-command flags", CheckCliArgsValidation);
 
             Console.WriteLine();
-            Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed}}}");
-            Console.WriteLine(failed == 0 ? "selftest: PASS" : "selftest: FAIL");
+            Console.WriteLine(CliChecks.Json(includeSkipped: true));
+            Console.WriteLine(CliChecks.Failed == 0 ? "selftest: PASS" : "selftest: FAIL");
 
-            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
-        private static void Check(string name, Func<bool> check)
-        {
-            try
-            {
-                if (check())
-                {
-                    passed++;
-                    Console.WriteLine($"  PASS  {name}");
-                }
-                else
-                {
-                    failed++;
-                    Console.WriteLine($"  FAIL  {name}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name} ({ex.GetType().Name}: {ex.Message})");
-            }
-        }
 
         /// <summary>
         /// RunFrame must refuse to advance while paused unless the caller explicitly steps.
@@ -502,7 +482,6 @@ namespace DivisionEngine.Editor
                 for (int i = 0; i < 60; i++)
                 {
                     IReadOnlyList<LogEntry> snapshot = Debug.Logs;
-                    if (snapshot.Count < 0) return false; // force enumeration
                     foreach (LogEntry entry in snapshot) _ = entry.Message;
                 }
             }
@@ -511,6 +490,67 @@ namespace DivisionEngine.Editor
             foreach (Thread writer in writers) writer.Join();
             return failure == null;
         }
+
+        /// <summary>Shared CLI option parsing: both value forms, case-insensitive names and repeated options.</summary>
+        private static bool CheckCliArgsParsing()
+        {
+            string[] args =
+            [
+                "--cli", "selftest", "--Width", "640", "--out=artifacts/out.png",
+                "--filter", "alpha", "--filter=beta", "--ui",
+            ];
+            string[] filters = CliArgs.GetAll(args, "--filter");
+            return CliArgs.GetInt(args, "--width", 0) == 640
+                && CliArgs.GetString(args, "--out", string.Empty) == "artifacts/out.png"
+                && CliArgs.GetOutputPath(args, "fallback") == "artifacts/out.png"
+                && CliArgs.GetOutputPath(["--cli", "x", "--out-dir=artifacts/dir"], "fallback") == "artifacts/dir"
+                && CliArgs.GetOutputPath(["--cli", "x"], "fallback") == "fallback"
+                && CliArgs.GetOptionalString(args, "--missing") is null
+                && CliArgs.GetOptionalInt(args, "--missing") is null
+                && CliArgs.GetOptionalFloat(args, "--missing") is null
+                && CliArgs.GetFloat(args, "--missing", 2.5f) == 2.5f
+                && CliArgs.HasFlag(args, "--UI")
+                && filters.Length == 2 && filters[0] == "alpha" && filters[1] == "beta";
+        }
+
+        /// <summary>Strict value handling: a flag without a value or with a malformed number is an error.</summary>
+        private static bool CheckCliArgsErrors()
+        {
+            if (!ThrowsArgumentException(() => CliArgs.GetInt(["--cli", "x", "--width"], "--width", 0))) return false;
+            if (!ThrowsArgumentException(() => CliArgs.GetInt(["--cli", "x", "--width", "abc"], "--width", 0))) return false;
+            if (!ThrowsArgumentException(() => CliArgs.GetFloat(["--cli", "x", "--scale=abc"], "--scale", 1f))) return false;
+            if (!ThrowsArgumentException(() => CliArgs.GetOptionalString(["--cli", "x", "--out", "--ui"], "--out"))) return false;
+            if (!ThrowsArgumentException(() => CliArgs.GetOptionalFloat(["--cli", "x", "--width"], "--width"))) return false;
+            return CliArgs.GetOptionalString(["--cli", "x", "--out=ok"], "--out") == "ok";
+        }
+
+        /// <summary>Unknown options are rejected when the command's flag set is enumerated.</summary>
+        private static bool CheckCliArgsValidation()
+        {
+            if (!ThrowsArgumentException(() => CliArgs.Validate(["--cli", "selftest", "--bogus"], []))) return false;
+            if (!ThrowsArgumentException(() => CliArgs.Validate(["--cli", "shot", "--width", "640", "--bogus"], ["--width"]))) return false;
+            if (!ThrowsArgumentException(() => CliRenderOptions.ValidateShot(["--cli", "shot", "--ocean-foam-state", "0.5"]))) return false;
+            if (!ThrowsArgumentException(() => CliRenderOptions.ValidateBench(["--cli", "bench", "--fixed-frame", "2"]))) return false;
+
+            CliArgs.Validate(["--cli", "shot", "--width=640"], ["--width"]);
+            CliRenderOptions.ValidateShot(["--cli", "shot", "--ocean-foam", "0.5", "--cloud1-coverage=0.3", "--taa", "--no-ser"]);
+            CliRenderOptions.ValidateBench(["--cli", "bench", "--width", "64", "--ocean", "on", "--clouds", "on"]);
+            return true;
+        }
+
+        private static bool ThrowsArgumentException(Action action)
+        {
+            try
+            {
+                action();
+                return false;
+            }
+            catch (ArgumentException)
+            {
+                return true;
+            }
+        }
+
         private static bool Near(float2 a, float2 b) =>
             Math.Abs(a.x - b.x) < 1e-4f && Math.Abs(a.y - b.y) < 1e-4f;
 

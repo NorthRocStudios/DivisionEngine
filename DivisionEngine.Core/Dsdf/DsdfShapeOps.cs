@@ -317,7 +317,10 @@ namespace DivisionEngine.Dsdf
                 {
                     SdfShapeSample a = children[0].Sample(p);
                     SdfShapeSample b = children[1].Sample(p);
-                    return a with { Distance = MathF.Max(a.Distance, b.Distance) };
+                    // SPEC section 5.4: the max-winning operand supplies the
+                    // material and colour; ties keep A, matching the CPU evaluator
+                    // and the scene shader.
+                    return b.Distance > a.Distance ? b : a;
                 }
                 case DsdfOpcode.SmoothIntersect:
                 {

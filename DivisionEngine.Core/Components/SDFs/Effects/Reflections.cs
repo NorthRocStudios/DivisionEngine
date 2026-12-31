@@ -1,4 +1,4 @@
-﻿//
+//
 // Copyright (c) 2025-2026 Rex Woodfield and Division Engine contributors
 //
 // This file is part of Division Engine and is subject to the terms
@@ -19,8 +19,11 @@ namespace DivisionEngine.Components.SDFs.Effects
         /// </summary>
         public bool hasReflections = true;
         /// <summary>
-        /// Turns reflection shadows on and off.
+        /// Turns shadow rays for the surfaces seen in this object's reflections on and off.
+        /// When off, reflected surfaces are shaded as unshadowed receivers (their caster state
+        /// is kept, so they still cast shadows normally in direct and reflected lighting).
         /// </summary>
+        [Tooltip("Light surfaces seen in reflections with shadow rays (off = reflected surfaces are lit unshadowed)")]
         public bool reflectionShadows = true;
         /// <summary>
         /// How many fewer steps each reflection bounce has.

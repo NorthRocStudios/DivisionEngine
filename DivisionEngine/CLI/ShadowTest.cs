@@ -19,6 +19,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 using EngineEnvironment = DivisionEngine.Components.Environment;
 using Math = System.Math;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliPng;
 
 namespace DivisionEngine.Editor
 {
@@ -42,6 +44,7 @@ namespace DivisionEngine.Editor
 
         internal static bool Run(string[] args)
         {
+            CliArgs.Validate(args, new[] { "--scene", "--width", "--height", "--out", "--hard", "--no-ao", "--no-glass", "--noshadow", "--softstyle", "--debug-shadow" });
             width = GetInt(args, "--width", 480);
             height = GetInt(args, "--height", 270);
             string scene = GetString(args, "--scene", "soft").ToLowerInvariant();
@@ -686,49 +689,9 @@ namespace DivisionEngine.Editor
             return copy[index];
         }
 
-        private static void WritePng(float4[] pixels, int w, int h, string outPath)
-        {
-            using SKBitmap bitmap = new(new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Opaque));
-            byte[] bytes = new byte[w * h * 4];
-            for (int y = 0; y < h; y++)
-            {
-                for (int x = 0; x < w; x++)
-                {
-                    float4 p = pixels[(h - 1 - y) * w + x];
-                    int i = (y * w + x) * 4;
-                    bytes[i + 0] = (byte)Math.Clamp((int)(p.x * 255f), 0, 255);
-                    bytes[i + 1] = (byte)Math.Clamp((int)(p.y * 255f), 0, 255);
-                    bytes[i + 2] = (byte)Math.Clamp((int)(p.z * 255f), 0, 255);
-                    bytes[i + 3] = 255;
-                }
-            }
-            Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
 
-            using SKImage image = SKImage.FromBitmap(bitmap);
-            using SKData data = image.Encode(SKEncodedImageFormat.Png, 90);
-            string? directory = Path.GetDirectoryName(outPath);
-            if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-            using FileStream fs = File.Create(outPath);
-            data.SaveTo(fs);
-        }
 
-        private static string GetString(string[] args, string name, string fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
-        }
 
-        private static bool HasFlag(string[] args, string name) => Array.IndexOf(args, name) >= 0;
-
-        private static int GetInt(string[] args, string name, int fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            if (index >= 0 && index + 1 < args.Length &&
-                int.TryParse(args[index + 1], System.Globalization.NumberStyles.Integer,
-                    System.Globalization.CultureInfo.InvariantCulture, out int value))
-                return value;
-            return fallback;
-        }
     }
 }
 

@@ -33,6 +33,8 @@ using SkiaSharp;
 using Math = System.Math;
 using Transform = DivisionEngine.Components.Transform;
 using Environment = System.Environment;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -42,8 +44,6 @@ namespace DivisionEngine.Editor
     /// </summary>
     internal static class AnimationTest
     {
-        private static int passed;
-        private static int failed;
         private static string artifactDirectory = string.Empty;
         private static World? uiWorld;
         private static AnimationSequence? uiSequence;
@@ -58,8 +58,8 @@ namespace DivisionEngine.Editor
         /// <returns>True when the command was handled.</returns>
         public static bool Run(string[] args)
         {
-            passed = 0;
-            failed = 0;
+            CliArgs.Validate(args, new[] { "--ui", "--out" });
+            CliChecks.Reset();
             artifactDirectory = GetString(args, "--out",
                 Path.Combine(Environment.CurrentDirectory, "artifacts", "animation"));
             Console.WriteLine("divisioncli animationtest: animation timeline checks");
@@ -114,16 +114,19 @@ namespace DivisionEngine.Editor
                 }
                 else
                 {
-                    failed++;
-                    Console.WriteLine($"  FAIL  UI: harness setup: {setupError}");
+                    CliChecks.Fail("UI: harness setup", setupError);
                 }
+            }
+            else
+            {
+                CliChecks.Skip("UI: animation window checks", "pass --ui to run the 17 offscreen window checks");
             }
 
             Console.WriteLine();
-            Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed}}}");
-            Console.WriteLine(failed == 0 ? "animationtest: PASS" : "animationtest: FAIL");
+            Console.WriteLine(CliChecks.Json(includeSkipped: true));
+            Console.WriteLine(CliChecks.Failed == 0 ? "animationtest: PASS" : "animationtest: FAIL");
 
-            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
@@ -1010,30 +1013,25 @@ namespace DivisionEngine.Editor
             uiView.SetPlayheadForTest(0f);
             Pump();
             float expectedPlayback = channel.Curve.Evaluate(clip.ToLocalTime(0.05f));
-            System.Reflection.FieldInfo? deltaField = typeof(DivisionEngine.Rendering.RenderPipeline).GetField(
-                "<DeltaTime>k__BackingField",
-                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-            if (deltaField == null) return (false, "could not find RenderPipeline.DeltaTime");
-            object? previousDelta = deltaField.GetValue(null);
 
             try
             {
-                deltaField.SetValue(null, 0.05d);
                 uiView.TogglePlayModeForTest();
                 Pump();
                 if (!EngineCore.IsInPlayMode) return (false, "play mode did not start");
-                if (!EngineCore.RunFrame()) return (false, "a normal play frame did not run");
+                // Drive a known simulation step instead of poking the renderer's clock: the
+                // simulation delta now comes from EngineCore's own clock.
+                if (!EngineCore.RunFrame(forcedDelta: 0.05)) return (false, "a normal play frame did not run");
                 Pump();
 
                 if (!Near(sequence.Playhead, 0.05f, 0.001f, "playback playhead").Item1)
                     return (false, $"playback playhead was {sequence.Playhead:0.###}, expected 0.05");
                 Transform played = uiWorld.GetComponent<Transform>(uiMoverId)!;
                 if (!Near(played.position.x, expectedPlayback, 0.05f, "played position.x").Item1)
-                    return (false, $"played position.x={played.position.x:0.###}, expected {expectedPlayback:0.###}");
+                    return (false, $"played position.x={played.position.x:0.###}, expected about {expectedPlayback:0.###}");
             }
             finally
             {
-                deltaField.SetValue(null, previousDelta);
                 if (EngineCore.IsInPlayMode) EngineCore.ExitPlayMode();
                 Pump();
                 uiView.SetPlayheadForTest(1f);
@@ -1229,28 +1227,6 @@ namespace DivisionEngine.Editor
             return sequence;
         }
 
-        private static void Check(string name, Func<(bool Success, string? Detail)> test)
-        {
-            try
-            {
-                (bool success, string? detail) = test();
-                if (success)
-                {
-                    passed++;
-                    Console.WriteLine($"  PASS  {name}");
-                }
-                else
-                {
-                    failed++;
-                    Console.WriteLine($"  FAIL  {name}: {detail ?? "no detail"}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name}: {ex.GetType().Name}: {ex.Message}");
-            }
-        }
 
         private static (bool, string?) Near(float actual, float expected, float tolerance = 1e-4f,
             string? label = null)
@@ -1259,18 +1235,7 @@ namespace DivisionEngine.Editor
             return (false, $"{label ?? "value"} was {actual:G9}, expected {expected:G9}");
         }
 
-        private static bool HasFlag(string[] args, string flag) =>
-            Array.Exists(args, argument => string.Equals(argument, flag, StringComparison.OrdinalIgnoreCase));
 
-        private static string GetString(string[] args, string name, string fallback)
-        {
-            for (int i = 0; i < args.Length - 1; i++)
-            {
-                if (string.Equals(args[i], name, StringComparison.OrdinalIgnoreCase))
-                    return args[i + 1];
-            }
-            return fallback;
-        }
 
         /// <summary>Probe component covering every supported field shape and some ignored ones.</summary>
         private sealed class AnimationTestProbe : IComponent

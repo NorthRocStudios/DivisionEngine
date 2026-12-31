@@ -5,8 +5,10 @@
 // of the MIT License. See the LICENSE file in the project root
 // for full license terms.
 //
+using DivisionEngine.Animations;
 using DivisionEngine.Input;
 using DivisionEngine.Projects;
+using DivisionEngine.Projects.Scripting;
 using DivisionEngine.Rendering;
 using DivisionEngine.Settings;
 using Silk.NET.Input;
@@ -35,6 +37,12 @@ public class GameStartup
     [STAThread]
     public static void Main(string[] args)
     {
+        // Install the real script compiler before anything loads the project. Core already
+        // carries Roslyn; without this the pipeline falls back to its null compiler, which
+        // loads no player assembly, drops every script component during world load and never
+        // runs project script systems - so a Player build is not the game the editor plays.
+        ScriptCompilationPipeline.SetCompiler(new RoslynScriptCompiler());
+
         UserInput = new InputSystem();
         AppSystems.EnsureInitialized();
 
@@ -43,7 +51,7 @@ public class GameStartup
 
         // Run engine loop
         engineCancellationTokenSource = new CancellationTokenSource();
-        engineCoreTask = Task.Run(() => RunEngineLoop(DefaultEngineFrameTimeMS / 2, engineCancellationTokenSource.Token));
+        engineCoreTask = Task.Run(() => RunEngineLoop(engineCancellationTokenSource.Token));
 
         // Run render pipeline
         Renderer = new RenderPipeline();
@@ -51,6 +59,7 @@ public class GameStartup
         // Stop the simulation task before world teardown so audio/voice disposal and
         // other system cleanup cannot race an in-flight RunFrame on another thread.
         Renderer.Close += StopEngineLoopBeforeShutdown;
+        Renderer.Close += ClearProjectAnimation; // Stop driving the active sequence before play ends
         Renderer.Close += EngineCore.Stop; // Stop engine loop
         Renderer.Close += () => WorldManager.CurrentWorld?.CallAppExit(); // Invoke application exit callback
 
@@ -61,6 +70,7 @@ public class GameStartup
         engineCancellationTokenSource.Cancel();
         engineCoreTask?.Wait(1000);
         engineCancellationTokenSource.Dispose();
+        ClearProjectAnimation();
         AppSystems.Shutdown();
     }
 
@@ -107,9 +117,8 @@ public class GameStartup
     /// <summary>
     /// Runs the main engine core loop.
     /// </summary>
-    /// <param name="frameTime">Frame time the main loop runs at (usually 16ms for 60fps)</param>
     /// <param name="cancellationToken">Engine loop thread cancellation token</param>
-    private static void RunEngineLoop(int frameTime, CancellationToken cancellationToken)
+    private static void RunEngineLoop(CancellationToken cancellationToken)
     {
         try
         {
@@ -117,14 +126,67 @@ public class GameStartup
             {
                 EngineCore.RunFrame();
 
-                // Make sure engine will sleep by some frame time
-                int engineSleep = MathUtilities.Math.RoundToInt(1f / EngineSettings.Instance.MaxFPS * 1000f);
-                if (engineSleep > 0) Thread.Sleep(engineSleep);
-                else Thread.Sleep(frameTime);
+                // EngineCore advances the simulation from its own wall clock, so this loop
+                // only needs to wake at a steady cadence. MaxFPS = 0 means "no explicit
+                // limit": fall back to the renderer's target FPS instead of dividing by zero
+                // (1f / 0 produced a non-positive sleep that silently fell through to 8 ms).
+                // Never sleep 0 ms: that would spin a core at 100% while yielding no
+                // simulation time.
+                int maxFps = EngineSettings.Instance.MaxFPS;
+                double targetFps = maxFps > 0 ? maxFps : DefaultRequestedFPS;
+                int engineSleep = Math.Max(1,
+                    MathUtilities.Math.RoundToInt((float)(1000.0 / Math.Max(1.0, targetFps))));
+                Thread.Sleep(engineSleep);
             }
         }
         catch (OperationCanceledException) { }
     }
+
+    /// <summary>
+    /// Binds the project's saved active animation sequence so play mode advances it exactly
+    /// as the editor does. Falls back to the first sequence whose target world is loaded, then
+    /// to the first sequence, and clears playback when no sequence exists.
+    /// </summary>
+    private static void StartProjectAnimation()
+    {
+        DivisionProject? project = ProjectManager.CurrentProjectData;
+        if (project == null || project.Sequences.Count == 0)
+        {
+            AnimationPlaybackSystem.SetActive(null, null);
+            return;
+        }
+
+        AnimationSequence? sequence = project.Sequences.FirstOrDefault(candidate =>
+            string.Equals(candidate.Id, project.ActiveSequenceId, StringComparison.Ordinal));
+        sequence ??= project.Sequences.FirstOrDefault(candidate =>
+            ResolveSequenceWorld(candidate, fallbackToCurrentWorld: false) != null);
+        sequence ??= project.Sequences[0];
+
+        World? world = ResolveSequenceWorld(sequence, fallbackToCurrentWorld: true);
+        AnimationPlaybackSystem.SetActive(sequence, world);
+        Debug.Info($"Player: active animation sequence '{sequence.Name}' bound to world " +
+                   $"'{world?.Name ?? "<none>"}'");
+    }
+
+    /// <summary>
+    /// Resolves the world a sequence targets. Mirrors <see cref="AnimationBinder.ResolveWorld"/>:
+    /// a sequence saved against a world file follows that loaded world, while an unbound
+    /// sequence follows the current world. With <paramref name="fallbackToCurrentWorld"/> off
+    /// this only reports a match for a path-bound sequence whose world is actually loaded.
+    /// </summary>
+    private static World? ResolveSequenceWorld(AnimationSequence sequence, bool fallbackToCurrentWorld)
+    {
+        if (!string.IsNullOrWhiteSpace(sequence.WorldRelativePath))
+        {
+            World? bound = WorldManager.FindLoadedWorld(null, sequence.WorldRelativePath!);
+            if (bound != null) return bound;
+            if (!fallbackToCurrentWorld) return null;
+        }
+        return WorldManager.CurrentWorld;
+    }
+
+    /// <summary>Releases the active animation binding when the Player shuts down.</summary>
+    private static void ClearProjectAnimation() => AnimationPlaybackSystem.SetActive(null, null);
 
     /// <summary>
     /// Loads the project path provided or a default world if the path is empty into the current world.
@@ -142,6 +204,10 @@ public class GameStartup
 
         // Enter play mode (for consistent state management even though this isnt the editor)
         EngineCore.EnterPlayMode();
+
+        // Play mode is running by now, so the project's saved active sequence can be bound to
+        // its world; AnimationPlaybackSystem advances it after every world update.
+        StartProjectAnimation();
     }
 
     /// <summary>

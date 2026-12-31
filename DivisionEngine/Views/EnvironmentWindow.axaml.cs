@@ -40,6 +40,7 @@ public partial class EnvironmentWindow : EditorWindow
     private readonly ToggleButton? iconsToggle;
     private readonly DispatcherTimer fpsUpdateTimer;
     private readonly Border dropHighlight;
+    private bool attached;
 
     // What the last drag-over resolved under the pointer. Drop reuses it so the texture
     // lands exactly where the preview was showing, even if the click is released before
@@ -209,7 +210,6 @@ public partial class EnvironmentWindow : EditorWindow
             Interval = TimeSpan.FromMilliseconds(100) // Update 10 times per second for smooth display
         };
         fpsUpdateTimer.Tick += (s, e) => UpdateDisplayText();
-        fpsUpdateTimer.Start();
 
         renderVisualizerFrame = new DivisionRenderView
         {
@@ -247,7 +247,32 @@ public partial class EnvironmentWindow : EditorWindow
         DragDrop.AddDropHandler(renderVisualizerFrame, OnTextureDrop);
 
         this.FindControl<Border>("MainBorder")!.Child = mainPanel;
-        currentWindows.Add(this);
+    }
+
+    /// <summary>
+    /// Starts the FPS timer and registers the window only while it is actually on screen.
+    /// Dock tabs are unloaded whenever another tab is selected, so the constructor is not a
+    /// safe place to start timers or register static state.
+    /// </summary>
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        if (attached) return;
+        attached = true;
+        if (!currentWindows.Contains(this)) currentWindows.Add(this);
+        fpsUpdateTimer?.Start();
+        UpdateDisplayText();
+    }
+
+    /// <summary>Stops the timer and drops the static registration while the tab is hidden.</summary>
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        if (!attached) return;
+        attached = false;
+        fpsUpdateTimer?.Stop();
+        currentWindows.Remove(this);
+        HideDropPreview();
     }
 
     /// <summary>
@@ -301,6 +326,7 @@ public partial class EnvironmentWindow : EditorWindow
     }
     public static void SyncToolValuesToRenderer()
     {
+        ValidateEnvironmentWindows();
         for (int i = 0; i < currentWindows.Count; i++)
             currentWindows[i]?.UpdateRendererDebugMode();
     }
@@ -315,6 +341,7 @@ public partial class EnvironmentWindow : EditorWindow
     {
         RenderPipeline? renderer = App.Renderer ?? RenderPipeline.Instance;
         if (renderer != null) renderer.CurrentDebugMode = RenderPipeline.DebugMode.None;
+        ValidateEnvironmentWindows();
         foreach (EnvironmentWindow? window in currentWindows.ToArray())
             window?.SelectDebugMode(RenderPipeline.DebugMode.None);
     }
@@ -561,7 +588,7 @@ public partial class EnvironmentWindow : EditorWindow
     private static void ValidateEnvironmentWindows()
     {
         foreach (EnvironmentWindow? window in currentWindows.ToArray()) // Don't forget to create iterator copy
-            if (window == null || !window.IsLoaded)
+            if (window == null || !window.IsLoaded || !window.attached)
                 currentWindows.Remove(window);
     }
 

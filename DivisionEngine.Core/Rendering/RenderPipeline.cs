@@ -226,9 +226,12 @@ namespace DivisionEngine.Rendering
         public GpuTimingCapture? GpuTiming { get; set; }
 
         /// <summary>
-        /// Buffer of all of the object IDs per pixel on screen.
+        /// Buffer of all of the object IDs per pixel on screen. A requested readback
+        /// publishes a complete snapshot atomically (see <see cref="TryPickPixel"/>), so the
+        /// property never exposes an array that the render thread is still writing.
         /// </summary>
-        public uint2[]? ObjectIDs { get; private set; }
+        private volatile uint2[]? objectIds;
+        public uint2[]? ObjectIDs { get => objectIds; private set => objectIds = value; }
 
         /// <summary>
         /// World/entity behind every entry of the combined SDF object buffer for the frame
@@ -269,25 +272,66 @@ namespace DivisionEngine.Rendering
         /// <summary>
         /// Buffer of all the editor handle IDs overlayed per pixel on screen.
         /// </summary>
-        public uint[]? HandleIds { get; private set; }
+        private volatile uint[]? handleIds;
+        public uint[]? HandleIds { get => handleIds; private set => handleIds = value; }
 
         /// <summary>
         /// Buffer of packed icon IDs overlayed per pixel on screen. Each entry is
         /// <c>entityId + 1</c>; 0 means no icon.
         /// </summary>
-        public uint[]? IconIds { get; private set; }
+        private volatile uint[]? iconIds;
+        public uint[]? IconIds { get => iconIds; private set => iconIds = value; }
 
         /// <summary>
-        /// True once the editor ID buffers (<see cref="ObjectIDs"/>, <see cref="HandleIds"/>,
-        /// <see cref="IconIds"/>) have been copied back for the current render size.
-        /// Picking code checks this before reading them: the
-        /// readback only happens on request, so before the first request the arrays are
-        /// still the zero-initialised ones and would resolve to entity/gizmo 0.
+        /// True while the editor ID buffers (<see cref="ObjectIDs"/>, <see cref="HandleIds"/>,
+        /// <see cref="IconIds"/>) hold a readback for the most recently completed render frame
+        /// at the current render size. This is frame-scoped: a later frame rendered without a
+        /// readback makes the buffers stale, so picking requests a fresh readback
+        /// (<see cref="RequestIdReadback"/> / <see cref="TryPickPixel"/>) instead of reading
+        /// IDs from an arbitrary earlier frame.
         /// </summary>
-        public bool HasIdReadback { get; private set; }
+        public bool HasIdReadback
+        {
+            get
+            {
+                lock (idReadbackGate)
+                    return hasIdReadback && idReadbackFrame == renderedFrame;
+            }
+        }
 
-        // Picking buffers are copied back to the CPU only for frames that need them.
-        private volatile bool idReadbackRequested;
+        /// <summary>Sequence number of the most recently completed render frame.</summary>
+        public int RenderedFrame
+        {
+            get { lock (idReadbackGate) return renderedFrame; }
+        }
+
+        /// <summary>
+        /// Sequence number of the render frame the published ID buffers were read back for,
+        /// or -1 when no readback is available for the current render size.
+        /// </summary>
+        public int IdReadbackFrame
+        {
+            get { lock (idReadbackGate) return idReadbackFrame; }
+        }
+
+        // Picking buffers are copied back to the CPU only for frames that need them. All
+        // freshness state is guarded by idReadbackGate so the render thread and the UI
+        // thread never observe a half-updated readback.
+        private readonly object idReadbackGate = new();
+        private bool idReadbackRequested;
+        private volatile bool hasIdReadback;
+        private int idReadbackVersion;
+        private int idReadbackFrame = -1;
+        private int renderedFrame;
+        private int renderFrameSequence;
+        private uint2[]? objectIdReadbackAux;
+        private uint[]? handleIdReadbackAux;
+        private uint[]? iconIdReadbackAux;
+        private SDFRenderSystem.RenderObjectRef[]? idReadbackObjectRefs;
+        private IconRecord[]? idReadbackIconRecords;
+        // Icon slot table captured while the icon pass draws, so the icon IDs read back for
+        // this frame resolve against the same slots even if the UI rebuilds icons meanwhile.
+        private IconRecord[]? frameIconRecords;
         private volatile bool depthReadbackRequested;
 
         /// <summary>
@@ -299,10 +343,154 @@ namespace DivisionEngine.Rendering
 
         /// <summary>
         /// Requests that the next rendered frame copies the editor ID buffers back to the
-        /// CPU. Picking only needs them around a click or a pointer move over the render
-        /// view, so the render thread skips the readback (and its GPU stall) otherwise.
+        /// CPU and returns a token for <see cref="IsIdReadbackFresh"/> /
+        /// <see cref="TryPickPixel"/>. Picking only needs the buffers around a click or a
+        /// pointer move over the render view, so the render thread skips the readback (and
+        /// its GPU stall) otherwise. The returned token is what pending clicks wait for: a
+        /// readback is published at the end of a frame, and a later frame without another
+        /// readback must not make a pending click lose the data it waited for.
         /// </summary>
-        public void RequestIdReadback() => idReadbackRequested = true;
+        public int RequestIdReadback()
+        {
+            lock (idReadbackGate)
+            {
+                idReadbackRequested = true;
+                return idReadbackVersion;
+            }
+        }
+
+        /// <summary>
+        /// True when a readback requested with <paramref name="requestToken"/> has completed
+        /// and still belongs to the most recently completed frame. Pending clicks re-request
+        /// when this turns false because a newer frame superseded the readback before the UI
+        /// thread observed it.
+        /// </summary>
+        public bool IsIdReadbackFresh(int requestToken)
+        {
+            lock (idReadbackGate)
+            {
+                return hasIdReadback && idReadbackVersion > requestToken &&
+                    idReadbackFrame == renderedFrame;
+            }
+        }
+
+        /// <summary>
+        /// Reads the object, handle and icon IDs at a screen pixel from a readback that
+        /// satisfied <paramref name="requestToken"/> and still belongs to the most recently
+        /// completed frame. All three values are captured under one lock so the UI thread can
+        /// never mix pixels from two frames or observe a half-written buffer. Returns false
+        /// when the requested readback has not landed yet (or was superseded), when the point
+        /// is outside the render target, or when no ID buffers exist.
+        /// </summary>
+        public bool TryPickPixel(int screenX, int screenY, int requestToken,
+            out uint2 objectId, out uint handleId, out uint iconId)
+        {
+            if (!TryPickPixel(screenX, screenY, requestToken, out IdPick pick))
+            {
+                objectId = default;
+                handleId = 0;
+                iconId = 0;
+                return false;
+            }
+            objectId = pick.ObjectId;
+            handleId = pick.HandleId;
+            iconId = pick.IconId;
+            return true;
+        }
+
+        /// <summary>
+        /// Captures one consistent picking sample at a screen pixel from a readback that
+        /// satisfied <paramref name="requestToken"/> and still belongs to the most recently
+        /// completed frame: the raw object/handle/icon IDs plus the object and icon lookup
+        /// tables of the frame that produced them. Everything is read under the ID readback
+        /// lock, so a pending click can never mix pixels or lookup tables from different
+        /// frames, and a world/icon-list change in a newer frame cannot remap an older pixel.
+        /// </summary>
+        public bool TryPickPixel(int screenX, int screenY, int requestToken, out IdPick pick)
+        {
+            pick = default;
+            lock (idReadbackGate)
+            {
+                if (!hasIdReadback || idReadbackVersion <= requestToken ||
+                    idReadbackFrame != renderedFrame)
+                    return false;
+                if (!TryGetIdBufferIndex(screenX, screenY, out int index)) return false;
+                uint2[]? objects = objectIds;
+                if (objects == null || index < 0 || index >= objects.Length) return false;
+                uint2 objectId = objects[index];
+
+                SDFRenderSystem.RenderObjectRef? objectRef = null;
+                if (idReadbackObjectRefs is { } refs && objectId.x < refs.Length)
+                    objectRef = refs[objectId.x];
+
+                uint handleId = 0;
+                if (handleIds is { } handles && index < handles.Length) handleId = handles[index];
+                uint iconId = 0;
+                if (iconIds is { } icons && index < icons.Length) iconId = icons[index];
+
+                World? iconWorld = null;
+                uint iconEntity = 0;
+                bool iconHit = false;
+                if (iconId != 0 && idReadbackIconRecords is { } iconMap)
+                {
+                    int slot = (int)(iconId - 1);
+                    if (slot >= 0 && slot < iconMap.Length)
+                    {
+                        IconRecord record = iconMap[slot];
+                        iconWorld = record.World;
+                        iconEntity = record.EntityId;
+                        iconHit = true;
+                    }
+                }
+
+                pick = new IdPick(objectId, objectRef, handleId, iconId, iconWorld, iconEntity, iconHit);
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Resolves the packed icon ID captured by <see cref="TryPickPixel"/> to its world and
+        /// entity. Returns false for 0 (no icon) or a slot the current icon list no longer has.
+        /// </summary>
+        public bool TryResolveIcon(uint packedIconId, out World? world, out uint entityId)
+        {
+            world = null;
+            entityId = 0;
+            if (packedIconId == 0) return false;
+
+            lock (SyncLock)
+            {
+                int slot = (int)(packedIconId - 1);
+                if (slot < 0 || slot >= iconRecords.Count) return false;
+
+                IconRecord record = iconRecords[slot];
+                world = record.World;
+                entityId = record.EntityId;
+                return true;
+            }
+        }
+
+        /// <summary>Maps a screen pixel to the render-target row-major index (Y flipped).</summary>
+        private bool TryGetIdBufferIndex(int screenX, int screenY, out int index)
+        {
+            index = -1;
+            int width, height;
+            if (Mode == RunMode.Embedded)
+            {
+                width = EmbeddedWidth;
+                height = EmbeddedHeight;
+            }
+            else if (RendererWindow != null)
+            {
+                width = RendererWindow.Size.X;
+                height = RendererWindow.Size.Y;
+            }
+            else return false;
+
+            if (screenX < 0 || screenY < 0 || screenX >= width || screenY >= height) return false;
+            index = screenX + (height - 1 - screenY) * width;
+            return index >= 0;
+        }
 
         /// <summary>
         /// Requests that the next rendered frame copies the depth/normal buffer back for the
@@ -310,6 +498,96 @@ namespace DivisionEngine.Rendering
         /// readback; the system only needs it when depth of field + autofocus are enabled.
         /// </summary>
         public void RequestDepthReadback() => depthReadbackRequested = true;
+
+        /// <summary>
+        /// Copies the GPU ID buffers into the already-published CPU arrays. Used for eager
+        /// offscreen readbacks on the frame-driving thread, where callers capture the array
+        /// references once and expect them to be updated in place across frames (the CLI
+        /// scene tests rely on that). UI-driven readbacks use
+        /// <see cref="ReadIdBuffersSnapshot"/> instead.
+        /// </summary>
+        private void ReadIdBuffersInPlace(int frameSequence)
+        {
+            objectIdBuffer?.GetData(ObjectIDs!);
+            handleIdBuffer?.GetData(HandleIds!);
+            iconIdBuffer?.GetData(IconIds!);
+            lock (idReadbackGate)
+            {
+                if (ObjectIDs is null || HandleIds is null || IconIds is null) return;
+                idReadbackObjectRefs = objectRefs;
+                idReadbackIconRecords = frameIconRecords;
+                hasIdReadback = true;
+                idReadbackFrame = frameSequence;
+                idReadbackVersion++;
+            }
+        }
+
+        /// <summary>
+        /// Copies the GPU ID buffers into the spare CPU set and publishes it atomically. The
+        /// previously published arrays become the next spare, so the published snapshot is
+        /// never written while a UI reader holds a reference to it; a reader that captures a
+        /// pixel through <see cref="TryPickPixel"/> always sees one complete frame.
+        /// </summary>
+        private void ReadIdBuffersSnapshot(int frameSequence)
+        {
+            uint2[]? publishedObjects = ObjectIDs;
+            uint[]? publishedHandles = HandleIds;
+            uint[]? publishedIcons = IconIds;
+            int length = publishedObjects?.Length ?? 0;
+            if (publishedObjects is null || publishedHandles is null || publishedIcons is null ||
+                length == 0 || publishedHandles.Length != length || publishedIcons.Length != length)
+                return;
+
+            uint2[] targetObjects = objectIdReadbackAux is { } spareObjects && spareObjects.Length == length
+                ? spareObjects : new uint2[length];
+            uint[] targetHandles = handleIdReadbackAux is { } spareHandles && spareHandles.Length == length
+                ? spareHandles : new uint[length];
+            uint[] targetIcons = iconIdReadbackAux is { } spareIcons && spareIcons.Length == length
+                ? spareIcons : new uint[length];
+            SDFRenderSystem.RenderObjectRef[]? frameObjectRefs = objectRefs;
+            IconRecord[]? frameIcons = frameIconRecords;
+
+            objectIdBuffer?.GetData(targetObjects);
+            handleIdBuffer?.GetData(targetHandles);
+            iconIdBuffer?.GetData(targetIcons);
+
+            lock (idReadbackGate)
+            {
+                // Publish the new snapshot and keep the previous one as the spare. Swapping
+                // the published arrays under the same gate as the freshness stamp keeps the
+                // pair consistent for readers.
+                objectIdReadbackAux = publishedObjects;
+                handleIdReadbackAux = publishedHandles;
+                iconIdReadbackAux = publishedIcons;
+                ObjectIDs = targetObjects;
+                HandleIds = targetHandles;
+                IconIds = targetIcons;
+                idReadbackObjectRefs = frameObjectRefs;
+                idReadbackIconRecords = frameIcons;
+                hasIdReadback = true;
+                idReadbackFrame = frameSequence;
+                idReadbackVersion++;
+            }
+        }
+
+        /// <summary>
+        /// Drops the readback state when the CPU arrays are reallocated or the device is torn
+        /// down. The completion version is deliberately not reset: a pending click's token
+        /// stays valid across the next successful readback.
+        /// </summary>
+        private void InvalidateIdReadback()
+        {
+            lock (idReadbackGate)
+            {
+                hasIdReadback = false;
+                idReadbackFrame = -1;
+            }
+            objectIdReadbackAux = null;
+            handleIdReadbackAux = null;
+            iconIdReadbackAux = null;
+            idReadbackObjectRefs = null;
+            idReadbackIconRecords = null;
+        }
 
         public enum RunMode { Windowed, Embedded }
         public RunMode Mode { get; private set; } = RunMode.Windowed;
@@ -624,6 +902,21 @@ namespace DivisionEngine.Rendering
         private readonly record struct IconRecord(
             World? World, uint EntityId, float3 Position, IconType IconType, float3 Direction);
 
+        /// <summary>
+        /// One consistent picking sample captured from a fresh ID readback: the raw IDs at a
+        /// pixel plus the object and icon lookup tables of the frame that produced them. The
+        /// object/icon tables are snapshotted with the ID buffers, so a world or icon-list
+        /// change in a newer frame cannot remap an older pixel to the wrong entity.
+        /// </summary>
+        public readonly record struct IdPick(
+            uint2 ObjectId,
+            SDFRenderSystem.RenderObjectRef? ObjectRef,
+            uint HandleId,
+            uint IconId,
+            World? IconWorld,
+            uint IconEntityId,
+            bool IconHit);
+
         private readonly List<IconRecord> iconRecords = [];
         private readonly Dictionary<(World? World, uint EntityId), int> iconSlots = [];
         private RWBuffer<uint>? iconIdBuffer;
@@ -661,11 +954,19 @@ namespace DivisionEngine.Rendering
         private bool temporalDenoiseReported;
         private bool lastFrameCheckerboard;
         private Camera? lastRenderCamera;
+        // Camera identity resolved once for the current frame (see
+        // SDFRenderSystem.SelectFrameCamera). Set before the frame targets are created and
+        // read by the CTSS/ocean gates, the post chain, DOF, terrain streaming and picking.
+        private SDFRenderSystem.FrameCamera? frameCamera;
+        private bool frameCameraResolved;
 
         // DivisionCompute post-processing. It shares the pipeline device, so the
         // effect chain runs GPU-to-GPU with no upload or readback.
         private DivisionPostProcess? divisionPostProcess;
         private bool divisionPostUnavailable;
+        // Set by ReloadShaders; consumed on the render thread before the next post-process
+        // invocation, so clearing the stage's own shader cache never races a dispatch.
+        private volatile bool divisionPostShadersStale;
 
         // Reused every frame so collecting custom effects does not allocate. The post
         // stage consumes it synchronously before the next render step.
@@ -813,31 +1114,32 @@ namespace DivisionEngine.Rendering
         /// <returns>Handle uint index</returns>
         public uint GetHandleAtPosition(int screenX, int screenY)
         {
+            uint[]? handles = HandleIds;
             // Check if we're in embedded mode
             int flippedY, index;
             if (Mode == RunMode.Embedded)
             {
-                if (HandleIds == null || screenX < 0 || screenY < 0 ||
+                if (handles == null || screenX < 0 || screenY < 0 ||
                     screenX >= EmbeddedWidth || screenY >= EmbeddedHeight) return 0;
 
                 flippedY = EmbeddedHeight - 1 - screenY;
                 index = screenX + flippedY * EmbeddedWidth;
 
                 // Validate index bounds
-                if (index < 0 || index >= HandleIds.Length) return 0;
-                return HandleIds[index];
+                if (index < 0 || index >= handles.Length) return 0;
+                return handles[index];
             }
 
             // Original windowed mode
-            if (RendererWindow == null || HandleIds == null || screenX < 0 || screenY < 0 ||
+            if (RendererWindow == null || handles == null || screenX < 0 || screenY < 0 ||
                 screenX >= RendererWindow?.Size.X || screenY >= RendererWindow?.Size.Y) return 0;
 
             int width = RendererWindow!.Size.X;
             flippedY = RendererWindow.Size.Y - 1 - screenY;
             index = screenX + flippedY * width;
 
-            if (index < 0 || index >= HandleIds.Length) return 0;
-            return HandleIds[index];
+            if (index < 0 || index >= handles.Length) return 0;
+            return handles[index];
         }
 
         /// <summary>
@@ -865,21 +1167,23 @@ namespace DivisionEngine.Rendering
         {
             world = null;
             entityId = 0;
+            uint[]? icons = IconIds;
+            if (icons == null) return false;
             int flippedY, index;
 
             if (Mode == RunMode.Embedded)
             {
-                if (iconIdBuffer == null || IconIds == null || screenX < 0 || screenY < 0 ||
+                if (screenX < 0 || screenY < 0 ||
                     screenX >= EmbeddedWidth || screenY >= EmbeddedHeight) return false;
 
                 flippedY = EmbeddedHeight - 1 - screenY;
                 index = screenX + flippedY * EmbeddedWidth;
 
-                if (index < 0 || index >= IconIds.Length) return false;
+                if (index < 0 || index >= icons.Length) return false;
             }
             else
             {
-                if (RendererWindow == null || iconIdBuffer == null || IconIds == null ||
+                if (RendererWindow == null ||
                     screenX < 0 || screenY < 0 ||
                     screenX >= RendererWindow.Size.X || screenY >= RendererWindow.Size.Y) return false;
 
@@ -888,24 +1192,12 @@ namespace DivisionEngine.Rendering
                 flippedY = height - 1 - screenY;
                 index = screenX + flippedY * width;
 
-                if (index < 0 || index >= IconIds.Length) return false;
+                if (index < 0 || index >= icons.Length) return false;
             }
 
             // Icons are stored as icon slot + 1 so 0 (the zero-initialised buffer) means
             // "no icon" while slot 0 remains selectable.
-            uint packed = IconIds[index];
-            if (packed == 0) return false;
-
-            lock (SyncLock)
-            {
-                int slot = (int)(packed - 1);
-                if (slot < 0 || slot >= iconRecords.Count) return false;
-
-                IconRecord record = iconRecords[slot];
-                world = record.World;
-                entityId = record.EntityId;
-                return true;
-            }
+            return TryResolveIcon(icons[index], out world, out entityId);
         }
 
         /// <summary>
@@ -924,7 +1216,12 @@ namespace DivisionEngine.Rendering
         {
             lock (SyncLock)
             {
-                if (HandleIds == null) return;
+                // Hover is display-only, but it must not read IDs from a frame that is no
+                // longer current. Keep the previous highlight while no fresh readback is
+                // available; the next completed readback updates it on the following tick.
+                if (!HasIdReadback) return;
+                uint[]? handles = HandleIds;
+                if (handles == null) return;
 
                 int width, height;
                 if (Mode == RunMode.Embedded)
@@ -950,12 +1247,12 @@ namespace DivisionEngine.Rendering
                 int index = mouseX + flippedY * width;
 
                 // Validate the index is within the array bounds
-                if (index < 0 || index >= HandleIds.Length)
+                if (index < 0 || index >= handles.Length)
                 {
                     currentHoveredHandle = 0;
                     return;
                 }
-                currentHoveredHandle = HandleIds[index];
+                currentHoveredHandle = handles[index];
             }
         }
 
@@ -1508,21 +1805,17 @@ namespace DivisionEngine.Rendering
 
         /// <summary>
         /// True when the on-disk D3D12 shader cache contains no <c>.dxil</c> entry, so the
-        /// first frame has to compile shaders. <paramref name="hasLegacyCache"/> reports
-        /// stale D3D11 <c>.dxbc</c> files, which the D3D12 backend ignores. The CLI uses
-        /// the same check so both cold-cache warnings agree.
+        /// first frame has to compile shaders. The CLI uses the same check so both
+        /// cold-cache warnings agree.
         /// </summary>
-        public static bool IsShaderCacheCold(out bool hasLegacyCache)
+        public static bool IsShaderCacheCold()
         {
-            hasLegacyCache = false;
             string directory = DivisionShaderCompiler.CacheDirectory ?? DivisionShaderCompiler.DefaultCacheDirectory;
             try
             {
                 if (!Directory.Exists(directory)) return true;
 
-                bool hasDxil = Directory.EnumerateFiles(directory, "*.dxil").Any();
-                hasLegacyCache = Directory.EnumerateFiles(directory, "*.dxbc").Any();
-                return !hasDxil;
+                return !Directory.EnumerateFiles(directory, "*.dxil").Any();
             }
             catch
             {
@@ -1572,8 +1865,7 @@ namespace DivisionEngine.Rendering
         /// <summary>
         /// Warns once at startup when the on-disk D3D12 shader cache has no <c>.dxil</c>
         /// bytecode: the first frame then has to compile the raymarch shader, which takes
-        /// minutes and looks like a hang. Stale D3D11 <c>.dxbc</c> files do not count as a
-        /// warm cache and are called out separately so they can be cleaned up.
+        /// minutes and looks like a hang.
         /// </summary>
         private static void WarnIfShaderCacheCold()
         {
@@ -1587,18 +1879,11 @@ namespace DivisionEngine.Rendering
                     return;
                 }
 
-                if (IsShaderCacheCold(out bool hasLegacyCache))
+                if (IsShaderCacheCold())
                 {
                     Debug.Warning("Renderer: shader cache is empty - the raymarch shader compiles in the " +
                                   "background on first use; the editor stays responsive. The selected " +
                                   "DXC optimization level is used and cached afterwards.");
-                }
-
-                if (hasLegacyCache)
-                {
-                    Debug.Warning("Renderer: legacy D3D11 .dxbc files are still in the shader cache; the D3D12 " +
-                                  "backend ignores them. Use Edit > Clear Shader Cache (or delete them) to " +
-                                  "reclaim the space.");
                 }
             }
             catch
@@ -2140,7 +2425,9 @@ namespace DivisionEngine.Rendering
         /// <summary>
         /// Drops every compiled shader so the next frame picks up freshly compiled
         /// bytecode. Call after recompiling shaders (the bytecode cache already holds
-        /// the new entries).
+        /// the new entries). The pipeline cache, the post-process stage's private shader
+        /// cache and the static terrain bake/stream shaders are all invalidated; render
+        /// targets and TAA history are kept.
         /// </summary>
         public void ReloadShaders()
         {
@@ -2160,6 +2447,26 @@ namespace DivisionEngine.Rendering
                 foreach (DivisionShader shader in shaders.Values)
                     SafeDispose(shader, $"shader {shader.ShaderName}");
                 shaders.Clear();
+
+                // The post-processing stage owns a separate shader cache and runs on the
+                // render thread (outside SyncLock while it dispatches), so do not dispose
+                // its shaders here: mark the cache stale and let the render thread clear it
+                // immediately before the next post-process invocation. Targets and TAA
+                // history survive the reload.
+                divisionPostShadersStale = true;
+
+                // Terrain keeps its bake/chunk-stream shaders in static fields outside this
+                // pipeline. Release them (and any in-flight GPU stream readback, which is
+                // re-launched next frame) while the compute context is still alive. Take the
+                // terrain state lock so an in-progress terrain render cannot race disposal.
+                try
+                {
+                    TerrainSystem.ReleaseGpuShaders();
+                }
+                catch (Exception ex)
+                {
+                    Debug.Warning("Render pipeline: failed to release the static terrain shaders for reload", ex);
+                }
 
                 // The post-processing shader may have been the one that failed before.
                 divisionPostUnavailable = false;
@@ -2928,6 +3235,13 @@ namespace DivisionEngine.Rendering
             long profileSetupEnd = 0, profileSdfEnd = 0, profilePostEnd = 0;
             DeltaTime = delta; // Track frame time
             Time += delta;
+            // Frame sequence for the ID readback freshness stamp and the per-frame camera
+            // identity. A frame that returns early does not advance renderedFrame, so the
+            // last completed frame's readback stays current until a later frame finishes.
+            int frameSequence = ++renderFrameSequence;
+            frameCamera = null;
+            frameCameraResolved = false;
+            frameIconRecords = null;
             // Per-frame readback state; a frame that returns early (shader not
             // ready, no world, device lost) leaves the embedded loop nothing fresh to show.
             colorReadbackFresh = false;
@@ -2996,6 +3310,7 @@ namespace DivisionEngine.Rendering
             SDFWorldDTO worldDTO;
             SDFObjectDTO[] sdfObjDTO;
             SDFLightDTO[] sdfLightsDTO;
+            SDFRenderSystem.FrameCamera? combinedFrameCamera;
             lock (SyncLock)
             {
                 SDFRenderSystem.CombinedRenderData combined = SDFRenderSystem.GetCombinedRenderData();
@@ -3014,6 +3329,7 @@ namespace DivisionEngine.Rendering
                 worldDTO = combined.WorldData;
                 sdfObjDTO = combined.Objects;
                 sdfLightsDTO = combined.Lights;
+                combinedFrameCamera = combined.Camera;
                 SDFRenderSystem.SetFrameView(combined);
             }
 
@@ -3117,9 +3433,16 @@ namespace DivisionEngine.Rendering
 
             try
             {
-                // Resolve the camera before the frame targets are created: whether the
-                // denoiser targets are needed decides which of them get allocated. The
-                // same camera (and entity) drives the post-process stage below.
+                // Resolve one camera identity for the whole frame before the frame targets
+                // are created: whether the denoiser targets are needed decides which of
+                // them get allocated, and the same camera (and entity) drives the CTSS and
+                // ocean gates, the post-process stage and DOF below. Prefer the identity
+                // the SDF packet was actually gathered with, so view and optics can never
+                // come from two different cameras in one frame. Every packet is stamped by
+                // SDFRenderSystem.Render(), so this is the frame's single camera identity
+                // (null only when that world had no enabled camera at gather time).
+                frameCamera = combinedFrameCamera;
+                frameCameraResolved = true;
                 (Camera? renderCamera, PostProcessing? renderPostProcess, uint? renderCameraEntityId) =
                     FindPostProcessCamera();
                 // Denoise settings live on the camera (the PostProcessing component carries
@@ -3131,11 +3454,7 @@ namespace DivisionEngine.Rendering
                 // prepared set is exactly what will run. The camera lookup matches the CTSS
                 // settings the binding block used inline and is hoisted so the gates are
                 // known before the frame allocates targets or records dispatches.
-                Camera? sdfCamera;
-                lock (SyncLock)
-                {
-                    sdfCamera = FindSdfCamera(RenderActiveWorld ?? boundWorld);
-                }
+                Camera? sdfCamera = renderCamera;
                 bool ctssEnabled = sdfCamera?.enableCtss == true;
                 // A1 secondary gates. Debug views 16/21 read the kernels' own outputs; only
                 // the normal frame may skip them. The env A/B hook
@@ -3162,7 +3481,7 @@ namespace DivisionEngine.Rendering
                 // renders wait. A feature enabled after startup (debug view, CTSS, a
                 // reflection object) starts a follow-up batch on the first frame that needs
                 // it; a dispatch that races these gates still auto-ensures its kernel.
-                bool oceanContactActive = GetActiveOceanSettings() is { oceanShoreFoam: > 0f };
+                bool oceanContactActive = GetActiveOceanSettings() is { oceanEnabled: true, oceanShoreFoam: > 0f };
                 int[] requiredSdfKernels = BuildSdfRequiredKernelIndices(
                     sdfShader, ctssEnabled, runReflection, runRefraction, debugKernelNeeded,
                     oceanContactActive);
@@ -3177,15 +3496,27 @@ namespace DivisionEngine.Rendering
                 // temporal anti-aliasing jitter, so it is resolved once and shared by the
                 // SDF pass (which applies the offset) and the resolve (which undoes it).
                 int frameIndex = FrameCountOverride ?? TimeSystem.FrameCount;
-                // The post-process stage, which owns the TAA resolve, is skipped when
-                // there is no PostProcessing component or a debug view replaces the final
-                // image. Applying jitter in those cases leaves an unresolved, shimmering
-                // frame, so only jitter when the resolve will actually run.
-                bool taaResolveAvailable = renderPostProcess is not null &&
-                    CurrentDebugMode == DebugMode.None;
-                float2 cameraJitter = renderCamera is { enableTaa: true } && taaResolveAvailable
-                    ? TaaJitter.Compute(frameIndex, renderCamera.taaJitterScale)
+                // One explicit decision for TAA this frame: it only resolves when the camera
+                // enables it, the post-process stage will actually run for the normal view
+                // (a PostProcessing component exists, no full-frame debug mode, the stage has
+                // not failed) and no CTSS/FXAA/SMAA debug view owns the image. TAA's own
+                // TaaMotion/TaaHistory views keep it active. The SDF pass and the resolve
+                // must agree on the jitter, so jitter is zero whenever this is false.
+                bool ctssDebugView = renderCamera is { enableCtss: true } &&
+                    renderCamera.debugCTSS is Camera.AntiAliasingDebugMode.CtssSamples
+                        or Camera.AntiAliasingDebugMode.CtssCoverage;
+                bool taaActive = renderCamera is { enableTaa: true } taaCamera &&
+                    renderPostProcess is not null &&
+                    CurrentDebugMode == DebugMode.None &&
+                    !divisionPostUnavailable &&
+                    !DivisionPostProcess.IsTaaSuppressedByAaDebug(taaCamera);
+                float2 cameraJitter = taaActive
+                    ? TaaJitter.Compute(frameIndex, renderCamera!.taaJitterScale)
                     : float2.zero;
+                // TAA history targets are only resident while TAA resolves: release them when
+                // a debug view, a post-chain failure or a missing PostProcessing component
+                // takes the resolve away. Process() also releases defensively when skipped.
+                if (!taaActive) divisionPostProcess?.ReleaseTaaResources();
 
                 bool atmosphereDetailApplied = false;
                 bool sunShaftsApplied = false;
@@ -3299,7 +3630,7 @@ namespace DivisionEngine.Rendering
                         objectIdBuffer = Context!.CreateRWBuffer<uint2>(texWidth * texHeight);
                         ObjectIDs = new uint2[texWidth * texHeight];
                         // The fresh array is all zeroes until the next on-demand readback.
-                        HasIdReadback = false;
+                        InvalidateIdReadback();
                     }
 
 
@@ -3309,7 +3640,7 @@ namespace DivisionEngine.Rendering
                         handleIdBuffer?.Dispose();
                         handleIdBuffer = Context!.CreateRWBuffer<uint>(texWidth * texHeight);
                         HandleIds = new uint[texWidth * texHeight];
-                        HasIdReadback = false;
+                        InvalidateIdReadback();
                     }
 
                     // Build icon ID buffer
@@ -3319,7 +3650,7 @@ namespace DivisionEngine.Rendering
                         iconIdBuffer = Context!.CreateRWBuffer<uint>(texWidth * texHeight);
                         IconIds = new uint[texWidth * texHeight];
                         iconIdsDirty = false;
-                        HasIdReadback = false;
+                        InvalidateIdReadback();
                     }
 
                     // Build kernel buffer
@@ -3544,12 +3875,15 @@ namespace DivisionEngine.Rendering
                     sdfShader.SetStructuredBuffer("sdfLeafMeta", sdfLeafMetaBuffer);
                     sdfShader.SetStructuredBuffer("sdfSubMeta", sdfSubMetaBuffer);
                     sdfShader.SetStructuredBuffer("sdfGroups", sdfGroupsBuffer);
-                    // Ocean contact proximity: bind a full RGBA32F target while an active
-                    // OceanSettings exists; ExecuteOceanProximity fills it after the ocean pass
-                    // and ExecuteShore reads it. Without ocean settings the 1x1 dummy is bound.
+                    // Ocean contact proximity: bind a full RGBA32F target only when the ocean
+                    // pass will actually run this frame (enabled OceanSettings with
+                    // oceanEnabled, normal view, procedural sky, active camera); the ocean
+                    // pass fills it via ExecuteOceanProximity and ExecuteShore reads it.
+                    // Otherwise the 1x1 dummy is bound and no full-frame target is allocated.
                     Components.OceanSettings? oceanForProximity = GetActiveOceanSettings();
                     RWTexture2D<float4> oceanProximityTarget = EnsureOceanProximityTarget(
-                        texWidth, texHeight, oceanForProximity is not null);
+                        texWidth, texHeight,
+                        oceanForProximity is { oceanEnabled: true } && OceanPassEnabled(worldDTO));
                     sdfShader.SetRWTexture2D("oceanProximity", oceanProximityTarget);
                     sdfShader.SetFloat("oceanProximityReach",
                         MathF.Max(oceanForProximity?.oceanFoamShoreDepthM ?? 2f, 0.1f));
@@ -3664,16 +3998,13 @@ namespace DivisionEngine.Rendering
                     // so clouds/aerial/sun shafts/denoise/TAA treat it as water geometry.
                     // It snapshots the ocean G-buffer first and depth-tests against it.
                     RunOceanFluidSurface(worldDTO, texWidth, texHeight, cameraJitter, frameIndex, timedCapture);
-                    bool ctssDebugViewForComposite = renderCamera is { enableCtss: true } &&
-                        (renderCamera.debugCTSS == Camera.AntiAliasingDebugMode.CtssSamples ||
-                         renderCamera.debugCTSS == Camera.AntiAliasingDebugMode.CtssCoverage);
                     bool orbitalView = IsOrbitalView(worldDTO);
                     if (orbitalView && CurrentDebugMode == DebugMode.None)
                     {
                         atmosphereDetailApplied = RunOrbitalSky(worldDTO, texWidth, texHeight, frameIndex, timedCapture);
                     }
                     else if (worldDTO.skyType == (int)Components.Environment.SkyType.Procedural &&
-                        CurrentDebugMode == DebugMode.None && !ctssDebugViewForComposite &&
+                        CurrentDebugMode == DebugMode.None && !ctssDebugView &&
                         OceanDebugView == 0 && !OceanFluidAovActive)
                     {
                         atmosphereDetailApplied = RunSkyDetailComposite(worldDTO, texWidth, texHeight, cameraJitter, frameIndex, timedCapture);
@@ -3683,7 +4014,7 @@ namespace DivisionEngine.Rendering
                     // Fire/smoke composites over the finished linear scene after sky/clouds and
                     // sun shafts, before denoise/ACES resolve. The trace and depth-aware resolve
                     // write a separate full-width target; DenoiseResolve reads it as inputColor.
-                    if (!orbitalView && CurrentDebugMode == DebugMode.None && !ctssDebugViewForComposite &&
+                    if (!orbitalView && CurrentDebugMode == DebugMode.None && !ctssDebugView &&
                         OceanDebugView == 0 && !OceanFluidAovActive)
                     {
                         RWTexture2D<float4>? fluidInput = sunShaftsApplied ? sunShaftTex
@@ -3707,10 +4038,6 @@ namespace DivisionEngine.Rendering
                 // two secondary terms and the resolve adds them back to the base and
                 // applies the tonemapper. The resolve always runs, so a frame with the
                 // denoiser disabled is tonemapped exactly once, as it always was.
-                bool ctssDebugView = renderCamera is { enableCtss: true }
-                    && renderCamera.debugCTSS is Camera.AntiAliasingDebugMode.CtssSamples
-                        or Camera.AntiAliasingDebugMode.CtssCoverage;
-
                 if (CurrentDebugMode == DebugMode.None && !ctssDebugView &&
                     renderCamera is { } postCamera &&
                     renderTex != null && postProcessTex != null &&
@@ -3963,7 +4290,8 @@ namespace DivisionEngine.Rendering
                     };
                     TimedSectionBegin(timedCapture, GpuTimingCapture.SlotPostChain);
                     currentTexture = RunDivisionPostProcess(renderPostProcess, renderCamera, texWidth, texHeight,
-                        currentTexture, depthNormalsTex, customEffects, postView, cameraJitter, frameIndex);
+                        currentTexture, depthNormalsTex, customEffects, postView, cameraJitter, frameIndex,
+                        taaActive);
                     TimedSectionEnd(timedCapture, GpuTimingCapture.SlotPostChain);
                 }
 
@@ -4035,7 +4363,12 @@ namespace DivisionEngine.Rendering
                 {
                     lock (SyncLock)
                     {
-                        bool hasIcons = iconRecords.Count > 0;
+                        // Snapshot the slot table for this frame: the icon pass and the ID
+                        // readback must map icon slots to entities through the same records,
+                        // even if the UI thread rebuilds iconRecords before the readback lands.
+                        IconRecord[] iconsThisFrame = iconRecords.Count > 0 ? [.. iconRecords] : [];
+                        frameIconRecords = iconsThisFrame;
+                        bool hasIcons = iconsThisFrame.Length > 0;
                         if (hasIcons || iconIdsDirty)
                         {
                             DivisionShader iconClearShader = GetShader(typeof(IconIdClearShader));
@@ -4048,9 +4381,9 @@ namespace DivisionEngine.Rendering
 
                         if (hasIcons)
                         {
-                            for (int iconSlot = 0; iconSlot < iconRecords.Count; iconSlot++)
+                            for (int iconSlot = 0; iconSlot < iconsThisFrame.Length; iconSlot++)
                             {
-                                IconRecord iconRecord = iconRecords[iconSlot];
+                                IconRecord iconRecord = iconsThisFrame[iconSlot];
                                 DivisionShader iconShader = GetShader(typeof(IconShader));
                                 iconShader.SetFloat("width", texWidth);
                                 iconShader.SetFloat("height", texHeight);
@@ -4149,13 +4482,24 @@ namespace DivisionEngine.Rendering
                 // view) instead of every frame; offscreen renders keep the eager readback
                 // because the CLI tests inspect the IDs. At 4K the three buffers are
                 // 16 B/px, i.e. ~133 MB of copy per frame that on-demand readback avoids.
-                if (idReadbackRequested || (offscreenRendering && ReadIdsOnOffscreen))
+                bool requestedIdReadback;
+                lock (idReadbackGate)
                 {
+                    requestedIdReadback = idReadbackRequested;
                     idReadbackRequested = false;
-                    objectIdBuffer?.GetData(ObjectIDs!);
-                    handleIdBuffer?.GetData(HandleIds!);
-                    iconIdBuffer?.GetData(IconIds!);
-                    HasIdReadback = true;
+                }
+                if (requestedIdReadback)
+                {
+                    // A UI-requested readback publishes a fresh snapshot array; readers
+                    // capture it atomically so the copy can never tear their pixel.
+                    ReadIdBuffersSnapshot(frameSequence);
+                }
+                else if (offscreenRendering && ReadIdsOnOffscreen)
+                {
+                    // Eager offscreen readback keeps updating the published arrays in place:
+                    // the CLI tests capture those references once and read them after each
+                    // frame on the same thread.
+                    ReadIdBuffersInPlace(frameSequence);
                 }
                 if (frameProfileEnabled)
                 {
@@ -4176,6 +4520,10 @@ namespace DivisionEngine.Rendering
                                $"readback={Stopwatch.GetElapsedTime(profilePostEnd, profileEnd).TotalMilliseconds:F1} ms, " +
                                $"total={Stopwatch.GetElapsedTime(profileStart, profileEnd).TotalMilliseconds:F1} ms");
                 }
+
+                // Mark the frame complete after its readback, so HasIdReadback is true only
+                // when the published ID buffers belong to the most recently completed frame.
+                lock (idReadbackGate) renderedFrame = frameSequence;
             }
             catch (ObjectDisposedException ex)
             {
@@ -4323,38 +4671,27 @@ namespace DivisionEngine.Rendering
         }
 
         /// <summary>
-        /// Picks the camera the frame is post-processed with: the first one that carries
-        /// <see cref="PostProcessing"/> settings, falling back to any camera. Run before the
-        /// frame targets are created because the denoiser targets are only allocated for
-        /// frames that will actually denoise.
+        /// The camera identity selected for the current frame. RenderFrame resolves it once
+        /// before targets are created; anything that runs outside a frame (or before that
+        /// point) falls back to the same shared selection.
+        /// </summary>
+        private SDFRenderSystem.FrameCamera? ResolveFrameCamera()
+            => frameCameraResolved
+                ? frameCamera
+                : SDFRenderSystem.SelectFrameCamera(RenderActiveWorld ?? boundWorld);
+
+        /// <summary>
+        /// Returns the settings camera (optics, CTSS/AA and post-processing owner) of the
+        /// frame's single camera identity. In the editor's editing view the editor camera is
+        /// the view, while the enabled scene camera supplies the settings this returns.
+        /// Run before frame targets are created because the denoiser targets are only
+        /// allocated for frames that will actually denoise.
         /// </summary>
         private (Camera? Camera, PostProcessing? PostProcess, uint? EntityId) FindPostProcessCamera()
         {
-            World? world = RenderActiveWorld ?? boundWorld;
-            if (world == null) return (null, null, null);
-
-            foreach (var (cameraId, _, camera, postProcess) in world.QueryData<Transform, Camera, PostProcessing>())
-                return (camera, postProcess, cameraId);
-            foreach (var (cameraId, _, camera) in world.QueryData<Transform, Camera>())
-                return (camera, null, cameraId);
-            return (null, null, null);
-        }
-
-        /// <summary>
-        /// Picks the camera carrying the CTSS settings: the first camera with post-processing,
-        /// falling back to any camera. This is the selection the SDF binding block used inline;
-        /// it is hoisted so the dispatch gates are known before the kernel pipeline states are
-        /// prepared.
-        /// </summary>
-        private static Camera? FindSdfCamera(World? world)
-        {
-            if (world is null) return null;
-
-            foreach (var (_, _, camera, _) in world.QueryData<Transform, Camera, PostProcessing>())
-                return camera;
-            foreach (var (_, camera) in world.QueryData<Camera>())
-                return camera;
-            return null;
+            SDFRenderSystem.FrameCamera? selection = ResolveFrameCamera();
+            if (selection is not { } camera) return (null, null, null);
+            return (camera.SettingsCamera, camera.PostProcess, camera.SettingsEntityId);
         }
 
         /// <summary>
@@ -4381,7 +4718,8 @@ namespace DivisionEngine.Rendering
             IReadOnlyList<CustomPostProcessComponent> customEffects,
             CameraFrame view,
             float2 frameJitter,
-            int frameIndex)
+            int frameIndex,
+            bool resolveTaa)
         {
             if (currentTexture == null) return currentTexture;
 
@@ -4391,6 +4729,15 @@ namespace DivisionEngine.Rendering
 
             try
             {
+                if (divisionPostShadersStale)
+                {
+                    // ReloadShaders marks the stage's own shader cache stale. The render
+                    // thread owns the stage, so the cache is cleared here, immediately
+                    // before use, instead of on the reload thread while a post chain could
+                    // still be dispatching. Targets and TAA history are deliberately kept.
+                    divisionPostShadersStale = false;
+                    divisionPostProcess?.ClearShaderCache();
+                }
                 divisionPostProcess ??= new DivisionPostProcess(Context!);
 
                 // Depth is only required by DOF, but custom shaders may also declare
@@ -4405,6 +4752,7 @@ namespace DivisionEngine.Rendering
                     texHeight,
                     postProcess,
                     camera,
+                    resolveTaa,
                     customEffects,
                     view,
                     frameJitter,
@@ -4782,8 +5130,16 @@ namespace DivisionEngine.Rendering
             handleIdBuffer = null;
             iconIdBuffer = null;
             iconIdsDirty = false;
-            HasIdReadback = false;
-            idReadbackRequested = false;
+            frameIconRecords = null;
+            InvalidateIdReadback();
+            lock (idReadbackGate)
+            {
+                idReadbackRequested = false;
+                renderedFrame = 0;
+            }
+            renderFrameSequence = 0;
+            frameCamera = null;
+            frameCameraResolved = false;
             sdfObjBuffer = null;
             sdfBoundsBuffer = null;
             sdfLeafBoundsBuffer = null;
@@ -4806,6 +5162,8 @@ namespace DivisionEngine.Rendering
             dsdfProgramVersion = -1;
             fxaaInputTex = null;
             divisionPostProcess = null;
+            divisionPostUnavailable = false;
+            divisionPostShadersStale = false;
 
             // Force the CPU-side upload caches to be rebuilt against the new device.
             rebuildTextureBuffer = true;
@@ -5318,8 +5676,6 @@ namespace DivisionEngine.Rendering
         public const int SlotBuildAerialPerspective = 11;
         /// <summary>Query slot for the orbital-space sky dispatch.</summary>
         public const int SlotOrbitalSky = 12;
-        /// <summary>Query slot for the legacy single-kernel sky detail pass (--cloud-sky-legacy 1).</summary>
-        public const int SlotSkyDetailExecute = 13;
         /// <summary>Query slot for the sun-shaft luminance mask.</summary>
         public const int SlotSunShaftMask = 14;
         /// <summary>Query slot for the sun-shaft radial blur.</summary>

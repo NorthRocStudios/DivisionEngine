@@ -216,6 +216,7 @@ namespace DivisionEngine.Projects
                     return false;
                 }
 
+                worldData.FormatVersion = WorldData.CurrentFormatVersion;
                 WriteAtomic(fullPath, Serialize.Default(worldData));
                 RegisterAsset(relativePath);
 
@@ -247,7 +248,11 @@ namespace DivisionEngine.Projects
             {
                 string relativePath = ResolvePath(world);
                 string fullPath = Path.Combine(ProjectManager.CurrentProjectPath!, relativePath);
-                string serialized = Serialize.Default(new WorldData(world));
+                WorldData worldData = new(world)
+                {
+                    FormatVersion = WorldData.CurrentFormatVersion,
+                };
+                string serialized = Serialize.Default(worldData);
 
                 WriteAtomic(fullPath, serialized);
 

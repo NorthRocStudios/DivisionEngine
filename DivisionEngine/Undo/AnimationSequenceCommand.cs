@@ -25,16 +25,26 @@ namespace DivisionEngine.Editor.Undo
     /// <param name="before">Snapshot from before the edit.</param>
     /// <param name="after">Snapshot from after the edit.</param>
     /// <param name="description">Text shown by the undo system.</param>
+    /// <param name="autoKeyCommit">
+    /// True when the commit came from auto-keying a scene edit. Those commits are grouped
+    /// with the field/transform command that triggered them and never rebuild inspectors.
+    /// </param>
     public sealed class AnimationSequenceCommand(AnimationSequence sequence, AnimationSequence before,
-        AnimationSequence after, string description) : IUndoCommand
+        AnimationSequence after, string description, bool autoKeyCommit = false) : IUndoCommand
     {
         private readonly AnimationSequence sequence = sequence;
         private readonly AnimationSequence before = before;
-        private readonly AnimationSequence after = after;
+        private AnimationSequence after = after;
         private bool firstExecution = true;
 
         /// <summary>Animation edits are project state, not tied to one world.</summary>
         public World? TargetWorld => null;
+
+        /// <summary>
+        /// True when this entry was pushed by <see cref="DivisionEngine.Editor.AnimationRecordService"/>
+        /// auto-keying a scene edit, rather than by an explicit timeline gesture.
+        /// </summary>
+        public bool IsAutoKeyCommit { get; } = autoKeyCommit;
 
         /// <inheritdoc />
         public string Description { get; } = description;
@@ -58,6 +68,23 @@ namespace DivisionEngine.Editor.Undo
 
         /// <inheritdoc />
         public void Undo() => sequence.CopyFrom(before);
+
+        /// <summary>
+        /// Folds a follow-up auto-key commit of the same sequence into this command, so a
+        /// slider drag with auto-key armed leaves one animation entry per gesture instead of
+        /// one per tick. The first snapshot stays the gesture's before-state; the latest
+        /// snapshot becomes its after-state.
+        /// </summary>
+        /// <param name="next">Later auto-key commit for the same sequence.</param>
+        /// <returns>True when the snapshots were coalesced.</returns>
+        internal bool MergeWith(AnimationSequenceCommand next)
+        {
+            if (!IsAutoKeyCommit || !next.IsAutoKeyCommit) return false;
+            if (!ReferenceEquals(sequence, next.sequence)) return false;
+            if (ReferenceEquals(this, next)) return false;
+            after = next.after;
+            return true;
+        }
 
         /// <summary>Snapshot the command was built from, used by tests.</summary>
         internal AnimationSequence Before => before;

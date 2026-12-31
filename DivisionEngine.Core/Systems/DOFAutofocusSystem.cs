@@ -39,18 +39,29 @@ namespace DivisionEngine.Systems
         public override void EditorUpdate()
         {
             if (!EngineCore.IsInPlayMode)
-            {
-                foreach (var (cameraId, camera, postProcess) in W.QueryData<Camera, PostProcessing>())
-                    if (cameraId != EditorCamera.EditorCameraId)
-                        ExecuteDOFIteration(camera, postProcess);
-            }
+                RunForFrameCamera();
         }
 
         public override void Update()
         {
-            foreach (var (_, camera, postProcess) in W.QueryData<Camera, PostProcessing>())
-                if (camera.isActive)
-                    ExecuteDOFIteration(camera, postProcess);
+            RunForFrameCamera();
+        }
+
+        /// <summary>
+        /// Runs autofocus for the frame's single camera identity (shared with the renderer and
+        /// SDFRenderSystem). Only the settings camera's post-processing stack drives DOF, and
+        /// its clip planes are the ones the depth buffer was normalized with; in the editor's
+        /// editing view that is the previewed scene camera while the editor camera supplies
+        /// the view. Previously every non-editor or active camera was updated, including
+        /// cameras the renderer never displayed, with each camera's own clip planes.
+        /// </summary>
+        private void RunForFrameCamera()
+        {
+            RenderPipeline? pipeline = RenderPipeline.Instance;
+            World? world = pipeline?.RenderActiveWorld ?? WorldManager.CurrentWorld;
+            if (SDFRenderSystem.SelectFrameCamera(world) is not { } frameCamera) return;
+            if (frameCamera.PostProcess is not { } postProcess) return;
+            ExecuteDOFIteration(frameCamera.SettingsCamera, postProcess);
         }
 
         private void ExecuteDOFIteration(Camera camera, PostProcessing postEffects)

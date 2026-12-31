@@ -35,6 +35,7 @@ namespace DivisionEngine.Editor.ViewModels
         private PropertiesLockKind lockKind;
         private uint lockedEntityId;
         private World? lockedEntityWorld;
+        private bool lockWorldPinned;
         private string? lockedAssetId;
         private string? lockedTargetName;
 
@@ -76,6 +77,14 @@ namespace DivisionEngine.Editor.ViewModels
             private set => this.RaiseAndSetIfChanged(ref lockedEntityWorld, value);
         }
 
+        /// <summary>
+        /// True when the lock names its owning world. Layouts written before locks carried
+        /// their world leave this false so the view may fall back to the active world; a
+        /// stored world that no longer resolves stays pinned so it cannot silently retarget
+        /// to another world's entity with the same ID.
+        /// </summary>
+        public bool LockWorldPinned => lockWorldPinned;
+
         /// <summary>Asset GUID of the locked target when <see cref="LockKind"/> is Asset.</summary>
         public string? LockedAssetId
         {
@@ -97,6 +106,7 @@ namespace DivisionEngine.Editor.ViewModels
             LockKind = PropertiesLockKind.Entity;
             LockedEntityId = entityId;
             LockedEntityWorld = world ?? WorldManager.CurrentWorld;
+            lockWorldPinned = LockedEntityWorld != null;
             LockedAssetId = null;
             lockedTargetName = displayName;
             IsLocked = true;
@@ -112,6 +122,7 @@ namespace DivisionEngine.Editor.ViewModels
             LockKind = PropertiesLockKind.Asset;
             LockedEntityId = uint.MaxValue;
             LockedEntityWorld = null;
+            lockWorldPinned = false;
             LockedAssetId = assetId;
             lockedTargetName = displayName;
             IsLocked = true;
@@ -126,6 +137,7 @@ namespace DivisionEngine.Editor.ViewModels
             LockKind = PropertiesLockKind.None;
             LockedEntityId = uint.MaxValue;
             LockedEntityWorld = null;
+            lockWorldPinned = false;
             LockedAssetId = null;
             lockedTargetName = null;
             UpdateLockTitle();
@@ -140,13 +152,24 @@ namespace DivisionEngine.Editor.ViewModels
         {
             if (LockKind != PropertiesLockKind.Entity) return;
             LockedEntityWorld = world;
+            lockWorldPinned = world != null;
         }
 
         /// <summary>
         /// Restores a lock read from an editor layout. The target name is resolved by the
         /// view once the world or asset database is available.
         /// </summary>
-        public void RestoreLock(PropertiesLockKind kind, uint entityId, string? assetId, World? world = null)
+        /// <param name="kind">Lock kind stored in the layout.</param>
+        /// <param name="entityId">Locked entity ID for an entity lock.</param>
+        /// <param name="assetId">Locked asset GUID for an asset lock.</param>
+        /// <param name="world">World that owns the locked entity, if it could be resolved.</param>
+        /// <param name="worldSpecified">
+        /// True when the layout stored which world the lock belongs to. For such a lock a
+        /// null <paramref name="world"/> means the world is not loaded, not that the active
+        /// world should be adopted.
+        /// </param>
+        public void RestoreLock(PropertiesLockKind kind, uint entityId, string? assetId,
+            World? world = null, bool worldSpecified = false)
         {
             switch (kind)
             {
@@ -154,6 +177,7 @@ namespace DivisionEngine.Editor.ViewModels
                     LockKind = PropertiesLockKind.Entity;
                     LockedEntityId = entityId;
                     LockedEntityWorld = world;
+                    lockWorldPinned = worldSpecified;
                     LockedAssetId = null;
                     lockedTargetName = null;
                     IsLocked = true;
@@ -164,6 +188,7 @@ namespace DivisionEngine.Editor.ViewModels
                     LockKind = PropertiesLockKind.Asset;
                     LockedEntityId = uint.MaxValue;
                     LockedEntityWorld = null;
+                    lockWorldPinned = false;
                     LockedAssetId = assetId;
                     lockedTargetName = null;
                     IsLocked = true;

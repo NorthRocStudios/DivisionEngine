@@ -36,6 +36,8 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using EngineEnvironment = DivisionEngine.Components.Environment;
 using Math = System.Math;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -53,12 +55,12 @@ namespace DivisionEngine.Editor
         private static int height = 180;
         private static string outDir = string.Empty;
         private static string testRoot = string.Empty;
-        private static int passed;
-        private static int failed;
 
         /// <summary>Runs the repetition checks.</summary>
         public static bool Run(string[] args)
         {
+            CliArgs.Validate(args, new[] { "--cpu-only", "--width", "--height", "--out-dir", "--out" });
+            CliChecks.Reset();
             width = GetInt(args, "--width", width);
             height = GetInt(args, "--height", height);
             outDir = GetString(args, "--out-dir", GetString(args, "--out",
@@ -79,14 +81,14 @@ namespace DivisionEngine.Editor
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"repetitiontest: {ex}");
-                failed++;
+                CliChecks.Failed++;
             }
             finally
             {
                 if (!cpuOnly) Teardown();
             }
 
-            return Finish(failed == 0);
+            return Finish(CliChecks.Failed == 0);
         }
 
         // ------------------------------------------------------------------ CPU checks
@@ -842,58 +844,19 @@ namespace DivisionEngine.Editor
         private static bool Near(float actual, float expected, float tolerance = 1e-3f) =>
             MathF.Abs(actual - expected) <= tolerance;
 
-        private static void Check(string name, bool condition)
-        {
-            Console.WriteLine(condition ? $"  PASS  {name}" : $"  FAIL  {name}");
-            if (condition) passed++; else failed++;
-        }
 
         private static bool Finish(bool ok)
         {
-            Console.WriteLine($"repetitiontest: {passed} passed, {failed} failed");
-            DivisionCLI.SetExitCode(ok && failed == 0 ? 0 : 1);
+            Console.WriteLine($"repetitiontest: {CliChecks.Passed} passed, {CliChecks.Failed} failed");
+            DivisionCLI.SetExitCode(ok && CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
-        private static bool HasFlag(string[] args, string name) => Array.IndexOf(args, name) >= 0;
 
-        private static string GetString(string[] args, string name, string fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
-        }
 
-        private static int GetInt(string[] args, string name, int fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            if (index >= 0 && index + 1 < args.Length &&
-                int.TryParse(args[index + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
-                return value;
-            return fallback;
-        }
 
-        private static void WritePng(float4[] pixels, string path)
-        {
-            using SKBitmap bitmap = new(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
-            byte[] bytes = new byte[width * height * 4];
-            for (int y = 0; y < height; y++)
-            {
-                for (int x = 0; x < width; x++)
-                {
-                    float4 pixel = pixels[(height - 1 - y) * width + x];
-                    int index = (y * width + x) * 4;
-                    bytes[index + 0] = ToByte(pixel.x);
-                    bytes[index + 1] = ToByte(pixel.y);
-                    bytes[index + 2] = ToByte(pixel.z);
-                    bytes[index + 3] = 255;
-                }
-            }
-            Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
-            using SKImage image = SKImage.FromBitmap(bitmap);
-            using SKData data = image.Encode(SKEncodedImageFormat.Png, 90);
-            using FileStream stream = File.Create(path);
-            data.SaveTo(stream);
-        }
+        private static void WritePng(float4[] pixels, string path) =>
+            CliPng.Save(path, pixels, width, height);
 
         private static byte ToByte(float value) =>
             (byte)Math.Clamp((int)(Math.Clamp(value, 0f, 1f) * 255f), 0, 255);

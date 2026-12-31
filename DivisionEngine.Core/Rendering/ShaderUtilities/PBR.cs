@@ -173,7 +173,10 @@ namespace DivisionEngine.Rendering.ShaderUtilities
             float denominator = 4f * math.max(NoV * NoL, EPSILON);
             float3 specularTerm = math.min(F * D * G / denominator, 20f); // Clamp specular to prevent fireflies
 
-            float3 rhoD = baseCol * DisneyDiffuseFactor(NoV, NoL, VoH, roughAlpha); // alternative: rhoD *= 1f - metallic;
+            // Metals have no diffuse lobe: weight the Disney diffuse term by (1 - metallic)
+            // so a fully metallic surface keeps only its specular response.
+            float3 rhoD = baseCol * DisneyDiffuseFactor(NoV, NoL, VoH, roughAlpha);
+            rhoD *= 1f - metallic;
             float3 diff = rhoD * RECIPROCAL_PI;
 
             // Hard cap to prevent explosions

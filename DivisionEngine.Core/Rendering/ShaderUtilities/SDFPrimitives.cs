@@ -33,8 +33,6 @@ namespace DivisionEngine.Rendering.ShaderUtilities
 
             //float sd1 = TorusSDF(q, size.XY);
             //float sd2 = PyramidSDF(q, size.X);
-
-            //return math.lerp(sd1, sd2, math.saturate(worldData.fogAnisotropy));
         }
 
         public static float RoundedBox(float3 pt, float3 size, float r)
@@ -141,122 +139,6 @@ namespace DivisionEngine.Rendering.ShaderUtilities
             float w = math.length(new float2(pt.x, qy));
             return math.length(new float2(w - r1, pt.z)) - r2;
         }
-
-        #region terrain
-
-        /// <summary>
-        /// Tapered capsule SDF with bend - ideal for grass blades
-        /// </summary>
-        public static float TaperedCapsuleBend(float3 pt, float rBottom, float rTop, float height, float bendAmount, float2 bendDirection)
-        {
-            // Bend the point
-            float bendFactor = math.saturate(pt.y / height);
-            float bendScale = bendFactor * bendFactor;
-            float3 bentPt = pt;
-            bentPt.x += bendScale * bendAmount * bendDirection.x;
-            bentPt.z += bendScale * bendAmount * bendDirection.y;
-
-            // Tapered capsule
-            float t = math.clamp(bentPt.y / height, 0.0f, 1.0f);
-            float radius = math.lerp(rBottom, rTop, t);
-
-            // Get distance to capsule centerline
-            float2 horizontal = new float2(bentPt.x, bentPt.z);
-            float dist = math.length(horizontal) - radius;
-
-            // Add vertical clipping
-            float vertical = math.abs(bentPt.y - height * 0.5f) - height * 0.5f;
-
-            return math.max(dist, vertical);
-        }
-
-        public static float Terrain(float3 pt, float size, float heightScale, float persistence, float lacunarity, int octaves)
-        {
-            float height = GradientNoise.FBMNoised(pt.xz / size, octaves, persistence, lacunarity, out float2 deriv);
-            float terrainHeight = height * heightScale - (heightScale / 2f);
-
-            //float slope = math.length(deriv) * heightScale / size;
-
-            float terrain = pt.y - terrainHeight;
-            return terrain;
-        }
-
-        /// <summary>
-        /// Combines terrain with grass blades using repeating SDFs
-        /// </summary>
-        public static float TerrainWithGrassBaked(float terrainHeight, float3 pt,
-            float grassDensity, float grassHeight, float grassRadius, float bendAmount,
-            int terrainIndex, float time, float2 windDirection, float windStrength)
-        {
-            float terrainDist = pt.y - terrainHeight;
-
-            float margin = grassHeight * 0.6f + grassRadius * 2f;
-            if (terrainDist > margin) return terrainDist;
-
-            float2 worldXZ = pt.xz;
-            float cellSize = 1.0f / grassDensity;
-            float2 baseCellIndex = math.floor(worldXZ / cellSize);
-
-            float grassDist = 1e8f;
-
-            // 3x3 grid sampling for overlapping blades
-            for (int dz = -1; dz <= 1; dz++)
-            {
-                for (int dx = -1; dx <= 1; dx++)
-                {
-                    float2 cellIndex = baseCellIndex + new float2(dx, dz);
-
-                    // Jitter using cell index as seed
-                    float2 jitter = new float2(
-                        SimplexNoise.Noise2D(cellIndex * 13.7f + new float2(0.5f, 0.5f)) * 2f - 1f,
-                        SimplexNoise.Noise2D(cellIndex * 29.3f + new float2(0.5f, 0.5f)) * 2f - 1f
-                    ) * cellSize * 0.4f;
-
-                    float2 cellCenterWorld = (cellIndex + 0.5f) * cellSize + jitter;
-
-                    // Random blade parameters
-                    float randomHeight = SimplexNoise.Noise2D(cellIndex * 7.1f + new float2(0.3f, 0.7f)) * 0.5f + 0.5f;
-                    float randomBend = SimplexNoise.Noise2D(cellIndex * 11.3f + new float2(0.7f, 0.3f)) * 0.5f + 0.5f;
-                    float randomRadius = SimplexNoise.Noise2D(cellIndex * 19.7f + new float2(0.1f, 0.9f)) * 0.5f + 0.5f;
-                    float randomRotation = SimplexNoise.Noise2D(cellIndex * 23.1f + new float2(0.9f, 0.1f)) * 6.28318530718f;
-
-                    // Blade height at root position (sample terrain at blade root)
-                    float bladeGroundHeight = terrainHeight; // Simplified
-
-                    float2 offsetXZ = worldXZ - cellCenterWorld;
-                    float s = math.sin(randomRotation);
-                    float c = math.cos(randomRotation);
-                    float2 rotatedXZ = new float2(
-                        offsetXZ.x * c - offsetXZ.y * s,
-                        offsetXZ.x * s + offsetXZ.y * c
-                    );
-
-                    float3 grassLocal = new float3(rotatedXZ.x, pt.y - bladeGroundHeight, rotatedXZ.y);
-
-                    // Wind animation
-                    float windPhase = SimplexNoise.Noise2D(cellIndex * 3.3f + new float2(0.7f, 0.3f)) * 6.28318530718f;
-                    float windBend = math.sin(time * 1.6f + windPhase) * windStrength * 0.3f;
-
-                    // Wind direction influence
-                    float windDot = math.dot(windDirection, new float2(rotatedXZ.x, rotatedXZ.y));
-                    float windInfluence = math.saturate(windDot * 0.5f + 0.5f);
-
-                    float rBottom = grassRadius * (0.8f + randomRadius * 0.4f);
-                    float rTop = grassRadius * 0.05f * randomRadius;
-                    float h = grassHeight * (0.5f + randomHeight * 0.5f);
-                    float bend = (bendAmount * randomBend * 0.6f + windBend) * windInfluence;
-
-                    // Use the fixed tapered capsule
-                    float bladeDist = TaperedCapsuleBend(grassLocal, rBottom, rTop, h, bend, windDirection);
-                    grassDist = math.min(grassDist, bladeDist);
-                }
-            }
-
-            return math.min(terrainDist, grassDist);
-        }
-
-
-        #endregion terrain
 
         #region fractals
 

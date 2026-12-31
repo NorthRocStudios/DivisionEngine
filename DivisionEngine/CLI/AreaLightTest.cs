@@ -35,6 +35,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 using EngineEnvironment = DivisionEngine.Components.Environment;
 using Math = System.Math;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliPng;
 
 namespace DivisionEngine.Editor
 {
@@ -68,14 +70,17 @@ namespace DivisionEngine.Editor
 
         internal static bool Run(string[] args)
         {
+            CliArgs.Validate(args, new[] { "--scene", "--width", "--height", "--out", "--out-dir", "--samples", "--denoise" });
             width = GetInt(args, "--width", 320);
             height = GetInt(args, "--height", 180);
-            outDir = GetString(args, "--out-dir", Path.Combine(System.Environment.CurrentDirectory, "artifacts", "area"));
+            outDir = GetOutputPath(args, Path.Combine(System.Environment.CurrentDirectory, "artifacts", "area"));
             string scene = GetString(args, "--scene", "all").ToLowerInvariant();
             argsAll = args;
 
             if (width < 64 || height < 36)
                 throw new ArgumentException("--width and --height must be at least 64x36.");
+            if (scene is not ("all" or "sphere" or "rect" or "mix" or "demo"))
+                throw new ArgumentException($"--scene must be 'all', 'sphere', 'rect', 'mix' or 'demo' (got '{scene}').");
 
             Directory.CreateDirectory(outDir);
             DivisionCLI.WarnIfShaderCacheCold();
@@ -333,12 +338,11 @@ namespace DivisionEngine.Editor
                     }
                     mirrored = mirrored * color.rgb * (intensity / light.samples);
 
-                    // TraceRay adds the primary hit's direct light twice: once through
-                    // finalColor += contribution * directLight and once through surfaceColor.
-                    // Every light in the engine has always been shaded that way, so the mirror
-                    // reproduces it rather than reporting a factor of two as an error.
+                    // TraceRay now adds the primary hit's direct light once; the old duplicate
+                    // directLight addition through surfaceColor was removed, so the mirror
+                    // reproduces the single contribution.
                     float rendered = Luminance(render[index]);
-                    float expected = Luminance(mirrored) * 2f;
+                    float expected = Luminance(mirrored) * 1f;
                     if (expected <= 0.0005f) continue;
 
                     float absError = Math.Abs(rendered - expected);
@@ -980,28 +984,6 @@ namespace DivisionEngine.Editor
             return length > 1e-12f ? v / length : v;
         }
 
-        private static void WritePng(float4[] pixels, int w, int h, string outPath, bool flip = true)
-        {
-            using SKBitmap bitmap = new(new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Opaque));
-            byte[] bytes = new byte[w * h * 4];
-            for (int y = 0; y < h; y++)
-            {
-                for (int x = 0; x < w; x++)
-                {
-                    float4 p = pixels[(flip ? h - 1 - y : y) * w + x];
-                    int i = (y * w + x) * 4;
-                    bytes[i + 0] = (byte)Math.Clamp((int)(Saturate(p.x) * 255f), 0, 255);
-                    bytes[i + 1] = (byte)Math.Clamp((int)(Saturate(p.y) * 255f), 0, 255);
-                    bytes[i + 2] = (byte)Math.Clamp((int)(Saturate(p.z) * 255f), 0, 255);
-                    bytes[i + 3] = 255;
-                }
-            }
-            Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
-            using SKImage image = SKImage.FromBitmap(bitmap);
-            using SKData data = image.Encode(SKEncodedImageFormat.Png, 90);
-            using FileStream fs = File.Create(outPath);
-            data.SaveTo(fs);
-        }
 
         private static float Saturate(float v) => v < 0f ? 0f : (v > 1f ? 1f : v);
 
@@ -1009,20 +991,7 @@ namespace DivisionEngine.Editor
 
         #region argument helpers
 
-        private static string GetString(string[] args, string name, string fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
-        }
 
-        private static int GetInt(string[] args, string name, int fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            if (index >= 0 && index + 1 < args.Length &&
-                int.TryParse(args[index + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
-                return value;
-            return fallback;
-        }
 
         #endregion
     }

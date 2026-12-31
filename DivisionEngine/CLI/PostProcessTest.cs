@@ -28,6 +28,9 @@ using System.Text.Json;
 using Curve = DivisionEngine.MathUtilities.Curve;
 using CurveKey = DivisionEngine.MathUtilities.CurveKey;
 using DivisionRandom = DivisionEngine.MathUtilities.Random;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliPng;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -37,8 +40,6 @@ namespace DivisionEngine.Editor
     /// </summary>
     internal static class PostProcessTest
     {
-        private static int passed;
-        private static int failed;
         private static string outputDirectory = Path.Combine("artifacts", "post-work");
         private static int renderWidth = 320;
         private static int renderHeight = 180;
@@ -48,8 +49,8 @@ namespace DivisionEngine.Editor
         /// <returns>True when the command was handled.</returns>
         public static bool Run(string[] args)
         {
-            passed = 0;
-            failed = 0;
+            CliArgs.Validate(args, new[] { "--width", "--height", "--out", "--ui" });
+            CliChecks.Reset();
             outputDirectory = GetString(args, "--out", Path.Combine("artifacts", "post-work"));
             renderWidth = GetInt(args, "--width", 320);
             renderHeight = GetInt(args, "--height", 180);
@@ -82,39 +83,19 @@ namespace DivisionEngine.Editor
 
             if (HasFlag(args, "--ui"))
                 Check($"post-process inspector renders to {outputDirectory}", RenderInspectorPreviews);
+            else
+                CliChecks.Skip("post-process inspector render", "pass --ui to render the inspector previews");
 
             Console.WriteLine();
-            Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed}}}");
-            Console.WriteLine(failed == 0 ? "posttest: PASS" : "posttest: FAIL");
+            Console.WriteLine(CliChecks.Json(includeSkipped: true));
+            Console.WriteLine(CliChecks.Failed == 0 ? "posttest: PASS" : "posttest: FAIL");
 
-            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
         #region infrastructure
 
-        private static void Check(string name, Func<(bool Success, string? Detail)> test)
-        {
-            try
-            {
-                (bool success, string? detail) = test();
-                if (success)
-                {
-                    passed++;
-                    Console.WriteLine($"  PASS  {name}");
-                }
-                else
-                {
-                    failed++;
-                    Console.WriteLine($"  FAIL  {name}: {detail ?? "no detail"}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name}: {ex.GetType().Name}: {ex.Message}");
-            }
-        }
 
         private static (bool, string?) Condition(bool condition, string message) =>
             condition ? (true, null) : (false, message);
@@ -279,28 +260,6 @@ namespace DivisionEngine.Editor
             return true;
         }
 
-        private static void SavePng(string path, float4[] pixels, int width, int height)
-        {
-            using SKBitmap bitmap = new(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
-            byte[] bytes = new byte[width * height * 4];
-            for (int y = 0; y < height; y++)
-            {
-                for (int x = 0; x < width; x++)
-                {
-                    float4 pixel = pixels[(height - 1 - y) * width + x];
-                    int i = (y * width + x) * 4;
-                    bytes[i + 0] = (byte)Math.Clamp((int)(pixel.x * 255f), 0, 255);
-                    bytes[i + 1] = (byte)Math.Clamp((int)(pixel.y * 255f), 0, 255);
-                    bytes[i + 2] = (byte)Math.Clamp((int)(pixel.z * 255f), 0, 255);
-                    bytes[i + 3] = 255;
-                }
-            }
-            Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
-            using SKImage image = SKImage.FromBitmap(bitmap);
-            using SKData data = image.Encode(SKEncodedImageFormat.Png, 100);
-            using FileStream stream = File.Create(path);
-            data.SaveTo(stream);
-        }
 
         private static (int Width, int Height) SampleSize() => (160, 90);
 
@@ -1113,30 +1072,7 @@ namespace DivisionEngine.Editor
 
         #endregion
 
-        private static bool HasFlag(string[] args, string flag) =>
-            Array.Exists(args, argument => string.Equals(argument, flag, StringComparison.OrdinalIgnoreCase));
 
-        private static string GetString(string[] args, string name, string fallback)
-        {
-            for (int i = 0; i < args.Length - 1; i++)
-            {
-                if (string.Equals(args[i], name, StringComparison.OrdinalIgnoreCase))
-                    return args[i + 1];
-            }
-            return fallback;
-        }
 
-        private static int GetInt(string[] args, string name, int fallback)
-        {
-            for (int i = 0; i < args.Length - 1; i++)
-            {
-                if (string.Equals(args[i], name, StringComparison.OrdinalIgnoreCase) &&
-                    int.TryParse(args[i + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
-                {
-                    return value;
-                }
-            }
-            return fallback;
-        }
     }
 }

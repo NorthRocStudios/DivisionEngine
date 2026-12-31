@@ -17,6 +17,8 @@ using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using Math = System.Math;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -27,16 +29,14 @@ namespace DivisionEngine.Editor
     /// </summary>
     internal static class CurveTest
     {
-        private static int passed;
-        private static int failed;
 
         /// <summary>Runs the curve checks.</summary>
         /// <param name="args">CLI arguments (unused).</param>
         /// <returns>True when the command was handled.</returns>
         public static bool Run(string[] args)
         {
-            passed = 0;
-            failed = 0;
+            CliArgs.Validate(args, new[] { "--ui", "--out" });
+            CliChecks.Reset();
             Console.WriteLine("divisioncli curvetest: animation curve checks");
 
             Check("empty curves evaluate to zero", EmptyCurveEvaluatesToZero);
@@ -67,37 +67,19 @@ namespace DivisionEngine.Editor
                 string output = GetString(args, "--out", Path.Combine("artifacts", "curve-field.png"));
                 Check($"curve field renders to {output}", () => RenderFieldPreview(output));
             }
+            else
+            {
+                CliChecks.Skip("curve field inspector render", "pass --ui to render the inspector field");
+            }
 
             Console.WriteLine();
-            Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed}}}");
-            Console.WriteLine(failed == 0 ? "curvetest: PASS" : "curvetest: FAIL");
+            Console.WriteLine(CliChecks.Json(includeSkipped: true));
+            Console.WriteLine(CliChecks.Failed == 0 ? "curvetest: PASS" : "curvetest: FAIL");
 
-            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
-        private static void Check(string name, Func<(bool Success, string? Detail)> test)
-        {
-            try
-            {
-                (bool success, string? detail) = test();
-                if (success)
-                {
-                    passed++;
-                    Console.WriteLine($"  PASS  {name}");
-                }
-                else
-                {
-                    failed++;
-                    Console.WriteLine($"  FAIL  {name}: {detail ?? "no detail"}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name}: {ex.GetType().Name}: {ex.Message}");
-            }
-        }
 
         private static (bool, string?) Near(float actual, float expected, float tolerance = 1e-4f,
             string? label = null)
@@ -463,18 +445,7 @@ namespace DivisionEngine.Editor
             public IComponent Clone() => new CurveTestComponent { curve = curve.Clone() };
         }
 
-        private static bool HasFlag(string[] args, string flag) =>
-            Array.Exists(args, argument => string.Equals(argument, flag, StringComparison.OrdinalIgnoreCase));
 
-        private static string GetString(string[] args, string name, string fallback)
-        {
-            for (int i = 0; i < args.Length - 1; i++)
-            {
-                if (string.Equals(args[i], name, StringComparison.OrdinalIgnoreCase))
-                    return args[i + 1];
-            }
-            return fallback;
-        }
 
         /// <summary>
         /// Renders the real inspector control offscreen so the CLI can produce a visual

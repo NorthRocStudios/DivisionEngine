@@ -573,32 +573,6 @@ namespace DivisionEngine.Rendering.Atmosphere
         }
 
         /// <summary>
-        /// Legacy direct + ambient formula, kept ONLY for the debug A/B switch
-        /// (DIVISION_DEBUG_LIGHT_LEGACY=1). Same arithmetic sequence as the old inline block;
-        /// GPU instruction ordering leaves ~0.02% of pixels <=4 LSB off the pre-change captures.
-        /// </summary>
-        public static float3 CloudLightSourceLegacy(float cosSunView, float tau, float soft, float3 sunTrans,
-            float3 skyRadiance, float f)
-        {
-            float s = math.saturate(soft);
-            float phaseBroad = 0.55f * CloudPhase(cosSunView, math.lerp(0.80f, 0.86f, s))
-                + 0.45f * CloudPhase(cosSunView, 0.25f);
-            float phaseMs = CloudPhase(cosSunView, 0.35f);
-            float sunT = math.exp(-tau);
-            float powder = math.lerp(1f - math.exp(-2f * tau), 1f, s);
-            float sunGain = math.lerp(1f, 0.70f, s);
-            float msGain = math.lerp(1f, 1.50f, s);
-            float ambGain = math.lerp(1f, 1.50f, s);
-            float skyLum = math.dot(skyRadiance, new float3(0.2126f, 0.7152f, 0.0722f));
-            float3 ambientTint = math.lerp(skyRadiance, new float3(skyLum), 0.75f);
-            float3 ambient = (ambientTint * 1.2f + new float3(0.018f, 0.020f, 0.024f))
-                * (0.30f + 0.70f * f) * ambGain;
-            float3 direct = sunTrans * sunGain * (3.0f * phaseBroad * sunT * powder
-                + 0.55f * msGain * phaseMs * math.exp(-0.35f * tau));
-            return direct + ambient;
-        }
-
-        /// <summary>
         /// Erosion compensation for the cheap (useDetail=false) density path: subtract
         /// 0.1 * erosion from the base shape, i.e. from density. Detail-visible density is
         /// not passed through this helper (the visible shape must not change).

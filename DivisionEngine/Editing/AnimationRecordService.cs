@@ -57,8 +57,10 @@ namespace DivisionEngine.Editor
         public static event Action? FieldRecorded;
 
         /// <summary>
-        /// Points recording at the animation window's active sequence and playhead. Called when
-        /// the window opens, changes sequence or closes (nulls).
+        /// Points recording at the workspace's active sequence and playhead. Called by
+        /// <see cref="AnimationWorkspace"/> when the active sequence or its world changes, and
+        /// with null when the project closes. The armed/disarmed state survives a non-null
+        /// reconfigure, so hiding the Animation tab does not turn auto-key off.
         /// </summary>
         /// <param name="target">Sequence to record into, or null.</param>
         /// <param name="targetWorld">World the sequence animates.</param>
@@ -185,7 +187,9 @@ namespace DivisionEngine.Editor
                 return false;
             }
 
-            editSession.Commit(description);
+            // Mark this as accompanying the scene edit that triggered it: UndoManager keeps
+            // the scene field mergeable and does not treat new keys as an undo/redo restore.
+            editSession.Commit(description, autoKeyCommit: true);
             FieldRecorded?.Invoke();
             return true;
         }

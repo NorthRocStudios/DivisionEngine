@@ -54,9 +54,6 @@ namespace DivisionEngine.Editor.Systems
                 {
                     if (!type.IsValueType || type.IsGenericTypeDefinition) continue;
                     if (type.GetCustomAttribute<ShaderAttribute>() is null) continue;
-                    // Feature probes are compiled explicitly by `compute featuretest`;
-                    // their shader model requirements differ (SM 6.5 / work graphs).
-                    if (type.GetCustomAttribute<FeatureProbeAttribute>() is not null) continue;
                     if (type.GetCustomAttribute<System.Runtime.CompilerServices.CompilerGeneratedAttribute>() is not null) continue;
                     // Core's OceanWaveProbe is a CPU/GPU parity probe compiled explicitly by
                     // the ocean-wave CLI test; it is not a rendering shader, so keep it out of

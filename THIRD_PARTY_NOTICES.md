@@ -142,16 +142,18 @@ textures, materials or presets are used.
 
 | Component | Version | License |
 |---|---|---|
-| [Avalonia UI](https://avaloniaui.net/) | 12.1.x | MIT |
+| [Avalonia UI](https://avaloniaui.net/) | 12.2.2 | MIT |
+| [Avalonia.Controls.DataGrid](https://avaloniaui.net/) | 12.1.2 | MIT |
 | [Silk.NET](https://github.com/dotnet/Silk.NET) | 2.23.0 | MIT |
-| [SkiaSharp](https://github.com/mono/SkiaSharp) (wraps Skia, BSD-3-Clause) | 4.155.0 | MIT |
+| [Silk.NET.OpenAL](https://github.com/dotnet/Silk.NET) | 2.23.0 | MIT |
+| [SkiaSharp](https://github.com/mono/SkiaSharp) (wraps Skia, BSD-3-Clause) | 4.159.0 | MIT |
 | [CommunityToolkit.Mvvm](https://github.com/CommunityToolkit/dotnet) | 8.4.2 | MIT |
-| [ReactiveUI.Avalonia](https://github.com/reactiveui/ReactiveUI) | 12.1.6 | MIT |
+| [ReactiveUI.Avalonia](https://github.com/reactiveui/ReactiveUI) | 12.1.9 | MIT |
 | [Material.Icons.Avalonia](https://github.com/SKProCH/Material.Icons) | 3.0.2 | MIT |
-| [Microsoft.CodeAnalysis.CSharp (Roslyn)](https://github.com/dotnet/roslyn) | 5.9.0 | MIT |
+| [Microsoft.CodeAnalysis.CSharp (Roslyn)](https://github.com/dotnet/roslyn) | 5.13.0 | MIT |
 | [NVorbis](https://github.com/ioctlLR/NVorbis) | 0.10.5 | MIT |
-| [System.Management](https://github.com/dotnet/runtime) | 11.0.0 | MIT |
-| [Avalonia.Fonts.Inter](https://github.com/rsms/inter) (Inter typeface) | 12.1.6 | SIL Open Font License 1.1 |
+| [System.Management](https://github.com/dotnet/runtime) | 11.0.1 | MIT |
+| [Avalonia.Fonts.Inter](https://github.com/rsms/inter) (Inter typeface) | 12.2.2 | SIL Open Font License 1.1 |
 | .NET runtime and SDK | 10.0 | MIT |
 | [Vortice.Direct3D12](https://github.com/amerkoleci/Vortice.Windows) (via DivisionCompute) | 3.8.3 | MIT |
 | [Vortice.Dxc](https://github.com/amerkoleci/Vortice.Windows) (via DivisionCompute) | 3.8.3 | MIT |
@@ -159,5 +161,5 @@ textures, materials or presets are used.
 
 ## First-party packages
 
-`NorthRoc.DivisionCompute` and `NorthRoc.DivisionMath` are published by
+`NorthRoc.DivisionCompute` 1.0.0 and `NorthRoc.DivisionMath` 0.3.2 are published by
 NorthRoc Studios from separate repositories and are licensed there.

@@ -270,7 +270,10 @@ namespace DivisionEngine.Editor.ViewModels
             float roughness = material is null ? 0.5f : Math.Clamp(material.Roughness, 0.035f, 1f);
             float3 emission = material is null
                 ? new float3(0f, 0f, 0f)
-                : new float3(material.Emission.x, material.Emission.y, material.Emission.z);
+                : new float3(
+                    material.Emission.x * material.EmissionStrength,
+                    material.Emission.y * material.EmissionStrength,
+                    material.Emission.z * material.EmissionStrength);
 
             const float e = 0.0012f;
             float DistanceAt(float3 p) => fastShape?.Evaluate(p) ?? evaluator.Evaluate(p);
@@ -334,9 +337,9 @@ namespace DivisionEngine.Editor.ViewModels
                 blurredEnvironment.z * fresnelAmbient.z * environmentStrength);
 
             float3 color = new(
-                direct.x + ambientDiffuse.x + ambientSpecular.x + emission.x * 1.6f,
-                direct.y + ambientDiffuse.y + ambientSpecular.y + emission.y * 1.6f,
-                direct.z + ambientDiffuse.z + ambientSpecular.z + emission.z * 1.6f);
+                direct.x + ambientDiffuse.x + ambientSpecular.x + emission.x,
+                direct.y + ambientDiffuse.y + ambientSpecular.y + emission.y,
+                direct.z + ambientDiffuse.z + ambientSpecular.z + emission.z);
             return new float4(ToneMap(color.x), ToneMap(color.y), ToneMap(color.z), 1f);
         }
 

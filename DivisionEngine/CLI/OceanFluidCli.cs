@@ -15,7 +15,7 @@ using Environment = DivisionEngine.Components.Environment;
 namespace DivisionEngine.Editor
 {
     /// <summary>
-    /// Shared <c>--ocean-fluid*</c> option handling for shot, bench and gputimings. Strictly
+    /// Shared <c>--ocean-fluid*</c> option handling for shot and bench. Strictly
     /// validates the ocean-fluid flag namespace, configures the active world's
     /// <see cref="OceanSettings"/> Ocean Fluid fields after any scene preset, posts the
     /// per-invocation diagnostics static and echoes the effective state on its own
@@ -27,7 +27,7 @@ namespace DivisionEngine.Editor
     /// </summary>
     internal static class OceanFluidCli
     {
-        private static readonly string[] AllowedFlags =
+        internal static readonly string[] AllowedFlags =
         [
             "--ocean-fluid", "--no-ocean-fluid",
             "--ocean-fluid-quality",
@@ -83,7 +83,7 @@ namespace DivisionEngine.Editor
             bool diagnostics = options.Diagnostics ?? false;
 
             // Per-invocation state: a prior --ocean-fluid-diagnostics must not leak into the
-            // next capture/gputimings run in the same process. Apply always runs after the
+            // next capture/bench run in the same process. Apply always runs after the
             // reset in ApplyTestRenderOptions; setting it here covers direct callers too.
             RenderPipeline.OceanFluidDiagnostics = world is not null && options.Any && diagnostics;
 

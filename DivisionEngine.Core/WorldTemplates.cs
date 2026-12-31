@@ -64,48 +64,48 @@ namespace DivisionEngine
             world.AddComponent(sunEntity, new DirectionalLight());
         }
 
-        /// <summary>
-        /// Gives a world loaded from an older file the opt-in fire/smoke settings card on its
-        /// active Environment. New worlds already carry one; older saved worlds predate the
-        /// component and would otherwise hide the feature behind the Add Component menu.
-        /// The added component is default-off, so the off state and existing worlds keep
-        /// rendering exactly as before until someone enables it.
-        /// </summary>
-        /// <param name="world">World whose Environment should offer the fire/smoke settings</param>
-        /// <returns>True when a FluidSettings component was added</returns>
-        public static bool EnsureFluidSettings(World world)
+    /// <summary>
+    /// Gives a world loaded from an older file the opt-in fire/smoke settings card on its
+    /// active Environment. New worlds already carry one; older saved worlds predate the
+    /// component and would otherwise hide the feature behind the Add Component menu.
+    /// Only call this for old-format worlds; current saves skip it so a component the user
+    /// removed is not re-added. The added component is explicitly default-off.
+    /// </summary>
+    /// <param name="world">World whose Environment should offer the fire/smoke settings</param>
+    /// <returns>True when a FluidSettings component was added</returns>
+    public static bool EnsureFluidSettings(World world)
+    {
+        foreach ((uint _, FluidSettings _) in world.QueryData<FluidSettings>()) return false;
+        foreach ((uint id, Environment _) in world.QueryData<Environment>())
         {
-            foreach ((uint _, FluidSettings _) in world.QueryData<FluidSettings>()) return false;
-            foreach ((uint id, Environment _) in world.QueryData<Environment>())
-            {
-                if (!world.IsEntityEnabled(id)) continue;
-                world.AddComponent(id, new FluidSettings());
-                return true;
-            }
-            return false;
+            if (!world.IsEntityEnabled(id)) continue;
+            world.AddComponent(id, new FluidSettings { fluidEnabled = false });
+            return true;
         }
+        return false;
+    }
 
-        /// <summary>
-        /// Gives a world loaded from an older file the opt-in Ocean settings card on its
-        /// active Environment. New worlds already carry one; worlds saved before the ocean
-        /// feature existed predate the component and would otherwise show neither the ocean
-        /// controls nor the Ocean Fluid foldout. The added component is default-off, so the
-        /// off state and existing worlds keep rendering exactly as before until someone
-        /// enables it.
-        /// </summary>
-        /// <param name="world">World whose Environment should offer the ocean settings</param>
-        /// <returns>True when an OceanSettings component was added</returns>
-        public static bool EnsureOceanSettings(World world)
+    /// <summary>
+    /// Gives a world loaded from an older file the opt-in Ocean settings card on its
+    /// active Environment. New worlds already carry one; worlds saved before the ocean
+    /// feature existed predate the component and would otherwise show neither the ocean
+    /// controls nor the Ocean Fluid foldout. Only call this for old-format worlds; current
+    /// saves skip it so a component the user removed is not re-added. The added component
+    /// is explicitly default-off, even though a newly created OceanSettings defaults on.
+    /// </summary>
+    /// <param name="world">World whose Environment should offer the ocean settings</param>
+    /// <returns>True when an OceanSettings component was added</returns>
+    public static bool EnsureOceanSettings(World world)
+    {
+        foreach ((uint _, OceanSettings _) in world.QueryData<OceanSettings>()) return false;
+        foreach ((uint id, Environment _) in world.QueryData<Environment>())
         {
-            foreach ((uint _, OceanSettings _) in world.QueryData<OceanSettings>()) return false;
-            foreach ((uint id, Environment _) in world.QueryData<Environment>())
-            {
-                if (!world.IsEntityEnabled(id)) continue;
-                world.AddComponent(id, new OceanSettings());
-                return true;
-            }
-            return false;
+            if (!world.IsEntityEnabled(id)) continue;
+            world.AddComponent(id, new OceanSettings { oceanEnabled = false, oceanFluidEnabled = false });
+            return true;
         }
+        return false;
+    }
 
         /// <summary>
         /// Builds the serialized starter scene for a new world asset.

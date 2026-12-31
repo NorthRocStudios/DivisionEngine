@@ -28,6 +28,9 @@ namespace DivisionEngine.Editor.Undo
         /// transform). A live field edit does <b>not</b> raise this - the property editor
         /// that made the change already shows the new value, and rebuilding its panel
         /// would destroy the slider or text box that is currently capturing the pointer.
+        /// Animation sequence commits (a key or clip edit, including auto-key) do not raise
+        /// it either: the animation window refreshes itself from its own edit events, and a
+        /// global refresh would clear key selection and rebuild every inspector mid-edit.
         /// </summary>
         public static event Action? UndoStateRestored;
 
@@ -50,8 +53,24 @@ namespace DivisionEngine.Editor.Undo
 
             // Collapse rapid successive edits of the same property (slider drags, colour
             // pickers) into one undo entry, keeping the value from before the gesture.
-            if (command is ModifyFieldCommand modify && undoStack.Count > 0 &&
-                undoStack.Peek() is ModifyFieldCommand previous && previous.MergeWith(modify))
+            // Auto-key places its animation commit directly above the field command it was
+            // recorded with, so the field command beneath that companion stays mergeable.
+            if (command is ModifyFieldCommand modify &&
+                TryGetFieldMergeTarget(out ModifyFieldCommand? previous) && previous != null &&
+                ReferenceEquals(previous.TargetWorld, modify.TargetWorld) &&
+                previous.MergeWith(modify))
+            {
+                redoStack.Clear();
+                UndoStackChanged?.Invoke();
+                return;
+            }
+
+            // Auto-key can commit several ticks of the same gesture. Keep one animation entry
+            // for the gesture by folding each follow-up snapshot into the previous one.
+            if (command is AnimationSequenceCommand autoKey && autoKey.IsAutoKeyCommit &&
+                undoStack.Count > 0 &&
+                undoStack.Peek() is AnimationSequenceCommand previousAutoKey &&
+                previousAutoKey.MergeWith(autoKey))
             {
                 redoStack.Clear();
                 UndoStackChanged?.Invoke();
@@ -74,14 +93,43 @@ namespace DivisionEngine.Editor.Undo
                     undoStack = new Stack<IUndoCommand>(kept);
                 }
                 UndoStackChanged?.Invoke();
-                // A field edit is already reflected by its own editor; only structural
-                // commands need the properties panel rebuilt.
-                if (command is not ModifyFieldCommand) UndoStateRestored?.Invoke();
+                // A field edit is already reflected by its own editor, and an animation edit by
+                // the animation window; only structural scene commands need the global refresh
+                // that rebuilds the properties panels.
+                if (command is not ModifyFieldCommand && command is not AnimationSequenceCommand)
+                    UndoStateRestored?.Invoke();
             }
             finally
             {
                 IsExecuting = false;
             }
+        }
+
+        /// <summary>
+        /// Finds the field command a live field edit should merge into. Usually that is the
+        /// stack top; when auto-key has committed keys above it, the auto-key entry is only a
+        /// companion, so look one entry deeper to the field command that keyed it.
+        /// </summary>
+        private static bool TryGetFieldMergeTarget(out ModifyFieldCommand? target)
+        {
+            target = null;
+            if (undoStack.Count == 0) return false;
+
+            IUndoCommand top = undoStack.Peek();
+            if (top is ModifyFieldCommand field)
+            {
+                target = field;
+                return true;
+            }
+
+            if (top is AnimationSequenceCommand { IsAutoKeyCommit: true } && undoStack.Count > 1 &&
+                undoStack.ElementAt(1) is ModifyFieldCommand belowField)
+            {
+                target = belowField;
+                return true;
+            }
+
+            return false;
         }
 
         public static void Undo()

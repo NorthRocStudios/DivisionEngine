@@ -182,6 +182,10 @@ namespace DivisionEngine.Editor.ViewModels
                 // PropertiesWindow.LoadAssetProperties(Selection.Asset);
             }
             else PropertiesWindow.LoadWorldData(WorldManager.CurrentWorld);
+
+            // Locked inspectors do not follow the selection, but undo/redo and world rebuilds
+            // can change their pinned target too; refresh them explicitly.
+            PropertiesWindow.RefreshLockedWindows();
         }
 
         private void LoadRecentProjects()

@@ -14,6 +14,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using static DivisionEngine.Editor.CliArgs;
 
 namespace DivisionEngine.Editor;
 
@@ -282,11 +283,5 @@ internal static class ProjectDiagnosticsCLI
     private static string EscapeJson(string value) =>
         value.Replace("\\", "\\\\").Replace("\"", "\\\"");
 
-    private static string GetString(string[] args, string name, string fallback)
-    {
-        int index = Array.IndexOf(args, name);
-        return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
-    }
 
-    private static bool HasFlag(string[] args, string name) => Array.IndexOf(args, name) >= 0;
 }

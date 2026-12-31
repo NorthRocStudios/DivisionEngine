@@ -842,8 +842,11 @@ namespace DivisionEngine.Editor
         private void ShowTrackMenu(AnimationTrack track, Point point)
         {
             ContextMenu menu = EditorMenus.Create();
-            menu.Items.Add(EditorMenus.HeaderItem("Add Clip at Playhead", MaterialIconKind.MoviePlus,
-                () => AddClip(track, sequence!.Playhead, 2f)));
+            bool locked = track.Locked;
+            MenuItem addClipItem = EditorMenus.HeaderItem("Add Clip at Playhead", MaterialIconKind.MoviePlus,
+                () => AddClip(track, sequence!.Playhead, 2f));
+            addClipItem.IsEnabled = !locked;
+            menu.Items.Add(addClipItem);
 
             MenuItem propertyMenu = new()
             {
@@ -859,8 +862,10 @@ namespace DivisionEngine.Editor
             if (propertyMenu.Items.Count == 0)
                 propertyMenu.Items.Add(new MenuItem { Header = "No animatable components", IsEnabled = false });
             menu.Items.Add(propertyMenu);
-            menu.Items.Add(EditorMenus.HeaderItem("Key Existing Properties", MaterialIconKind.KeyPlus,
-                () => KeyTrackProperties(track)));
+            MenuItem keyItem = EditorMenus.HeaderItem("Key Existing Properties", MaterialIconKind.KeyPlus,
+                () => KeyTrackProperties(track));
+            keyItem.IsEnabled = !locked;
+            menu.Items.Add(keyItem);
             menu.Items.Add(EditorMenus.HeaderItem("Bind to Selected Entity", MaterialIconKind.Link,
                 () => BindTrackToSelectedEntity(track)));
             if (track.BoundEntityId != null)
@@ -880,13 +885,23 @@ namespace DivisionEngine.Editor
                 track.Locked ? MaterialIconKind.LockOpen : MaterialIconKind.Lock,
                 () => EditOnce(track.Locked ? "Unlock track" : "Lock track", () => track.Locked = !track.Locked)));
             menu.Items.Add(new Separator());
-            menu.Items.Add(EditorMenus.HeaderItem("Remove Track", MaterialIconKind.Delete,
-                () => EditOnce("Remove track", () =>
+            MenuItem removeItem = EditorMenus.HeaderItem("Remove Track", MaterialIconKind.Delete,
+                () =>
                 {
-                    sequence!.RemoveTrack(track);
-                    if (selectedTrackId == track.Id) selectedTrackId = null;
-                    selectedClipIds.Clear();
-                }), EditorColor.FromRGB((byte)220, (byte)120, (byte)110)));
+                    if (track.Locked)
+                    {
+                        StatusMessage?.Invoke("Track is locked.");
+                        return;
+                    }
+                    EditOnce("Remove track", () =>
+                    {
+                        sequence!.RemoveTrack(track);
+                        if (selectedTrackId == track.Id) selectedTrackId = null;
+                        selectedClipIds.Clear();
+                    });
+                }, EditorColor.FromRGB((byte)220, (byte)120, (byte)110));
+            removeItem.IsEnabled = !locked;
+            menu.Items.Add(removeItem);
             menu.Placement = PlacementMode.Pointer;
             menu.Open(this);
         }
@@ -917,13 +932,17 @@ namespace DivisionEngine.Editor
             if (track != null)
             {
                 float time = state.XToTime(point.X);
-                menu.Items.Add(EditorMenus.HeaderItem("Add Clip Here", MaterialIconKind.MoviePlus,
-                    () => AddClip(track, time, 2f)));
+                MenuItem addHereItem = EditorMenus.HeaderItem("Add Clip Here", MaterialIconKind.MoviePlus,
+                    () => AddClip(track, time, 2f));
+                addHereItem.IsEnabled = !track.Locked;
+                menu.Items.Add(addHereItem);
                 menu.Items.Add(new Separator());
                 if (track.BoundEntityId is uint)
                 {
-                    menu.Items.Add(EditorMenus.HeaderItem("Key Existing Properties", MaterialIconKind.KeyPlus,
-                        () => KeyTrackProperties(track)));
+                    MenuItem keyHereItem = EditorMenus.HeaderItem("Key Existing Properties", MaterialIconKind.KeyPlus,
+                        () => KeyTrackProperties(track));
+                    keyHereItem.IsEnabled = !track.Locked;
+                    menu.Items.Add(keyHereItem);
                 }
                 menu.Items.Add(new Separator());
             }
@@ -961,6 +980,7 @@ namespace DivisionEngine.Editor
                     string label = field.DisplayName;
                     MenuItem item = EditorMenus.HeaderItem(label, MaterialIconKind.Animation,
                         () => AddPropertyToClip(track, field));
+                    item.IsEnabled = !track.Locked;
                     group.Items.Add(item);
                 }
                 items.Add(group);
@@ -974,6 +994,11 @@ namespace DivisionEngine.Editor
         public void AddPropertyToClip(AnimationTrack track, AnimatableField field)
         {
             if (sequence == null) return;
+            if (track.Locked)
+            {
+                StatusMessage?.Invoke("Track is locked.");
+                return;
+            }
             World? targetWorld = world ?? AnimationWorkspace.ResolveWorld(sequence);
             if (targetWorld == null || track.BoundEntityId is not { } entityId) return;
             IComponent? component = targetWorld.GetComponent(entityId, field.ComponentType);
@@ -983,10 +1008,15 @@ namespace DivisionEngine.Editor
                 return;
             }
 
-            AnimationClip? clip = track.ClipAtTime(sequence.Playhead) ?? CreateClipAtPlayhead(track);
-            if (clip == null) return;
-
+            // Snapshot before the clip exists: otherwise undoing Animate Property would remove
+            // the property and keys but leave the auto-created clip behind on the track.
             BeginEdit();
+            AnimationClip? clip = track.ClipAtTime(sequence.Playhead) ?? CreateClipAtPlayhead(track);
+            if (clip == null)
+            {
+                EditSession?.Cancel();
+                return;
+            }
             AnimationProperty property = AnimationBinder.GetOrCreateProperty(clip, field);
             AnimationBinder.KeyField(clip, field, component, sequence.Playhead);
             CommitEdit($"Animate {field.DisplayName}");
@@ -1003,22 +1033,29 @@ namespace DivisionEngine.Editor
         public void KeyTrackProperties(AnimationTrack track)
         {
             if (sequence == null) return;
+            if (track.Locked)
+            {
+                StatusMessage?.Invoke("Track is locked.");
+                return;
+            }
             World? targetWorld = world ?? AnimationWorkspace.ResolveWorld(sequence);
             if (targetWorld == null || track.BoundEntityId is not { } entityId) return;
 
+            // Snapshot before creating the auto clip so undo removes the clip too.
+            BeginEdit();
             AnimationClip? clip = track.ClipAtTime(sequence.Playhead);
             if (clip == null)
             {
                 clip = CreateClipAtPlayhead(track);
                 if (clip == null)
                 {
+                    EditSession?.Cancel();
                     StatusMessage?.Invoke("No clip at the playhead to key into.");
                     return;
                 }
             }
 
             int keyed = 0;
-            BeginEdit();
             foreach (AnimationProperty property in clip.Properties)
             {
                 if (!AnimationBinder.TryGetComponent(targetWorld, entityId, property, out IComponent? component) ||

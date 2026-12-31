@@ -20,6 +20,8 @@ using DivisionEngine.Rendering;
 using DivisionEngine.Rendering.Ocean;
 using DivisionEngine.Serialization;
 using Environment = DivisionEngine.Components.Environment;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -38,14 +40,12 @@ namespace DivisionEngine.Editor
     {
         private static string _outDir = Path.Combine(
             System.Environment.CurrentDirectory, "artifacts", "ocean-fluid", "oceanfluidtest");
-        private static int _passed;
-        private static int _failed;
 
         public static bool Run(string[] args)
         {
-            _outDir = GetString(args, "--out-dir", _outDir);
-            _passed = 0;
-            _failed = 0;
+            CliArgs.Validate(args, new[] { "--out", "--out-dir", "--pipeline" });
+            CliChecks.Reset();
+            _outDir = GetOutputPath(args, _outDir);
             Directory.CreateDirectory(_outDir);
             Console.WriteLine($"oceanfluidtest: out={_outDir} (fast authoring/CLI checks; --pipeline adds GPU readbacks)");
             bool ok = true;
@@ -64,8 +64,8 @@ namespace DivisionEngine.Editor
                 // Never leak the per-invocation diagnostics static out of the test command.
                 RenderPipeline.OceanFluidDiagnostics = false;
             }
-            Console.WriteLine($"oceanfluidtest: {_passed} passed, {_failed} failed -> {(ok && _failed == 0 ? "PASS" : "FAIL")}");
-            DivisionCLI.SetExitCode(ok && _failed == 0 ? 0 : 1);
+            Console.WriteLine($"oceanfluidtest: {CliChecks.Passed} passed, {CliChecks.Failed} failed -> {(ok && CliChecks.Failed == 0 ? "PASS" : "FAIL")}");
+            DivisionCLI.SetExitCode(ok && CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
@@ -966,43 +966,44 @@ namespace DivisionEngine.Editor
             Check("CLI --ocean-wind-speed -1 is preserved (auto) and Auto resolves env windStrength .3 -> U10 10", windParseOk);
             ok &= windParseOk;
 
-            // Retired CLI flags give a targeted retirement error instead of silently running.
-            (string[] Args, string Fragment)[] retiredCases =
+            // Removed ocean flags are rejected by the allowlist as unknown flags.
+            string[][] retiredCases =
             [
-                (["--ocean-wave-source", "spectrum"], "wave source"),
-                (["--ocean-chop", "0.5"], "Seascape chop"),
-                (["--no-ocean-detail"], "detail normals"),
-                (["--ocean-gerstner0-amplitude", "0.5"], "Gerstner"),
-                (["--ocean-sim", "off"], "Airy"),
-                (["--ocean-foam-advect", "on"], "foam advection"),
-                (["--ocean-foam-state", "on"], "Ocean Foam State"),
-                (["--no-ocean-foam-state"], "disable foam with --ocean-foam 0"),
-                (["--ocean-foam-state-coverage", "0.45"], "use --ocean-foam-coverage"),
-                (["--ocean-foam-state-fade", "1.1"], "use --ocean-foam-fade"),
-                (["--ocean-foam-state-strength", "1.5"], "Crest Foam injection is fixed"),
-                (["--ocean-foam-state-flow=0.5"], "use --ocean-foam-drift"),
-                (["--ocean-foam-max-distance", "220"], "foam now renders at every distance"),
-                (["--ocean-shore-depth", "off"], "depth-tested water adoption is always on"),
-                (["--no-ocean-shore-depth"], "depth-tested water adoption is always on"),
-                (["--ocean-sss", "0"], "Subsurface Scattering"),
-                (["--ocean-horizon-blend", "0"], "Horizon Blend"),
-                (["--ocean-wave-shadow", "0.6"], "wave self-shadow"),
-                (["--ocean-water-optics", "1"], "Beer-Lambert water optics is always on"),
-                (["--ocean-water-deep-color", "0.1,0.2,0.3"], "use --ocean-deep-color"),
+                ["--ocean-wave-source", "spectrum"],
+                ["--ocean-chop", "0.5"],
+                ["--no-ocean-detail"],
+                ["--ocean-gerstner0-amplitude", "0.5"],
+                ["--ocean-sim", "off"],
+                ["--ocean-foam-advect", "on"],
+                ["--ocean-foam-state", "on"],
+                ["--no-ocean-foam-state"],
+                ["--ocean-foam-state-coverage", "0.45"],
+                ["--ocean-foam-state-fade", "1.1"],
+                ["--ocean-foam-state-strength", "1.5"],
+                ["--ocean-foam-state-flow=0.5"],
+                ["--ocean-foam-max-distance", "220"],
+                ["--ocean-shore-depth", "off"],
+                ["--no-ocean-shore-depth"],
+                ["--ocean-sss", "0"],
+                ["--ocean-horizon-blend", "0"],
+                ["--ocean-wave-shadow", "0.6"],
+                ["--ocean-water-optics", "1"],
+                ["--ocean-water-deep-color", "0.1,0.2,0.3"],
             ];
             bool retiredFlagsOk = true;
-            foreach ((string[] retiredArgs, string fragment) in retiredCases)
+            foreach (string[] retiredArgs in retiredCases)
             {
+                string flagName = retiredArgs[0].Split('=')[0];
                 string? message = ArgumentError(() => DivisionCLI.ApplyTestRenderOptions(retiredArgs));
                 if (message is null ||
-                    !message.Contains("was retired", StringComparison.Ordinal) ||
-                    !message.Contains(fragment, StringComparison.OrdinalIgnoreCase))
+                    !message.Contains("Unknown ocean flag", StringComparison.Ordinal) ||
+                    !message.Contains(flagName, StringComparison.Ordinal))
                 {
-                    Console.WriteLine($"        retired flag {string.Join(' ', retiredArgs)}: got {(message is null ? "<no exception>" : "'" + message + "'")}");
+                    Console.WriteLine($"        removed flag {string.Join(' ', retiredArgs)}: got {(message is null ? "<no exception>" : "'" + message + "'")}");
                     retiredFlagsOk = false;
                 }
             }
-            Check("retired ocean flags throw targeted retirement errors (wave source, chop, detail, Gerstner, sim, advection, foam state/fade/flow/max-distance, shore depth, SSS, horizon, wave shadow, water optics/deep colour)", retiredFlagsOk);
+            Check("removed ocean flags are rejected as unknown ocean flags", retiredFlagsOk);
             ok &= retiredFlagsOk;
 
             return ok;
@@ -1808,18 +1809,7 @@ namespace DivisionEngine.Editor
 
         private static float Luminance(float4 color) => (color.x + color.y + color.z) / 3f;
 
-        private static void Check(string name, bool passed)
-        {
-            if (passed) _passed++; else _failed++;
-            Console.WriteLine(passed ? $"  PASS  {name}" : $"  FAIL  {name}");
-        }
 
-        private static string GetString(string[] args, string name, string fallback)
-        {
-            int index = Array.IndexOf(args, name);
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
-        }
 
-        private static bool HasFlag(string[] args, string name) => Array.IndexOf(args, name) >= 0;
     }
 }

@@ -565,10 +565,15 @@ public partial class PropertiesWindow : EditorWindow
             case PropertiesLockKind.Entity:
             {
                 uint entityId = viewModel.LockedEntityId;
-                // A lock restored from a layout predates world-aware locks; adopt the world
-                // that resolves the target so later activation changes cannot retarget it.
-                World? world = viewModel.LockedEntityWorld ?? WorldManager.CurrentWorld;
-                if (world != null && world.EntityExists(entityId))
+                // A lock restored from a layout that predates world-aware locks has no pinned
+                // world; adopt the active world so later activation changes cannot retarget
+                // it. A lock that names its world keeps it, so a world that is no longer
+                // loaded reports a missing target instead of landing on another world's
+                // same-ID entity.
+                World? world = viewModel.LockedEntityWorld;
+                if (world == null && !viewModel.LockWorldPinned)
+                    world = WorldManager.CurrentWorld;
+                if (world != null && WorldManager.IsWorldLoaded(world) && world.EntityExists(entityId))
                 {
                     viewModel.SetLockedEntityWorld(world);
                     string name = world.TryGetEntityName(entityId);
@@ -952,6 +957,26 @@ public partial class PropertiesWindow : EditorWindow
         }
     }
 
+    /// <summary>
+    /// Rebuilds every loaded locked Properties window from its pinned target. Undo/redo and
+    /// world rebuilds can change a locked target even when the global selection points
+    /// elsewhere, so the editor refresh calls this alongside the unlocked window refresh.
+    /// </summary>
+    public static void RefreshLockedWindows()
+    {
+        ValidatePropertiesWindows();
+        foreach (PropertiesWindow? window in currentWindows.ToArray())
+        {
+            if (window == null || !window.IsLocked) continue;
+
+            PropertiesWindow target = window;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (target.IsLoaded && target.IsLocked) target.ShowLockedTarget();
+            });
+        }
+    }
+
     private static void ValidatePropertiesWindows()
     {
         foreach (PropertiesWindow? window in currentWindows.ToArray())
@@ -990,8 +1015,14 @@ public partial class PropertiesWindow : EditorWindow
             if (viewModel.LockedEntityWorld is { } lockedWorld && !ReferenceEquals(lockedWorld, world))
                 return false;
 
-            // A lock restored from a layout may not know its world yet; adopt the resolved one.
-            if (viewModel.LockedEntityWorld == null) viewModel.SetLockedEntityWorld(world);
+            if (viewModel.LockedEntityWorld == null)
+            {
+                // A layout that predates world-aware locks may not know its world yet; adopt
+                // the resolved one. A lock that named a world which failed to resolve must not
+                // adopt the active world: that is how it used to land on the wrong object.
+                if (viewModel.LockWorldPinned) return false;
+                viewModel.SetLockedEntityWorld(world);
+            }
         }
 
         StopRenderInfoRefresh();
@@ -1579,9 +1610,6 @@ public partial class PropertiesWindow : EditorWindow
         foreach (var (entityId, env) in W.QueryData<Environment>())
             CreateComponentEditor(environmentPanel, world, typeof(Environment), env, entityId, 
                 CardTitleFor("Environment", entityId), allowRemove: false);
-        foreach (var (entityId, fog) in W.QueryData<VolumetricFog>())
-            CreateComponentEditor(environmentPanel, world, typeof(VolumetricFog), fog, entityId, 
-                CardTitleFor("Volumetric Fog", entityId), allowRemove: false);
         foreach (var (entityId, sun) in W.QueryData<DirectionalLight>())
             CreateComponentEditor(environmentPanel, world, typeof(DirectionalLight), sun, entityId, 
                 CardTitleFor("Directional Light", entityId), allowRemove: false);
@@ -2018,6 +2046,13 @@ public partial class PropertiesWindow : EditorWindow
                 return;
             if (viewModel.LockedEntityWorld is { } lockedWorld && !ReferenceEquals(lockedWorld, world))
                 return;
+            if (displayedEntityWorld != null && !ReferenceEquals(displayedEntityWorld, world))
+                return;
+            if (viewModel.LockedEntityWorld == null)
+            {
+                if (viewModel.LockWorldPinned) return;
+                viewModel.SetLockedEntityWorld(world);
+            }
         }
         else if (!ReferenceEquals(world, displayedEntityWorld))
         {
@@ -3606,14 +3641,10 @@ public partial class PropertiesWindow : EditorWindow
             TextureSystem.MarkDirty();
         }
 
-        const string samplingKey = "Sampling";
-        const string texTypeKey = "TextureType";
         const string maxMipKey = "MaxMipmap";
         const string layoutKey = "CubemapLayout";
 
         // Read current values (or defaults)
-        string? currentSampling = metadata.CustomProperties.TryGetValue(samplingKey, out object? sObj) ? sObj.ToString() : "Bilinear";
-        string? currentTexType = metadata.CustomProperties.TryGetValue(texTypeKey, out object? tObj) ? tObj.ToString() : "Texture2D";
         int currentMaxMip = metadata.CustomProperties.TryGetValue(maxMipKey, out object? mObj) && int.TryParse(mObj.ToString(), out int m) ? m : 4;
         string? currentLayout = metadata.CustomProperties.TryGetValue(layoutKey, out object? lObj) ? lObj.ToString() : "None";
 
@@ -3626,47 +3657,7 @@ public partial class PropertiesWindow : EditorWindow
 
         StackPanel settingsPanel = new() { Margin = new Thickness(0, 0, 0, 8) };
 
-        // Sampling
-        DockPanel samplingRow = new() { Classes = { "props-row" } };
-        TextBlock samplingLabel = new() { Text = "Sampling:", Classes = { "props-row-label" } };
-        ComboBox samplingCombo = new()
-        {
-            ItemsSource = new[] { "Point", "Bilinear" },
-            SelectedItem = currentSampling,
-            Classes = { "field-editor" },
-            MinWidth = 100
-        };
-        samplingCombo.SelectionChanged += (_, _) =>
-        {
-            metadata.CustomProperties[samplingKey] = samplingCombo.SelectedItem?.ToString() ?? "Bilinear";
-            ReimportTexture();
-        };
-        DockPanel.SetDock(samplingLabel, Dock.Left);
-        samplingRow.Children.Add(samplingLabel);
-        samplingRow.Children.Add(samplingCombo);
-        settingsPanel.Children.Add(samplingRow);
-
-        // Texture type
-        DockPanel texTypeRow = new() { Classes = { "props-row" } };
-        TextBlock texTypeLabel = new() { Text = "Texture Type:", Classes = { "props-row-label" } };
-        ComboBox texTypeCombo = new()
-        {
-            ItemsSource = new[] { "Texture2D", "Texture3D", "Cubemap" },
-            SelectedItem = currentTexType,
-            Classes = { "field-editor" },
-            MinWidth = 100
-        };
-        texTypeCombo.SelectionChanged += (_, _) =>
-        {
-            metadata.CustomProperties[texTypeKey] = texTypeCombo.SelectedItem?.ToString() ?? "Texture2D";
-            ReimportTexture();
-        };
-        DockPanel.SetDock(texTypeLabel, Dock.Left);
-        texTypeRow.Children.Add(texTypeLabel);
-        texTypeRow.Children.Add(texTypeCombo);
-        settingsPanel.Children.Add(texTypeRow);
-
-        // Cubemap layout
+        // Cubemap layout. A non-None layout forces MaxMipmap to 1 on load (see TextureAsset).
         DockPanel layoutRow = new() { Classes = { "props-row" } };
         TextBlock layoutLabel = new() { Text = "Cubemap Layout:", Classes = { "props-row-label" } };
         ComboBox layoutCombo = new()
@@ -3685,22 +3676,6 @@ public partial class PropertiesWindow : EditorWindow
         layoutRow.Children.Add(layoutLabel);
         layoutRow.Children.Add(layoutCombo);
         settingsPanel.Children.Add(layoutRow);
-
-        // Initially set visibility
-        layoutRow.IsVisible = (texTypeCombo.SelectedItem?.ToString() == "Cubemap");
-
-        // Toggle visibility when texture type changes
-        texTypeCombo.SelectionChanged += (_, _) =>
-        {
-            bool isCubemap = (texTypeCombo.SelectedItem?.ToString() == "Cubemap");
-            layoutRow.IsVisible = isCubemap;
-            if (!isCubemap)
-            {
-                metadata.CustomProperties[layoutKey] = "None";
-                layoutCombo.SelectedItem = "None";
-                ReimportTexture();
-            }
-        };
 
         // Max mipmap
         DockPanel mipRow = new() { Classes = { "props-row" } };

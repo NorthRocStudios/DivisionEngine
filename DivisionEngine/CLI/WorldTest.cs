@@ -18,6 +18,7 @@ using DivisionEngine.Components.Lights;
 using DivisionEngine.Projects;
 using DivisionEngine.Projects.Assets;
 using DivisionEngine.Projects.Scripting;
+using DivisionEngine.Rendering.Atmosphere;
 using DivisionEngine.Serialization;
 using Material.Icons.Avalonia;
 using System;
@@ -27,6 +28,8 @@ using System.Linq;
 using System.Threading;
 using Environment = System.Environment;
 using Transform = DivisionEngine.Components.Transform;
+using static DivisionEngine.Editor.CliArgs;
+using static DivisionEngine.Editor.CliChecks;
 
 namespace DivisionEngine.Editor
 {
@@ -37,9 +40,6 @@ namespace DivisionEngine.Editor
     /// </summary>
     internal static class WorldTest
     {
-        private static int passed;
-        private static int failed;
-        private static int skipped;
 
         private static string testRoot = string.Empty;
         private static string projectDirectory = string.Empty;
@@ -49,11 +49,10 @@ namespace DivisionEngine.Editor
         /// <summary>Runs every world-asset check. Exits 1 when any check fails.</summary>
         public static bool Run(string[] args)
         {
+            CliArgs.Validate(args, new[] { "--ui", "--out" });
+            CliChecks.Reset();
             Console.WriteLine("divisioncli worldtest: world assets and World window checks");
 
-            passed = 0;
-            failed = 0;
-            skipped = 0;
 
             renderWindow = HasFlag(args, "--ui");
             artifactDirectory = GetString(args, "--out",
@@ -93,6 +92,7 @@ namespace DivisionEngine.Editor
                     Skip("the world window lists the world, its entities and its save state",
                         "pass --ui to render the window offscreen");
 
+                Check("current-format worlds keep removed ocean/fluid cards removed", CurrentFormatSkipsRemovedCards);
                 Check("creating a project saves its default world as an asset", NewProjectSavesDefaultWorld);
             }
             finally
@@ -101,10 +101,10 @@ namespace DivisionEngine.Editor
             }
 
             Console.WriteLine();
-            Console.WriteLine($"{{\"checks\":{passed + failed},\"passed\":{passed},\"failed\":{failed},\"skipped\":{skipped}}}");
-            Console.WriteLine(failed == 0 ? "worldtest: PASS" : "worldtest: FAIL");
+            Console.WriteLine(CliChecks.Json(includeSkipped: true));
+            Console.WriteLine(CliChecks.Failed == 0 ? "worldtest: PASS" : "worldtest: FAIL");
 
-            DivisionCLI.SetExitCode(failed == 0 ? 0 : 1);
+            DivisionCLI.SetExitCode(CliChecks.Failed == 0 ? 0 : 1);
             return true;
         }
 
@@ -132,6 +132,10 @@ namespace DivisionEngine.Editor
             string expectedRelative = Path.Combine("Assets", "Worlds", "default.wld");
             string expectedFull = Path.Combine(projectDirectory, expectedRelative);
             AssetMetadata? metadata = AssetDatabase.GetAssetMetadataByPath(expectedRelative);
+            WorldData? savedWorld = File.Exists(expectedFull)
+                ? Deserialize.Default<WorldData>(File.ReadAllText(expectedFull)) : null;
+            DivisionProject? savedProject = Deserialize.Default<DivisionProject>(
+                File.ReadAllText(Path.Combine(projectDirectory, "WorldTest.divp")));
 
             return saved
                 && File.Exists(expectedFull)
@@ -140,7 +144,9 @@ namespace DivisionEngine.Editor
                 && !string.IsNullOrEmpty(metadata.ID)
                 && world.File?.RelativePath == expectedRelative
                 && world.File?.AssetId == metadata.ID
-                && ProjectManager.CurrentProjectData?.ActiveWorld == expectedRelative;
+                && ProjectManager.CurrentProjectData?.ActiveWorld == expectedRelative
+                && savedWorld?.FormatVersion == WorldData.CurrentFormatVersion
+                && savedProject?.FormatVersion == DivisionProject.CurrentFormatVersion;
         }
 
         private static bool SavedWorldIsClean() =>
@@ -210,16 +216,26 @@ namespace DivisionEngine.Editor
 
         private static bool LegacyWorldMigrates()
         {
-            // Build a project the way older builds wrote it: one world next to the .divp.
+            // Build a project the way older builds wrote it: no FormatVersion, one world
+            // next to the .divp, Environment without the newer settings components, and a
+            // CloudSettings save from before cloudProfileVersion existed.
             string legacyDirectory = Path.Combine(testRoot, "LegacyProject");
             Directory.CreateDirectory(Path.Combine(legacyDirectory, "Assets"));
             File.WriteAllText(Path.Combine(legacyDirectory, "LegacyProject.divp"),
-                Serialize.Default(new DivisionProject("LegacyProject")));
+                Serialize.Default(new DivisionProject("LegacyProject") { FormatVersion = 0 }));
 
             World legacy = new("default");
             uint marker = legacy.CreateEntity("FromLegacy");
+            uint environment = legacy.CreateEntity("Environment");
+            legacy.AddComponent(environment, new DivisionEngine.Components.Environment());
+            legacy.AddComponent(environment, new CloudSettings { cloudsEnabled = false });
+            WorldData legacyData = new(legacy) { FormatVersion = 0 };
+            ComponentData? cloudData = legacyData.Entities
+                .SelectMany(entity => entity.Components)
+                .FirstOrDefault(component => component.TypeName == typeof(CloudSettings).FullName);
+            cloudData?.Properties.Remove(nameof(CloudSettings.cloudProfileVersion));
             File.WriteAllText(Path.Combine(legacyDirectory, "default.wld"),
-                Serialize.Default(new WorldData(legacy)));
+                Serialize.Default(legacyData));
 
             if (!ProjectManager.LoadProject(legacyDirectory)) return false;
             if (!WaitForScriptsToLoad()) return false;
@@ -229,6 +245,22 @@ namespace DivisionEngine.Editor
             string expectedFull = Path.Combine(legacyDirectory, expectedRelative);
             AssetMetadata? metadata = AssetDatabase.GetAssetMetadataByPath(expectedRelative);
             World? world = WorldManager.CurrentWorld;
+            bool oldCardsDefaultOff = world != null
+                && world.QueryData<OceanSettings>().Any(pair => !pair.Item2.oceanEnabled)
+                && world.QueryData<FluidSettings>().Any(pair => !pair.Item2.fluidEnabled);
+            bool cloudMigrated = world != null
+                && world.QueryData<CloudSettings>().Any(pair =>
+                    pair.Item2.cloudProfileVersion == CloudKindProfiles.CurrentVersion &&
+                    MathF.Abs(pair.Item2.cloud1Warp - 0.05f) < 1e-4f);
+            bool cleanAfterLoad = world != null && !WorldStore.HasUnsavedChanges(world);
+
+            // A clean world is not rewritten by SaveCurrentProject, so force the world write
+            // to verify the migrated data is persisted with the current format version.
+            bool forcedWorldSave = world != null && WorldStore.Save(world);
+            bool saved = ProjectManager.SaveCurrentProject();
+            DivisionProject? savedProject = Deserialize.Default<DivisionProject>(
+                File.ReadAllText(Path.Combine(legacyDirectory, "LegacyProject.divp")));
+            WorldData? savedWorld = Deserialize.Default<WorldData>(File.ReadAllText(expectedFull));
 
             return world != null
                 && File.Exists(expectedFull)
@@ -236,7 +268,41 @@ namespace DivisionEngine.Editor
                 && metadata?.Type == AssetType.World
                 && world.EntityExists(marker)
                 && world.GetComponent<Name>(marker)?.name == "FromLegacy"
-                && !WorldStore.HasUnsavedChanges(world);
+                && oldCardsDefaultOff
+                && cloudMigrated
+                && cleanAfterLoad
+                && forcedWorldSave
+                && saved
+                && savedProject?.FormatVersion == DivisionProject.CurrentFormatVersion
+                && savedWorld?.FormatVersion == WorldData.CurrentFormatVersion;
+        }
+
+        private static bool CurrentFormatSkipsRemovedCards()
+        {
+            // A current-format world with no OceanSettings/FluidSettings must keep those
+            // components removed (only old-format worlds get the cards added).
+            string currentDirectory = Path.Combine(testRoot, "CurrentProject");
+            Directory.CreateDirectory(Path.Combine(currentDirectory, "Assets", "Worlds"));
+            File.WriteAllText(Path.Combine(currentDirectory, "CurrentProject.divp"),
+                Serialize.Default(new DivisionProject("CurrentProject")));
+
+            World source = new("default");
+            uint environment = source.CreateEntity("Environment");
+            source.AddComponent(environment, new DivisionEngine.Components.Environment());
+            File.WriteAllText(Path.Combine(currentDirectory, "Assets", "Worlds", "default.wld"),
+                Serialize.Default(new WorldData(source)));
+
+            if (!ProjectManager.LoadProject(currentDirectory)) return false;
+            if (!WaitForScriptsToLoad()) return false;
+            AssetDatabase.StopFileWatcher();
+
+            World? world = WorldManager.CurrentWorld;
+            return world != null
+                && !world.QueryData<OceanSettings>().Any()
+                && !world.QueryData<FluidSettings>().Any()
+                && !world.QueryData<CloudSettings>().Any()
+                && !WorldStore.HasUnsavedChanges(world)
+                && ProjectManager.CurrentProjectData?.FormatVersion == DivisionProject.CurrentFormatVersion;
         }
 
         private static bool WorldAssetRenameFollows()
@@ -395,6 +461,10 @@ namespace DivisionEngine.Editor
             string relative = Path.Combine("Assets", "Worlds", "default.wld");
             AssetMetadata? metadata = AssetDatabase.GetAssetMetadataByPath(relative);
             World? current = WorldManager.CurrentWorld;
+            DivisionProject? savedProject = Deserialize.Default<DivisionProject>(
+                File.ReadAllText(Path.Combine(freshDirectory, "FreshProject.divp")));
+            WorldData? savedWorld = Deserialize.Default<WorldData>(
+                File.ReadAllText(Path.Combine(freshDirectory, relative)));
 
             return ReferenceEquals(current, world)
                 && File.Exists(Path.Combine(freshDirectory, relative))
@@ -402,7 +472,10 @@ namespace DivisionEngine.Editor
                 && current.File?.RelativePath == relative
                 && current.File?.AssetId == metadata?.ID
                 && ProjectManager.CurrentProjectData?.ActiveWorld == relative
-                && !WorldStore.HasUnsavedChanges(current);
+                && !WorldStore.HasUnsavedChanges(current)
+                && savedProject?.FormatVersion == DivisionProject.CurrentFormatVersion
+                && savedWorld?.FormatVersion == WorldData.CurrentFormatVersion
+                && new CloudSettings().cloudProfileVersion == CloudKindProfiles.CurrentVersion;
         }
 
         private static bool WorldWindowChrome()
@@ -662,33 +735,7 @@ namespace DivisionEngine.Editor
 
         #region helpers
 
-        private static void Check(string name, Func<bool> check)
-        {
-            try
-            {
-                if (check())
-                {
-                    passed++;
-                    Console.WriteLine($"  PASS  {name}");
-                }
-                else
-                {
-                    failed++;
-                    Console.WriteLine($"  FAIL  {name}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"  FAIL  {name} ({ex.GetType().Name}: {ex.Message})");
-            }
-        }
 
-        private static void Skip(string name, string reason)
-        {
-            skipped++;
-            Console.WriteLine($"  SKIP  {name} ({reason})");
-        }
 
         private static bool Fail(string detail)
         {
@@ -721,14 +768,7 @@ namespace DivisionEngine.Editor
             }
         }
 
-        private static bool HasFlag(string[] args, string flag) =>
-            args.Any(arg => string.Equals(arg, flag, StringComparison.OrdinalIgnoreCase));
 
-        private static string GetString(string[] args, string option, string fallback)
-        {
-            int index = Array.FindIndex(args, arg => string.Equals(arg, option, StringComparison.OrdinalIgnoreCase));
-            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
-        }
 
         private static Window ShowOffscreenWindow(Control content, double width, double height)
         {

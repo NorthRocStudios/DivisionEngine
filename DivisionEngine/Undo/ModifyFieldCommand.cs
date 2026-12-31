@@ -71,6 +71,11 @@ namespace DivisionEngine.Editor.Undo
             // A command with companion fields must stay a complete snapshot: merging a later
             // edit would keep the first command's companions and lose the intermediate state.
             if (companions != null || next.companions != null) return false;
+            // Entity IDs are world-local: an edit to entity 1 in world B must never fold into
+            // an edit to entity 1 in world A, or undo would restore B's value in A and lose
+            // B's change entirely. Only consecutive edits of the same object in the same world
+            // are one gesture.
+            if (!ReferenceEquals(targetWorld, next.targetWorld)) return false;
             if (next.entityId != entityId) return false;
             if (next.componentType != componentType) return false;
             if (!string.Equals(next.fieldName, fieldName, StringComparison.Ordinal)) return false;

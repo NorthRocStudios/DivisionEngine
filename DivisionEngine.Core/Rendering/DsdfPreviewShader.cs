@@ -56,10 +56,10 @@ namespace DivisionEngine.Rendering
         public float Metallic;
         /// <summary>Roughness.</summary>
         public float Roughness;
+        /// <summary>Multiplier on <see cref="Emission"/>; 0 disables emission.</summary>
+        public float EmissionStrength;
         /// <summary>Alignment padding.</summary>
         public int Pad0;
-        /// <summary>Alignment padding.</summary>
-        public int Pad1;
     }
 
     /// <summary>
@@ -148,8 +148,8 @@ namespace DivisionEngine.Rendering
                 float4 Emission;
                 float Metallic;
                 float Roughness;
+                float EmissionStrength;
                 int Pad0;
-                int Pad1;
             };
 
             cbuffer DivisionParams : register(b0)
@@ -549,7 +549,10 @@ namespace DivisionEngine.Rendering
                         float2 a = stack[sp - 1];
                         float2 b = stack[sp];
                         float d = op == 0x0205 ? max(a.x, b.x) : smax(a.x, b.x, node.Parameters.x);
-                        stack[sp - 1] = float2(d, a.y);
+                        // SPEC section 5.4: hard intersection inherits the max-winning
+                        // material (ties keep A); smooth intersection stays on A.
+                        float m = op == 0x0205 && b.x > a.x ? b.y : a.y;
+                        stack[sp - 1] = float2(d, m);
                     }
                     else if (op == 0x0301)
                     {
@@ -623,7 +626,7 @@ namespace DivisionEngine.Rendering
                     albedo = material.BaseColor.rgb;
                     metallic = saturate(material.Metallic);
                     roughness = clamp(material.Roughness, 0.035f, 1.0f);
-                    emission = material.Emission.rgb;
+                    emission = material.Emission.rgb * material.EmissionStrength;
                 }
 
                 float3 view = normalize(-direction);
@@ -656,7 +659,7 @@ namespace DivisionEngine.Rendering
                 float3 fresnelAmbient = Fresnel(f0, nDotV);
                 float3 ambientSpecular = environment * fresnelAmbient * (0.35f + 0.65f * (1.0f - roughness));
 
-                float3 color = direct + ambientDiffuse + ambientSpecular + emission * 1.6f;
+                float3 color = direct + ambientDiffuse + ambientSpecular + emission;
                 return float4(toneMap(color.x), toneMap(color.y), toneMap(color.z), 1.0f);
             }
 
