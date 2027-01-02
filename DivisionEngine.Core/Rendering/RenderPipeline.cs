@@ -2144,7 +2144,8 @@ namespace DivisionEngine.Rendering
         /// use.
         /// </summary>
         private static int[] BuildSdfRequiredKernelIndices(DivisionShader shader, bool ctssEnabled,
-            bool runReflection, bool runRefraction, bool debugKernelNeeded, bool oceanContact)
+            bool runReflection, bool runRefraction, bool debugKernelNeeded, bool oceanContact,
+            bool oceanCoast)
         {
             List<int> kernels = [];
 
@@ -2164,6 +2165,10 @@ namespace DivisionEngine.Rendering
             // the same batch as the primary roots so the first ocean frame does not stall on a
             // lazy compile after the heavy primary kernels have already finished.
             if (oceanContact) Add("ExecuteOceanProximity");
+            // The SDF coastline wave field shares the same evaluator and is dispatched before
+            // the ocean pass; prepare it with the primary roots so the first ocean frame does
+            // not stall on a lazy compile.
+            if (oceanCoast) Add("ExecuteOceanCoastProximity");
             return [.. kernels];
         }
 
@@ -3481,10 +3486,14 @@ namespace DivisionEngine.Rendering
                 // renders wait. A feature enabled after startup (debug view, CTSS, a
                 // reflection object) starts a follow-up batch on the first frame that needs
                 // it; a dispatch that races these gates still auto-ensures its kernel.
-                bool oceanContactActive = GetActiveOceanSettings() is { oceanEnabled: true, oceanShoreFoam: > 0f };
+                Components.OceanSettings? oceanForKernels = GetActiveOceanSettings();
+                bool oceanContactActive = oceanForKernels is { oceanEnabled: true, oceanShoreFoam: > 0f };
+                bool oceanCoastActive = oceanForKernels is
+                    { oceanEnabled: true, oceanCoastWaveStrength: > 0f, oceanCoastWaveReachM: > 0f }
+                    && objectRefs is { Length: > 0 };
                 int[] requiredSdfKernels = BuildSdfRequiredKernelIndices(
                     sdfShader, ctssEnabled, runReflection, runRefraction, debugKernelNeeded,
-                    oceanContactActive);
+                    oceanContactActive, oceanCoastActive);
                 bool sdfStatesReady = EnsurePipelineStatesReady(
                     typeof(SDFShader3D), sdfShader, requiredSdfKernels);
                 if (!heavyShadersReady || !sdfStatesReady) return;
@@ -5742,8 +5751,10 @@ namespace DivisionEngine.Rendering
         public const int SlotOceanShore = 43;
         /// <summary>Query slot for the pre-water geometry wet band pass.</summary>
         public const int SlotOceanWetBand = 44;
+        /// <summary>Query slot for the world-space SDF coastline field kernel (ocean coast wave-height response).</summary>
+        public const int SlotSdfOceanCoastField = 45;
         /// <summary>Number of kernel slots reserved per frame.</summary>
-        public const int SlotCount = 45;
+        public const int SlotCount = 46;
         /// <summary>Number of timestamp queries reserved per frame (two per slot).</summary>
         public const int QueriesPerFrame = SlotCount * 2;
 
@@ -5770,6 +5781,8 @@ namespace DivisionEngine.Rendering
             "OceanFluid.Sim", "OceanFluid.Sdf", "OceanFluid.Feedback", "OceanFluid.Render",
             // Appended SDF ocean contact / wet-band block.
             "SDF.OceanProximity", "Ocean.Shore", "Ocean.WetBand",
+            // Appended SDF coastline wave field (before the ocean wet band).
+            "SDF.OceanCoastField",
         ];
 
         /// <summary>Display names for the fixed GPU timing slots, in slot order.</summary>

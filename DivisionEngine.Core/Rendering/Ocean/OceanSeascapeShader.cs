@@ -111,6 +111,21 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>World-Y datum of mean sea level, metres.</summary>
         public float oceanLevel;
 
+        /// <summary>1 when the world-space SDF coastline field was written this frame for the coast wave curve.</summary>
+        public int oceanCoastWaveActive;
+
+        /// <summary>Strength 0..1 of the SDF coastline wave-height curve (0 = legacy depth damping fallback).</summary>
+        public float oceanCoastWaveStrength;
+
+        /// <summary>SDF distance in metres where the coast curve reaches x = 1 (full wave height).</summary>
+        public float oceanCoastWaveReachM;
+
+        /// <summary>World XZ minimum corner of the SDF coast field (metres).</summary>
+        public float2 oceanCoastFieldOrigin;
+
+        /// <summary>World-space side length of the SDF coast field in metres.</summary>
+        public float oceanCoastFieldDomainM;
+
         /// <summary>Crest reference amplitude in metres (0.6 * waveScale * Hs/1.2 * autoScale), used by the foam/SSS/trough height gates.</summary>
         public float oceanSeaAmp0;
 
@@ -124,7 +139,8 @@ namespace DivisionEngine.Rendering.Ocean
         /// 10 underwater transport (TIR/Fresnel reflection hit valid, reflection path/64 m, Snell flag);
         /// 11 F3 wave visibility (waveSunVis, skyVis, normalized sun-horizon elevation/1.5708 rad;
         /// 0 when F3 is off: Wave Shadows off, sun elevation >=15 deg, Low tier, or sun at/below the
-        /// horizon). F3 is grazing-only: full <=7 deg, off at >=15 deg (reads 1,1,0).</summary>
+        /// horizon). F3 is grazing-only: full <=7 deg, off at >=15 deg (reads 1,1,0).
+        /// 14 SDF coast wave response: applied height multiplier, normalized coast distance, field valid.</summary>
         public int oceanDebug;
 
         /// <summary>Quality tier: 0 = Low (cheaper trace: c0+c1 only, lower step budget), 1 = Medium, 2 = High.</summary>
@@ -622,6 +638,17 @@ namespace DivisionEngine.Rendering.Ocean
         [ShaderResource] public Texture2D<float4> oceanProximity;
 
         /// <summary>
+        /// World-space SDF coastline distance field: x = nearest unsigned SDF distance at mean
+        /// sea level (capped at reach), y = closest object type, z = index, w = valid. Written
+        /// by SDFShader3D.ExecuteOceanCoastProximity before the wet band and sampled by the wave
+        /// field at world XZ through the editable coastline wave-height curve.
+        /// </summary>
+        [ShaderResource] public Texture2D<float4> oceanCoastField;
+
+        /// <summary>256x1 baked SDF coastline wave-height curve: x = normalized coast distance, y = height multiplier 0..1.</summary>
+        [ShaderResource] public Texture2D<float4> oceanCoastWaveCurve;
+
+        /// <summary>
         /// Unified foam source bundle written by Execute and read by ExecuteShore (RGBA32F, packed
         /// into two targets because one 2D target carries four floats). The shore kernel merges
         /// the SDF contact source into this bundle and runs the one foam evaluator (lace, erosion,
@@ -646,6 +673,24 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Same sky-view calibration the SDF uses (AtmosphereSkyCalibration = 0.12).</summary>
         private const float SeaSkyCalibration = 0.12f;
 
+        /// <summary>Sample count in the baked coastline wave-height curve LUT (must match the host).</summary>
+        private const int SeaCoastWaveLutSize = 256;
+
+        /// <summary>
+        /// Minimum normal-only micro-detail weight retained at full coast attenuation. Sheltered
+        /// water loses long swell and steepness first but keeps wind ripples and surface texture
+        /// (real lee water is calmer, not a dead mirror): detail weight = lerp(this, 1, coast).
+        /// </summary>
+        private const float SeaCoastDetailMinRetention = 0.45f;
+
+        /// <summary>
+        /// Minimum weight retained by the c2 ripple geometry/normal band at full coast
+        /// attenuation. The c0/c1 swell and wind-sea bands take the full curve; short c2
+        /// ripples stay relatively stronger so the inner surf keeps texture while its height
+        /// envelope is lowered (the reference photos show ripple detail surviving in lee).
+        /// </summary>
+        private const float SeaCoastRippleMinRetention = 0.65f;
+
         /// <summary>Absolute trace tolerance in metres.</summary>
         private const float SeaHitTolAbs = 0.002f;
 
@@ -661,9 +706,6 @@ namespace DivisionEngine.Rendering.Ocean
         /// at the 1.2 m default); rays steeper than this are unchanged.
         /// </summary>
         private const float SeaShoreFadeMinSlope = 0.05f;
-
-        /// <summary>Hard cap on ray length, metres (the sea is finite before the far plane).</summary>
-        private const float SeaMaxTraceDistance = 8000f;
 
         /// <summary>Radiometric radiance factor crossing air→water: (n_w/n_a)^2 = 1.333^2 = 1.776889.</summary>
         private const float SeaAirToWaterRadiance = 1.333f * 1.333f;
@@ -1171,8 +1213,8 @@ namespace DivisionEngine.Rendering.Ocean
         private float SampleShallowDepth(float2 worldXZ, out float shoreElev)
         {
             shoreElev = 1e30f;
-            if (oceanTerrainPresent == 0 || oceanShallowWaveAttenuation <= 0f ||
-                oceanShallowsMaxDepthM <= 0f)
+            if (oceanTerrainPresent == 0 || (!CoastWaveResponseActive() &&
+                (oceanShallowWaveAttenuation <= 0f || oceanShallowsMaxDepthM <= 0f)))
                 return 1e30f;
             int found = 0;
             float seabedY = SampleSeabedWorldY(worldXZ, out found);
@@ -1201,6 +1243,89 @@ namespace DivisionEngine.Rendering.Ocean
         }
 
         /// <summary>
+        /// Samples the SDF coastline wave-height curve LUT at a normalized distance 0..1. The
+        /// LUT is 256 RGBA32F texels baked from OceanSettings.oceanCoastWaveCurve on the host;
+        /// the result is clamped to 0..1 so the wave trace bracket stays conservative.
+        /// </summary>
+        private float LookupCoastWaveCurve(float normalizedDistance)
+        {
+            float position = math.saturate(normalizedDistance) * (SeaCoastWaveLutSize - 1);
+            int low = (int)math.floor(position);
+            int high = math.min(low + 1, SeaCoastWaveLutSize - 1);
+            float fraction = position - (float)low;
+            float4 lo = oceanCoastWaveCurve.Load(new int2(low, 0));
+            float4 hi = oceanCoastWaveCurve.Load(new int2(high, 0));
+            return math.saturate(math.lerp(lo.x, hi.x, fraction));
+        }
+
+        /// <summary>
+        /// SDF coastline wave-height response at a world XZ. The world-space coast field stores
+        /// the nearest unsigned SDF distance at mean sea level (terrain, primitives and DSDF);
+        /// x = distance / reach is resolved through the editable curve and blended by strength.
+        /// Outside the camera-following field, or on an invalid texel, the curve's x = 1 value
+        /// is used so the field edge has no attenuation step; near the field edge the in-field
+        /// response feathers toward that same endpoint. Returns 1 when the coast feature is off,
+        /// letting the legacy terrain-depth shoaling take over. coastDistance01 and queryValid
+        /// are debug outputs (1 = at/beyond reach, 0 = at contact; valid = sampled in field).
+        /// </summary>
+        private float SampleCoastWaveFactor(float2 worldXZ, out float coastDistance01, out float queryValid)
+        {
+            coastDistance01 = 1f;
+            queryValid = 0f;
+            if (!CoastWaveResponseActive()) return 1f;
+            float strength = math.saturate(oceanCoastWaveStrength);
+            float curveEnd = LookupCoastWaveCurve(1f);
+            float2 uv = (worldXZ - oceanCoastFieldOrigin) / math.max(oceanCoastFieldDomainM, 1f);
+            if (uv.x < 0f || uv.x > 1f || uv.y < 0f || uv.y > 1f)
+                return math.lerp(1f, curveEnd, strength);
+            float4 coast = oceanCoastField.SampleLevel(uv, 0f);
+            if (coast.w < 0.5f)
+                return math.lerp(1f, curveEnd, strength);
+            float reach = math.max(oceanCoastWaveReachM, 0.1f);
+            float distance01 = math.saturate(coast.x / reach);
+            coastDistance01 = distance01;
+            queryValid = 1f;
+            float factor = LookupCoastWaveCurve(distance01);
+            // Feather the last 1/16 of the field toward the curve endpoint so a coast sitting
+            // near the field boundary cannot produce a visible line where the field ends.
+            float edge = math.min(math.min(uv.x, 1f - uv.x), math.min(uv.y, 1f - uv.y));
+            float feather = math.saturate(edge * 16f);
+            factor = math.lerp(curveEnd, factor, feather);
+            return math.lerp(1f, factor, strength);
+        }
+
+        /// <summary>
+        /// Shallow-water geometry weight for one wave band. When the SDF coast response is
+        /// active it replaces the legacy per-band terrain-depth shoal/damping curve (the curve
+        /// itself already carries strength and the 0..1 height multiplier); otherwise the
+        /// legacy CascadeShallowWeight fallback is used unchanged.
+        /// </summary>
+        private float CoastalWaveWeight(float coast, float lambdaMin, float depth)
+        {
+            if (CoastWaveResponseActive())
+                return math.saturate(coast);
+            return CascadeShallowWeight(lambdaMin, depth);
+        }
+
+        /// <summary>True when the SDF coastline wave-height response owns the shallow wave envelope this frame.</summary>
+        private bool CoastWaveResponseActive()
+        {
+            return oceanCoastWaveActive != 0 && oceanCoastWaveStrength > 0f;
+        }
+
+        /// <summary>c2 ripple-band coast weight: retain more short-wave height/normal texture in the inner band.</summary>
+        private float RippleCoastWaveStrength(float coast)
+        {
+            return math.lerp(SeaCoastRippleMinRetention, 1f, math.saturate(coast));
+        }
+
+        /// <summary>Normal-only c3-c5 detail weight: retain ripple texture even at full coast attenuation.</summary>
+        private float DetailCoastWaveStrength(float coast)
+        {
+            return math.lerp(SeaCoastDetailMinRetention, 1f, math.saturate(coast));
+        }
+
+        /// <summary>
         /// Deterministic shoreline swash/run-up height in metres, added to the spectral
         /// surface only in the narrow band around the waterline. A travelling alongshore
         /// surge (run-up) plus the local wave height lifts the water up the beach; the same
@@ -1212,7 +1337,8 @@ namespace DivisionEngine.Rendering.Ocean
         private float ShoreSwashHeight(float2 worldXZ, float waveH, float seaAmp, float seaTime,
             float shoreElev, float depth)
         {
-            if (oceanTerrainPresent == 0 || oceanShallowWaveAttenuation <= 0f) return 0f;
+            if (oceanTerrainPresent == 0 ||
+                (!CoastWaveResponseActive() && oceanShallowWaveAttenuation <= 0f)) return 0f;
             // Band scales with the sea: tall storm swash reaches further up the beach, small
             // swell swash stays in a narrow strip, and calm water never lifts a 3 m-deep belt.
             float eh = math.max(seaAmp, 1e-3f);
@@ -1278,9 +1404,11 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>
         /// Geometry LOD weight (c0..c2 only: height, displacement, J, fold). Footprint fade
         /// 0.5..1.5 lambdaMin; distance fade
-        /// times lodBias: c0 400..10000, c1 400..2500, c2 150..1500; shallow weight.
+        /// times lodBias: c0 400..10000, c1 400..2500, c2 150..1500; SDF coast response or
+        /// the legacy terrain-depth shallow weight when the coast feature is off.
         /// </summary>
-        private float SpectrumGeometryWeightFor(int cascade, float footprintM, float distanceM, float depth)
+        private float SpectrumGeometryWeightFor(int cascade, float footprintM, float distanceM,
+            float depth, float coast)
         {
             float lambdaMin = SpectrumLambdaMin(cascade);
             float fadeStart = 400f;
@@ -1298,7 +1426,8 @@ namespace DivisionEngine.Rendering.Ocean
             float footprintFade = 1f - math.smoothstep(0.5f * lambdaMin, 1.5f * lambdaMin, footprintM);
             float lodBias = math.max(oceanSpectrumLodBias, 0.01f);
             float distanceFade = 1f - math.smoothstep(fadeStart * lodBias, fadeEnd * lodBias, distanceM);
-            return footprintFade * distanceFade * CascadeShallowWeight(lambdaMin, depth);
+            float bandCoast = cascade == 2 ? RippleCoastWaveStrength(coast) : coast;
+            return footprintFade * distanceFade * CoastalWaveWeight(bandCoast, lambdaMin, depth);
         }
 
         /// <summary>
@@ -1306,9 +1435,12 @@ namespace DivisionEngine.Rendering.Ocean
         /// footprint fade; c3-c5 use 1.0..3.5 lambdaMin so micro detail reaches much
         /// farther before the analytic SlopeVariance roughness carry takes over.
         /// Distance fade times lodBias: c0 400..15000, c1 400..5000, c2 200..3000,
-        /// c3 120..2500, c4 80..1500, c5 40..800; shallow weight.
+        /// c3 120..2500, c4 80..1500, c5 40..800; coast response or legacy shallow weight.
+        /// The caller passes the retained-detail coast factor for c3-c5 (see
+        /// SeaCoastDetailMinRetention), so lee water keeps its fine ripple texture.
         /// </summary>
-        private float SpectrumNormalWeightFor(int cascade, float footprintM, float distanceM, float depth)
+        private float SpectrumNormalWeightFor(int cascade, float footprintM, float distanceM,
+            float depth, float coast)
         {
             float lambdaMin = SpectrumLambdaMin(cascade);
             float fadeStart = 400f;
@@ -1347,7 +1479,9 @@ namespace DivisionEngine.Rendering.Ocean
             float footprintFade = 1f - math.smoothstep(footprintStart, footprintEnd, footprintM);
             float lodBias = math.max(oceanSpectrumLodBias, 0.01f);
             float distanceFade = 1f - math.smoothstep(fadeStart * lodBias, fadeEnd * lodBias, distanceM);
-            return footprintFade * distanceFade * CascadeShallowWeight(lambdaMin, depth);
+            float bandCoast = cascade == 2 ? RippleCoastWaveStrength(coast)
+                : (cascade >= 3 ? DetailCoastWaveStrength(coast) : coast);
+            return footprintFade * distanceFade * CoastalWaveWeight(bandCoast, lambdaMin, depth);
         }
 
         /// <summary>Periodic world-anchored cascade UV with a half-texel centre offset.</summary>
@@ -1433,11 +1567,11 @@ namespace DivisionEngine.Rendering.Ocean
         /// |D| is clamped to oceanSpectrumDispBound. Exactly two iterations, used at the hit.
         /// </summary>
         private float2 SolveSpectrumX0(float2 worldXZ, float footprintM, float distanceM, float depth,
-            out float jacobianOut)
+            float coast, out float jacobianOut)
         {
-            float w0 = SpectrumGeometryWeightFor(0, footprintM, distanceM, depth);
-            float w1 = SpectrumGeometryWeightFor(1, footprintM, distanceM, depth);
-            float w2 = SpectrumGeometryWeightFor(2, footprintM, distanceM, depth);
+            float w0 = SpectrumGeometryWeightFor(0, footprintM, distanceM, depth, coast);
+            float w1 = SpectrumGeometryWeightFor(1, footprintM, distanceM, depth, coast);
+            float w2 = SpectrumGeometryWeightFor(2, footprintM, distanceM, depth, coast);
             float bound = math.max(oceanSpectrumDispBound, 0f);
             float2 x0 = worldXZ;
             float jacobian = 1f;
@@ -1487,11 +1621,15 @@ namespace DivisionEngine.Rendering.Ocean
         {
             float shoreElev;
             float depth = SampleShallowDepth(worldXZ, out shoreElev);
-            float g0 = SpectrumGeometryWeightFor(0, footprintM, distanceM, depth);
-            float g1 = SpectrumGeometryWeightFor(1, footprintM, distanceM, depth);
+            float coastDistance;
+            float coastValid;
+            float coast = SampleCoastWaveFactor(worldXZ, out coastDistance, out coastValid);
+            float g0 = SpectrumGeometryWeightFor(0, footprintM, distanceM, depth, coast);
+            float g1 = SpectrumGeometryWeightFor(1, footprintM, distanceM, depth, coast);
             // Low tier drops c2 from the trace (0.5-5 m ripples stay in hit normals/foam);
             // Medium/High trace all three geometric cascades so ripples displace the crests.
-            float g2 = oceanTier >= 1 ? SpectrumGeometryWeightFor(2, footprintM, distanceM, depth) : 0f;
+            float g2 = oceanTier >= 1
+                ? SpectrumGeometryWeightFor(2, footprintM, distanceM, depth, coast) : 0f;
             float2 x0 = worldXZ;
             if (g0 > 0f || g1 > 0f || g2 > 0f)
             {
@@ -1547,16 +1685,22 @@ namespace DivisionEngine.Rendering.Ocean
             float depth = SampleShallowDepth(worldXZ, out shoreElev);
             depthOut = depth;
             shoreElevOut = shoreElev;
-            float2 x0 = SolveSpectrumX0(worldXZ, footprintM, distanceM, depth, out jacobianOut);
-            float g0 = SpectrumGeometryWeightFor(0, footprintM, distanceM, depth);
-            float g1 = SpectrumGeometryWeightFor(1, footprintM, distanceM, depth);
-            float g2 = SpectrumGeometryWeightFor(2, footprintM, distanceM, depth);
-            float w0 = SpectrumNormalWeightFor(0, footprintM, distanceM, depth);
-            float w1 = SpectrumNormalWeightFor(1, footprintM, distanceM, depth);
-            float w2 = SpectrumNormalWeightFor(2, footprintM, distanceM, depth);
-            float wn3 = SpectrumNormalWeightFor(3, footprintM, distanceM, depth);
-            float wn4 = SpectrumNormalWeightFor(4, footprintM, distanceM, depth);
-            float wn5 = SpectrumNormalWeightFor(5, footprintM, distanceM, depth);
+            float coastDistance;
+            float coastValid;
+            float coast = SampleCoastWaveFactor(worldXZ, out coastDistance, out coastValid);
+            // c0/c1 swell and wind sea take the full coast multiplier; the weight helpers
+            // retain more c2 ripple height/normal and c3-c5 micro normals so sheltered water
+            // keeps ripple texture instead of becoming a dead mirror.
+            float2 x0 = SolveSpectrumX0(worldXZ, footprintM, distanceM, depth, coast, out jacobianOut);
+            float g0 = SpectrumGeometryWeightFor(0, footprintM, distanceM, depth, coast);
+            float g1 = SpectrumGeometryWeightFor(1, footprintM, distanceM, depth, coast);
+            float g2 = SpectrumGeometryWeightFor(2, footprintM, distanceM, depth, coast);
+            float w0 = SpectrumNormalWeightFor(0, footprintM, distanceM, depth, coast);
+            float w1 = SpectrumNormalWeightFor(1, footprintM, distanceM, depth, coast);
+            float w2 = SpectrumNormalWeightFor(2, footprintM, distanceM, depth, coast);
+            float wn3 = SpectrumNormalWeightFor(3, footprintM, distanceM, depth, coast);
+            float wn4 = SpectrumNormalWeightFor(4, footprintM, distanceM, depth, coast);
+            float wn5 = SpectrumNormalWeightFor(5, footprintM, distanceM, depth, coast);
             float ng = math.max(oceanSpectrumNormalGain, 0f);
             float ng2 = ng * ng;
             // Native footprint-faded detail normals only. The former tiled LOD bridge rescaled
@@ -2029,9 +2173,12 @@ namespace DivisionEngine.Rendering.Ocean
             {
                 float shoreElev;
                 float depth = SampleShallowDepth(refPos.xz, out shoreElev);
-                float g0 = SpectrumGeometryWeightFor(0, footprintM, 0f, depth);
-                float g1 = SpectrumGeometryWeightFor(1, footprintM, 0f, depth);
-                float g2 = SpectrumGeometryWeightFor(2, footprintM, 0f, depth);
+                float coastDistance;
+                float coastValid;
+                float coast = SampleCoastWaveFactor(refPos.xz, out coastDistance, out coastValid);
+                float g0 = SpectrumGeometryWeightFor(0, footprintM, 0f, depth, coast);
+                float g1 = SpectrumGeometryWeightFor(1, footprintM, 0f, depth, coast);
+                float g2 = SpectrumGeometryWeightFor(2, footprintM, 0f, depth, coast);
                 if (sunDir.y > 0f)
                 {
                     waveVis = WaveSunVisibilityEx(refPos, sunDir, seaTime, seaAmp, footprintM,
@@ -3841,7 +3988,10 @@ namespace DivisionEngine.Rendering.Ocean
 
             // Retained for the trace/shade helper signatures; the spectral field reads oceanTime.
             float seaTime = oceanTime;
-            float tMax = math.min(world.farPlane, SeaMaxTraceDistance);
+            // The ocean is part of the scene: trace to the camera far plane, exactly like the
+            // SDF pass, so a reduced far clip cuts the water and a raised far clip (for example
+            // a high-altitude or large-world view) keeps the sea out to the visible horizon.
+            float tMax = world.farPlane;
 
             // A camera below the LOCAL heightfield is inside water (a wave crest can be
             // above oceanLevel). That is detected here; it is not just a sea-datum test.
@@ -4206,9 +4356,13 @@ namespace DivisionEngine.Rendering.Ocean
             // The mirror azimuth is computed first so the profile azimuths align to it.
             float f3 = WaveF3ElevationQuality(sunDir);
             bool f3On = oceanTier >= 1 && f3 > 0f;
-            float g0 = SpectrumGeometryWeightFor(0, footprintM, distanceM, hitDepth);
-            float g1 = SpectrumGeometryWeightFor(1, footprintM, distanceM, hitDepth);
-            float g2 = oceanTier >= 1 ? SpectrumGeometryWeightFor(2, footprintM, distanceM, hitDepth) : 0f;
+            float coastDistance;
+            float coastValid;
+            float coast = SampleCoastWaveFactor(new float2(pos.x, pos.z), out coastDistance, out coastValid);
+            float g0 = SpectrumGeometryWeightFor(0, footprintM, distanceM, hitDepth, coast);
+            float g1 = SpectrumGeometryWeightFor(1, footprintM, distanceM, hitDepth, coast);
+            float g2 = oceanTier >= 1
+                ? SpectrumGeometryWeightFor(2, footprintM, distanceM, hitDepth, coast) : 0f;
             float waveSunHorizon = 0f;
             float waveSunTBlocker = 1f;
             float waveSunVis = sunDir.y > 0f ? 1f : 0f;
@@ -4652,7 +4806,8 @@ namespace DivisionEngine.Rendering.Ocean
                 // shallow. An alongshore peel phase turns the breaker line into discrete surf
                 // rather than a uniform white ring. Terrain-only; stateless, no history.
                 float shoreBreak = 0f;
-                if (oceanTerrainPresent == 1 && oceanShallowWaveAttenuation > 0f)
+                if (oceanTerrainPresent == 1 &&
+                    (oceanShallowWaveAttenuation > 0f || CoastWaveResponseActive()))
                 {
                     // Break depth is the shallower of the seabed column and the ray-to-terrain
                     // column (depthColumn): shoreline views meet terrain in front of deep water,
@@ -4661,10 +4816,23 @@ namespace DivisionEngine.Rendering.Ocean
                     float breakDepth = math.min(hitDepth, depthColumn);
                     float breakBand = (1f - math.smoothstep(0.15f, 2.8f, breakDepth))
                         * math.smoothstep(0.01f, 0.12f, breakDepth + 0.04f);
-                    float depthRatio = math.saturate((h + 0.35f * seaAmp) / math.max(0.58f * breakDepth + 0.12f, 0.15f));
+                    // SDF coast response: lowering the wave height also lowers the crest-term
+                    // that would otherwise switch the shore break off, leaving a glassy inner
+                    // surf. Retune the existing breaker criterion instead of adding a second
+                    // foam system: inside ~the inner half of the coast reach the incoming sea
+                    // state (not only the attenuated height) drives the depth ratio and raises
+                    // the minimum crest participation. Outside that band this is the old path.
+                    float coastBreakerWeight = 0f;
+                    if (CoastWaveResponseActive() && coastValid > 0.5f)
+                        coastBreakerWeight = 1f - math.smoothstep(0.45f, 0.80f, coastDistance);
+                    float depthRatio = math.saturate(
+                        (h + 0.35f * seaAmp + 0.55f * seaAmp * coastBreakerWeight) /
+                        math.max(0.58f * breakDepth + 0.12f, 0.15f));
                     // The swash zone is already depth-limited, so do not require a tall crest there:
                     // crestT only boosts the breaker where a shoaled crest is present (0.55..1).
-                    float breakCrest = math.smoothstep(0.35f, 0.82f, depthRatio) * math.saturate(0.55f + 0.45f * crestT);
+                    float crestBase = math.lerp(0.55f, 0.75f, coastBreakerWeight);
+                    float breakCrest = math.smoothstep(0.35f, 0.82f, depthRatio)
+                        * math.saturate(crestBase + (1f - crestBase) * crestT);
                     float peel = 0.62f + 0.38f * math.sin(seaTime * 0.8f - alongshore * 0.16f + 0.9f + seedPhase);
                     shoreBreak = math.saturate(breakBand * breakCrest * peel);
                 }
@@ -4886,6 +5054,15 @@ namespace DivisionEngine.Rendering.Ocean
                 outColor = new float3(
                     math.saturate(math.dot(f5DeepDbg, lumaW) / SeaF5DebugDeepScale),
                     math.saturate(dbgD / SeaF5DebugPathM), math.saturate(ssFrac));
+            }
+            else if (oceanDebug == 14)
+            {
+                // SDF coast wave response AOV: R = wave-height multiplier applied by the coast
+                // curve (0 flat .. 1 open-sea height, after strength), G = normalized SDF coast
+                // distance (0 at contact, 1 at reach or no field), B = field sample valid.
+                float coastDbgFactor = SampleCoastWaveFactor(new float2(pos.x, pos.z),
+                    out float coastDbgDistance, out float coastDbgValid);
+                outColor = new float3(coastDbgFactor, coastDbgDistance, coastDbgValid);
             }
             else if (oceanDebug != 0) outColor = new float3(0f);
 

@@ -17,6 +17,8 @@ namespace DivisionEngine.Components
     /// Wave Fold &amp; Detail, Sea State, Water Body, Crest Subsurface, Reflection &amp;
     /// Refraction, Sun &amp; Shadows, Shoreline, Wet Band, Foam and Ocean Fluid. The defaults
     /// preserve the calibrated spectral ocean look; the physical F4/F5 models remain opt-ins.
+    /// Shoreline includes the default-on SDF coastline wave-height curve, its reach and strength,
+    /// plus the legacy terrain-depth damping fallback that is active only at strength 0.
     /// </summary>
     public class OceanSettings : IComponent
     {
@@ -262,11 +264,20 @@ namespace DivisionEngine.Components
         [Tooltip("Cloud-shadow strength on the water (uses the existing cloud shadow map); 1 = use the cloud settings' shadow strength, 0 = off.")]
         [Range(0f, 1f)] public float oceanSpectrumCloudShadow = 1f;
         [Foldout("Shoreline", false)]
-        [DisplayName("Shallow Wave Damping")]
-        [Tooltip("Shallow-water attenuation strength for spectral waves; 0 = off.")]
+        [DisplayName("Coast Wave Curve")]
+        [Tooltip("SDF coastline wave-height response: x = normalized distance from the nearest SDF surface (sea-level test, 0 at contact, 1 at Coast Reach), y = wave-height multiplier 0..1. The multiplier scales height, displacement, slopes, fold and foam for swell and wind sea; c2 ripples and c3-c5 micro detail retain more texture near shore. The default surf-zone S-curve runs from 0.18 at contact through 0.59 at half reach to 1 at reach; set the first key to 0 for a fully flat waterline. Empty or cleared = identity 1.0. While Coast Wave Strength is above 0 this replaces the legacy terrain-depth damping below.")]
+        public Curve oceanCoastWaveCurve = OceanCurves.DefaultCoastWaveCurve();
+        [DisplayName("Coast Wave Strength")]
+        [Tooltip("Strength of the SDF coastline wave-height curve (0..1; default 1 = full curve). While above 0 the SDF curve replaces the legacy terrain-depth shoaling; set to 0 to restore Legacy Depth Damping. Needs SDF geometry in the scene.")]
+        [Range(0f, 1f)] public float oceanCoastWaveStrength = 1f;
+        [DisplayName("Coast Reach (m)")]
+        [Tooltip("Distance in metres from the nearest SDF surface where the Coast Wave Curve reaches x = 1 (full wave height); default 12 m, tuned so a shallow test bay keeps wave texture and surface foam. SDF distance is tested at sea level over terrain, primitives and DSDF objects, so shallow seabed, islands, rocks and breakwaters all count as coast. Because it is a 3D SDF distance, a shallow shelf reads as coast before the visible waterline.")]
+        [Range(1f, 500f)] public float oceanCoastWaveReachM = 12f;
+        [DisplayName("Legacy Depth Damping")]
+        [Tooltip("Legacy terrain-depth wave shoaling/damping strength (0..1); only active when Coast Wave Strength is 0. Kept for old saves and fallback comparison.")]
         [Range(0f, 1f)] public float oceanShallowWaveAttenuation = 1f;
-        [DisplayName("Damping Depth (m)")]
-        [Tooltip("Maximum water depth for shallow wave attenuation in metres; waves are full strength beyond this depth.")]
+        [DisplayName("Legacy Damping Depth (m)")]
+        [Tooltip("Legacy maximum water depth for terrain-depth wave attenuation in metres; only used when Coast Wave Strength is 0. Waves are full strength beyond this depth.")]
         [Range(1f, 100f)] public float oceanShallowsMaxDepthM = 1f;
         [DisplayName("Shallow Tint")]
         [Tooltip("Strength of the shallow tint; 0 = no tint, while depth testing and the waterline stay on.")]
@@ -466,6 +477,9 @@ namespace DivisionEngine.Components
             oceanWindRoughness = oceanWindRoughness,
             oceanWaveShadowsEnabled = oceanWaveShadowsEnabled,
             oceanSpectrumCloudShadow = oceanSpectrumCloudShadow,
+            oceanCoastWaveCurve = new Curve(oceanCoastWaveCurve),
+            oceanCoastWaveStrength = oceanCoastWaveStrength,
+            oceanCoastWaveReachM = oceanCoastWaveReachM,
             oceanShallowWaveAttenuation = oceanShallowWaveAttenuation,
             oceanShallowsMaxDepthM = oceanShallowsMaxDepthM,
             oceanShallowTint = oceanShallowTint,
@@ -510,4 +524,3 @@ namespace DivisionEngine.Components
         };
     }
 }
-

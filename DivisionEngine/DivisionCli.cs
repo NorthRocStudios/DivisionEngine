@@ -1320,7 +1320,8 @@ namespace DivisionEngine.Editor
             "--ocean-width-scale-0", "--ocean-width-scale-1", "--ocean-width-scale-2",
             "--ocean-width-scale-3", "--ocean-width-scale-4", "--ocean-width-scale-5",
             "--ocean-amplitude-curve", "--ocean-wavelength-curve",
-            "--ocean-lod-bias", "--ocean-shallow-wave-attenuation", "--ocean-shallows-max-depth",
+            "--ocean-lod-bias", "--ocean-coast-wave-strength", "--ocean-coast-reach",
+            "--ocean-coast-wave-curve", "--ocean-shallow-wave-attenuation", "--ocean-shallows-max-depth",
             "--ocean-normal-gain",
             "--ocean-cloud-shadow",
             "--ocean-reflection", "--no-ocean-reflection", "--ocean-reflection-gain",
@@ -1563,6 +1564,22 @@ namespace DivisionEngine.Editor
             string? normalGainText = GetOptionalString(args, "--ocean-normal-gain");
             if (normalGainText is not null)
                 ocean.oceanSpectrumNormalGain = ParseOceanFloat("--ocean-normal-gain", normalGainText, 0f, 3f);
+            // SDF coastline wave-height controls. The curve x axis is normalized SDF coast
+            // distance (0 at contact, 1 at reach) and y is the wave-height multiplier 0..1;
+            // strength 0 restores the legacy terrain-depth shoaling fallback.
+            string? coastStrengthText = GetOptionalString(args, "--ocean-coast-wave-strength");
+            if (coastStrengthText is not null)
+                ocean.oceanCoastWaveStrength = ParseOceanFloat("--ocean-coast-wave-strength", coastStrengthText, 0f, 1f);
+            string? coastReachText = GetOptionalString(args, "--ocean-coast-reach");
+            if (coastReachText is not null)
+                ocean.oceanCoastWaveReachM = ParseOceanFloat("--ocean-coast-reach", coastReachText, 1f, 500f);
+            string? coastCurveText = GetOptionalString(args, "--ocean-coast-wave-curve");
+            if (coastCurveText is not null)
+            {
+                if (!Curve.TryParse(coastCurveText, out Curve? coastCurve) || coastCurve is null)
+                    throw new ArgumentException("--ocean-coast-wave-curve expects Curve.Parse text, e.g. (Curve:Clamp:Clamp:0,0.18,0,0,0.33333334,0.33333334,None;0.5,0.59,1.5,1.5,0.33333334,0.33333334,None;1,1,0,0,0.33333334,0.33333334,None).");
+                ocean.oceanCoastWaveCurve = coastCurve;
+            }
             string? shallowAttenText = GetOptionalString(args, "--ocean-shallow-wave-attenuation");
             if (shallowAttenText is not null)
                 ocean.oceanShallowWaveAttenuation = ParseOceanFloat("--ocean-shallow-wave-attenuation", shallowAttenText, 0f, 1f);
@@ -1642,16 +1659,17 @@ namespace DivisionEngine.Editor
                 ocean.oceanSunHighlightStrength = ParseOceanFloat(
                     "--ocean-sun-highlight-strength", sunHighlightText, 0f, 4f);
 
-            // Ocean debug view switch (views 1..13; 9 = above-water refraction, 10 = underwater
+            // Ocean debug view switch (views 1..14; 9 = above-water refraction, 10 = underwater
             // transport, 11 = F3/F3b wave sun/sky visibility (sun-elevation adaptive: full
             // quality only at very low grazing sun, off at >=15 deg or Wave Shadows off => 1,1,0), 12 = F4 crest SSS optical depth/chord,
-            // 13 = F5 physical in-water transport: deep luminance/0.3, path/200 m, single-scatter fraction).
+            // 13 = F5 physical in-water transport: deep luminance/0.3, path/200 m, single-scatter fraction,
+            // 14 = SDF coast wave response: applied height multiplier, normalized coast distance, field valid).
             string? oceanDebugText = GetOptionalString(args, "--ocean-debug");
             if (oceanDebugText is not null)
             {
                 if (!int.TryParse(oceanDebugText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int oceanDebugView))
-            throw new ArgumentException($"--ocean-debug expects an integer 0..13 for the rebuilt ocean, got '{oceanDebugText}'.");
-            RenderPipeline.OceanDebugView = System.Math.Clamp(oceanDebugView, 0, 13);
+            throw new ArgumentException($"--ocean-debug expects an integer 0..14 for the rebuilt ocean, got '{oceanDebugText}'.");
+            RenderPipeline.OceanDebugView = System.Math.Clamp(oceanDebugView, 0, 14);
             }
 
             // --ocean-time pins the ocean clock and the sea-state gust; the static is
@@ -1772,14 +1790,15 @@ namespace DivisionEngine.Editor
                 ocean.oceanSssSunFallOff = ParseOceanFloat("--ocean-sss-sun-falloff", sssFalloffText, 1f, 16f);
 
             // Validation-only measurement aid: --ocean-depth-far <m> sets the active
-            // camera's far clip for a depth-band capture. debug2 stores depth as 8-bit
-            // G/B over (far - near): at far 10000 that quantises to 39 m/LSB and the 1-4 /
+            // camera's far clip for a depth-band or far-plane capture. debug2 stores depth as
+            // 8-bit G/B over (far - near): at far 10000 that quantises to 39 m/LSB and the 1-4 /
             // 4-16 m bands cannot be measured at all. Band captures use a closer far clip;
-            // normal captures keep the default far clip.
+            // normal captures keep the default far clip. The upper bound also admits very large
+            // camera far clips (for example 10,000,000 m) so the ocean trace limit can be checked.
             string? depthFarText = GetOptionalString(args, "--ocean-depth-far");
             if (depthFarText is not null)
             {
-                float depthFar = ParseOceanFloat("--ocean-depth-far", depthFarText, 1f, 10000f);
+                float depthFar = ParseOceanFloat("--ocean-depth-far", depthFarText, 1f, 10000000f);
                 Camera? depthCamera = FindFirstCamera();
                 if (depthCamera is not null) depthCamera.farClip = depthFar;
                 Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
@@ -1949,6 +1968,10 @@ namespace DivisionEngine.Editor
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "ocean-foam-coverage: curve={0}",
                 ocean.oceanFoamCoverageCurve?.ToString() ?? string.Empty));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "ocean-coast: strength={0:F2} reach={1:F1}m curve={2}",
+                ocean.oceanCoastWaveStrength, ocean.oceanCoastWaveReachM,
+                ocean.oceanCoastWaveCurve?.ToString() ?? string.Empty));
         }
 
         /// <summary>Parses an on/off token for an ocean switch flag.</summary>

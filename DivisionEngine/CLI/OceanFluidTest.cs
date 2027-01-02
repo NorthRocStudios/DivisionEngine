@@ -322,6 +322,7 @@ namespace DivisionEngine.Editor
             Curve ampRamp = Curve.Linear(0f, 1.5f, 1f, 0.5f);
             Curve wlRamp = Curve.Linear(0f, 1f, 1f, 0.5f);
             Curve coverageRamp = Curve.Linear(0f, 0f, 1f, 0.5f);
+            Curve coastRamp = Curve.Linear(0f, 0.25f, 1f, 0.9f);
             bool helperOk = OceanCurves.EvaluateFactor(emptyCurve, 0.5f) == 1f &&
                 OceanCurves.EvaluateFactor(null, 0.5f) == 1f &&
                 OceanCurves.EvaluateFactor(clearedCurve, 0.5f) == 1f &&
@@ -349,6 +350,23 @@ namespace DivisionEngine.Editor
                 OceanCurves.EvaluateCoverage(coverageRamp, -1f) == 0f;
             Check("OceanCurves: coverage remap null/empty/cleared = identity y=x; ramps clamp 0..1", coverageHelperOk);
             ok &= coverageHelperOk;
+            Curve coastFlat = Curve.Constant(0f, 1f, 1.5f);
+            bool coastHelperOk = OceanCurves.EvaluateCoastWaveFactor(emptyCurve, 0.5f) == 1f &&
+                OceanCurves.EvaluateCoastWaveFactor(null, 0.5f) == 1f &&
+                OceanCurves.EvaluateCoastWaveFactor(clearedCurve, 0.5f) == 1f &&
+                OceanCurves.IsCoastWaveIdentity(emptyCurve) &&
+                OceanCurves.IsCoastWaveIdentity(null) &&
+                OceanCurves.IsCoastWaveIdentity(clearedCurve) &&
+                !OceanCurves.IsCoastWaveIdentity(OceanCurves.DefaultCoastWaveCurve()) &&
+                MathF.Abs(OceanCurves.EvaluateCoastWaveFactor(OceanCurves.DefaultCoastWaveCurve(), 0f) - 0.18f) < 1e-4f &&
+                MathF.Abs(OceanCurves.EvaluateCoastWaveFactor(OceanCurves.DefaultCoastWaveCurve(), 0.5f) - 0.59f) < 0.01f &&
+                MathF.Abs(OceanCurves.EvaluateCoastWaveFactor(OceanCurves.DefaultCoastWaveCurve(), 1f) - 1f) < 1e-4f &&
+                MathF.Abs(OceanCurves.EvaluateCoastWaveFactor(coastRamp, 0.5f) - 0.575f) < 1e-5f &&
+                OceanCurves.EvaluateCoastWaveFactor(coastRamp, 2f) == 0.9f &&
+                OceanCurves.EvaluateCoastWaveFactor(coastRamp, -1f) == 0.25f &&
+                OceanCurves.EvaluateCoastWaveFactor(coastFlat, 0.5f) == 1f;
+            Check("OceanCurves: coast curve null/empty/cleared = 1.0; default floor/endpoints; outputs clamp 0..1", coastHelperOk);
+            ok &= coastHelperOk;
 
             OceanSettings defaults = new();
             bool defaultsOk = MathF.Abs(defaults.oceanSpectrumHorizontalScale - 0.769802f) < 1e-4f &&
@@ -374,6 +392,11 @@ namespace DivisionEngine.Editor
                 MathF.Abs(defaults.oceanSpectrumGainWind - 1.4468085f) < 1e-5f &&
                 MathF.Abs(defaults.oceanSpectrumGainRipple - 0.5614035f) < 1e-5f &&
                 MathF.Abs(defaults.oceanShallowsMaxDepthM - 1f) < 1e-5f &&
+                MathF.Abs(defaults.oceanCoastWaveStrength - 1f) < 1e-5f &&
+                MathF.Abs(defaults.oceanCoastWaveReachM - 12f) < 1e-5f &&
+                !OceanCurves.IsCoastWaveIdentity(defaults.oceanCoastWaveCurve) &&
+                MathF.Abs(OceanCurves.EvaluateCoastWaveFactor(defaults.oceanCoastWaveCurve, 0f) - 0.18f) < 1e-4f &&
+                MathF.Abs(OceanCurves.EvaluateCoastWaveFactor(defaults.oceanCoastWaveCurve, 0.5f) - 0.59f) < 0.01f &&
                 defaults.oceanSeaState == OceanSeaStateMode.Off &&
                 MathF.Abs(defaults.oceanGustRate - 0.12717392f) < 1e-5f &&
                 MathF.Abs(defaults.oceanFoamCoverage - -1f) < 1e-5f &&
@@ -503,11 +526,17 @@ namespace DivisionEngine.Editor
                 f5DebugEcho.Contains("debug=13", StringComparison.Ordinal);
             Check("--ocean-debug 13 selects the F5 in-water transport view", f5DebugOk);
             ok &= f5DebugOk;
+            string coastDebugEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-debug", "14"]));
+            bool coastDebugOk = RenderPipeline.OceanDebugView == 14 &&
+                coastDebugEcho.Contains("debug=14", StringComparison.Ordinal);
+            Check("--ocean-debug 14 selects the SDF coast wave-response view", coastDebugOk);
+            ok &= coastDebugOk;
             string sssClampEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
                 ["--ocean", "on", "--ocean-debug", "99"]));
-            bool sssClampOk = RenderPipeline.OceanDebugView == 13 &&
-                sssClampEcho.Contains("debug=13", StringComparison.Ordinal);
-            Check("--ocean-debug values above 13 clamp to the F5 transport view", sssClampOk);
+            bool sssClampOk = RenderPipeline.OceanDebugView == 14 &&
+                sssClampEcho.Contains("debug=14", StringComparison.Ordinal);
+            Check("--ocean-debug values above 14 clamp to the SDF coast view", sssClampOk);
             ok &= sssClampOk;
             RenderPipeline.OceanDebugView = 0;
 
@@ -640,6 +669,26 @@ namespace DivisionEngine.Editor
             Check("CLI --ocean-contact-foam/--ocean-contact-reach parse; legacy shore-foam flags alias them",
                 contactOk && contactLegacyOk);
             ok &= contactOk && contactLegacyOk;
+            string coastCurveText = coastRamp.ToString();
+            string coastEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-coast-wave-strength", "0.6", "--ocean-coast-reach", "24",
+                 "--ocean-coast-wave-curve", coastCurveText]));
+            bool coastParseOk = MathF.Abs(ssrSettings.oceanCoastWaveStrength - 0.6f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanCoastWaveReachM - 24f) < 1e-5f &&
+                MathF.Abs(OceanCurves.EvaluateCoastWaveFactor(ssrSettings.oceanCoastWaveCurve, 0.5f) - 0.575f) < 1e-5f &&
+                coastEcho.Contains("ocean-coast: strength=0.60 reach=24.0m curve=(Curve:", StringComparison.Ordinal);
+            Check("CLI --ocean-coast-wave-strength/--ocean-coast-reach/--ocean-coast-wave-curve parse and echo", coastParseOk);
+            ok &= coastParseOk;
+            string coastClampEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-coast-wave-strength", "-3", "--ocean-coast-reach", "0"]));
+            bool coastClampOk = ssrSettings.oceanCoastWaveStrength == 0f &&
+                MathF.Abs(ssrSettings.oceanCoastWaveReachM - 1f) < 1e-5f &&
+                coastClampEcho.Contains("ocean-coast: strength=0.00 reach=1.0m", StringComparison.Ordinal);
+            Check("CLI --ocean-coast-wave-strength clamps 0..1; --ocean-coast-reach clamps 1..500", coastClampOk);
+            ok &= coastClampOk;
+            ssrSettings.oceanCoastWaveStrength = 1f;
+            ssrSettings.oceanCoastWaveReachM = 12f;
+            ssrSettings.oceanCoastWaveCurve = OceanCurves.DefaultCoastWaveCurve();
 
             // SSS (keep/remove review): --ocean-sss-strength is the legacy golden crest-tint strength
             // (0..0.5); the old Crest-pinch tint/base/sun/falloff flags now drive the DEFAULT tint.
@@ -717,24 +766,32 @@ namespace DivisionEngine.Editor
                 oceanSpectrumAmplitudeCurve = new Curve(ampRamp),
                 oceanSpectrumWavelengthCurve = new Curve(wlRamp),
                 oceanFoamCoverageCurve = new Curve(coverageRamp),
+                oceanCoastWaveCurve = new Curve(coastRamp),
+                oceanCoastWaveStrength = 0.7f,
+                oceanCoastWaveReachM = 31f,
             };
             OceanSettings curveClone = (OceanSettings)curveSettings.Clone();
             bool cloneOk = PublicFieldsEqual(curveSettings, curveClone) &&
                 !ReferenceEquals(curveSettings.oceanSpectrumAmplitudeCurve, curveClone.oceanSpectrumAmplitudeCurve) &&
                 !ReferenceEquals(curveSettings.oceanSpectrumWavelengthCurve, curveClone.oceanSpectrumWavelengthCurve) &&
                 !ReferenceEquals(curveSettings.oceanFoamCoverageCurve, curveClone.oceanFoamCoverageCurve) &&
+                !ReferenceEquals(curveSettings.oceanCoastWaveCurve, curveClone.oceanCoastWaveCurve) &&
                 curveClone.oceanSpectrumHorizontalScale == 2f &&
                 curveClone.oceanSpectrumWavelengthScale0 == 1.5f &&
-                curveClone.oceanSpectrumWidthScale2 == 0.75f;
-            Check("OceanSettings.Clone deep-copies both curves and copies all scale fields", cloneOk);
+                curveClone.oceanSpectrumWidthScale2 == 0.75f &&
+                curveClone.oceanCoastWaveStrength == 0.7f &&
+                curveClone.oceanCoastWaveReachM == 31f;
+            Check("OceanSettings.Clone deep-copies all curves and copies scale/coast fields", cloneOk);
             ok &= cloneOk;
 
             curveClone.oceanSpectrumAmplitudeCurve.AddKey(0.5f, 9f);
             curveClone.oceanSpectrumWavelengthCurve.AddKey(0.25f, 7f);
             curveClone.oceanFoamCoverageCurve.AddKey(0.75f, 0.9f);
+            curveClone.oceanCoastWaveCurve.AddKey(0.5f, 0.01f);
             bool curveIndependent = MathF.Abs(curveSettings.oceanSpectrumAmplitudeCurve.Evaluate(0.5f) - 1f) < 1e-5f &&
                 MathF.Abs(curveSettings.oceanSpectrumWavelengthCurve.Evaluate(0.25f) - 0.875f) < 1e-5f &&
-                MathF.Abs(curveSettings.oceanFoamCoverageCurve.Evaluate(0.75f) - 0.375f) < 1e-5f;
+                MathF.Abs(curveSettings.oceanFoamCoverageCurve.Evaluate(0.75f) - 0.375f) < 1e-5f &&
+                MathF.Abs(curveSettings.oceanCoastWaveCurve.Evaluate(0.5f) - 0.575f) < 1e-5f;
             Check("OceanSettings.Clone curve edits do not leak into the source", curveIndependent);
             ok &= curveIndependent;
 
@@ -934,6 +991,9 @@ namespace DivisionEngine.Editor
                 savedSettings.oceanSpectrumAmplitudeCurve = new Curve(ampRamp);
                 savedSettings.oceanSpectrumWavelengthCurve = new Curve(wlRamp);
                 savedSettings.oceanFoamCoverageCurve = new Curve(coverageRamp);
+                savedSettings.oceanCoastWaveCurve = new Curve(coastRamp);
+                savedSettings.oceanCoastWaveStrength = 0.65f;
+                savedSettings.oceanCoastWaveReachM = 28f;
             }
             WorldData worldData = new(world);
             string serialized = Serialize.Default(worldData);
@@ -944,6 +1004,7 @@ namespace DivisionEngine.Editor
                 serialized.Contains("oceanSpectrumAmplitudeCurve", StringComparison.Ordinal) &&
                 serialized.Contains("oceanSpectrumWavelengthCurve", StringComparison.Ordinal) &&
                 serialized.Contains("oceanFoamCoverageCurve", StringComparison.Ordinal) &&
+                serialized.Contains("oceanCoastWaveCurve", StringComparison.Ordinal) &&
                 serialized.Contains("(Curve:", StringComparison.Ordinal);
             WorldData? roundTrip = Deserialize.Default<WorldData>(serialized);
             ComponentData? savedComponent = FindComponent(roundTrip, typeof(OceanSettings));
@@ -955,8 +1016,11 @@ namespace DivisionEngine.Editor
                 loaded.oceanSpectrumWidthScale4 == 0.5f &&
                 loaded.oceanSpectrumAmplitudeCurve.Equals(ampRamp) &&
                 loaded.oceanSpectrumWavelengthCurve.Equals(wlRamp) &&
-                loaded.oceanFoamCoverageCurve.Equals(coverageRamp);
-            Check("Wave scales and curves survive serialize -> deserialize", roundTripOk);
+                loaded.oceanFoamCoverageCurve.Equals(coverageRamp) &&
+                loaded.oceanCoastWaveCurve.Equals(coastRamp) &&
+                loaded.oceanCoastWaveStrength == 0.65f &&
+                loaded.oceanCoastWaveReachM == 28f;
+            Check("Wave scales, curves and coast fields survive serialize -> deserialize", roundTripOk);
             ok &= roundTripOk;
 
             OceanSettings oldSave = new();
@@ -970,7 +1034,8 @@ namespace DivisionEngine.Editor
                         key.StartsWith("oceanSpectrumWidthScale", StringComparison.Ordinal) ||
                         key.StartsWith("oceanSpectrumAmplitudeCurve", StringComparison.Ordinal) ||
                         key.StartsWith("oceanSpectrumWavelengthCurve", StringComparison.Ordinal) ||
-                        key.StartsWith("oceanFoamCoverageCurve", StringComparison.Ordinal))
+                        key.StartsWith("oceanFoamCoverageCurve", StringComparison.Ordinal) ||
+                        key.StartsWith("oceanCoastWave", StringComparison.Ordinal))
                         legacy.Remove(key);
                 }
                 Deserialize.SetComponentProperties(oldSave, legacy);
@@ -981,8 +1046,12 @@ namespace DivisionEngine.Editor
                 oldSave.oceanSpectrumWidthScale4 == 1f &&
                 OceanCurves.IsIdentity(oldSave.oceanSpectrumAmplitudeCurve) &&
                 OceanCurves.IsIdentity(oldSave.oceanSpectrumWavelengthCurve) &&
-                MathF.Abs(OceanCurves.EvaluateCoverage(oldSave.oceanFoamCoverageCurve, 0.584375024f) - 0.813846231f) < 1e-4f;
-            Check("Old saves without new scale/curve keys load the tuned defaults", oldSaveOk);
+                MathF.Abs(OceanCurves.EvaluateCoverage(oldSave.oceanFoamCoverageCurve, 0.584375024f) - 0.813846231f) < 1e-4f &&
+                MathF.Abs(oldSave.oceanCoastWaveStrength - 1f) < 1e-5f &&
+                MathF.Abs(oldSave.oceanCoastWaveReachM - 12f) < 1e-5f &&
+                MathF.Abs(OceanCurves.EvaluateCoastWaveFactor(oldSave.oceanCoastWaveCurve, 0f) - 0.18f) < 1e-4f &&
+                MathF.Abs(OceanCurves.EvaluateCoastWaveFactor(oldSave.oceanCoastWaveCurve, 0.5f) - 0.59f) < 0.01f;
+            Check("Old saves without coast keys load the default-on SDF coast response (12 m, 18% floor)", oldSaveOk);
             ok &= oldSaveOk;
 
             return ok;
@@ -1986,6 +2055,11 @@ namespace DivisionEngine.Editor
                 [nameof(OceanSettings.oceanFoamDrift)] = "Drift",
                 [nameof(OceanSettings.oceanFoamCoverage)] = "Foam Coverage",
                 [nameof(OceanSettings.oceanFoamCoverageCurve)] = "Coverage Curve",
+                [nameof(OceanSettings.oceanCoastWaveCurve)] = "Coast Wave Curve",
+                [nameof(OceanSettings.oceanCoastWaveStrength)] = "Coast Wave Strength",
+                [nameof(OceanSettings.oceanCoastWaveReachM)] = "Coast Reach (m)",
+                [nameof(OceanSettings.oceanShallowWaveAttenuation)] = "Legacy Depth Damping",
+                [nameof(OceanSettings.oceanShallowsMaxDepthM)] = "Legacy Damping Depth (m)",
             };
 
             List<string> failures = [];

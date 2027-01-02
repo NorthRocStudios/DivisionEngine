@@ -10,7 +10,7 @@
 //
 // PASS ORDER
 //   BuildAtmosphereLuts -> SDF Execute (+ CTSS/SER, reflection, refraction)
-//   -> RunOceanSeascapeSurface (wet band -> ocean Execute -> SDF ExecuteOceanProximity -> ocean ExecuteShore)
+//   -> RunOceanSeascapeSurface (SDF coast field -> wet band -> ocean Execute -> SDF ExecuteOceanProximity -> ocean ExecuteShore)
 //   -> RunSkyDetailComposite -> RunSunShafts -> denoise
 //   -> DenoiseResolve (ACES) -> TAA/post.
 // The call in RenderFrame is unconditional; OceanPassEnabled is the single gate.
@@ -89,6 +89,13 @@
 //     as a source into the single unified foam evaluator (crest + contact) and applies it to
 //     water.
 //     This is a direct field query, not an SDF ray trace, and adds no copied sampler.
+// 11b. Coastline wave field: before the wet band, SDFShader3D.ExecuteOceanCoastProximity
+//     evaluates the same SDF world test (ObjectSDF over terrain, primitives and DSDF) once per
+//     texel on a camera-following world-space grid at mean sea level. The ocean wave field
+//     samples that distance by world XZ, resolves it through the editable Coast Wave Curve and
+//     strength/reach settings, and scales height, displacement, slopes, fold and foam while
+//     replacing the legacy terrain-depth shoaling. c2 ripple and c3-c5 micro detail retain more
+//     texture near shore, and the existing shore-break source stays active inside the coast band.
 // 12. Wet band: ExecuteWetBand runs after the spectrum is generated and all ocean resources
 //     are bound, before the main Execute. It tints only above-water SDF geometry in the swash
 //     band above the local spectral water height with a subtle darkening + weak Fresnel sky
@@ -97,6 +104,8 @@
 //
 using DivisionEngine.Components;
 using DivisionEngine.Graphics;
+using DivisionEngine.MathUtilities;
+using DivisionEngine.Rendering.Ocean;
 using DivisionEngine.Systems;
 
 namespace DivisionEngine.Rendering
@@ -108,9 +117,11 @@ namespace DivisionEngine.Rendering
     public partial class RenderPipeline
     {
         /// <summary>
-        /// Per-invocation '--ocean-debug 0..6' override. 1 = linear (Fresnel, foam, 1),
+        /// Per-invocation '--ocean-debug 0..14' override. 1 = linear (Fresnel, foam, 1),
         /// 2 = (1, pre-water depth, water depth); 3 = (breaking, foldCore, envelope);
-        /// 4 = (lace, erosion, foamAlpha); 5 = (shoreFoam, bubble, dense); 6 = (fresh, old, foamAlpha).
+        /// 4 = (lace, erosion, foamAlpha); 5 = (shoreFoam, bubble, dense); 6 = (fresh, old, foamAlpha);
+        /// 7 = shore diagnostics; 8 = SSR; 9-13 = refraction/transport/visibility/SSS/F5 views;
+        /// 14 = SDF coast wave response (applied height multiplier, normalized coast distance, field valid).
         /// Debug views are written for fully adopted pixels only; skipped and partial pixels
         /// keep the SDF shading.
         /// </summary>
@@ -153,6 +164,22 @@ namespace DivisionEngine.Rendering
 
         /// <summary>1x1 stand-in bound to SDF/ocean when no proximity query runs this frame.</summary>
         private RWTexture2D<float4>? oceanProximityDummyTex;
+
+        /// <summary>
+        /// World-space SDF coastline distance field around the camera (RGBA32F, resolution by
+        /// quality: nearest unsigned SDF distance at the sea datum, closest type/index, valid).
+        /// Written by SDFShader3D.ExecuteOceanCoastProximity before the ocean wet band and
+        /// sampled by the ocean wave field through the coast curve; full-frame and view
+        /// independent inside its domain. Reallocated when the quality changes.
+        /// </summary>
+        private RWTexture2D<float4>? oceanCoastFieldTex;
+
+        /// <summary>Number of samples in the 256x1 R32F-equivalent coast curve LUT.</summary>
+        private const int OceanCoastWaveCurveLutSize = 256;
+        /// <summary>Baked coast wave-height curve (RGBA32F, x = normalized coast distance, y = height multiplier).</summary>
+        private Texture2D<float4>? oceanCoastWaveCurveLut;
+        private int oceanCoastWaveCurveLutSignature;
+        private bool oceanCoastWaveCurveLutValid;
 
         /// <summary>Two RGBA32F targets carrying the unified foam source bundle from Execute to ExecuteShore.</summary>
         private RWTexture2D<float4>? oceanFoamInputTexA;
@@ -241,6 +268,11 @@ namespace DivisionEngine.Rendering
             oceanProximityTex = null;
             oceanProximityDummyTex?.Dispose();
             oceanProximityDummyTex = null;
+            oceanCoastFieldTex?.Dispose();
+            oceanCoastFieldTex = null;
+            oceanCoastWaveCurveLut?.Dispose();
+            oceanCoastWaveCurveLut = null;
+            oceanCoastWaveCurveLutValid = false;
             oceanFoamInputTexA?.Dispose();
             oceanFoamInputTexA = null;
             oceanFoamInputTexB?.Dispose();
@@ -269,6 +301,8 @@ namespace DivisionEngine.Rendering
             oceanMaterialBeforeTex = null;
             oceanProximityTex?.Dispose();
             oceanProximityTex = null;
+            oceanCoastFieldTex?.Dispose();
+            oceanCoastFieldTex = null;
             oceanFoamInputTexA?.Dispose();
             oceanFoamInputTexA = null;
             oceanFoamInputTexB?.Dispose();
@@ -325,6 +359,48 @@ namespace DivisionEngine.Rendering
                 oceanProximityTex = Context!.CreateRWTexture2D<float4>(width, height);
             }
             return oceanProximityTex;
+        }
+
+        /// <summary>
+        /// Ensures the world-space SDF coastline field target for the ocean coast query. The
+        /// target is resized when the quality tier changes and is released with the other
+        /// full-resolution ocean targets when the pass goes idle.
+        /// </summary>
+        private RWTexture2D<float4> EnsureOceanCoastFieldTarget(int resolution)
+        {
+            int size = System.Math.Max(resolution, 2);
+            if (oceanCoastFieldTex is null || oceanCoastFieldTex.Width != size ||
+                oceanCoastFieldTex.Height != size)
+            {
+                oceanCoastFieldTex?.Dispose();
+                oceanCoastFieldTex = Context!.CreateRWTexture2D<float4>(size, size);
+            }
+            return oceanCoastFieldTex;
+        }
+
+        /// <summary>
+        /// Bakes the editable coastline wave-height curve into a 256x1 float texture for the
+        /// ocean shader. The upload is skipped while the sampled curve signature is unchanged.
+        /// Empty/null curves bake the identity 1.0 (matches OceanCurves.EvaluateCoastWaveFactor).
+        /// </summary>
+        private Texture2D<float4> EnsureOceanCoastWaveCurveLut(Curve? curve)
+        {
+            oceanCoastWaveCurveLut ??= Context!.CreateTexture2D<float4>(OceanCoastWaveCurveLutSize, 1);
+            int signature = OceanCurves.CoastWaveSignature(curve);
+            if (!oceanCoastWaveCurveLutValid || oceanCoastWaveCurveLutSignature != signature)
+            {
+                float4[] lut = new float4[OceanCoastWaveCurveLutSize];
+                for (int i = 0; i < OceanCoastWaveCurveLutSize; i++)
+                {
+                    float x = i / (float)(OceanCoastWaveCurveLutSize - 1);
+                    float factor = OceanCurves.EvaluateCoastWaveFactor(curve, x);
+                    lut[i] = new float4(factor, factor, factor, 1f);
+                }
+                oceanCoastWaveCurveLut.SetData(lut);
+                oceanCoastWaveCurveLutSignature = signature;
+                oceanCoastWaveCurveLutValid = true;
+            }
+            return oceanCoastWaveCurveLut;
         }
 
         /// <summary>

@@ -59,6 +59,19 @@ namespace DivisionEngine.Rendering
             _ => 128,
         };
 
+        /// <summary>
+        /// Per-axis texel count of the world-space SDF coastline field by ocean quality tier.
+        /// At the 1024 m base domain this is 5.3 m / 3.2 m / 2.0 m per texel (Low/Medium/High);
+        /// the field contains the SDF world test, not wave detail, so this is only the smooth
+        /// coast-distance probe the editable wave-height curve reads.
+        /// </summary>
+        private static int OceanCoastFieldResolutionFor(OceanSettings.OceanQuality quality) => quality switch
+        {
+            OceanSettings.OceanQuality.Low => 192,
+            OceanSettings.OceanQuality.High => 512,
+            _ => 320,
+        };
+
         /// <summary>Releases targets owned only by the rebuilt ocean path.</summary>
         private void DisposeOceanSeascapeResources()
         {
@@ -233,7 +246,11 @@ namespace DivisionEngine.Rendering
             float spectrumFarHeightBound = MathF.Max(setup.HeightBound[0], 0.05f);
             int terrainHeightCount = terrainHeightBuffer?.Length ?? 0;
             int terrainChunkCount = terrainChunkInfoBuffer?.Length ?? 0;
-            bool terrainPresent = ocean.oceanShallowWaveAttenuation > 0f &&
+            // Terrain-driven shallow effects (swash/run-up, surf break, shallow tint, wet band)
+            // stay available while either the SDF coast response or the legacy depth damping is
+            // on. With the coast response active, setting Legacy Depth Damping to 0 only removes
+            // the legacy shoal term; it must not disable shoreline depth queries.
+            bool terrainPresent = (ocean.oceanCoastWaveStrength > 0f || ocean.oceanShallowWaveAttenuation > 0f) &&
                 terrainHeightCount > 1 && terrainChunkCount > 0 &&
                 terrainMetadataBuffer is { Length: > 0 };
             // Shoreline shoaling/swash (OceanSeascapeShader.CascadeShallowWeight /
@@ -275,6 +292,39 @@ namespace DivisionEngine.Rendering
             // coverage-fill path (still all-band and every distance).
             bool foamStateValid = PrepareOceanFoamState(worldData, ocean, setup, seaState,
                 foamCoverageGate, seaAmp0, frameIndex, timedCapture);
+
+            // ---- world-space SDF coastline wave-height field ----
+            // The SDF world test writes one sea-level distance per texel of a camera-following
+            // grid; the ocean wave field samples it by world XZ through the editable coast curve.
+            // A 1024 m domain covers the shoreline/surf scale near the view; reaches above 128 m
+            // switch to 2048 m so the whole curve span fits in the field. The camera bias is
+            // one eighth of the domain beyond the camera, then snapped to the texel grid so the
+            // field stays world-anchored while the camera moves. With no SDF objects, strength 0
+            // or reach 0 the pass is skipped and the ocean falls back to the legacy depth path.
+            bool coastFieldWanted = ocean.oceanCoastWaveStrength > 0f &&
+                ocean.oceanCoastWaveReachM > 0f && objectRefs is { Length: > 0 };
+            int coastFieldResolution = OceanCoastFieldResolutionFor(ocean.oceanQuality);
+            float coastFieldDomainM = ocean.oceanCoastWaveReachM > 128f ? 2048f : 1024f;
+            float coastFieldTexelM = coastFieldDomainM / coastFieldResolution;
+            float2 coastForward = new float2(worldData.camForward.x, worldData.camForward.z);
+            float coastForwardLen = MathF.Sqrt(coastForward.x * coastForward.x +
+                coastForward.y * coastForward.y);
+            if (coastForwardLen > 1e-4f)
+                coastForward = new float2(coastForward.x / coastForwardLen,
+                    coastForward.y / coastForwardLen);
+            else
+                coastForward = new float2(0f, 0f);
+            float2 coastProbe = new float2(worldData.cameraOrigin.x, worldData.cameraOrigin.z) +
+                coastForward * (coastFieldDomainM * 0.15f);
+            float2 coastFieldOrigin = new float2(
+                MathF.Floor((coastProbe.x - coastFieldDomainM * 0.5f) / coastFieldTexelM) * coastFieldTexelM,
+                MathF.Floor((coastProbe.y - coastFieldDomainM * 0.5f) / coastFieldTexelM) * coastFieldTexelM);
+            DivisionShader? coastFieldShader = coastFieldWanted
+                ? GetCachedShader(typeof(SDFShader3D)) : null;
+            int coastFieldKernel = coastFieldShader?.FindKernel("ExecuteOceanCoastProximity") ?? -1;
+            bool coastFieldCanDispatch = coastFieldShader is not null && coastFieldKernel >= 0;
+            RWTexture2D<float4>? oceanCoastFieldTarget = coastFieldCanDispatch
+                ? EnsureOceanCoastFieldTarget(coastFieldResolution) : null;
 
             shader.SetFloat("width", texWidth);
             shader.SetFloat("height", texHeight);
@@ -398,6 +448,18 @@ namespace DivisionEngine.Rendering
             }
             shader.SetFloat("oceanShallowWaveAttenuation", ocean.oceanShallowWaveAttenuation);
             shader.SetFloat("oceanShallowsMaxDepthM", ocean.oceanShallowsMaxDepthM);
+            // SDF coastline wave-height response. oceanCoastWaveActive starts at 0 so a failed
+            // or skipped SDF coast dispatch falls back cleanly to the legacy depth path; it is
+            // raised after the field dispatch below, before the wet band and main ocean pass.
+            shader.SetInt("oceanCoastWaveActive", 0);
+            shader.SetFloat("oceanCoastWaveStrength", ocean.oceanCoastWaveStrength);
+            shader.SetFloat("oceanCoastWaveReachM", ocean.oceanCoastWaveReachM);
+            shader.SetVector("oceanCoastFieldOrigin", coastFieldOrigin);
+            shader.SetFloat("oceanCoastFieldDomainM", coastFieldDomainM);
+            shader.SetTexture2D("oceanCoastField",
+                oceanCoastFieldTarget ?? EnsureOceanProximityTarget(0, 0, false));
+            shader.SetTexture2D("oceanCoastWaveCurve",
+                EnsureOceanCoastWaveCurveLut(ocean.oceanCoastWaveCurve));
             for (int c = 0; c < 6; c++)
             {
                 int cascadeResolution = c < oceanSpectrumResolutions.Length && oceanSpectrumResolutions[c] > 0
@@ -504,6 +566,24 @@ namespace DivisionEngine.Rendering
             shader.SetRWTexture2D("oceanFoamInputWriteB", oceanFoamInputTexB!);
             shader.SetTexture2D("oceanFoamInputReadA", oceanFoamInputReadDummy!);
             shader.SetTexture2D("oceanFoamInputReadB", oceanFoamInputReadDummy!);
+
+            // SDF coastline wave field: the same ObjectSDF world test as the contact-foam query,
+            // evaluated once per texel of the sea-level grid. It must run before the wet band and
+            // the main surface pass because both evaluate the coast curve while building wave
+            // heights; the field is world anchored and independent of checkerboard/jitter.
+            bool coastFieldValid = false;
+            if (oceanCoastFieldTarget is not null && coastFieldShader is not null && coastFieldKernel >= 0)
+            {
+                coastFieldShader.SetRWTexture2D("oceanCoastField", oceanCoastFieldTarget);
+                coastFieldShader.SetInt("oceanCoastFieldResolution", coastFieldResolution);
+                coastFieldShader.SetFloat("oceanCoastFieldDomainM", coastFieldDomainM);
+                coastFieldShader.SetVector("oceanCoastFieldOrigin", coastFieldOrigin);
+                coastFieldShader.SetFloat("oceanCoastReach", ocean.oceanCoastWaveReachM);
+                TimedDispatch2D(timedCapture, coastFieldShader, coastFieldKernel,
+                    coastFieldResolution, coastFieldResolution, GpuTimingCapture.SlotSdfOceanCoastField);
+                coastFieldValid = true;
+            }
+            shader.SetInt("oceanCoastWaveActive", coastFieldValid ? 1 : 0);
 
             // Pre-water wet band: only the above-water swash strip of SDF geometry is tinted as
             // wet; submerged surfaces stay dry. Refresh the colour snapshot afterwards so the

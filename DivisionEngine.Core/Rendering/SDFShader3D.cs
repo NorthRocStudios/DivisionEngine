@@ -100,6 +100,18 @@ namespace DivisionEngine
         /// <summary>Maximum contact-search radius in metres for the ocean proximity query.</summary>
         public float oceanProximityReach;
 
+        /// <summary>Maximum SDF search radius in metres for the ocean coastline wave field.</summary>
+        public float oceanCoastReach;
+
+        /// <summary>World-space side length in metres of the camera-following ocean coast field.</summary>
+        public float oceanCoastFieldDomainM;
+
+        /// <summary>World-space XZ minimum corner in metres of the ocean coast field.</summary>
+        public float2 oceanCoastFieldOrigin;
+
+        /// <summary>Per-axis texel resolution of the ocean coast field texture.</summary>
+        public int oceanCoastFieldResolution;
+
        /// <summary>World/scene uniforms.</summary>
        [ShaderResource] public StructuredBuffer<SDFWorldDTO> worldData;
 
@@ -253,6 +265,14 @@ namespace DivisionEngine
         /// adopted ocean surface (0 elsewhere). RGBA32F; allocated by the host.
         /// </summary>
         [ShaderResource] public RWTexture2D<float4> oceanProximity;
+
+        /// <summary>
+        /// World-space ocean coastline distance field written by ExecuteOceanCoastProximity:
+        /// x = nearest unsigned SDF distance at the mean sea plane (capped at oceanCoastReach),
+        /// y = closest object type, z = closest object index, w = 1 on evaluated texels.
+        /// RGBA32F, camera-following and world anchored; sampled by the ocean wave field.
+        /// </summary>
+        [ShaderResource] public RWTexture2D<float4> oceanCoastField;
 
         // Main constants
         const float EPSILON = 0.0001f;
@@ -6535,6 +6555,56 @@ namespace DivisionEngine
                 }
             }
             oceanProximity[pixel] = new float4(best, bestType, bestIndex, 1f);
+        }
+
+        /// <summary>
+        /// Ocean coastline wave field: evaluates the SDF world test once per texel over a
+        /// camera-following world-space grid at mean sea level and writes the nearest unsigned
+        /// distance (capped at oceanCoastReach), closest object type, closest index and a valid
+        /// bit. The ocean surface pass samples the field by world XZ to lower wave heights
+        /// through the editable coast curve; while active that curve replaces the legacy
+        /// terrain-depth shoaling. The loop mirrors ExecuteOceanProximity (same ObjectSDF /
+        /// terrain / DSDF evaluator and bounds cull) so every SDF surface contributes its exact
+        /// renderer distance. The grid is independent of checkerboard parity and camera jitter,
+        /// which keeps the wave attenuation world-stable across views and frames.
+        /// </summary>
+        [Kernel(8, 8, 1)]
+        public void ExecuteOceanCoastProximity(uint3 id)
+        {
+            int resolution = math.max(oceanCoastFieldResolution, 2);
+            int2 texel = new int2((int)id.x, (int)id.y);
+            if (texel.x >= resolution || texel.y >= resolution) return;
+
+            float reach = math.max(oceanCoastReach, 0.1f);
+            SDFWorldDTO world = worldData[0];
+            float2 worldXZ = oceanCoastFieldOrigin +
+                (new float2(texel.x + 0.5f, texel.y + 0.5f) / (float)resolution) *
+                oceanCoastFieldDomainM;
+            float3 pos = new float3(worldXZ.x, world.waterLevel, worldXZ.y);
+
+            float best = reach;
+            float bestType = -1f;
+            float bestIndex = -1f;
+            for (int i = 0; i < sdfObjects.Length; i++)
+            {
+                SDFObjectDTO sdf = sdfObjects[i];
+                if (CanUseBoundsForAuxiliaryCull(sdf))
+                {
+                    float3 offset = pos - sdf.bounds.xyz;
+                    float radius = sdf.bounds.w + best;
+                    if (math.dot(offset, offset) > radius * radius) continue;
+                }
+                if (sdf.type == 9 && TerrainLowerBound(sdf, pos, 0, out float terrainReach)
+                    && terrainReach > best) continue;
+                float dist = math.max(math.abs(ObjectSDF(pos, sdf, 0, 0xFFFFFFFFu)), 0f);
+                if (dist < best)
+                {
+                    best = dist;
+                    bestType = (float)sdf.type;
+                    bestIndex = (float)i;
+                }
+            }
+            oceanCoastField[texel] = new float4(best, bestType, bestIndex, 1f);
         }
 
         #endregion main
