@@ -48,7 +48,7 @@ namespace DivisionEngine.Rendering
             if (depthNormalsTex is null || renderTex is null || materialTex is null ||
                 reflectionTex is null || refractionTex is null || primaryPositionTex is null ||
                 objectIdBuffer is null || atmosphereSkyViewLut is null ||
-                atmosphereClearSkyViewLut is null || SDFRenderSystem.WorldDataBuffer is null)
+                SDFRenderSystem.WorldDataBuffer is null)
                 return;
 
             // Snapshot the G-buffer the ocean/SDF passes just wrote. The liquid trace reads
@@ -83,7 +83,10 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("traceEpsilon", 0.006f);
             shader.SetFloat("traceStepScale", 0.7f);
             shader.SetFloat("oceanLevel", ocean.oceanLevel);
-            shader.SetVector("oceanDeepColor", ocean.oceanDeepColor);
+            float3 fluidDeepScatter = ocean.oceanDeepColorFromIops
+                ? OceanGenera.OceanDeepScatterFromIops(ocean.oceanWaterAbsorption, ocean.oceanWaterScattering)
+                : ocean.oceanDeepColor.rgb;
+            shader.SetVector("oceanDeepColor", new float4(fluidDeepScatter, 1f));
             shader.SetFloat("oceanShallowTint", ocean.oceanShallowTint);
             shader.SetVector("oceanShallowColor", ocean.oceanShallowColor);
             shader.SetInt("oceanReflectionEnabled", ocean.oceanReflectionEnabled ? 1 : 0);
@@ -101,7 +104,6 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("feedbackExtentM", OceanFluidConstants.FeedbackExtentM);
             shader.SetStructuredBuffer("worldData", SDFRenderSystem.WorldDataBuffer);
             shader.SetTexture2D("atmosphereSkyView", atmosphereSkyViewLut);
-            shader.SetTexture2D("atmosphereClearSkyView", atmosphereClearSkyViewLut);
             shader.SetStructuredBuffer("oceanFluidSdf", oceanFluidSdfField);
             shader.SetStructuredBuffer("oceanFluidSpeed", oceanFluidSdfSpeedField);
             shader.SetTexture2D("oceanFluidDepthBefore", oceanFluidDepthBefore);

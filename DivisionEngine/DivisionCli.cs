@@ -1322,18 +1322,27 @@ namespace DivisionEngine.Editor
             "--ocean-amplitude-curve", "--ocean-wavelength-curve",
             "--ocean-lod-bias", "--ocean-shallow-wave-attenuation", "--ocean-shallows-max-depth",
             "--ocean-normal-gain",
-            "--ocean-wave-ao", "--ocean-cloud-shadow",
+            "--ocean-cloud-shadow",
             "--ocean-reflection", "--no-ocean-reflection", "--ocean-reflection-gain",
             "--ocean-fresnel-cap", "--ocean-reflection-roughness",
             "--ocean-ssr", "--no-ocean-ssr", "--ocean-ssr-strength", "--ocean-ssr-max-distance",
+            "--ocean-refraction", "--no-ocean-refraction",
+            "--ocean-wave-shadows", "--no-ocean-wave-shadows",
             "--ocean-deep-color", "--ocean-sun-highlight-strength", "--ocean-debug",
             "--ocean-scene", "--ocean-time",
             "--ocean-sea-state", "--ocean-gust-strength", "--ocean-gust-rate", "--ocean-foam-coverage",
             "--ocean-foam-coverage-curve",
             "--ocean-shallow-tint",
             "--ocean-shallow-depth", "--ocean-shallow-color", "--ocean-shore-fade",
+            "--ocean-wet-band", "--no-ocean-wet-band", "--ocean-wet-band-strength",
+            "--ocean-wet-band-darkening", "--ocean-wet-band-reflection", "--ocean-wet-band-width",
             "--ocean-water-absorption", "--ocean-water-scattering", "--ocean-water-max-path",
+            // SSS (keep/remove review): --ocean-sss-strength is the legacy golden Jacobian tint
+            // strength (0..0.5, default 0.10); the old Crest-pinch fields below now drive that
+            // default tint again. --ocean-sss-physical on selects the opt-in F4/F4b physical model
+            // with --ocean-sss-physical-strength (0..4, default 1.0).
             "--ocean-sss-strength", "--ocean-sss-tint", "--ocean-sss-base", "--ocean-sss-sun", "--ocean-sss-sun-falloff",
+            "--ocean-sss-physical", "--ocean-sss-physical-strength",
             "--ocean-depth-far",
             "--ocean-foam", "--no-ocean-foam", "--ocean-foam-threshold", "--ocean-foam-softness",
             "--ocean-foam-crest-start", "--ocean-foam-crest-span", "--ocean-foam-slope-start",
@@ -1560,9 +1569,6 @@ namespace DivisionEngine.Editor
             string? shallowsDepthText = GetOptionalString(args, "--ocean-shallows-max-depth");
             if (shallowsDepthText is not null)
                 ocean.oceanShallowsMaxDepthM = ParseOceanFloat("--ocean-shallows-max-depth", shallowsDepthText, 1f, 100f);
-            string? waveAoText = GetOptionalString(args, "--ocean-wave-ao");
-            if (waveAoText is not null)
-                ocean.oceanSpectrumWaveAo = ParseOceanFloat("--ocean-wave-ao", waveAoText, 0f, 1f);
             string? cloudShadowText = GetOptionalString(args, "--ocean-cloud-shadow");
             if (cloudShadowText is not null)
                 ocean.oceanSpectrumCloudShadow = ParseOceanFloat("--ocean-cloud-shadow", cloudShadowText, 0f, 1f);
@@ -1596,6 +1602,19 @@ namespace DivisionEngine.Editor
             if (ssrMaxDistanceText is not null)
                 ocean.oceanSsrMaxDistanceM = ParseOceanFloat("--ocean-ssr-max-distance", ssrMaxDistanceText, 10f, 2000f);
 
+            // Screen-space refraction (above-water refracted submerged trace and the underwater
+            // Snell-window scene/sky trace): on/off with a --no-ocean-refraction alias.
+            string? refractionText = GetOptionalString(args, "--ocean-refraction");
+            if (refractionText is not null)
+                ocean.oceanRefractionEnabled = ParseOceanToggle("--ocean-refraction", refractionText);
+            if (HasFlag(args, "--no-ocean-refraction")) ocean.oceanRefractionEnabled = false;
+
+            // F3 wave shadows (grazing-only): on/off with a --no-ocean-wave-shadows alias.
+            string? waveShadowsText = GetOptionalString(args, "--ocean-wave-shadows");
+            if (waveShadowsText is not null)
+                ocean.oceanWaveShadowsEnabled = ParseOceanToggle("--ocean-wave-shadows", waveShadowsText);
+            if (HasFlag(args, "--no-ocean-wave-shadows")) ocean.oceanWaveShadowsEnabled = false;
+
             string? deepColorText = GetOptionalString(args, "--ocean-deep-color");
             if (deepColorText is not null)
             {
@@ -1613,6 +1632,9 @@ namespace DivisionEngine.Editor
                     components[c] = System.Math.Clamp(components[c], 0f, 4f);
                 }
                 ocean.oceanDeepColor = new float4(components[0], components[1], components[2], 1f);
+                // An explicit --ocean-deep-color is a LEGACY/ART body override (not physical F5
+                // transport); clear the physical-transport path (oceanDeepColorFromIops = false).
+                ocean.oceanDeepColorFromIops = false;
             }
 
             string? sunHighlightText = GetOptionalString(args, "--ocean-sun-highlight-strength");
@@ -1620,13 +1642,16 @@ namespace DivisionEngine.Editor
                 ocean.oceanSunHighlightStrength = ParseOceanFloat(
                     "--ocean-sun-highlight-strength", sunHighlightText, 0f, 4f);
 
-            // Ocean debug view switch (views 1..6).
+            // Ocean debug view switch (views 1..13; 9 = above-water refraction, 10 = underwater
+            // transport, 11 = F3/F3b wave sun/sky visibility (sun-elevation adaptive: full
+            // quality only at very low grazing sun, off at >=15 deg or Wave Shadows off => 1,1,0), 12 = F4 crest SSS optical depth/chord,
+            // 13 = F5 physical in-water transport: deep luminance/0.3, path/200 m, single-scatter fraction).
             string? oceanDebugText = GetOptionalString(args, "--ocean-debug");
             if (oceanDebugText is not null)
             {
                 if (!int.TryParse(oceanDebugText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int oceanDebugView))
-            throw new ArgumentException($"--ocean-debug expects an integer 0..8 for the rebuilt ocean, got '{oceanDebugText}'.");
-            RenderPipeline.OceanDebugView = System.Math.Clamp(oceanDebugView, 0, 8);
+            throw new ArgumentException($"--ocean-debug expects an integer 0..13 for the rebuilt ocean, got '{oceanDebugText}'.");
+            RenderPipeline.OceanDebugView = System.Math.Clamp(oceanDebugView, 0, 13);
             }
 
             // --ocean-time pins the ocean clock and the sea-state gust; the static is
@@ -1692,8 +1717,27 @@ namespace DivisionEngine.Editor
             if (shoreFadeText is not null)
                 ocean.oceanShoreFadeM = ParseOceanFloat("--ocean-shore-fade", shoreFadeText, 0f, 5f);
 
-            // Water optics block: Beer-Lambert is always on; absorption/scattering/path are
-            // the only tuning knobs and the single deep scatter colour is --ocean-deep-color.
+            // Wet band: above-water swash film only (never submerged geometry).
+            string? wetBandText = GetOptionalString(args, "--ocean-wet-band");
+            if (wetBandText is not null)
+                ocean.oceanWetBandEnabled = ParseOceanToggle("--ocean-wet-band", wetBandText);
+            if (HasFlag(args, "--no-ocean-wet-band")) ocean.oceanWetBandEnabled = false;
+            string? wetBandStrengthText = GetOptionalString(args, "--ocean-wet-band-strength");
+            if (wetBandStrengthText is not null)
+                ocean.oceanWetBandStrength = ParseOceanFloat("--ocean-wet-band-strength", wetBandStrengthText, 0f, 1f);
+            string? wetBandDarkeningText = GetOptionalString(args, "--ocean-wet-band-darkening");
+            if (wetBandDarkeningText is not null)
+                ocean.oceanWetBandDarkening = ParseOceanFloat("--ocean-wet-band-darkening", wetBandDarkeningText, 0f, 1f);
+            string? wetBandReflectionText = GetOptionalString(args, "--ocean-wet-band-reflection");
+            if (wetBandReflectionText is not null)
+                ocean.oceanWetBandReflection = ParseOceanFloat("--ocean-wet-band-reflection", wetBandReflectionText, 0f, 1f);
+            string? wetBandWidthText = GetOptionalString(args, "--ocean-wet-band-width");
+            if (wetBandWidthText is not null)
+                ocean.oceanWetBandWidth = ParseOceanFloat("--ocean-wet-band-width", wetBandWidthText, 0.25f, 2f);
+
+            // Water optics block (F5): absorption/scattering drive the physical in-water transport
+            // (beam c = a + b, diffuse K_d = a + b_b, R_inf = 0.33 b_b/(a + b_b), single scatter +
+            // asymptotic deep). --ocean-deep-color is an explicit legacy/art body override.
             string? absorptionText = GetOptionalString(args, "--ocean-water-absorption");
             if (absorptionText is not null)
                 ocean.oceanWaterAbsorption = ParseOceanVector3("--ocean-water-absorption", absorptionText, 0f, 20f);
@@ -1706,6 +1750,14 @@ namespace DivisionEngine.Editor
             string? sssStrengthText = GetOptionalString(args, "--ocean-sss-strength");
             if (sssStrengthText is not null)
                 ocean.oceanSssStrength = ParseOceanFloat("--ocean-sss-strength", sssStrengthText, 0f, 0.5f);
+            string? sssPhysicalText = GetOptionalString(args, "--ocean-sss-physical");
+            if (sssPhysicalText is not null)
+                ocean.oceanSssPhysical = ParseOceanToggle("--ocean-sss-physical", sssPhysicalText);
+            string? sssPhysicalStrengthText = GetOptionalString(args, "--ocean-sss-physical-strength");
+            if (sssPhysicalStrengthText is not null)
+                ocean.oceanSssPhysicalStrength = ParseOceanFloat("--ocean-sss-physical-strength", sssPhysicalStrengthText, 0f, 4f);
+            // Legacy golden Crest-pinch fields: active for the default tint; also parsed and echoed
+            // for old scripts (they were ignored while the F4 physical model was the default).
             string? sssTintText = GetOptionalString(args, "--ocean-sss-tint");
             if (sssTintText is not null)
                 ocean.oceanSssTint = new float4(ParseOceanVector3("--ocean-sss-tint", sssTintText, 0f, 4f), 1f);
@@ -1816,13 +1868,17 @@ namespace DivisionEngine.Editor
             string timeEcho = RenderPipeline.OceanTimeOverride.HasValue
                 ? RenderPipeline.OceanTimeOverride.Value.ToString("F3", CultureInfo.InvariantCulture)
                 : "auto";
+            float3 deepColorEcho = ocean.oceanDeepColorFromIops
+                ? OceanGenera.OceanDeepScatterFromIops(ocean.oceanWaterAbsorption, ocean.oceanWaterScattering)
+                : ocean.oceanDeepColor.rgb;
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "ocean: enabled={0} quality={1} level={2:F2} seed={3} timeScale={4:F3} waveScale={5:F3} waveHeight={6:F3} windDirectionDeg={7:F1} windSpeed={8:F1} reflection={9} reflectionGain={10:F3} deepColor={11:F3},{12:F3},{13:F3} sunHighlight={14:F3} scene={15} debug={16} time={17} shore={18} shallow={19:F2} shallowDepth={20:F1} shallowColor={21:F3},{22:F3},{23:F3} shoreFade={24:F2} abs={25:F3},{26:F3},{27:F3} scat={28:F3},{29:F3},{30:F3} maxPath={31:F0} foam={32:F2} thr={33:F2} soft={34:F2} crest={35:F2}..{36:F2} slope={37:F2}..{38:F2} patch={39:F0} detail={40:F1} detailStrength={41:F2} windStretch={42:F2} bubbles={43:F2} shoreFoam={44:F2} shoreDepth={45:F1} sunGlitter={46} strength={47:F2} clamp={48:F0} windRoughness={49:F2} fresnelCap={50:F2} reflRough={51:F2} sss={52:F2} ssr={53} ssrStrength={54:F2} ssrMaxDist={55:F0} foamResidual={56:F2} foamFade={57:F2} foamDrift={58:F2} sssTint={59:F3},{60:F3},{61:F3} sssBase={62:F2} sssSun={63:F2} sssFalloff={64:F2} foamCap={65:F1}",
+                "ocean: enabled={0} quality={1} level={2:F2} seed={3} timeScale={4:F3} waveScale={5:F3} waveHeight={6:F3} windDirectionDeg={7:F1} windSpeed={8:F1} reflection={9} reflectionGain={10:F3} deepColor={11:F3},{12:F3},{13:F3} deepColorAuto={14} sunHighlight={15:F3} scene={16} debug={17} time={18} shore={19} shallow={20:F2} shallowDepth={21:F1} shallowColor={22:F3},{23:F3},{24:F3} shoreFade={25:F2} abs={26:F3},{27:F3},{28:F3} scat={29:F3},{30:F3},{31:F3} maxPath={32:F0} foam={33:F2} thr={34:F2} soft={35:F2} crest={36:F2}..{37:F2} slope={38:F2}..{39:F2} patch={40:F0} detail={41:F1} detailStrength={42:F2} windStretch={43:F2} bubbles={44:F2} shoreFoam={45:F2} shoreDepth={46:F1} sunGlitter={47} strength={48:F2} clamp={49:F0} windRoughness={50:F2} fresnelCap={51:F2} reflLobeArt={52:F2} sss={53:F2} ssr={54} ssrStrength={55:F2} ssrMaxDist={56:F0} refraction={67} foamResidual={57:F2} foamFade={58:F2} foamDrift={59:F2} sssTint={60:F3},{61:F3},{62:F3} sssBase={63:F2} sssSun={64:F2} sssFalloff={65:F2} foamCap={66:F1} waveShadows={68} sssPhysical={69} sssPhysStrength={70:F2} wetBand={71} wetStrength={72:F2} wetDarkening={73:F2} wetReflection={74:F2} wetWidth={75:F2}",
                 ocean.oceanEnabled ? "true" : "false", ocean.oceanQuality, ocean.oceanLevel,
                 ocean.oceanSeed, ocean.oceanTimeScale, ocean.oceanWaveScale,
                 ocean.oceanWaveHeight, ocean.oceanWindDirectionDeg, ocean.oceanWindSpeed,
                 ocean.oceanReflectionEnabled ? "on" : "off", ocean.oceanReflectionGain,
-                ocean.oceanDeepColor.x, ocean.oceanDeepColor.y, ocean.oceanDeepColor.z,
+                deepColorEcho.x, deepColorEcho.y, deepColorEcho.z,
+                ocean.oceanDeepColorFromIops ? "true" : "false",
                 ocean.oceanSunHighlightStrength, sceneName, RenderPipeline.OceanDebugView, timeEcho,
                 "always", ocean.oceanShallowTint, ocean.oceanShallowDepthM,
                 ocean.oceanShallowColor.x, ocean.oceanShallowColor.y, ocean.oceanShallowColor.z,
@@ -1842,7 +1898,13 @@ namespace DivisionEngine.Editor
                 ocean.oceanFoamFadePerS, ocean.oceanFoamDrift,
                 ocean.oceanSssTint.x, ocean.oceanSssTint.y, ocean.oceanSssTint.z,
                 ocean.oceanSssBase, ocean.oceanSssSun, ocean.oceanSssSunFallOff,
-                ocean.oceanFoamCapScaleM));
+                ocean.oceanFoamCapScaleM,
+                ocean.oceanRefractionEnabled ? "on" : "off",
+                ocean.oceanWaveShadowsEnabled ? "on" : "off",
+                ocean.oceanSssPhysical ? "on" : "off",
+                ocean.oceanSssPhysicalStrength,
+                ocean.oceanWetBandEnabled ? "on" : "off", ocean.oceanWetBandStrength,
+                ocean.oceanWetBandDarkening, ocean.oceanWetBandReflection, ocean.oceanWetBandWidth));
 
             // Evaluated sea-state block (at --ocean-time if pinned, otherwise t = 0), on its own
             // ocean: line. Auto prints the gusted U10 and amplitude scale; Off shows the manual wind.
@@ -1863,7 +1925,7 @@ namespace DivisionEngine.Editor
                 _ => "jonswap",
             };
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "ocean-spectrum: model={0} preset={1} windSpeed={2:F1} fetch={3:F0} swell={4:F2}/{5:F1}s/{6:F1}deg/{7:F1}deg chop={8:F2} fold={9:F2}/{10:F2} foldFoam={11:F2} gains={12:F2}/{13:F2}/{14:F2}/{15:F2} alignment={16:F2} turbulence={17:F2} lod={18:F2} shallows={19:F2}/{20:F0}m ao={21:F2} cloud={22:F2}",
+                "ocean-spectrum: model={0} preset={1} windSpeed={2:F1} fetch={3:F0} swell={4:F2}/{5:F1}s/{6:F1}deg/{7:F1}deg chop={8:F2} fold={9:F2}/{10:F2} foldFoam={11:F2} gains={12:F2}/{13:F2}/{14:F2}/{15:F2} alignment={16:F2} turbulence={17:F2} lod={18:F2} shallows={19:F2}/{20:F0}m cloud={21:F2}",
                 modelEcho, presetEcho, ocean.oceanWindSpeed, ocean.oceanFetchM,
                 ocean.oceanSwellHeightM, ocean.oceanSwellPeriodS, ocean.oceanSwellDirectionDeg,
                 ocean.oceanSwellSpreadDeg, ocean.oceanSpectrumChop, ocean.oceanSpectrumFoldStart,
@@ -1872,7 +1934,7 @@ namespace DivisionEngine.Editor
                 ocean.oceanSpectrumGainRipple, ocean.oceanSpectrumGainDetail,
                 ocean.oceanSpectrumAlignment, ocean.oceanSpectrumTurbulence, ocean.oceanSpectrumLodBias,
                 ocean.oceanShallowWaveAttenuation, ocean.oceanShallowsMaxDepthM,
-                ocean.oceanSpectrumWaveAo, ocean.oceanSpectrumCloudShadow));
+                ocean.oceanSpectrumCloudShadow));
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "ocean-spectrum-scales: horizontal={0:F2} wavelength={1:F2}/{2:F2}/{3:F2}/{4:F2}/{5:F2}/{6:F2} width={7:F2}/{8:F2}/{9:F2}/{10:F2}/{11:F2}/{12:F2} amplitudeCurve={13} wavelengthCurve={14}",
                 ocean.oceanSpectrumHorizontalScale,

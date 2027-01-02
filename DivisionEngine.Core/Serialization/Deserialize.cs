@@ -62,7 +62,7 @@ namespace DivisionEngine.Serialization
             "oceanFoamAdvectEnabled", "oceanFoamDecaySeconds", "oceanFoamDiffusion", "oceanFoamWindDrift",
             "oceanFoamOrbital", "oceanFoamDomainM", "oceanFoamInject",
             "oceanSimEnabled", "oceanSimDomainM", "oceanSimDepthM", "oceanSimAmplitudeM",
-            "oceanSpectrumWaveShadow",
+            "oceanSpectrumWaveShadow", "oceanSpectrumWaveAo",
             "oceanWaterOptics", "oceanWaterDeepColor",
             "oceanSss", "oceanSssCrestStartM", "oceanSssCrestSpanM", "oceanSssThicknessM", "oceanSssViewPower", "oceanSssGain",
             "oceanHorizonBlend", "oceanHorizonBlendStartM", "oceanHorizonBlendEndM",

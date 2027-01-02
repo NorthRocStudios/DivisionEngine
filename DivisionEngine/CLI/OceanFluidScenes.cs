@@ -162,7 +162,7 @@ namespace DivisionEngine.Editor
             OceanSettings? ocean = FindOrCreateOceanSettings(world);
             if (ocean is not null)
             {
-                // The Seascape ocean pass is required for Ocean Fluid to allocate or dispatch
+                // The spectral ocean pass is required for Ocean Fluid to allocate or dispatch
                 // anything; the wake scene is an open-ocean look at the sea datum. Wave, foam
                 // and reflection defaults are left alone: the ocean defaults plus explicit
                 // --ocean* flags own the look.
@@ -176,7 +176,7 @@ namespace DivisionEngine.Editor
                 ocean.oceanFluidPaused = false;
                 ocean.oceanFluidSeed = 1;
                 // A calmer sea state lets the local FLIP wake/splash read against the
-                // Seascape swell; explicit --ocean-wave-* flags still override these.
+                // spectral swell; explicit --ocean-wave-* flags still override these.
                 ocean.oceanWaveHeight = 0.75f;
                 ocean.oceanWaveScale = 0.75f;
                 // Deterministic first-frame clear/restart, mirroring FluidScenes. Explicit

@@ -514,5 +514,40 @@ namespace DivisionEngine.Rendering.Ocean
         {
             return sunColour * math.saturate(sunDir.y) + skyUpRadiance / math.max(sunIntensity, 1e-3f);
         }
+
+        /// <summary>
+        /// Optically deep-water in-scatter colour driven by the water's inherent optical
+        /// properties. The spectral shape is the Morel &amp; Prieur (1977) deep-water
+        /// irradiance-reflectance approximation R_inf = 0.33 * b_b / (a + b_b), with a
+        /// molecular backscattering fraction of 0.5 (b_b = 0.5 * scattering).
+        /// <para>
+        /// Absolute reflectance is far too dark for this renderer's exposure: the old
+        /// calibrated WaterTest3 in-scatter colour (0.12, 0.30, 0.55) is roughly 4-22x the
+        /// strict reflectance, because the engine's <c>deepColor</c> multiplies the light
+        /// term as in-scatter radiance rather than being a measured water-leaving albedo.
+        /// The result is therefore normalised to that calibrated baseline at the reference
+        /// IOPs. The reference is the current default golden water (absorption
+        /// 0.30/0.070/0.020, scattering 0.010/0.014/0.018), so defaults reproduce the
+        /// calibrated art anchor exactly; changing absorption or scattering then changes
+        /// the art colour from that calibration point. The F5 physical body ignores this
+        /// anchor and uses R_inf directly.
+        /// </para>
+        /// </summary>
+        public static float3 OceanDeepScatterFromIops(float3 absorption, float3 scattering)
+        {
+            float3 raw = RawDeepReflectance(absorption, scattering);
+            float3 reference = RawDeepReflectance(
+                new float3(0.30f, 0.070f, 0.020f),
+                new float3(0.010f, 0.014f, 0.018f));
+            return new float3(0.12f, 0.30f, 0.55f) *
+                (raw / math.max(reference, new float3(1e-6f)));
+        }
+
+        private static float3 RawDeepReflectance(float3 absorption, float3 scattering)
+        {
+            float3 a = math.max(absorption, new float3(0f));
+            float3 bBack = 0.5f * math.max(scattering, new float3(0f));
+            return 0.33f * bBack / math.max(a + bBack, new float3(1e-5f));
+        }
     }
 }

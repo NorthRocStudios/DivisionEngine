@@ -23,7 +23,8 @@
 //     materialBuffer, reflection/refraction clear, entity id, primary position).
 // Then SDFShader3D.ExecuteOceanProximity runs the direct nearest-object SDF query at each
 // adopted water hit (same ObjectSDF/terrain/DSDF sampling as the SDF renderer; no copy, no
-// ray march), and OceanSeascapeShader.ExecuteShore composites contact foam and the wet band.
+// ray march), and OceanSeascapeShader.ExecuteShore composites contact foam. The wet band is
+// a separate pre-water pass over above-water SDF geometry only.
 // SkyDetail then applies aerial perspective and cloud clipping; DenoiseResolve applies ACES.
 //
 using DivisionEngine.Components;
@@ -249,8 +250,7 @@ namespace DivisionEngine.Rendering
             // ocean surface dispatch. It returns the local feedback field's bounds/origin for
             // the ocean shader and the liquid pass. Off = no allocation and no dispatch, and
             // FeedbackActive stays false so the ocean arithmetic is unchanged.
-            OceanFluidFrameInfo fluidInfo = PrepareOceanFluid(worldData, ocean, oceanTime,
-                frameIndex, timedCapture);
+            OceanFluidFrameInfo fluidInfo = PrepareOceanFluid(worldData, ocean, frameIndex, timedCapture);
             if (fluidInfo.FeedbackActive)
             {
                 totalHeightMin -= fluidInfo.Bound;
@@ -299,7 +299,19 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("oceanSsrStrength", ocean.oceanSsrStrength);
             shader.SetFloat("oceanSsrMaxDistanceM", ocean.oceanSsrMaxDistanceM);
             shader.SetInt("oceanSsrSceneGeometry", ssrSceneGeometry ? 1 : 0);
-            shader.SetVector("oceanDeepColor", ocean.oceanDeepColor);
+            // Screen-space refraction (F2): above-water refracted submerged trace and underwater
+            // Snell-window scene/sky tracing; TIR/Fresnel reflection SSR stays on the SSR gate.
+            shader.SetInt("oceanRefractionEnabled", ocean.oceanRefractionEnabled ? 1 : 0);
+            shader.SetInt("oceanWaveShadowsEnabled", ocean.oceanWaveShadowsEnabled ? 1 : 0);
+            // F5 physical in-water transport (absorption/scattering, downwelling sun+sky, depth
+            // attenuation, single scatter + asymptotic deep) is opt-in. The default body is the
+            // calibrated legacy deepColor anchor; oceanDeepColor is that legacy/art override
+            // (windsea is the authored preset that sets it via --ocean-deep-color / DeepColor).
+            float3 deepScatter = ocean.oceanDeepColorFromIops
+                ? OceanGenera.OceanDeepScatterFromIops(ocean.oceanWaterAbsorption, ocean.oceanWaterScattering)
+                : ocean.oceanDeepColor.rgb;
+            shader.SetVector("oceanDeepColor", new float4(deepScatter, 1f));
+            shader.SetInt("oceanDeepColorFromIops", ocean.oceanDeepColorFromIops ? 1 : 0);
             shader.SetFloat("oceanSunHighlightStrength", ocean.oceanSunHighlightStrength);
             shader.SetInt("oceanSunGlitterEnabled", ocean.oceanSunGlitterEnabled ? 1 : 0);
             shader.SetFloat("oceanSunGlitterStrength", ocean.oceanSunGlitterStrength);
@@ -313,10 +325,17 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("oceanShallowDepthM", ocean.oceanShallowDepthM);
             shader.SetVector("oceanShallowColor", ocean.oceanShallowColor);
             shader.SetFloat("oceanShoreFadeM", ocean.oceanShoreFadeM);
+            shader.SetInt("oceanWetBandEnabled", ocean.oceanWetBandEnabled ? 1 : 0);
+            shader.SetFloat("oceanWetBandStrength", ocean.oceanWetBandStrength);
+            shader.SetFloat("oceanWetBandDarkening", ocean.oceanWetBandDarkening);
+            shader.SetFloat("oceanWetBandReflection", ocean.oceanWetBandReflection);
+            shader.SetFloat("oceanWetBandWidth", ocean.oceanWetBandWidth);
             shader.SetVector("oceanWaterAbsorption", ocean.oceanWaterAbsorption);
             shader.SetVector("oceanWaterScattering", ocean.oceanWaterScattering);
             shader.SetFloat("oceanWaterMaxPathM", ocean.oceanWaterMaxPathM);
             shader.SetFloat("oceanSssStrength", ocean.oceanSssStrength);
+            shader.SetInt("oceanSssPhysical", ocean.oceanSssPhysical ? 1 : 0);
+            shader.SetFloat("oceanSssPhysicalStrength", ocean.oceanSssPhysicalStrength);
             shader.SetVector("oceanSssTint", ocean.oceanSssTint);
             shader.SetFloat("oceanSssBase", ocean.oceanSssBase);
             shader.SetFloat("oceanSssSun", ocean.oceanSssSun);
@@ -341,7 +360,6 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("oceanFoamStateOriginZ", oceanFoamOriginZ);
             shader.SetFloat("oceanFoamStateDomainM", oceanFoamDomainM);
             shader.SetFloat("oceanShoreFoam", ocean.oceanShoreFoam);
-            shader.SetFloat("oceanFoamShoreDepthM", ocean.oceanFoamShoreDepthM);
             shader.SetInt("oceanSimEnabled", simEnabledForOcean ? 1 : 0);
             shader.SetFloat("oceanSimDomainM", OceanFluidConstants.FeedbackFieldDomainM);
             shader.SetInt("oceanSimResolution", simResolution);
@@ -363,8 +381,6 @@ namespace DivisionEngine.Rendering
             shader.SetInt("oceanTerrainHeightCount", terrainHeightCount);
             shader.SetInt("oceanTerrainChunkCount", terrainChunkCount);
             shader.SetFloat("oceanSpectrumFoldFoam", ocean.oceanSpectrumFoldFoam);
-            shader.SetFloat("oceanSpectrumFoldStart", ocean.oceanSpectrumFoldStart);
-            shader.SetFloat("oceanSpectrumFoldSoftness", ocean.oceanSpectrumFoldSoftness);
             shader.SetFloat("oceanSpectrumDispBound", spectrumDispBound);
             shader.SetFloat("oceanSpectrumFarHeightBound", spectrumFarHeightBound);
             shader.SetFloat("oceanSpectrumLodBias", ocean.oceanSpectrumLodBias);
@@ -382,7 +398,6 @@ namespace DivisionEngine.Rendering
             }
             shader.SetFloat("oceanShallowWaveAttenuation", ocean.oceanShallowWaveAttenuation);
             shader.SetFloat("oceanShallowsMaxDepthM", ocean.oceanShallowsMaxDepthM);
-            shader.SetFloat("oceanSpectrumWaveAo", ocean.oceanSpectrumWaveAo);
             for (int c = 0; c < 6; c++)
             {
                 int cascadeResolution = c < oceanSpectrumResolutions.Length && oceanSpectrumResolutions[c] > 0
@@ -395,6 +410,7 @@ namespace DivisionEngine.Rendering
             }
             shader.SetStructuredBuffer("worldData", SDFRenderSystem.WorldDataBuffer!);
             shader.SetTexture2D("atmosphereSkyView", atmosphereSkyViewLut!);
+            shader.SetTexture2D("atmosphereSkyIrradiance", atmosphereSkyIrradianceLut!);
             // Underwater light and the Snell window read the cloud-free map; the
             // cloud-inclusive view stays for above-water reflections and the SDF sky match.
             shader.SetTexture2D("atmosphereClearSkyView", atmosphereClearSkyViewLut!);
@@ -489,11 +505,9 @@ namespace DivisionEngine.Rendering
             shader.SetTexture2D("oceanFoamInputReadA", oceanFoamInputReadDummy!);
             shader.SetTexture2D("oceanFoamInputReadB", oceanFoamInputReadDummy!);
 
-            // Pre-water wet band: every terrain/primitive/DSDF surface at or below the local
-            // water surface (plus the swash run-up above it) is tinted as wet geometry before
-            // the water snapshots are refreshed. That makes submerged surfaces wet for the
-            // waterline fade/underwater volume/SSR and removes the old wet-band cut-off at the
-            // waterline. Refresh the colour snapshot afterwards so the water pass sees it.
+            // Pre-water wet band: only the above-water swash strip of SDF geometry is tinted as
+            // wet; submerged surfaces stay dry. Refresh the colour snapshot afterwards so the
+            // water pass, refraction and SSR see the wet shoreline substrate and dry seabed.
             int wetKernel = shader.FindKernel("ExecuteWetBand");
             if (wetKernel >= 0)
             {
@@ -510,7 +524,8 @@ namespace DivisionEngine.Rendering
             // query reuses SDFShader3D's ObjectSDF/terrain/DSDF evaluators so there is no copied
             // sampler and primitive/terrain/DSDF parity is automatic. It runs after the main
             // ocean dispatch wrote primaryPosition and the ocean-surface flag, then the second
-            // ocean kernel composites contact foam (water) and the wet band (geometry).
+            // ocean kernel composites contact foam on water. The wet band was already applied
+            // to above-water geometry by the pre-water pass.
             bool proximityValid = false;
             float contactReach = MathF.Max(ocean.oceanFoamShoreDepthM, 0.1f);
             if (ocean.oceanShoreFoam > 0f && foamCoverageGate > 0f &&

@@ -442,7 +442,7 @@ namespace DivisionEngine.Rendering
         /// this frame (the ocean pass has already disabled itself in that case; no Seascape
         /// fallback).
         /// </summary>
-        private void DispatchOceanFluidOuterField(OceanSettings ocean, float oceanTime)
+        private void DispatchOceanFluidOuterField(OceanSettings ocean)
         {
             if (oceanFluidOuterField is null) return;
             if (oceanSpectrumResolutions.Length < 3 ||
@@ -459,7 +459,6 @@ namespace DivisionEngine.Rendering
             shader.SetFloat("outerOriginX", oceanFluidOuterOriginX);
             shader.SetFloat("outerOriginZ", oceanFluidOuterOriginZ);
             shader.SetFloat("outerExtentM", OceanFluidConstants.OuterFieldExtentM);
-            shader.SetFloat("oceanTime", oceanTime);
             shader.SetFloat("oceanLevel", ocean.oceanLevel);
             shader.SetFloat("oceanSpectrumDispBound",
                 MathF.Max(oceanSpectrumSetup?.TotalDispBound ?? 0.05f, 0.05f));
@@ -624,7 +623,7 @@ namespace DivisionEngine.Rendering
         /// and the liquid pass need.
         /// </summary>
         private OceanFluidFrameInfo PrepareOceanFluid(SDFWorldDTO worldData, OceanSettings ocean,
-            float oceanTime, int frameIndex, GpuTimingCapture? timedCapture)
+            int frameIndex, GpuTimingCapture? timedCapture)
         {
             if (!ocean.oceanEnabled || !ocean.oceanFluidEnabled || Context is null)
             {
@@ -716,7 +715,7 @@ namespace DivisionEngine.Rendering
             // Outer surface field this frame (needed for init and particle respawn).
             if (reset || !paused)
             {
-                DispatchOceanFluidOuterField(ocean, oceanTime);
+                DispatchOceanFluidOuterField(ocean);
             }
             if (oceanFluidFeedbackClearPending) ClearOceanFluidFeedbackBuffers();
             if (reset)

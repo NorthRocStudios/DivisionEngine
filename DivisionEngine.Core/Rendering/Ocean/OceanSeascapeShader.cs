@@ -6,86 +6,73 @@
 // for full license terms.
 //
 // World-space spectral ocean surface pass (host name retained from the original
-// Seascape integration; the wave field is now GPU FFT only).
+// Seascape integration; the wave field is GPU FFT only).
 //
-// Wave field: OceanSpectrumFftShader generates world-space FFT cascades on the GPU
-// (c0-c2 geometric height/displacement/Jacobian/fold, c3-c5 normal-only micro detail)
-// sampled with direct periodic reads + per-cascade tile phases. The surface pass
-// ray-marches a signed heightfield, solves displacement at the hit, shades with
-// sky-LUT Fresnel/reflections, GGX or Cox-Munk sun glitter, crest SSS, fold foam,
-// shallow tint/waterline and a narrow horizon blend, and writes the SDF G-buffer.
+// Wave field: OceanSpectrumFftShader generates six world-space FFT cascades on the GPU
+// (c0-c2 geometric height/displacement/Jacobian/fold; c3-c5 normal-only micro detail).
+// Normals sample direct periodic reads with per-cascade tile phases; detail cascades fade
+// with the pixel footprint (no tile rescaling) and their lost slope variance feeds roughness.
+// The surface pass ray-marches a signed heightfield, solves displacement at the hit, shades
+// with sky-LUT reflection, GGX or Cox-Munk sun glint, crest SSS, foam, shallow tint and a
+// soft waterline, then writes the SDF G-buffer.
 //
 // Architecture
 // ------------
-// Three full-screen 8x8 compute kernels, dispatched after the SDF G-buffer block and
-// before SkyDetail. ExecuteWetBand first tints wet SDF geometry (at/below the local water
-// surface and in the swash band) so the water pass sees wet substrate. Execute then traces,
-// depth-tests, shades and writes the ocean G-buffer.
-// SDFShader3D.ExecuteOceanProximity then evaluates the nearest-object SDF distance at
-// each adopted water hit (the same direct per-object loop as inter-object AO, reusing
-// ObjectSDF/terrain/DSDF with no copied sampler), and ExecuteShore composites contact
-// foam on water plus the wet band on visible terrain/primitives/DSDF surfaces. Under
-// checkerboard both ocean kernels cover the same active parity as the SDF pass:
-// (width+1)/2 columns mapped through ResolvePixel's parity formula.
+// Three full-screen 8x8 compute kernels run after the SDF G-buffer block and before
+// SkyDetail:
+//   ExecuteWetBand -> Execute -> (SDFShader3D.ExecuteOceanProximity) -> ExecuteShore.
+// ExecuteWetBand tints only above-water SDF geometry in the swash band (dry submerged
+// substrate); Execute traces, depth-tests, shades and writes the ocean G-buffer;
+// ExecuteOceanProximity queries nearest-object distance at each adopted water hit; and
+// ExecuteShore merges the SDF contact source into the unified foam evaluator and edits
+// water colour only. Under checkerboard both ocean kernels cover the SDF pass's parity.
+//
 // The sea is an implicit heightfield in world metres:
-//
 //     F(p, t) = p.y - oceanLevel - H(p.xz, t)
-//     H(q, t) = c0..c2 FFT heights (displacement-mapped) + FLIP feedback eta
+//     H(q, t) = c0..c2 FFT heights (displacement-mapped) + optional FLIP feedback eta
 //
-// The pass:
+// The surface pass:
 //   1. reconstructs the jittered camera ray exactly like the SDF shader;
-//   2. treats the sea as a signed field: positive in air, negative in water. From air
-//      the height slab seeds a bounded first-crossing march; a clearance-gated secant
-//      step accelerates grazing rays, a 0.02 m isolation scan finds the first crossing
-//      when a step spans several roots, and regula falsi/bisection closes the hit
-//      (|F| <= 0.002 + 2e-4 t; no full-bracket fallback, so a later wave can never be
-//      returned). A camera below the LOCAL heightfield is inside a wave crest: the trace
-//      then starts in negative field and marches to the first exit surface (Snell
-//      window, critical-angle TIR, Beer-Lambert path absorption; no-surface rays shade
-//      the pre-water scene through an underwater volume);
-//   3. depth-tests the ray hit against the pre-water snapshot (a sky pixel always
-//      passes; water is always a depth-tested 3D medium, so shore geometry adopts water in front);
-//      CTSS partial-coverage pixels are resolved per coverage share: the captured
-//      foreground, any other geometry (materialBuffer.y carries its nearest distance) and
-//      the sky share each become water when the water hit is in front of them; when the
-//      water covers all geometry the pixel is adopted as full water (see Execute);
+//   2. traces the first crossing from air with a clearance-gated secant step, an isolation
+//      scan and regula-falsi/bisection closure; a camera below the local heightfield traces
+//      to the first exit surface and uses the underwater Snell/TIR/F5 shading paths;
+//   3. depth-tests against the pre-water snapshot and resolves CTSS partial coverage shares;
 //   4. solves the two-iteration c0..c2 displacement map at the hit and shades with FFT
-//      normals (c0..c5), fold foam, shallow depth attenuation and the FLIP feedback;
-//   5. shades with Schlick F0 = 0.0204, the cloud-inclusive engine sky-view LUT (or the
-//      screen-space reflection of terrain/objects traced against the pre-water snapshot),
-//      a crest-tinted body, a distance-widened GGX sun highlight or Cox-Munk glitter,
-//      optional crest SSS, crest foam, shallow tint, a soft waterline and a narrow
-//      (0.02 rad) horizon blend; direct sun is attenuated by the cloud-shadow map and
-//      trough/lee AO darkens body + sky reflection (2D wave shadows were removed 2026-12-29);
-//   6. writes the G-buffer data: linear HDR radiance (pre-AP, no pow(.65)),
-//      ray-length depth, unit world normal, cleared secondaries, no entity id.
-//      Underwater pixels write the same G-buffer data plus the underwater flag in
-//      materialBuffer.z bit 4 so SkyDetail skips cloud compositing; above-water partial
-//      pixels whose captured foreground is in front of the water write only the blended
-//      colour and keep the captured SDF G-buffer and its secondary channels; water-covered
-//      and underwater partial pixels write the full water / underwater G-buffer and clear
-//      those channels. Adopted water sets bit 6, which marks it for the SDF proximity query
-//      and the shore composite;
-//   7. ExecuteWetBand (pre-water) marks all SDF geometry wet at/below the local water surface
-//      plus the swash band above it, with a dark substrate and boosted Fresnel sky reflection +
-//      sun glint. The colour snapshot is refreshed so the waterline fade, underwater volume
-//      and SSR see wet substrate; there is no wet-band cut-off at the waterline;
-//   8. ExecuteShore (after the proximity query) merges the SDF contact source into the crest
-//      sheet source and runs the single unified foam evaluator once (lace, erosion, holes,
-//      normals, lighting, froth). There is no separate shore-foam pattern. It only edits
-//      colour, leaving depth, normals, ids and provenance untouched for reflections/TAA/denoise.
+//      normals, fold foam, shallow depth and FLIP feedback;
+//   5. reflects the cloud-inclusive sky LUT with a rough four-tap blur, Schlick Fresnel and
+//      optional SSR of terrain/objects (TraceScreenSpaceReflection). Refraction uses F2
+//      screen-space transport: above water it traces genuinely submerged geometry and
+//      composes it with F5 or the legacy body; underwater, the Snell window traces the
+//      above-water scene and TIR/Fresnel shares reflect submerged geometry through SSR;
+//   6. adds sun glint (Cox-Munk when enabled, otherwise distance-widened GGX), crest SSS and
+//      direct/cloud/wave-shadow visibility. F3 wave shadows are grazing-only: full below
+//      ~7 deg, fading out by 15 deg and off above; High uses 8 sun + 4x3 sky height taps;
+//   7. writes linear HDR radiance, ray-length depth, unit world normal and the SDF G-buffer
+//      flags. Adopted water clears secondary channels and sets materialBuffer.z bit 6;
+//      underwater water also sets bit 4 so SkyDetail skips clouds;
+//   8. ExecuteShore runs the single unified foam evaluator (crest + SDF contact source).
 //
-// SDF sampling is never copied into this shader: the contact query is a kernel added to
-// SDFShader3D, so the primitives, heightfield, DSDF graph and bounds paths stay shared
-// with the SDF renderer. Reflection/refraction channels are zero cleared because
-// DenoiseResolve adds them unconditionally and material.z gates the denoisers. SkyDetail
-// applies aerial perspective and cloud clipping exactly once for the adopted water because
-// the written normal is non-zero.
+// Selectable look paths (see OceanSettings; each is live and exposed in the inspector):
+//   - Body: legacy calibrated deepColor body (default) or opt-in F5 physical in-water
+//     transport derived from Absorption/Scattering (oceanDeepColorFromIops);
+//   - Reflection: horizon-clamped blurred sky LUT + Schlick Fresnel + SSR (default);
+//   - Refraction/Snell/TIR: F2 screen-space transport (oceanRefractionEnabled);
+//   - Wave shadows: F3 grazing-only wave visibility (oceanWaveShadowsEnabled);
+//   - Crest SSS: legacy Jacobian tint (default) or opt-in F4/F4b physical crest
+//     transmission (oceanSssPhysical);
+//   - Sun glint: Cox-Munk glitter (default) or GGX (oceanSunGlitterEnabled);
+//   - Wet band: subtle swash film on above-water SDF geometry only (oceanWetBand*).
 //
-// Attribution: the retained shading calibration (Fresnel cap, deep/crest tint
-// constants) and value-noise foam breakup derive from Alexander Alekseev's Seascape
-// (TDM, Shadertoy Ms2SD1, CC BY-NC-SA 3.0); see THIRD_PARTY_NOTICES.md. The Seascape
-// wave generator and bridge have been removed.
+// The F1b/F1c/F1d slope-variance reflection lobe and its horizon profile outputs were
+// removed; the shared F3 horizon profile is still used for diffuse-sky visibility.
+// SDF sampling is never copied here: the contact query is a kernel in SDFShader3D, so
+// primitives, heightfield, DSDF graph and bounds paths stay shared with the SDF renderer.
+// Reflection/refraction channels are zero cleared on adopted water because DenoiseResolve
+// adds them unconditionally. SkyDetail applies aerial perspective and cloud clipping once.
+//
+// Attribution: the retained shading calibration and value-noise foam breakup derive from
+// Alexander Alekseev's Seascape (TDM, Shadertoy Ms2SD1, CC BY-NC-SA 3.0); see
+// THIRD_PARTY_NOTICES.md. The Seascape wave generator and bridge have been removed.
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
 using DivisionEngine.Rendering.ShaderUtilities;
@@ -97,7 +84,7 @@ namespace DivisionEngine.Rendering.Ocean
     /// World-space spectral ocean surface pass: jittered ray reconstruction, signed-heightfield
     /// first-crossing trace (and submerged exit tracing/underwater shading), FFT cascade
     /// normals/foam, sky-LUT Fresnel shading, the SDF G-buffer write and the second contact
-    /// foam/wet-band composite. See the file header.
+    /// foam composite. See the file header.
     /// </summary>
     [Shader]
     public struct OceanSeascapeShader
@@ -130,9 +117,14 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Wave-field seed: world-XZ offset for the foam breakup noise.</summary>
         public int oceanSeed;
 
-        /// <summary>Debug view: 0 normal; 1 (Fresnel, foam, 1); 2 (1, pre.r, t/(far-near));
+        /// <summary>Debug view: 0 normal; 1 (F_eff, foam, 1); 2 (1, pre.r, t/(far-near));
         /// 3 (breaking, foldCore, foamSource); 4 (lace, erosion, foamAlpha); 5 (shoreFoam, bubble, dense);
-        /// 6 (fresh, history, foamAlpha); 7 shore diagnostics; 8 (SSR weight, SSR hit distance, SSR steps).</summary>
+        /// 6 (fresh, history, foamAlpha); 7 shore diagnostics; 8 (SSR weight, SSR hit distance, SSR steps);
+        /// 9 above-water refraction (submerged hit valid, refracted water path/64 m, steps/44);
+        /// 10 underwater transport (TIR/Fresnel reflection hit valid, reflection path/64 m, Snell flag);
+        /// 11 F3 wave visibility (waveSunVis, skyVis, normalized sun-horizon elevation/1.5708 rad;
+        /// 0 when F3 is off: Wave Shadows off, sun elevation >=15 deg, Low tier, or sun at/below the
+        /// horizon). F3 is grazing-only: full <=7 deg, off at >=15 deg (reads 1,1,0).</summary>
         public int oceanDebug;
 
         /// <summary>Quality tier: 0 = Low (cheaper trace: c0+c1 only, lower step budget), 1 = Medium, 2 = High.</summary>
@@ -153,7 +145,9 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Grazing Fresnel cap (0.55 old look, 0.70 stronger horizon reflection).</summary>
         public float oceanFresnelCap;
 
-        /// <summary>Distance/wind sky-reflection roughness (0 = crisp LUT mirror).</summary>
+        /// <summary>Art gain on the physical slope-variance reflection lobe: 0 = physical (lobe width
+        /// follows the unresolved FFT slope variance); 1 = 2x that slope variance. Also widens the
+        /// SSR confidence fade / hit blur.</summary>
         public float oceanReflectionRoughness;
 
         /// <summary>1 = trace screen-space reflections of terrain/objects from the pre-water snapshot; 0 = sky LUT only.</summary>
@@ -168,14 +162,32 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Host gate: 1 when the scene contains SDF geometry in the pre-water snapshot (terrain/objects).</summary>
         public int oceanSsrSceneGeometry;
 
+        /// <summary>1 = trace screen-space refraction of submerged geometry for above-water hits and
+        /// the refracted above-water scene / cloud-inclusive sky through the underwater Snell window;
+        /// 0 = legacy fallback (deep body above water, same-pixel/clear-sky Snell window).</summary>
+        public int oceanRefractionEnabled;
+
         /// <summary>1 = the atmosphere aerial-perspective LUT is bound for SSR reflected-hit haze.</summary>
         public int oceanAerialEnabled;
 
         /// <summary>Strength 0..1 matching SkyDetail's atmosphereAerialStrength.</summary>
         public float oceanAerialStrength;
 
-        /// <summary>Deep-water scatter colour used by the Beer-Lambert body (rgb); alpha ignored.</summary>
+        /// <summary>Deep-water scatter colour for the LEGACY/ART fallback body (rgb); alpha ignored.
+        /// The physical F5 transport ignores it; it is used only when oceanDeepColorFromIops = 0
+        /// (windsea art preset / --ocean-deep-color).</summary>
         public float4 oceanDeepColor;
+
+        /// <summary>1 = F5 physical in-water transport (absorption/scattering, downwelling
+        /// sun+sky irradiance, depth attenuation, single scatter + asymptotic deep; oceanDeepColor
+        /// is ignored); 0 = legacy/art body driven by oceanDeepColor (reproduces the pre-F5
+        /// calibrated body; not physical). Bound from OceanSettings.oceanDeepColorFromIops.</summary>
+        public int oceanDeepColorFromIops;
+
+        /// <summary>F3 wave-shadow toggle (1 = enabled, default; 0 = no F3 height sampling at all:
+        /// sunVis = skyVis = 1 and reflection visibility = 1). Bound from
+        /// OceanSettings.oceanWaveShadowsEnabled.</summary>
+        public int oceanWaveShadowsEnabled;
 
         /// <summary>Scale on the GGX sun highlight; 0 removes the glint.</summary>
         public float oceanSunHighlightStrength;
@@ -216,6 +228,21 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Soft waterline width in metres of water column.</summary>
         public float oceanShoreFadeM;
 
+        /// <summary>1 while the pre-water wet band pass is enabled.</summary>
+        public int oceanWetBandEnabled;
+
+        /// <summary>Wet band strength multiplier (0..1).</summary>
+        public float oceanWetBandStrength;
+
+        /// <summary>Substrate darkening at full wetness (0..1).</summary>
+        public float oceanWetBandDarkening;
+
+        /// <summary>Sky-reflection strength of the wet film (0..1); 0 = darkening only.</summary>
+        public float oceanWetBandReflection;
+
+        /// <summary>Scale on the swash band reach (1 = baseline; lower = narrower band).</summary>
+        public float oceanWetBandWidth;
+
         /// <summary>Per-channel absorption coefficients (1/m).</summary>
         public float3 oceanWaterAbsorption;
 
@@ -225,19 +252,25 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Cap on the in-water ray path used by Beer-Lambert, metres.</summary>
         public float oceanWaterMaxPathM;
 
-        /// <summary>Crest subsurface-scattering strength (Crest-strength A/B: 0.06-0.15).</summary>
+        /// <summary>Legacy Jacobian-pinch Crest tint strength (golden look; default 0.10; 0 disables).</summary>
         public float oceanSssStrength;
 
-        /// <summary>Crest SSS tint (Crest _SubSurfaceColour; linear RGB).</summary>
+        /// <summary>1 = opt-in physical F4/F4b crest SSS (real chord + IOPs); 0 = legacy golden Jacobian tint (default).</summary>
+        public int oceanSssPhysical;
+
+        /// <summary>Scale on the opt-in physical F4/F4b crest SSS (0..4; typical 1; 0 disables).</summary>
+        public float oceanSssPhysicalStrength;
+
+        /// <summary>LEGACY golden Jacobian-pinch crest tint (red,green,blue,alpha ignored); active when oceanSssPhysical = 0.</summary>
         public float4 oceanSssTint;
 
-        /// <summary>Crest non-directional SSS base (Crest _SubSurfaceBase; default 0).</summary>
+        /// <summary>Legacy non-directional crest SSS base; active when oceanSssPhysical = 0.</summary>
         public float oceanSssBase;
 
-        /// <summary>Crest directional/backlit SSS strength (Crest _SubSurfaceSun; default 1.7).</summary>
+        /// <summary>Legacy directional crest SSS strength; active when oceanSssPhysical = 0.</summary>
         public float oceanSssSun;
 
-        /// <summary>Crest backlight falloff power (Crest _SubSurfaceSunFallOff; default 5).</summary>
+        /// <summary>Legacy crest backlight falloff power; active when oceanSssPhysical = 0.</summary>
         public float oceanSssSunFallOff;
 
         /// <summary>Foam master strength, 0..1 (0 skips the foam path).</summary>
@@ -300,9 +333,6 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Contact foam strength (0..1; default .5) around every SDF surface (terrain, primitives, DSDF).</summary>
         public float oceanShoreFoam;
 
-        /// <summary>SDF contact search radius in metres (default 2); also the uniform reach written for the SDF proximity kernel.</summary>
-        public float oceanFoamShoreDepthM;
-
         /// <summary>1 when the SDF proximity texture holds a fresh query for this frame's adopted ocean pixels.</summary>
         public int oceanProximityValid;
 
@@ -354,12 +384,6 @@ namespace DivisionEngine.Rendering.Ocean
 
         /// <summary>0..1 fold-to-foam strength in spectrum modes.</summary>
         public float oceanSpectrumFoldFoam;
-
-        /// <summary>Jacobian where spectral fold starts (J0, default 0.60).</summary>
-        public float oceanSpectrumFoldStart;
-
-        /// <summary>Softness of the fold ramp (default 0.18).</summary>
-        public float oceanSpectrumFoldSoftness;
 
         /// <summary>Metres: upper clamp on the total c0..c2 horizontal displacement length.</summary>
         public float oceanSpectrumDispBound;
@@ -481,9 +505,6 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>0..1 blend of the cloud-shadow transmittance applied to direct sunlight (spectrum modes).</summary>
         public float cloudShadowStrength;
 
-        /// <summary>0..1 strength of the spectrum-mode trough ambient occlusion.</summary>
-        public float oceanSpectrumWaveAo;
-
         /// <summary>Far field (c0) height bound in metres, used to seed the downward slab past the c1 fade.</summary>
         public float oceanSpectrumFarHeightBound;
 
@@ -496,6 +517,9 @@ namespace DivisionEngine.Rendering.Ocean
 
         /// <summary>Cloud-inclusive equirect sky-view LUT (same mapping as the SDF sky).</summary>
         [ShaderResource] public Texture2D<float4> atmosphereSkyView;
+
+        /// <summary>Cosine-weighted, cloud-inclusive sky irradiance LUT (same mapping as the SDF ambient).</summary>
+        [ShaderResource] public Texture2D<float4> atmosphereSkyIrradiance;
 
         /// <summary>Clear-sky equirect sky-view LUT: the same map without clouds, for underwater light and the Snell window.</summary>
         [ShaderResource] public Texture2D<float4> atmosphereClearSkyView;
@@ -641,6 +665,27 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Hard cap on ray length, metres (the sea is finite before the far plane).</summary>
         private const float SeaMaxTraceDistance = 8000f;
 
+        /// <summary>Radiometric radiance factor crossing air→water: (n_w/n_a)^2 = 1.333^2 = 1.776889.</summary>
+        private const float SeaAirToWaterRadiance = 1.333f * 1.333f;
+
+        /// <summary>Radiometric radiance factor crossing water→air: (n_a/n_w)^2 = 1/1.333^2 = 0.562780.</summary>
+        private const float SeaWaterToAirRadiance = 1f / (1.333f * 1.333f);
+
+        /// <summary>F5 debug view 13: normalisation of the physical in-water deep luminance
+        /// (luma(L_deep)/0.3; saturates around the calibrated default deep).</summary>
+        private const float SeaF5DebugDeepScale = 0.3f;
+
+        /// <summary>F5 debug view 13: path normalisation, metres.</summary>
+        private const float SeaF5DebugPathM = 200f;
+
+        /// <summary>Clearance (m) a reconstructed traced hit must keep on its intended side of the local heightfield.</summary>
+        private const float SeaMediumOwnershipEpsM = 0.03f;
+
+        /// <summary>Trace step budgets for the bent-ray paths (view 9 normalises by the refraction budget).</summary>
+        private const int SeaRefractionSteps = 44;
+        private const int SeaSnellSteps = 48;
+        private const int SeaTirSteps = 40;
+
         /// <summary>Water roughness written to materialBuffer.x (flags are zero: denoisers skip).</summary>
         private const float SeaWaterRoughness = 0.08f;
 
@@ -675,12 +720,16 @@ namespace DivisionEngine.Rendering.Ocean
         private const float SeaGlintDistance = 600f;
 
         /// <summary>
-        /// Crest subsurface scattering (backlit wave-peak glow), following the classic
-        /// Sea of Thieves / Crest approximation: an additive primary-light term
-        /// (base + sun * towardsSun^falloff) * sssTint * cloud transmittance on thin wave peaks.
-        /// The peak mask uses crest height + FFT fold (choppiness): peaks are thinner, so
-        /// the light path through the water is shorter. Intensity is in linear radiance per
-        /// unit sun radiance; tuned for this engine's sunIntensity 8 / exposure scale.
+        /// F4/F4b crest transmission (PHYSICS-BRIEF 5 + user-approved F4b). The old Sea of Thieves /
+        /// Crest Jacobian-pinch approximation (base + sun * towardsSun^falloff) * sssTint was
+        /// retired: it was nonzero on flat water and used a fixed tint. The model below finds a
+        /// real heightfield chord through the thin crest and computes three IOP-driven air-side
+        /// components on that chord: (A) backscatter single scatter, (B) forward/thin-slab
+        /// transmission at the sun->camera alignment with one global coupling scalar, and (C) sky
+        /// single scatter. Teal comes from b, omega0 and exp(-c*d); no tint. F3 visibility/cloud
+        /// shadow are evaluated at the far-side entry Q. oceanSssTint/Base/Sun/SunFallOff remain
+        /// only as hidden legacy fields for save/CLI compatibility. Debug view 12 exposes tau,
+        /// chord and total SSS luminance.
         /// </summary>
 
         // ----------------------------------------------------------------------------
@@ -1492,7 +1541,7 @@ namespace DivisionEngine.Rendering.Ocean
         private float SpectrumShadeField(float2 worldXZ, float seaTime, float tHit,
             float pixelAngle, float footprintM, float distanceM, float4 simSample, out float3 normal,
             out float2 slopeOut, out float2 microSlopeOut, out float localCrestOut, out float foldOut, out float foldCoreOut, out float foldMicroOut,
-            out float detailVar, out float jacobianOut, out float depthOut, out float shoreElevOut)
+            out float detailVar, out float unresolvedReflVar, out float jacobianOut, out float depthOut, out float shoreElevOut)
         {
             float shoreElev;
             float depth = SampleShallowDepth(worldXZ, out shoreElev);
@@ -1505,14 +1554,35 @@ namespace DivisionEngine.Rendering.Ocean
             float w0 = SpectrumNormalWeightFor(0, footprintM, distanceM, depth);
             float w1 = SpectrumNormalWeightFor(1, footprintM, distanceM, depth);
             float w2 = SpectrumNormalWeightFor(2, footprintM, distanceM, depth);
+            float wn3 = SpectrumNormalWeightFor(3, footprintM, distanceM, depth);
+            float wn4 = SpectrumNormalWeightFor(4, footprintM, distanceM, depth);
+            float wn5 = SpectrumNormalWeightFor(5, footprintM, distanceM, depth);
             float ng = math.max(oceanSpectrumNormalGain, 0f);
             float ng2 = ng * ng;
+            // Native footprint-faded detail normals only. The former tiled LOD bridge rescaled
+            // c2-c5 world tiles with footprint; at grazing angles it read as radial warping and
+            // moire. Detail now fades out through SpectrumNormalWeightFor; the lost slope variance
+            // stays in the unresolved-roughness and detailVar carries.
             float d0 = 1f - w0;
             float d1 = 1f - w1;
             float d2 = 1f - w2;
             detailVar = ng2 * (d0 * d0 * math.max(oceanSpectrumSlopeVar0, 0f)
                 + d1 * d1 * math.max(oceanSpectrumSlopeVar1, 0f)
                 + d2 * d2 * math.max(oceanSpectrumSlopeVar2, 0f));
+            // Unresolved reflection slope variance: the part of each cascade's mean-square normal
+            // slope that is NOT in the rendered normal. Rendered slopes are weight*ng*s_i, so the
+            // included variance is weight^2*ng^2*var_i and the missing variance is
+            // (1 - weight^2)*ng^2*var_i. SlopeVar is the TOTAL (both axes) mean square slope, so
+            // the per-axis variance is half of this. The missing slope variance widens the SSR and
+            // underwater reflection roughness. Kept separate from detailVar (the (1-w)^2 carry
+            // used by glitter/foam).
+            unresolvedReflVar = ng2 * (
+                (1f - w0 * w0) * math.max(oceanSpectrumSlopeVar0, 0f)
+                + (1f - w1 * w1) * math.max(oceanSpectrumSlopeVar1, 0f)
+                + (1f - w2 * w2) * math.max(oceanSpectrumSlopeVar2, 0f)
+                + (1f - wn3 * wn3) * math.max(oceanSpectrumSlopeVar3, 0f)
+                + (1f - wn4 * wn4) * math.max(oceanSpectrumSlopeVar4, 0f)
+                + (1f - wn5 * wn5) * math.max(oceanSpectrumSlopeVar5, 0f));
             float h = 0f;
             float nsx = 0f;
             float nsz = 0f;
@@ -1567,12 +1637,11 @@ namespace DivisionEngine.Rendering.Ocean
                 float bandLocal2 = bandCrest2 * (0.40f + 0.60f * math.max(bandSteep2, s2.w * 1.2f));
                 localCrest = math.max(localCrest, bandLocal2 * math.max(g2, 0.35f * w2));
             }
-            // c3-c5 are normal-only: use Surf.yz only, and only fetch when the LOD weight is
-            // non-zero (the analytic roughness carry below still accounts for faded detail).
+            // c3-c5 are normal-only: fetch only when the footprint weight is non-zero. The
+            // analytic roughness carry (detailVar / unresolvedReflVar) accounts for faded detail.
             // The host sends oceanSpectrumDetailEnabled as a count (0, 1, 2, 3).
             if (oceanSpectrumDetailEnabled >= 1)
             {
-                float wn3 = SpectrumNormalWeightFor(3, footprintM, distanceM, depth);
                 if (wn3 > 0f)
                 {
                     float4 s3 = SampleSpectrumSurf(3, x0);
@@ -1585,7 +1654,6 @@ namespace DivisionEngine.Rendering.Ocean
             }
             if (oceanSpectrumDetailEnabled >= 2)
             {
-                float wn4 = SpectrumNormalWeightFor(4, footprintM, distanceM, depth);
                 if (wn4 > 0f)
                 {
                     float4 s4 = SampleSpectrumSurf(4, x0);
@@ -1598,7 +1666,6 @@ namespace DivisionEngine.Rendering.Ocean
             }
             if (oceanSpectrumDetailEnabled >= 3)
             {
-                float wn5 = SpectrumNormalWeightFor(5, footprintM, distanceM, depth);
                 if (wn5 > 0f)
                 {
                     float4 s5 = SampleSpectrumSurf(5, x0);
@@ -1901,78 +1968,442 @@ namespace DivisionEngine.Rendering.Ocean
         // cross the surface are shaded as a water volume over the pre-water snapshot.
         // ----------------------------------------------------------------------------
 
-        /// <summary>Deep-water in-scatter term from the shared water helpers.</summary>
-        private float3 UnderwaterDeepColor(out float3 extinction, out float3 lightTerm)
+        /// <summary>
+        /// LEGACY/ART deep in-scatter placeholder (pre-F5 calibrated body): oceanDeepColor *
+        /// OceanGenera.OceanWaterLightTerm evaluated with the clear-sky zenith. Used only when
+        /// oceanDeepColorFromIops = 0 (windsea art preset / --ocean-deep-color) and by the
+        /// refraction-off legacy body; the physical F5 paths use OceanWaterOptics.WaterPathRadiance
+        /// and PhysicalDeepRadianceAtDepth instead. Reproduces the old deepColor-driven body exactly.
+        /// </summary>
+        private float3 LegacyDeepInscatter()
         {
             SDFWorldDTO world = worldData[0];
             float3 sunDir = math.normalize(world.mainLightDir + new float3(1e-6f, 1e-6f, 1e-6f));
-            // Clear-sky LUT: clouds are not part of the in-water light term (SkyDetail skips
-            // cloud compositing on underwater pixels and clouds below the sea must not show).
+            // Clear-sky LUT: the legacy placeholder kept clouds out of the in-water light term.
             float3 skyUp = SampleOceanClearSkyView(new float3(0f, 1f, 0f));
-            lightTerm = OceanGenera.OceanWaterLightTerm(world.sunColor.rgb,
+            float3 lightTerm = OceanGenera.OceanWaterLightTerm(world.sunColor.rgb,
                 world.sunIntensity, sunDir, skyUp);
-            extinction = OceanGenera.OceanWaterExtinction(oceanWaterAbsorption,
-                oceanWaterScattering);
-            // The deep scatter colour is already the bright, light-driven body used above
-            // water; from inside the medium it is the volume in-scatter directly (no extra
-            // 3x lift, which was calibrated for the old small water-deep colour).
             return oceanDeepColor.rgb * lightTerm;
         }
 
         /// <summary>
-        /// Shade the underside of the surface seen from inside a crest. Incident ray is
-        /// camera→surface (upward); normal is the heightfield normal (up). Snell window:
-        /// sin(theta_t)=1.333 sin(theta_i), critical angle 48.6° -> TIR (deep colour).
-        /// Inside the window the transmitted sky is mixed by the exact unpolarised Fresnel
-        /// reflectance; the path from camera to surface uses the shared water extinction.
+        /// F5 shared in-water segment composition for the F2 underwater paths. Physical mode
+        /// (oceanDeepColorFromIops = 1) returns OceanWaterOptics.WaterPathRadiance over
+        /// [startDepth, viewDirInWater, path]: (1 - exp(-K_d d)) * L_deep(z0) + weighted direct
+        /// single scatter + exp(-c d) * background, with the cloud-inclusive sky irradiance
+        /// (raw LUT), F3 sun/sky visibility, refracted sun cosine and calibration scalar.
+        /// Legacy/art mode returns the old Beer-Lambert composition with the legacy deepColor
+        /// placeholder (no physical transport). In-water radiance: no n^2 / exit Fresnel here.
         /// </summary>
-        private float3 ShadeUnderwaterSurface(float3 rayDir, float3 normal, float tHit,
-            bool geometryBehind, float3 geometryColor)
+        private float3 MediumSegment(bool physical, float3 sunRadiance, float3 sunDir,
+            float3 skyIrradiance, float sunVis, float skyVis, float3 legacyDeep,
+            float startDepthM, float3 viewDirInWater, float pathM, float3 backgroundRadiance)
         {
-            float3 extinction;
-            float3 lightTerm;
-            float3 deep = UnderwaterDeepColor(out extinction, out lightTerm);
-            float cosI = math.saturate(math.dot(rayDir, normal));
-            float eta = 1.333f;
-            float sinT2 = eta * eta * (1f - cosI * cosI);
-            float3 underColor = deep;
-            if (sinT2 < 1f)
+            if (physical)
             {
-                float cosT = math.sqrt(math.saturate(1f - sinT2));
-                float rs = (eta * cosI - cosT) / math.max(eta * cosI + cosT, 1e-5f);
-                float rp = (cosI - eta * cosT) / math.max(cosI + eta * cosT, 1e-5f);
-                float f = math.saturate(0.5f * (rs * rs + rp * rp));
-                float3 tdir = math.normalize(eta * rayDir + (cosT - eta * cosI) * normal);
-                // The Snell window transmits the clear sky: clouds are outside the water
-                // depth write (SkyDetail skips them on underwater pixels). When captured
-                // SDF geometry sits above the surface behind this pixel, transmit that
-                // geometry instead: the depth test above already established that the
-                // surface is in front, so hiding it made objects above the horizon vanish
-                // from below while their submerged parts remained visible.
-                float3 through = geometryBehind
-                    ? geometryColor
-                    : SampleOceanClearSkyView(tdir);
-                underColor = math.lerp(through, deep, f);
+                return OceanWaterOptics.WaterPathRadiance(oceanWaterAbsorption,
+                    oceanWaterScattering, sunRadiance, sunDir, skyIrradiance, sunVis, skyVis,
+                    startDepthM, viewDirInWater, pathM, backgroundRadiance);
             }
-            float pathM = math.min(tHit, oceanWaterMaxPathM);
-            float3 tt = math.exp(-extinction * pathM);
-            return deep * (1f - tt) + underColor * tt;
+            return OceanWaterOptics.MediumPathRadiance(oceanWaterAbsorption,
+                oceanWaterScattering, pathM, backgroundRadiance, legacyDeep);
+        }
+
+        /// <summary>
+        /// F5/F3 in-water lighting visibility at a surface reference point: cloud shadow
+        /// (SampleOceanCloudShadow at refPos) * wave sun self-shadow (F3 WaveSunVisibilityEx,
+        /// elevation adaptive, 1 when off/Low) and the mean horizon sky visibility
+        /// (WaveSkyHorizonProfile relative to the view azimuth, blended by f3). The same cloud
+        /// and F3 visibility the above-water in-scatter uses; used for every underwater path's
+        /// in-water illumination (the air-shaded pre-water relight keeps sunVis=skyVis=1 to
+        /// avoid double-counting the cloud shadow baked into the snapshot).
+        /// </summary>
+        private void UnderwaterVisibility(float3 refPos, float3 sunDir, float3 viewDir,
+            float seaTime, float footprintM, float seaAmp, out float sunVis, out float skyVis)
+        {
+            float cloudT = cloudShadowEnabled != 0 ? SampleOceanCloudShadow(refPos, sunDir) : 1f;
+            float waveVis = 1f;
+            float skyProfile = 1f;
+            float f3 = WaveF3ElevationQuality(sunDir);
+            if (oceanTier >= 1 && f3 > 0f)
+            {
+                float shoreElev;
+                float depth = SampleShallowDepth(refPos.xz, out shoreElev);
+                float g0 = SpectrumGeometryWeightFor(0, footprintM, 0f, depth);
+                float g1 = SpectrumGeometryWeightFor(1, footprintM, 0f, depth);
+                float g2 = SpectrumGeometryWeightFor(2, footprintM, 0f, depth);
+                if (sunDir.y > 0f)
+                {
+                    waveVis = WaveSunVisibilityEx(refPos, sunDir, seaTime, seaAmp, footprintM,
+                        g0, g1, g2, depth, shoreElev, out float horizonElev, out float tBlocker);
+                }
+                float2 az = new float2(viewDir.x, viewDir.z);
+                float azLen = math.length(az);
+                az = azLen > 1e-4f ? az / azLen : new float2(0f, 1f);
+                float profileSky = WaveSkyHorizonProfile(refPos, az, seaTime, footprintM,
+                    g0, g1, g2, depth, shoreElev, f3);
+                skyProfile = math.lerp(1f, profileSky, f3);
+            }
+            sunVis = math.saturate(cloudT * waveVis);
+            skyVis = math.saturate(skyProfile);
+        }
+
+        /// <summary>
+        /// F5 debug view 13 for the underwater paths (no-surface volume and surface exit):
+        /// R = calibrated physical deep in-water luminance at the camera depth / 0.3,
+        /// G = water path / 200 m, B = direct single-scatter fraction SS/(asym+SS) for that
+        /// path (0 in legacy/art mode). Uses the same helpers/visibility as the shading.
+        /// </summary>
+        private float3 UnderwaterF5Debug(float3 rayDir, float pathM, float cameraDepthM,
+            float3 sunBase, float3 sunDir, float3 skyIrradiance, float sunVis, float skyVis)
+        {
+            float3 lumaW = new float3(0.2126f, 0.7152f, 0.0722f);
+            float d = math.max(pathM, 0f);
+            float3 deep;
+            float ssFrac = 0f;
+            if (oceanDeepColorFromIops == 1)
+            {
+                deep = OceanWaterOptics.PhysicalDeepRadianceAtDepth(oceanWaterAbsorption,
+                    oceanWaterScattering, sunBase, sunDir, skyIrradiance, sunVis, skyVis,
+                    math.max(cameraDepthM, 0f));
+                float3 Kd = OceanWaterOptics.DiffuseKd(oceanWaterAbsorption, oceanWaterScattering);
+                float3 asym = deep * (new float3(1f) - math.exp(-Kd * d));
+                float3 ss = OceanWaterOptics.TransportCalibration *
+                    OceanWaterOptics.SingleScatterQssWeight *
+                    OceanWaterOptics.SingleScatterSun(oceanWaterAbsorption, oceanWaterScattering,
+                        sunBase, sunDir, rayDir, math.max(cameraDepthM, 0f), d, sunVis,
+                        OceanWaterOptics.SingleScatterPhaseG);
+                float asymL = math.dot(asym, lumaW);
+                float ssL = math.dot(ss, lumaW);
+                ssFrac = ssL / math.max(asymL + ssL, 1e-5f);
+            }
+            else
+            {
+                deep = LegacyDeepInscatter();
+            }
+            return new float3(math.saturate(math.dot(deep, lumaW) / SeaF5DebugDeepScale),
+                math.saturate(d / SeaF5DebugPathM), math.saturate(ssFrac));
+        }
+
+        /// <summary>
+        /// Re-lights an air-shaded pre-water colour for a submerged surface at depthM below the
+        /// local heightfield: preColor * ObjectIlluminationRatio(a, b, sunRadiance, sunDir,
+        /// skyIrradiance, sunVis, skyVis, depthM). The cloud-inclusive sky-irradiance LUT is used
+        /// (clouds light the water even though high-res cloud compositing is skipped underwater).
+        /// sunVis/skyVis are the F3 wave visibility at the water surface for above-water refracted
+        /// hits (F2a); the underwater-camera paths pass 1,1 because their light transport is F5's.
+        /// The air-side denominator stays unoccluded, so the pre-water colour's cloud shadow is
+        /// not double-counted; the water-side downwelling uses the wave-occluded sun/sky (a
+        /// shadowed wave no longer lights refracted geometry with full sun). Approximation: the
+        /// snapshot has no albedo/normal to re-shade from, so bright/emissive pixels are not
+        /// special-cased.
+        /// </summary>
+        private float3 UnderwaterRelight(float3 preColor, float depthM, float sunVis, float skyVis)
+        {
+            SDFWorldDTO world = worldData[0];
+            float3 sunDir = math.normalize(world.mainLightDir + new float3(1e-6f, 1e-6f, 1e-6f));
+            float3 sunRadiance = world.sunColor.rgb * world.sunIntensity;
+            float3 skyIrradiance = SampleOceanSkyIrradiance(new float3(0f, 1f, 0f));
+            float3 ratio = OceanWaterOptics.ObjectIlluminationRatio(oceanWaterAbsorption,
+                oceanWaterScattering, sunRadiance, sunDir, skyIrradiance, sunVis, skyVis,
+                math.max(depthM, 0f));
+            return math.max(preColor, new float3(0f)) * ratio;
+        }
+
+        /// <summary>Periodic sim coordinate for an arbitrary world XZ: (worldXZ - cameraOrigin.xz) + anchor.</summary>
+        private float2 SimAtWorld(float2 worldXZ)
+        {
+            float3 cam = worldData[0].cameraOrigin;
+            return new float2(worldXZ.x - cam.x, worldXZ.y - cam.z) + oceanSimAnchorXZ;
+        }
+
+        /// <summary>Local water-surface height oceanLevel + H(xz) at a world point (LOD from the arguments).</summary>
+        private float SurfaceHeightAtWorld(float3 worldPos, float seaTime, float footprintM, float distanceM)
+        {
+            float2 q = new float2(worldPos.x, worldPos.z);
+            return oceanLevel + OceanHeight(q, SimAtWorld(q), seaTime, footprintM, distanceM);
+        }
+
+        /// <summary>
+        /// Reconstructs the captured surface position of a traced hit from the PRIMARY camera ray
+        /// through the hit pixel (same TAA jitter SDFShader3D.BaseSampleUv uses) times the snapshot
+        /// ray length. The bent-ray point is NOT the captured surface: the depth snapshot stores
+        /// distance along the primary ray, so medium-ownership tests must use this position.
+        /// </summary>
+        private float3 TracedHitWorldPosition(float2 hitPx, float sceneDist)
+        {
+            SDFWorldDTO world = worldData[0];
+            float2 uv = ((hitPx + jitter) / new float2(width, height)) * 2f - 1f;
+            float3 dir = ShaderMath.GetCameraRayDirNew(aspect, uv, world.camScreenDist,
+                world.camForward, world.camRight, world.camUp);
+            return world.cameraOrigin + dir * sceneDist;
+        }
+
+        /// <summary>
+        /// Medium ownership for a traced bent-ray hit. hitPos is the captured surface position
+        /// reconstructed along the primary ray; bentHit is the actual ray point. The hit must sit
+        /// on the requested side of the local heightfield by eps, and two interior samples along
+        /// the surface→bentHit segment must stay on that side too (a refracted/reflected ray can
+        /// re-exit through a crest). Returns the signed clearance Hs - hitPos.y at the hit.
+        /// </summary>
+        private bool TracedHitMediumOwnership(float3 surfacePos, float3 bentHit, float3 hitPos,
+            bool underwater, float seaTime, float pixelAngle, float hitSceneDist, float dirY,
+            float dirXZLen, out float signedClearance)
+        {
+            float fp = hitSceneDist * pixelAngle / math.max(0.15f, math.abs(dirY));
+            float distM = hitSceneDist * math.max(dirXZLen, 0.01f);
+            signedClearance = SurfaceHeightAtWorld(hitPos, seaTime, fp, distM) - hitPos.y;
+            if (underwater)
+            {
+                if (!(signedClearance > SeaMediumOwnershipEpsM)) return false;
+                for (int i = 1; i <= 2; i++)
+                {
+                    float f = (float)i * 0.33333334f;
+                    float3 p = math.lerp(surfacePos, bentHit, f);
+                    float clearance = SurfaceHeightAtWorld(p, seaTime, fp, distM) - p.y;
+                    if (!(clearance > SeaMediumOwnershipEpsM)) return false;
+                }
+                return true;
+            }
+            if (!(signedClearance < -SeaMediumOwnershipEpsM)) return false;
+            for (int i = 1; i <= 2; i++)
+            {
+                float f = (float)i * 0.33333334f;
+                float3 p = math.lerp(surfacePos, bentHit, f);
+                float clearance = SurfaceHeightAtWorld(p, seaTime, fp, distM) - p.y;
+                if (!(clearance < -SeaMediumOwnershipEpsM)) return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Applies the atmosphere aerial-perspective LUT to an above-water geometry hit seen
+        /// through the Snell window. SkyDetail skips aerial perspective on underwater pixels, so
+        /// the ocean pass applies it at the hit's own screen uv and camera distance instead
+        /// (matching SkyDetail.ApplyAerialPerspective). High-res cloud compositing is still skipped
+        /// by SkyDetail; the cloud-inclusive sky LUT covers the sky share.
+        /// </summary>
+        private float3 ApplyOceanAerialToHit(float3 color, float2 hitPx, float hitSceneDist)
+        {
+            if (oceanAerialEnabled == 0 || oceanAerialStrength <= 0f) return color;
+            SDFWorldDTO world = worldData[0];
+            float aerialMaxKm = math.clamp(math.max(world.farPlane * 0.001f, 0.01f) * 1.15f, 8f, 128f);
+            float aerialK = math.saturate(oceanAerialStrength);
+            float2 uv = math.clamp(hitPx / new float2(width, height), new float2(0f), new float2(1f));
+            float wHit = math.sqrt(math.saturate(hitSceneDist * 0.001f / aerialMaxKm));
+            float4 apHit = SampleOceanAerial(new float3(uv.x, uv.y, wHit));
+            if (!SeaAerialFinite(apHit)) return color;
+            float3 aHit = apHit.rgb * aerialK;
+            float tHit = 1f - math.saturate(apHit.a * aerialK);
+            float3 hazed = aHit + tHit * color;
+            if (!SeaAerialFinite(hazed)) return color;
+            return math.max(hazed, new float3(0f));
+        }
+
+        /// <summary>
+        /// Shade the underside of the surface seen from inside the water. Incident ray is
+        /// camera→surface (upward); normal is the heightfield normal (+Y). Exact unpolarised
+        /// Fresnel/Snell (snell w=0 on TIR):
+        ///   - transmitted share (inside the critical angle, eta = n_w/n_a): refract into air and
+        ///     trace the pre-water snapshot for above-water geometry; on miss/escape sample the
+        ///     cloud-inclusive sky (atmosphereSkyView + analytic sun disc). Air radiance gains
+        ///     n_w^2*(1-R) = 1.777*(1-R) crossing into water (the (1-R) is applied in the final
+        ///     combine). With oceanRefractionEnabled=0 the legacy same-pixel geometry / clear-sky
+        ///     fallback is used (no trace, no n^2).
+        ///   - reflected share (TIR or partial Fresnel, exact R): reflect about the underside
+        ///     normal and trace submerged geometry (oceanSsrEnabled + oceanSsrSceneGeometry gate);
+        ///     hits are medium-validated below the local heightfield, re-lit and composed over
+        ///     the post-surface path; misses/TIR fall back to the deep in-scatter, never sky.
+        /// F5 physical composition (in-water radiance, no n^2 / exit Fresnel here; the
+        /// transmitted air share already gained n_w^2):
+        ///   physical: camera→surface = WaterPathRadiance(cameraDepth, rayDir, tc, underColor),
+        ///     underColor = (1-R)*through + R*reflected,
+        ///     reflected = WaterPathRadiance(0, reflDir, tr, bg) / L_deep(surface) fallback;
+        ///   legacy/art: deep*(1-T(tc)) + T(tc)*underColor with MediumPathRadiance.
+        /// tc+tr are capped by oceanWaterMaxPathM. For R=1 this spans camera→surface plus the
+        /// reflected post-path (tHit+tRefl). Direct underwater paths and TIR carry no n^2.
+        /// </summary>
+        private float3 ShadeUnderwaterSurface(float3 rayDir, float3 normal, float3 pos, float tHit,
+            float seaTime, float pixelAngle, float reflRough, bool geometryBehind, float3 geometryColor,
+            float3 sunBase, float3 sunDir, float3 skyIrradiance, float sunVis, float skyVis,
+            float cameraDepthM, out float3 transportDbg)
+        {
+            transportDbg = new float3(0f);
+            bool physical = oceanDeepColorFromIops == 1;
+            float3 legacyDeep = physical ? new float3(0f) : LegacyDeepInscatter();
+            // Asymptotic deep in-water upwelling radiance at the surface (physical R_inf E_d0/pi
+            // with cloud+F3 visibility) and at the camera depth (underwater camera path). Legacy
+            // mode keeps the old single deepColor placeholder at both depths.
+            float3 deepSurface = physical
+                ? OceanWaterOptics.PhysicalDeepRadianceAtSurface(oceanWaterAbsorption,
+                    oceanWaterScattering, sunBase, sunDir, skyIrradiance, sunVis, skyVis)
+                : legacyDeep;
+            // Exact unpolarised Fresnel/Snell from the water side. cosI is the cosine of the
+            // incident ray against the +Y heightfield normal; SnellWaterToAir orients the
+            // normal internally and returns w=0 on TIR.
+            float cosI = math.saturate(math.dot(rayDir, normal));
+            float eta = OceanWaterOptics.WaterIor;
+            float f = OceanWaterOptics.FresnelDielectric(cosI, eta);
+            float4 refr = OceanWaterOptics.SnellWaterToAir(rayDir, normal);
+            bool transmitted = refr.w > 0.5f;
+            float3 refrDir = refr.xyz;
+            float maxPath = math.max(oceanWaterMaxPathM, 1e-3f);
+            float camPath = math.min(tHit, maxPath);
+            float snellFlag = transmitted ? 1f : 0f;
+
+            // ---- transmitted share: Snell window ----
+            float3 through = deepSurface;
+            if (transmitted)
+            {
+                if (oceanRefractionEnabled == 1)
+                {
+                    // A transmitted ray that points back down cannot escape to the sky; leave
+                    // the deep in-scatter for that share rather than sampling a sky below us.
+                    if (refrDir.y > 0.001f)
+                    {
+                        float3 skyAbove = SkyBase(refrDir);
+                        float3 above = skyAbove;
+                        if (oceanSsrSceneGeometry == 1)
+                        {
+                            float snellMaxDist = math.clamp(oceanSsrMaxDistanceM, 10f, 2000f);
+                            float3 snellStart = pos + refrDir * 0.05f;
+                            float3 snellColor = new float3(0f);
+                            float snellParam = 0f;
+                            float snellSteps = 0f;
+                            float2 snellPx = new float2(0f);
+                            float snellSceneDist = 0f;
+                            float3 snellBentHit = new float3(0f);
+                            float snellEdge = 0f;
+                            bool snellHit = TraceScreenSpaceScene(snellStart, refrDir, 0.12f, snellMaxDist,
+                                SeaSnellSteps, out snellColor, out snellParam, out snellSteps,
+                                out snellPx, out snellSceneDist,
+                                out snellBentHit, out snellEdge);
+                            if (snellHit && snellSteps > 0f)
+                            {
+                                float3 snellHitPos = TracedHitWorldPosition(snellPx, snellSceneDist);
+                                float dirXZ = math.length(new float2(refrDir.x, refrDir.z));
+                                float clearance = 0f;
+                                bool aboveWater = TracedHitMediumOwnership(pos, snellBentHit, snellHitPos,
+                                    false, seaTime, pixelAngle, snellSceneDist, refrDir.y, dirXZ,
+                                    out clearance);
+                                if (aboveWater)
+                                {
+                                    // Air-shaded pre-water hit (pre-SkyDetail): apply the missing
+                                    // aerial perspective at the hit's own uv/distance. High-res
+                                    // clouds cannot be composited here (SkyDetail skips underwater
+                                    // pixels); the cloud-inclusive sky LUT covers the sky share.
+                                    float3 hitCol = ApplyOceanAerialToHit(snellColor, snellPx, snellSceneDist);
+                                    float distFade = 1f - math.smoothstep(0.9f, 1f,
+                                        (0.05f + snellParam) / snellMaxDist);
+                                    float w = math.saturate(snellEdge * distFade);
+                                    above = math.lerp(skyAbove, hitCol, w);
+                                }
+                            }
+                        }
+                        // Air radiance -> water radiance. (1-R) is applied in the final combine.
+                        through = above * SeaAirToWaterRadiance;
+                    }
+                }
+                else
+                {
+                    // Legacy A/B fallback: same-pixel captured geometry when it lay behind the
+                    // surface, otherwise the clear-sky LUT; no trace, no n^2 factor.
+                    through = geometryBehind ? geometryColor : SampleOceanClearSkyView(refrDir);
+                }
+            }
+
+            // ---- reflected share: TIR / partial Fresnel, submerged geometry SSR ----
+            float3 reflected = deepSurface;
+            transportDbg = new float3(0f, 0f, snellFlag);
+            if (oceanSsrEnabled == 1 && oceanSsrSceneGeometry == 1 && oceanSsrStrength > 0f)
+            {
+                // Reflect about the underside of the +Y heightfield normal.
+                float3 reflDir = math.normalize(rayDir - 2f * math.dot(rayDir, normal) * normal
+                    + new float3(0f, -1e-7f, 0f));
+                float reflMaxDist = math.clamp(math.min(oceanSsrMaxDistanceM, oceanWaterMaxPathM), 10f, 2000f);
+                float3 reflStart = pos + reflDir * 0.05f;
+                float3 reflColor = new float3(0f);
+                float reflParam = 0f;
+                float reflSteps = 0f;
+                float2 reflPx = new float2(0f);
+                float reflSceneDist = 0f;
+                float3 reflBentHit = new float3(0f);
+                float reflEdge = 0f;
+                bool reflHit = TraceScreenSpaceScene(reflStart, reflDir, 0.12f, reflMaxDist, SeaTirSteps,
+                    out reflColor, out reflParam, out reflSteps,
+                    out reflPx, out reflSceneDist,
+                    out reflBentHit, out reflEdge);
+                float reflPath = 0.05f + reflParam;
+                if (reflHit && reflSteps > 0f)
+                {
+                    float3 reflHitPos = TracedHitWorldPosition(reflPx, reflSceneDist);
+                    float dirXZ = math.length(new float2(reflDir.x, reflDir.z));
+                    float clearance = 0f;
+                    bool under = TracedHitMediumOwnership(pos, reflBentHit, reflHitPos, true,
+                        seaTime, pixelAngle, reflSceneDist, reflDir.y, dirXZ, out clearance);
+                    if (under)
+                    {
+                        float depthHit = math.max(clearance, 0f);
+                        float3 bg = UnderwaterRelight(reflColor, depthHit, 1f, 1f);
+                        // Same slope-variance confidence fade as F1's above-water SSR; miss /
+                        // fade falls back to the deep in-scatter (never sky for TIR).
+                        float distFade = 1f - math.smoothstep(0.9f, 1f, reflPath / reflMaxDist);
+                        float roughFade = 1f - 0.65f * math.saturate(reflRough * 1.35f);
+                        float w = math.saturate(reflEdge * distFade * roughFade * oceanSsrStrength);
+                        bg = math.lerp(deepSurface, bg, w);
+                        // Cap the post-surface path so cameraPath + postPath <= maxPath; with R=1
+                        // the result is one continuous homogeneous path over tHit + tRefl.
+                        float postPath = math.min(reflPath, math.max(maxPath - camPath, 0f));
+                        reflected = MediumSegment(physical, sunBase, sunDir, skyIrradiance,
+                            sunVis, skyVis, legacyDeep, 0f, reflDir, postPath, bg);
+                        transportDbg = new float3(1f, math.saturate(reflPath / 64f), snellFlag);
+                    }
+                }
+            }
+
+            // ---- compose camera->surface path + interface shares ----
+            // Physical mode integrates the camera→surface path (start depth = camera depth)
+            // through WaterPathRadiance; the reflected post-path was already composed through
+            // the medium at the surface depth. Legacy mode reproduces deep*(1-T) + T*under.
+            float3 underColor = (1f - f) * through + f * reflected;
+            float3 result = MediumSegment(physical, sunBase, sunDir, skyIrradiance, sunVis, skyVis,
+                legacyDeep, math.max(cameraDepthM, 0f), rayDir, camPath, underColor);
+            return math.max(result, new float3(0f));
         }
 
         /// <summary>
         /// Underwater volume when no surface crossing is in front (e.g. looking down from
-        /// inside a wave at the seabed, or looking along a trough): Beer-Lambert absorption
-        /// of the pre-water scene plus deep in-scatter. The pre-water depth is the path.
+        /// inside a wave at the seabed, looking along a trough, or a submerged SDF surface in
+        /// front of the exit): the pre-water colour is re-lit for underwater illumination at the
+        /// hit's depth below the local heightfield (cloud-inclusive sky, sun/sky attenuation
+        /// with the refracted sun cosine), then composed over the camera→hit path with F5
+        /// WaterPathRadiance at the camera depth: (1-e^-Kd d)*L_deep(z_cam) + single scatter +
+        /// e^-c d * bg. Sky/no-geometry uses bg=0 over the capped path (deep asymptotic + single
+        /// scatter). No surface crossing, so no n^2 factor. Legacy mode keeps T*bg +
+        /// (1-T)*deepColor placeholder.
         /// </summary>
-        private float3 ShadeUnderwaterVolume(float preDist, bool preIsSky, float3 preColor)
+        private float3 ShadeUnderwaterVolume(float3 rayDir, float preDist, bool preIsSky, float3 preColor,
+            float seaTime, float pixelAngle, float3 sunBase, float3 sunDir, float3 skyIrradiance,
+            float sunVis, float skyVis, float cameraDepthM)
         {
-            float3 extinction;
-            float3 lightTerm;
-            float3 deep = UnderwaterDeepColor(out extinction, out lightTerm);
-            float pathM = preIsSky ? oceanWaterMaxPathM
-                : math.min(preDist, oceanWaterMaxPathM);
-            float3 tt = math.exp(-extinction * math.max(pathM, 0f));
-            return deep * (1f - tt) + preColor * tt;
+            bool physical = oceanDeepColorFromIops == 1;
+            float3 legacyDeep = physical ? new float3(0f) : LegacyDeepInscatter();
+            float maxPath = math.max(oceanWaterMaxPathM, 1e-3f);
+            if (preIsSky)
+            {
+                // Deep water: bg = 0, d = cap -> asymptotic deep + single scatter.
+                return MediumSegment(physical, sunBase, sunDir, skyIrradiance, sunVis, skyVis,
+                    legacyDeep, math.max(cameraDepthM, 0f), rayDir, maxPath, new float3(0f));
+            }
+            float pathM = math.min(math.max(preDist, 0f), maxPath);
+            float3 hitPos = worldData[0].cameraOrigin + rayDir * preDist;
+            float fp = preDist * pixelAngle / math.max(0.15f, math.abs(rayDir.y));
+            float distM = preDist * math.max(math.length(new float2(rayDir.x, rayDir.z)), 0.01f);
+            float surfY = SurfaceHeightAtWorld(hitPos, seaTime, fp, distM);
+            float depthHit = math.max(surfY - hitPos.y, 0f);
+            float3 bg = UnderwaterRelight(preColor, depthHit, 1f, 1f);
+            return MediumSegment(physical, sunBase, sunDir, skyIrradiance, sunVis, skyVis,
+                legacyDeep, math.max(cameraDepthM, 0f), rayDir, pathM, bg);
         }
 
         /// <summary>Write an underwater-adopted pixel with the usual water G-buffer write.</summary>
@@ -2031,29 +2462,613 @@ namespace DivisionEngine.Rendering.Ocean
         }
 
         /// <summary>
-        /// Rough sky reflection: 4 offset LUT taps around the mirror direction, blended toward
-        /// the crisp sample by roughness. Used for distant/wind-roughened water so the far field
-        /// stops reading as a perfect mirror while the near reflection stays sharp. Returns the
-        /// crisp sky when roughness <= 0 (exact legacy arithmetic).
+        /// Cloud-inclusive cosine-weighted sky irradiance for a world-space normal, using the
+        /// same 32x16 LUT mapping and calibration as SDFShader3D.AmbientBase. The LUT already
+        /// integrates radiance over the hemisphere (integral of L cos); dividing by pi yields
+        /// the average sky radiance used by the water body's in-scatter light term. Ocean
+        /// runs only under Procedural sky, where the irradiance LUT is built with the sky view.
         /// </summary>
-        private float3 SampleOceanSkyReflection(float3 reflectionDir, float roughness)
+        private float3 SampleOceanSkyIrradiance(float3 normal)
         {
-            float3 crisp = SampleOceanSkyView(reflectionDir);
-            float r = math.saturate(roughness);
-            if (r <= 0.001f) return crisp;
-            float3 up = new float3(0f, 1f, 0f);
-            float3 tangent = math.cross(reflectionDir, up);
-            float tl = math.length(tangent);
-            if (tl < 1e-4f) tangent = new float3(1f, 0f, 0f);
-            else tangent = tangent / tl;
-            float3 bitangent = math.cross(reflectionDir, tangent);
-            float spread = 0.06f + 0.20f * r;
-            float3 b1 = SampleOceanSkyView(math.normalize(reflectionDir + tangent * spread + bitangent * (spread * 0.6f)));
-            float3 b2 = SampleOceanSkyView(math.normalize(reflectionDir - tangent * spread + bitangent * (spread * 0.6f)));
-            float3 b3 = SampleOceanSkyView(math.normalize(reflectionDir + tangent * (spread * 0.5f) - bitangent * spread));
-            float3 b4 = SampleOceanSkyView(math.normalize(reflectionDir - tangent * (spread * 0.5f) - bitangent * spread));
-            float3 blurred = (crisp * 2f + b1 + b2 + b3 + b4) * (1f / 6f);
-            return math.lerp(crisp, blurred, r);
+            SDFWorldDTO world = worldData[0];
+            if (world.skyType != 3) return new float3(0f);
+            float3 n = math.normalize(normal + new float3(1e-7f, 1e-7f, 1e-7f));
+            float y = math.clamp(n.y, -1f, 1f);
+            float signY = y >= 0f ? 1f : -1f;
+            float v = 0.5f - 0.5f * signY * math.sqrt(math.abs(y));
+            float u = math.atan2(n.x, n.z) / 6.28318530718f + 0.5f;
+            float4 irradiance = atmosphereSkyIrradiance.SampleLevel(new float2(u, v), 0f);
+            return irradiance.rgb * (world.sunColor.rgb *
+                (world.sunIntensity * world.atmosphereExposure * SeaSkyCalibration));
+        }
+
+        /// <summary>True when a scalar is finite (NaN and infinity compare false).</summary>
+        private static bool ReflectionFinite(float value)
+        {
+            return math.abs(value) < 1e30f;
+        }
+
+        /// <summary>True when all three components are finite.</summary>
+        private static bool ReflectionFinite3(float3 value)
+        {
+            return ReflectionFinite(value.x) && ReflectionFinite(value.y) && ReflectionFinite(value.z);
+        }
+
+        // ----------------------------------------------------------------------------
+        // F3 wave visibility (PHYSICS-BRIEF 4): real heightfield sun self-shadowing and
+        // sky/horizon visibility. The geometry-only sampler below reuses the hit's cached
+        // c0-c2 LOD weights and shallow depth, so no march re-runs SampleShallowDepth or the
+        // full shading field. sunVis applies only to direct sun (via sunRadiance/lightTerm
+        // and the passed F2 relight visibility); skyVis applies only to the diffuse sky
+        // irradiance. No height/normal AO mask, no body shadow floor.
+        // F3 is grazing-only: quality is driven by the sun dot product with up (sunDir.y = sin
+        // elevation): full below ~7 deg, ~0.39 at 10 deg, ~0.14 at 12 deg and exact 0 at >=15 deg
+        // or when Wave Shadows is off (no height sampling, sunVis = skyVis = 1).
+        // ----------------------------------------------------------------------------
+
+        /// <summary>Physical solar angular radius fallback (0.265 deg = 4.65 mrad), used when
+        /// the world does not carry a positive sunDiscSize.</summary>
+        private const float SeaSunAngularRadiusFallback = 0.00465f;
+
+        /// <summary>Sun-shadow march: closest horizon sample (self-intersection guard).</summary>
+        private const float SeaSunShadowMinT0 = 0.75f;
+        private const float SeaSunShadowMinDmax = 4f;
+
+        /// <summary>Grazing-only F3 sun-shadow reach cap dmaxMax = lerp(24, 48, f3) m. F3 now runs
+        /// only at very low grazing sun and with a much smaller tap budget, so the long dawn
+        /// reach is no longer needed (the physical 1.6*rise/tan(elev) bound usually binds first).</summary>
+        private const float SeaSunShadowDmaxMaxLowF3 = 24f;
+        private const float SeaSunShadowDmaxMaxHighF3 = 48f;
+
+        /// <summary>Grazing-only F3 elevation-quality knots: sin(15 deg) = off, sin(7 deg) = full.
+        /// Shadows only appear at very low grazing sun; at 15 deg and above F3 is fully off.</summary>
+        private const float SeaF3SunOffSin = 0.25881905f;
+        private const float SeaF3SunFullSin = 0.12186934f;
+
+        /// <summary>Reduced F3 sun tap counts: High 8, Medium 4, Low 0. Together with the sky
+        /// profile (High 4 az x 3 = 12, Medium 4 x 2 = 8) the High total is 20 height taps at low
+        /// sun (was 80 peak) and zero at/above 15 deg.</summary>
+        private const int SeaF3SunTapsHigh = 8;
+        private const int SeaF3SunTapsMedium = 4;
+
+        /// <summary>Footprint fade of the sun self-shadow. Above ~5 m footprint the c1/c2
+        /// geometric bands are gone and only the long-swell c0 band remains; by 16 m even c0
+        /// is unresolved, so the shadow fades to 1 (no aliased far-field shadow bands).</summary>
+        private const float SeaSunShadowFootprintFadeStart = 5f;
+        private const float SeaSunShadowFootprintFadeEnd = 16f;
+
+        /// <summary>Upper clamp on the crest angular-size penumbra term (about 2 deg), so a
+        /// near tap with a negative/small horizon cannot darken a low sun.</summary>
+        private const float SeaSunPenumbraBlockerMaxRad = 0.035f;
+
+        /// <summary>Shared F3 horizon march range in metres (2..64 m; shorter at higher sun).</summary>
+        private const float SeaSkyHorizonMinM = 2f;
+        private const float SeaSkyHorizonMaxM = 64f;
+
+        /// <summary>
+        /// One geometry-only height tap for the F3 horizon marches. Evaluates the same FFT
+        /// surface as the hit (one shared displacement iteration + c0..c2 heights + FLIP
+        /// feedback + shore swash) with the hit's cached LOD weights and shallow depth, so a
+        /// march never re-runs SampleShallowDepth or the full SpectrumShadeField and does no
+        /// normal/fold/slope work. The cached weights keep the shadow at the surface's own
+        /// LOD, so unresolved detail never casts aliased shadows.
+        /// </summary>
+        private float WaveHorizonHeight(float2 worldXZ, float seaTime, float g0, float g1, float g2,
+            float depth, float shoreElev)
+        {
+            float2 x0 = worldXZ;
+            if (g0 > 0f || g1 > 0f || g2 > 0f)
+            {
+                float2 disp = new float2(0f);
+                float jp = 1f;
+                if (g0 > 0f)
+                {
+                    float4 d0 = SampleSpectrumDisp(0, x0);
+                    disp += g0 * d0.xy;
+                    jp *= math.lerp(1f, d0.z, g0);
+                }
+                if (g1 > 0f)
+                {
+                    float4 d1 = SampleSpectrumDisp(1, x0);
+                    disp += g1 * d1.xy;
+                    jp *= math.lerp(1f, d1.z, g1);
+                }
+                if (g2 > 0f)
+                {
+                    float4 d2 = SampleSpectrumDisp(2, x0);
+                    disp += g2 * d2.xy;
+                    jp *= math.lerp(1f, d2.z, g2);
+                }
+                float dispFade = math.smoothstep(-0.15f, 0.20f, jp);
+                disp *= dispFade;
+                float bound = math.max(oceanSpectrumDispBound, 0f);
+                float len = math.length(disp);
+                if (len > bound && len > 1e-8f) disp *= bound / len;
+                x0 = worldXZ - disp;
+            }
+            float h = 0f;
+            if (g0 > 0f) h += g0 * SampleSpectrumSurf(0, x0).x;
+            if (g1 > 0f) h += g1 * SampleSpectrumSurf(1, x0).x;
+            if (g2 > 0f) h += g2 * SampleSpectrumSurf(2, x0).x;
+            h += SampleSimField(SimAtWorld(worldXZ)).x;
+            h += ShoreSwashHeight(worldXZ, h, math.max(oceanSeaAmp0, 1e-3f), seaTime, shoreElev, depth);
+            return h;
+        }
+
+        /// <summary>Elevation (radians) of a direction: atan2(y, |xz|), equal to asin(y) for a
+        /// unit vector (no math.asin dependency).</summary>
+        private static float WaveDirElevation(float3 dir)
+        {
+            return math.atan2(dir.y, math.length(new float2(dir.x, dir.z)));
+        }
+
+        /// <summary>
+        /// Grazing-only F3 quality scalar from the sun dot product with up (sunDir.y = sin
+        /// elevation): 0 when the Wave Shadows toggle is off, or at sun &gt;= 15 deg (F3 fully
+        /// off; NaN also maps to 0); otherwise q = saturate((sin15 - sy)/(sin15 - sin7)),
+        /// f3 = q*q: 1 at sun &lt;= 7 deg, ~0.39 at 10 deg, ~0.14 at 12 deg, exact 0 at &gt;= 15 deg.
+        /// </summary>
+        private float WaveF3ElevationQuality(float3 sunDir)
+        {
+            if (oceanWaveShadowsEnabled == 0) return 0f;
+            float sy = math.dot(sunDir, new float3(0f, 1f, 0f));
+            if (!(sy < SeaF3SunOffSin)) return 0f;
+            float q = math.saturate((SeaF3SunOffSin - sy) / (SeaF3SunOffSin - SeaF3SunFullSin));
+            return q * q;
+        }
+
+        /// <summary>Reduced F3 sun tap count from tier (0 = F3 off or Low tier): High 8, Medium 4.</summary>
+        private static int WaveSunShadowTapCount(float f3, int tier)
+        {
+            if (!(f3 > 0f) || tier <= 0) return 0;
+            return tier >= 2 ? SeaF3SunTapsHigh : SeaF3SunTapsMedium;
+        }
+
+        /// <summary>
+        /// Sun self-shadow core with the hit's cached geometry weights, quality from
+        /// f3 = WaveF3ElevationQuality(dir). Grazing-only reduced budget: High 8 taps, Medium 4,
+        /// Low 0; 0 at f3 = 0 (>=15 deg or Wave Shadows off: early return 1, no height sampling).
+        /// Quadratic t in [t0, dmax] with t0 = max(0.75 m, 2*footprint), dmax =
+        /// clamp(1.6*(oceanHeightMax - (P.y - oceanLevel))/max(tan(elev), 0.05), 4,
+        /// lerp(24, 48, f3)), +Y bias (0.02 + 0.05*footprint). Deterministic world-anchored
+        /// sub-step jitter breaks crest-sampling bands (no time term, so no per-frame noise);
+        /// the loop is 8 iterations max with an early break at the elevation-selected count.
+        /// Penumbra w = thetaSun + 0.25*seaAmp/max(tBlocker, 1) (blocker term clamped ~2 deg;
+        /// thetaSun = world.sunDiscSize clamped 1..50 mrad, fallback 4.65 mrad). Returns
+        /// lerp(1, shadowVis, f3 * footprintFade) so the shadow fades continuously to 1 by
+        /// 15 deg and footprint 5..16 m.
+        /// </summary>
+        private float WaveSunVisibilityEx(float3 pos, float3 dir, float seaTime, float seaAmp,
+            float footprintM, float g0, float g1, float g2, float depth, float shoreElev,
+            out float horizonElevation, out float tBlocker)
+        {
+            horizonElevation = 0f;
+            tBlocker = 1f;
+            float elev = WaveDirElevation(dir);
+            if (!(elev > 0f)) return 0f;
+            float f3 = WaveF3ElevationQuality(dir);
+            if (!(f3 > 0f) || oceanTier <= 0) return 1f;
+            int taps = WaveSunShadowTapCount(f3, oceanTier);
+            if (taps <= 0) return 1f;
+            float t0 = math.max(SeaSunShadowMinT0, 2f * footprintM);
+            float rise = math.max(oceanHeightMax - (pos.y - oceanLevel), 0f);
+            float dmaxMax = math.lerp(SeaSunShadowDmaxMaxLowF3, SeaSunShadowDmaxMaxHighF3, f3);
+            float dmax = math.clamp(1.6f * rise / math.max(math.tan(elev), 0.05f),
+                SeaSunShadowMinDmax, dmaxMax);
+            if (!(dmax > t0)) return 1f;
+            float2 az = new float2(dir.x, dir.z);
+            float azLen = math.length(az);
+            if (!(azLen > 1e-5f)) return 1f;
+            az = az / azLen;
+            float biasY = 0.02f + 0.05f * footprintM;
+            float posY = pos.y + biasY;
+            // Deterministic world-anchored sub-step jitter: breaks crest-sampling bands, never
+            // changes per frame, and the penumbra absorbs the residual; no random/time input.
+            float jitter = math.frac(math.sin(math.dot(pos.xz, new float2(12.9898f, 78.233f))) * 43758.5453f);
+            float maxH = -1e30f;
+            for (int i = 0; i < 8; i++)
+            {
+                if (i >= taps) break;
+                float u = ((float)i + jitter) / (float)taps;
+                float t = t0 + (dmax - t0) * (u * u);
+                float2 p = pos.xz + az * t;
+                // WaveHorizonHeight is relative to oceanLevel; posY is world Y (the sea datum
+                // can be far from 0, e.g. island scenes), so lift h into world Y first.
+                float h = WaveHorizonHeight(p, seaTime, g0, g1, g2, depth, shoreElev);
+                float ang = math.atan2(oceanLevel + h - posY, t);
+                if (ang > maxH)
+                {
+                    maxH = ang;
+                    tBlocker = t;
+                }
+            }
+            horizonElevation = maxH;
+            float fade = 1f - math.smoothstep(SeaSunShadowFootprintFadeStart,
+                SeaSunShadowFootprintFadeEnd, footprintM);
+            float blend = f3 * fade;
+            if (!(blend > 0f)) return 1f;
+            float thetaSun = worldData[0].sunDiscSize;
+            if (!(thetaSun > 0f)) thetaSun = SeaSunAngularRadiusFallback;
+            thetaSun = math.clamp(thetaSun, 0.001f, 0.05f);
+            float blockerAng = math.min(0.25f * seaAmp / math.max(tBlocker, 1f),
+                SeaSunPenumbraBlockerMaxRad);
+            float w = thetaSun + blockerAng;
+            float vis = math.smoothstep(-w, w, elev - maxH);
+            return math.lerp(1f, vis, blend);
+        }
+
+        /// <summary>Rotate an XZ azimuth unit vector (x = sin az, z = cos az) by +theta:
+        /// (x*c + z*s, z*c - x*s).</summary>
+        private static float2 WaveRotateAzimuth(float2 az, float c, float s)
+        {
+            return new float2(az.x * c + az.y * s, az.y * c - az.x * s);
+        }
+
+        /// <summary>cos^2 of the horizon elevation, clamped to [0, pi/2]: the uniform-sky
+        /// cosine-weighted visible fraction above a horizon at that elevation (1 below 0).</summary>
+        private static float SkyHorizonCos2(float horizonElev)
+        {
+            float a = math.clamp(horizonElev, 0f, 1.5707963f);
+            float c = math.cos(a);
+            return c * c;
+        }
+
+        /// <summary>
+        /// Maximum horizon elevation (radians) along one azimuth from pos over the F3b sky
+        /// range (2..rangeM m, geometric spacing; F3b selects 2..6 samples and 24..64 m).
+        /// Same cached hit-LOD weights and +Y bias as the sun march, so the profile and the
+        /// reflection/sky visibility match the shaded surface.
+        /// </summary>
+        private float WaveHorizonElevation(float3 pos, float2 dirXZ, float seaTime, float footprintM,
+            float g0, float g1, float g2, float depth, float shoreElev, int samples, float rangeM)
+        {
+            float posY = pos.y + 0.02f + 0.05f * footprintM;
+            float span = math.max(math.min(rangeM, SeaSkyHorizonMaxM) / SeaSkyHorizonMinM, 1.0001f);
+            float ratio = math.pow(span, 1f / (float)(samples - 1));
+            float t = SeaSkyHorizonMinM;
+            float maxH = -1e30f;
+            for (int i = 0; i < 6; i++)
+            {
+                if (i >= samples) break;
+                float2 p = pos.xz + dirXZ * t;
+                float h = WaveHorizonHeight(p, seaTime, g0, g1, g2, depth, shoreElev);
+                float ang = math.atan2(oceanLevel + h - posY, t);
+                if (ang > maxH) maxH = ang;
+                t *= ratio;
+            }
+            return maxH;
+        }
+
+        /// <summary>
+        /// F3 diffuse-sky visibility at pos: horizon elevation at 4 azimuths around the mirror
+        /// reflection azimuth, linearly upsampled to 8 for the mean. Grazing-only reduced profile:
+        /// High 4 az x 3 taps (2..32 m), Medium 4 az x 2 (2..24 m); Low and f3 = 0 (sun &gt;= 15 deg
+        /// or Wave Shadows off) return 1. Returns V_sky = mean cos^2(max(horizon, 0)); the caller
+        /// blends lerp(1, V_sky, f3). The former per-tap F1b horizon output was removed with the
+        /// unused F1b reflection lobe.
+        /// </summary>
+        private float WaveSkyHorizonProfile(float3 pos, float2 mirrorAz, float seaTime,
+            float footprintM, float g0, float g1, float g2, float depth, float shoreElev, float f3)
+        {
+            if (oceanTier <= 0 || !(f3 > 0f)) return 1f;
+            float ml = math.length(mirrorAz);
+            if (ml > 1e-5f) mirrorAz = mirrorAz / ml;
+            else mirrorAz = new float2(0f, 1f);
+            int samples = oceanTier >= 2 ? 3 : 2;
+            float rangeM = oceanTier >= 2 ? 32f : 24f;
+            float2 a0 = mirrorAz;
+            float2 a2 = WaveRotateAzimuth(a0, 0f, 1f);
+            float2 a4 = WaveRotateAzimuth(a0, -1f, 0f);
+            float2 a6 = WaveRotateAzimuth(a0, 0f, -1f);
+            float h0 = WaveHorizonElevation(pos, a0, seaTime, footprintM, g0, g1, g2, depth, shoreElev, samples, rangeM);
+            float h2 = WaveHorizonElevation(pos, a2, seaTime, footprintM, g0, g1, g2, depth, shoreElev, samples, rangeM);
+            float h4 = WaveHorizonElevation(pos, a4, seaTime, footprintM, g0, g1, g2, depth, shoreElev, samples, rangeM);
+            float h6 = WaveHorizonElevation(pos, a6, seaTime, footprintM, g0, g1, g2, depth, shoreElev, samples, rangeM);
+            float h1 = 0.5f * (h0 + h2);
+            float h3 = 0.5f * (h2 + h4);
+            float h5 = 0.5f * (h4 + h6);
+            float h7 = 0.5f * (h6 + h0);
+            float v = SkyHorizonCos2(h0) + SkyHorizonCos2(h1) + SkyHorizonCos2(h2) + SkyHorizonCos2(h3)
+                + SkyHorizonCos2(h4) + SkyHorizonCos2(h5) + SkyHorizonCos2(h6) + SkyHorizonCos2(h7);
+            return math.saturate(v * 0.125f);
+        }
+
+        // ----------------------------------------------------------------------------
+        // F4 crest transmission / single scattering (PHYSICS-BRIEF 5, HANDOFF F4).
+        // Sunlight enters the far (sun-facing) side of a thin crest at Q, single-scatters along
+        // the real in-water chord P-Q, and leaves toward the above-water camera at P. The chord
+        // is found by marching the c0-c2 geometry heightfield (cached hit-LOD weights) from P to
+        // the first real surface exit within dmax = clamp(3*seaAmp+2, 2, 8) m along: (a) the
+        // refracted SUN travel direction +Lw (Lw = SnellAirToWater(-sunDir, N_Q), one far-side
+        // normal iteration), (b) the refracted CAMERA ray Tcam = SnellAirToWater(rayDir, N_P),
+        // and (c) the crest's horizontal thickness toward the sun (P through the crest to the
+        // far-side surface point at P's height). The first (shortest) real exit wins. The -Lw
+        // back-march only enters the water where the face rises steeper than the refracted sun
+        // ray (42-48 deg at low sun), and the downward in-water rays dive below long gentle
+        // swell, so (c) carries the thin-crest thickness on this sea; all three are straight
+        // paths inside the water ending on the surface. Flat/deep water has no exit and returns
+        // zero. No Jacobian, height-only or tint mask is used.
+        //
+        // Air-side radiance (added after the surface Fresnel combine; not multiplied by it again):
+        //   A) backscatter:  (1-Rs)(1-Rv) n^2 * E_sun(Q) * beam * b * HG(cosTheta, g=0.82) * d * T * ms
+        //   B) forward/slab: same (1-Rs)(1-Rv) n^2 E_sun(Q) beam b d T ms * HG(cosFwd, g=0.86)
+        //                    * ForwardGain(3.0), cosFwd = min(dot(sunDir, rayDir), 0.92)
+        //   C) sky:          (1-Rv) n^2 * E_sky_in * b * d * T * ms * (1/(2*pi)),
+        //                    E_sky_in = skyIrradiance(hit, *skyVis) * (1 - R_sky_avg)
+        //   E_sun(Q) = sunColor*sunIntensity * cloudShadow(Q) * WaveSunVisibility(Q)
+        //   c = a+b (hit IOPs), omega0 = b/c, tau = c*d, T = exp(-tau), ms = 1 + 0.5*omega0*min(tau,2).
+        //   The forward term is a thin-slab forward-scatter transmission approximation: the chord
+        //   is the slab thickness, the forward HG lobe uses the air-side sun-camera alignment
+        //   (clamped before the solar disc), and ForwardGain is the one global geometry coupling
+        //   scalar (all channels equally; no tint). The sky term uses the isotropic source
+        //   J = b*E/(2*pi) for an isotropic hemisphere radiance L=E/pi (scalar irradiance 2E).
+        // Gates (all three): above-water camera (call site), sun above horizon, backlight
+        // smoothstep(0.15, 0.45, dot(sunDir, rayDir)), footprint fade 0.4..3.0 m (far field has no
+        // coherent thin-crest chord, so no horizon band), chord >= 0.04 m within dmax,
+        // oceanSssStrength (0 disables). The sky component does not use Q sun visibility/cloud
+        // shadow (it fills shadowed/low-sun backlit crests) but shares the backlight/chord/footprint
+        // gates so frontlit views stay clean. Debug view 12: R = tau_g/(1+tau_g), G = d/8 m,
+        // B = saturate(luma(L*gate*strength)/0.05).
+        // ----------------------------------------------------------------------------
+
+        /// <summary>Minimum real chord length for crest transmission (m).</summary>
+        private const float SeaCrestSssMinChordM = 0.04f;
+
+        /// <summary>Upper clamp of the chord march distance dmax = clamp(3*seaAmp + 2, 2, 8) m.</summary>
+        private const float SeaCrestSssMaxChordM = 8f;
+
+        /// <summary>Geometry height samples along the chord (PHYSICS-BRIEF 5: 6-10).</summary>
+        private const int SeaCrestSssMarchSamples = 6;
+
+        /// <summary>Bisections refining the first F >= 0 exit bracket.</summary>
+        private const int SeaCrestSssBisections = 4;
+
+        /// <summary>Henyey-Greenstein anisotropy for the single-scatter phase (PHYSICS-BRIEF 5: 0.82-0.85).</summary>
+        private const float SeaCrestSssPhaseG = 0.82f;
+
+        /// <summary>Forward-transmission HG anisotropy for the thin-slab/backlit lobe (F4b: 0.85-0.9).</summary>
+        private const float SeaCrestSssForwardG = 0.86f;
+
+        /// <summary>Cosine clamp of the air-side sun/view alignment for the forward lobe: avoids the
+        /// unresolved solar-disc singularity; the direct-disc glint is handled by the sun glint path.</summary>
+        private const float SeaCrestSssForwardCosMax = 0.92f;
+
+        /// <summary>F4b thin-slab forward-transmission geometry/coupling scalar (all channels equally;
+        /// not a tint). A single documented calibration so the chord-integrated forward lobe reads
+        /// against F5's deep body at oceanSssStrength = 1.0; spectral shape stays IOP-driven.</summary>
+        private const float SeaCrestSssForwardGain = 3.0f;
+
+        /// <summary>Isotropic sky single-scatter phase factor 1/(2*pi): source J = b*E_sky_in/(2*pi)
+        /// for an isotropic hemisphere radiance L = E/pi (scalar irradiance 2E) with p = 1/(4*pi).</summary>
+        private const float SeaCrestSssSkyPhase = 0.15915494f;
+
+        /// <summary>Backlight gate: smoothstep over dot(sunDir, rayDir) from 0.15 to 0.45.</summary>
+        private const float SeaCrestSssBacklightMin = 0.15f;
+        private const float SeaCrestSssBacklightFull = 0.45f;
+
+        /// <summary>Footprint fade of the crest chord: below 0.4 m the crest is resolved; mid-distance
+        /// crests (up to ~3 m footprint) participate, then the term fades out before the far field
+        /// so unresolved thin-crest chords cannot form a horizon band.</summary>
+        private const float SeaCrestSssFootprintFadeStartM = 0.4f;
+        private const float SeaCrestSssFootprintFadeEndM = 3.0f;
+
+        /// <summary>Luma normalisation of debug view 12 (B = luma(total SSS)/0.05).</summary>
+        private const float SeaCrestSssDebugScale = 0.05f;
+
+        /// <summary>Height residual along a chord: ray height minus the c0-c2 geometry heightfield.</summary>
+        private float CrestChordResidual(float3 pos, float3 dir, float u, float seaTime,
+            float g0, float g1, float g2, float depth, float shoreElev)
+        {
+            float2 p = pos.xz + dir.xz * u;
+            float h = WaveHorizonHeight(p, seaTime, g0, g1, g2, depth, shoreElev);
+            return (pos.y + dir.y * u) - (oceanLevel + h);
+        }
+
+        /// <summary>
+        /// March a unit in-water direction from P (on the surface) to the first exit from the
+        /// water. The ray must first enter the water (F &lt; 0), then leave (first F &gt;= 0): the
+        /// bracket is refined by 4 bisections. Returns the chord length in metres, or 0 when the
+        /// chord exits immediately (flat/gentle water), never exits within dmax (thick wave), or
+        /// is shorter than the minimum real chord.
+        /// </summary>
+        private float CrestChordMarch(float3 pos, float3 dir, float dmax, float seaTime,
+            float g0, float g1, float g2, float depth, float shoreElev)
+        {
+            float uPrev = 0f;
+            float fPrev = 0f;
+            for (int i = 1; i <= SeaCrestSssMarchSamples; i++)
+            {
+                float u = dmax * ((float)i / (float)SeaCrestSssMarchSamples);
+                float f = CrestChordResidual(pos, dir, u, seaTime, g0, g1, g2, depth, shoreElev);
+                if (f >= 0f)
+                {
+                    if (i == 1 || fPrev >= 0f) return 0f;
+                    float ua = uPrev;
+                    float ub = u;
+                    for (int b = 0; b < SeaCrestSssBisections; b++)
+                    {
+                        float um = 0.5f * (ua + ub);
+                        float fm = CrestChordResidual(pos, dir, um, seaTime, g0, g1, g2, depth, shoreElev);
+                        if (fm < 0f) ua = um;
+                        else ub = um;
+                    }
+                    float d = 0.5f * (ua + ub);
+                    return d >= SeaCrestSssMinChordM ? d : 0f;
+                }
+                uPrev = u;
+                fPrev = f;
+            }
+            return 0f;
+        }
+
+        /// <summary>Far-side surface normal from central differences of the c0-c2 geometry heightfield.</summary>
+        private float3 CrestGeometryNormal(float2 xz, float eps, float seaTime,
+            float g0, float g1, float g2, float depth, float shoreElev)
+        {
+            float hx0 = WaveHorizonHeight(xz - new float2(eps, 0f), seaTime, g0, g1, g2, depth, shoreElev);
+            float hx1 = WaveHorizonHeight(xz + new float2(eps, 0f), seaTime, g0, g1, g2, depth, shoreElev);
+            float hz0 = WaveHorizonHeight(xz - new float2(0f, eps), seaTime, g0, g1, g2, depth, shoreElev);
+            float hz1 = WaveHorizonHeight(xz + new float2(0f, eps), seaTime, g0, g1, g2, depth, shoreElev);
+            float3 n = new float3(-(hx1 - hx0) / (2f * eps), 1f, -(hz1 - hz0) / (2f * eps));
+            return math.normalize(n + new float3(1e-7f, 0f, 1e-7f));
+        }
+
+        /// <summary>
+        /// F4/F4b crest transmission radiance at unit oceanSssStrength (air-side, linear radiance):
+        /// backscatter single scatter + forward thin-slab transmission + sky single scatter, all on
+        /// the same real chord and IOPs. Returns zero when the sun is at/below the horizon, the
+        /// backlight or footprint gate is closed, no real chord exists, or the result is non-finite.
+        /// Outputs the chord and the green optical depth for debug view 12.
+        /// </summary>
+        private float3 CrestSssRadiance(float3 pos, float3 normal, float3 rayDir, float3 sunDir,
+            float seaTime, float seaAmp, float footprintM, float g0, float g1, float g2,
+            float depth, float shoreElev, float3 sunBase, float3 skyIrradiance,
+            float3 scattering, float3 extinction,
+            out float chordOut, out float tauOut)
+        {
+            chordOut = 0f;
+            tauOut = 0f;
+            if (!(sunDir.y > 0f)) return new float3(0f);
+            float3 viewDir = -rayDir;
+            float backlight = math.smoothstep(SeaCrestSssBacklightMin, SeaCrestSssBacklightFull,
+                math.dot(sunDir, rayDir));
+            float fade = 1f - math.smoothstep(SeaCrestSssFootprintFadeStartM,
+                SeaCrestSssFootprintFadeEndM, footprintM);
+            float gate = backlight * fade;
+            if (!(gate > 0f)) return new float3(0f);
+
+            float dmax = math.clamp(3f * seaAmp + 2f, 2f, SeaCrestSssMaxChordM);
+            float eps = math.clamp(0.08f + 0.05f * footprintM, 0.08f, 0.35f);
+            float4 tcam4 = OceanWaterOptics.SnellAirToWater(rayDir, normal);
+            float3 tcam = tcam4.xyz;
+            float3 qPos = pos;
+            float3 qNormal = normal;
+            float3 lw = -sunDir;
+            float chord = 0f;
+
+            // 1) Real optical chords through the crest, all measured on the c0-c2 geometry and
+            // all starting at P on the surface. The -Lw back-march only enters the water where the
+            // face rises steeper than the refracted sun ray (about 42-48 deg at low sun), so it is
+            // not used as the only chord:
+            //   a) +Lw: the refracted SUN travel direction, down/into the water, one far-side-normal
+            //      iteration (the first exit's N_Q recomputes Lw and the chord is re-marched);
+            //   b) Tcam: the refracted CAMERA ray, down/into the water (P -> far-side exit);
+            //   c) horizontal crest thickness toward the sun: from P through the crest at P's height
+            //      to the first far-side surface point. On long, gentle swell the downward in-water
+            //      rays dive far below the trough and never exit within dmax, so the crest's
+            //      horizontal thickness is the physical thin-crest chord (Q on the sun-facing side,
+            //      P on the camera-facing side).
+            // The first (shortest) real exit within dmax wins; flat/deep water has no exit and
+            // returns zero. Thick waves either have no exit or a long chord that absorbs.
+            float3 nQ = new float3(0f, 1f, 0f);
+            float4 lw4 = OceanWaterOptics.SnellAirToWater(-sunDir, nQ);
+            if (lw4.w > 0.5f)
+            {
+                float3 dirSun = lw4.xyz;
+                float dSun = CrestChordMarch(pos, dirSun, dmax, seaTime, g0, g1, g2, depth, shoreElev);
+                if (dSun >= SeaCrestSssMinChordM)
+                {
+                    float3 q1 = pos + dirSun * dSun;
+                    float3 nq1 = CrestGeometryNormal(q1.xz, eps, seaTime, g0, g1, g2, depth, shoreElev);
+                    float4 lw4b = OceanWaterOptics.SnellAirToWater(-sunDir, nq1);
+                    if (lw4b.w > 0.5f)
+                    {
+                        float dSun2 = CrestChordMarch(pos, lw4b.xyz, dmax, seaTime, g0, g1, g2, depth, shoreElev);
+                        if (dSun2 >= SeaCrestSssMinChordM)
+                        {
+                            chord = dSun2;
+                            qPos = pos + lw4b.xyz * dSun2;
+                            qNormal = nq1;
+                        }
+                    }
+                    if (!(chord > 0f))
+                    {
+                        chord = dSun;
+                        qPos = q1;
+                        qNormal = nq1;
+                    }
+                }
+            }
+            float dCam = CrestChordMarch(pos, tcam, dmax, seaTime, g0, g1, g2, depth, shoreElev);
+            if (dCam >= SeaCrestSssMinChordM && (!(chord > 0f) || dCam < chord))
+            {
+                chord = dCam;
+                qPos = pos + tcam * dCam;
+                qNormal = CrestGeometryNormal(qPos.xz, eps, seaTime, g0, g1, g2, depth, shoreElev);
+            }
+            float2 sunAz = new float2(sunDir.x, sunDir.z);
+            float sunAzLen = math.length(sunAz);
+            if (sunAzLen > 1e-4f)
+            {
+                float3 dirH = new float3(sunAz.x / sunAzLen, 0f, sunAz.y / sunAzLen);
+                float dHoriz = CrestChordMarch(pos, dirH, dmax, seaTime, g0, g1, g2, depth, shoreElev);
+                if (dHoriz >= SeaCrestSssMinChordM && (!(chord > 0f) || dHoriz < chord))
+                {
+                    chord = dHoriz;
+                    qPos = pos + dirH * dHoriz;
+                    qNormal = CrestGeometryNormal(qPos.xz, eps, seaTime, g0, g1, g2, depth, shoreElev);
+                }
+            }
+            if (!(chord >= SeaCrestSssMinChordM)) return new float3(0f);
+            // Far-side sun direction at the chosen exit's normal, for Rs and the phase.
+            float4 lwFinal = OceanWaterOptics.SnellAirToWater(-sunDir, qNormal);
+            if (lwFinal.w > 0.5f) lw = lwFinal.xyz;
+
+            chordOut = chord;
+            float3 c = math.max(extinction, new float3(1e-5f));
+            float3 b = math.max(scattering, new float3(0f));
+            float3 tau = c * chord;
+            tauOut = tau.y;
+
+            // Entry at the far side Q (sun incidence, air -> water) and exit at P (camera
+            // incidence in air; reciprocity). Exact unpolarized dielectric Fresnel.
+            float cosAir = math.saturate(math.dot(sunDir, qNormal));
+            float cosView = math.saturate(math.dot(viewDir, normal));
+            float rs = OceanWaterOptics.FresnelDielectric(cosAir, OceanWaterOptics.AirToWaterEta());
+            float rv = OceanWaterOptics.FresnelDielectric(cosView, OceanWaterOptics.AirToWaterEta());
+            float nWater = OceanWaterOptics.WaterIor;
+            float cosW = math.sqrt(math.max(1f - (1f - cosAir * cosAir) / (nWater * nWater), 0f));
+            float beam = cosAir / math.max(cosW, 0.05f);
+            // (A) Backscatter single scatter: the F4 term, phase at the in-water sun->camera
+            // angle dot(Lw, -Tcam) (about 90 deg for above-water backlit views -> HG g=0.82 is
+            // ~0.01-0.02). Kept as the physically exact backscatter component.
+            float cosTheta = math.clamp(math.dot(lw, -tcam), -1f, 1f);
+            float phaseBs = OceanWaterOptics.HenyeyGreenstein(cosTheta, SeaCrestSssPhaseG);
+            // (B) Forward transmission / thin slab: the backlit glow is light that crossed the
+            // thin crest along the sun->camera alignment, not 90 deg backscatter. Forward HG lobe
+            // at the air-side alignment cosF = dot(sunDir, rayDir) (0.83-0.88 for backlit views),
+            // clamped at 0.92 so the solar disc cannot create a forward-lobe singularity.
+            float cosFwd = math.min(math.saturate(math.dot(sunDir, rayDir)), SeaCrestSssForwardCosMax);
+            float phaseFwd = OceanWaterOptics.HenyeyGreenstein(cosFwd, SeaCrestSssForwardG);
+
+            // Sunlight must be evaluated at the far-side entry Q, not with the hit's own
+            // (possibly self-shadowed) sunRadiance: cloud shadow at Q and F3 wave sun
+            // visibility at Q, using the hit's cached geometry LOD weights/shallow depth.
+            float cloudQ = cloudShadowEnabled != 0 ? SampleOceanCloudShadow(qPos, sunDir) : 1f;
+            float visQ = WaveSunVisibilityEx(qPos, sunDir, seaTime, seaAmp, footprintM,
+                g0, g1, g2, depth, shoreElev, out float hQ, out float tbQ);
+            float3 eSunQ = sunBase * (cloudQ * visQ);
+
+            float3 trans = math.exp(-tau);
+            float3 omega = math.clamp(b / c, new float3(0f), new float3(1f));
+            // Small multiple-scatter correction (PHYSICS-BRIEF 5): single scattering leads;
+            // the in-water diffuse field adds a little more as optical depth grows. Physical
+            // per-channel (omega0, tau), not a tint; at defaults it is ~1-4%.
+            float3 ms = new float3(1f) + 0.5f * omega * math.clamp(tau, new float3(0f), new float3(2f));
+            // Common sun/interface factor: (1-Rs)(1-Rv) n^2 * E_sun(Q) * beam * chord * gate * b * T * ms.
+            float3 sunCommon = eSunQ * (((1f - rs) * (1f - rv) * SeaWaterToAirRadiance) * beam * chord * gate);
+            sunCommon = sunCommon * b * trans * ms;
+            float3 lBack = sunCommon * phaseBs;
+            float3 lFwd = sunCommon * (phaseFwd * SeaCrestSssForwardGain);
+            // (C) Sky single scatter along the same chord: cloud-inclusive sky irradiance at the
+            // hit (already * skyVis) transmitted through the surface, isotropic source b*E/(2*pi),
+            // exit (1-Rv) n^2. No Q sun visibility: fills shadowed/low-sun backlit crests.
+            float3 eSkyIn = skyIrradiance * OceanWaterOptics.SkyDiffuseTransmission();
+            float3 lSky = eSkyIn * (((1f - rv) * SeaWaterToAirRadiance) * chord * gate * SeaCrestSssSkyPhase);
+            lSky = lSky * b * trans * ms;
+            float3 lsss = lBack + lFwd + lSky;
+            if (!ReflectionFinite3(lsss)) return new float3(0f);
+            return math.max(lsss, new float3(0f));
         }
 
         /// <summary>
@@ -2139,12 +3154,51 @@ namespace DivisionEngine.Rendering.Ocean
                 math.clamp(oceanFresnelCap, 0.05f, 1f));
         }
 
-        /// <summary>Mirror direction for a camera ray; reflected elevation is clamped to the sky LUT horizon.</summary>
+        /// <summary>
+        /// Raw mirror direction for a camera ray: r = rayDir - 2(rayDir.N)N. No horizon clamp;
+        /// SSR and underwater reflection trace this direction directly.
+        /// </summary>
         private float3 ReflectionDirection(float3 rayDir, float3 normal)
         {
-            float3 r = math.normalize(rayDir - 2f * math.dot(rayDir, normal) * normal);
+            float3 r = rayDir - 2f * math.dot(rayDir, normal) * normal;
+            return math.normalize(r + new float3(1e-7f, 0f, 0f));
+        }
+
+        /// <summary>
+        /// Horizon-clamped mirror direction used by the default blurred sky reflection and foam
+        /// ambient lookups. Clamping keeps below-horizon wave facets sampling the bright sky
+        /// horizon instead of the sky LUT's below-horizon rows.
+        /// </summary>
+        private float3 ReflectionDirectionSkyClamped(float3 rayDir, float3 normal)
+        {
+            float3 r = ReflectionDirection(rayDir, normal);
             r.y = math.max(r.y, 0.02f);
-            return math.normalize(r);
+            return math.normalize(r + new float3(1e-7f, 0f, 0f));
+        }
+
+        /// <summary>
+        /// Default sky reflection: crisp sky LUT sample plus four offset taps blended toward it
+        /// by roughness. Used with ReflectionDirectionSkyClamped and Schlick Fresnel; SSR is
+        /// blended over it when scene geometry exists.
+        /// </summary>
+        private float3 SampleOceanSkyReflectionLegacy(float3 reflectionDir, float roughness)
+        {
+            float3 crisp = SampleOceanSkyView(reflectionDir);
+            float r = math.saturate(roughness);
+            if (r <= 0.001f) return crisp;
+            float3 up = new float3(0f, 1f, 0f);
+            float3 tangent = math.cross(reflectionDir, up);
+            float tl = math.length(tangent);
+            if (tl < 1e-4f) tangent = new float3(1f, 0f, 0f);
+            else tangent = tangent / tl;
+            float3 bitangent = math.cross(reflectionDir, tangent);
+            float spread = 0.06f + 0.20f * r;
+            float3 b1 = SampleOceanSkyView(math.normalize(reflectionDir + tangent * spread + bitangent * (spread * 0.6f)));
+            float3 b2 = SampleOceanSkyView(math.normalize(reflectionDir - tangent * spread + bitangent * (spread * 0.6f)));
+            float3 b3 = SampleOceanSkyView(math.normalize(reflectionDir + tangent * (spread * 0.5f) - bitangent * spread));
+            float3 b4 = SampleOceanSkyView(math.normalize(reflectionDir - tangent * (spread * 0.5f) - bitangent * spread));
+            float3 blurred = (crisp * 2f + b1 + b2 + b3 + b4) * (1f / 6f);
+            return math.lerp(crisp, blurred, r);
         }
 
         /// <summary>
@@ -2200,6 +3254,26 @@ namespace DivisionEngine.Rendering.Ocean
         }
 
         /// <summary>
+        /// Maps a screen pixel to the checkerboard-fresh parity of the pre-water snapshot. Under
+        /// checkerboard rendering only the active parity was written this frame; the other parity
+        /// still holds the previous frame's post-ocean water pixels (water depth/normal/material
+        /// and colour), so a screen-space trace sampling it would self-hit stale water and comb.
+        /// Trace reads use the nearest column of the fresh parity instead; full-width rendering is
+        /// unchanged. SDF and ocean share the parity formula (oceanFrameIndex &amp; 1) ^ (y &amp; 1).
+        /// </summary>
+        private int2 PreWaterSamplePixel(int2 px)
+        {
+            if (enableCheckerboard != 0)
+            {
+                int activeParity = (oceanFrameIndex & 1) ^ (px.y & 1);
+                if ((px.x & 1) != activeParity) px.x = px.x ^ 1;
+                px.x = math.min(math.max(px.x, 0), (int)width - 1);
+                px.y = math.min(math.max(px.y, 0), (int)height - 1);
+            }
+            return px;
+        }
+
+        /// <summary>
         /// One validated screen-space neighbour tap for SSR roughness blur: the sample must
         /// still hit captured geometry facing the reflected ray at roughly the accepted hit's
         /// distance and full material coverage. Returns (colour, 0) on any failure so the
@@ -2210,6 +3284,12 @@ namespace DivisionEngine.Rendering.Ocean
             if (tapPx.x < 1f || tapPx.y < 1f || tapPx.x > width - 2f || tapPx.y > height - 2f)
                 return new float4(0f, 0f, 0f, 0f);
             float2 tuv = tapPx / new float2(width, height);
+            if (enableCheckerboard != 0)
+            {
+                // Checkerboard: sample the nearest column of this frame's fresh parity.
+                int2 sp = PreWaterSamplePixel(new int2((int)math.floor(tapPx.x), (int)math.floor(tapPx.y)));
+                tuv = (new float2(sp.x, sp.y) + 0.5f) / new float2(width, height);
+            }
             float4 d = oceanDepthBeforeTex.SampleLevel(tuv, 0f);
             if (math.dot(d.gba, d.gba) <= 0.01f || math.dot(d.gba, -dir) <= 0.02f)
                 return new float4(0f, 0f, 0f, 0f);
@@ -2223,15 +3303,185 @@ namespace DivisionEngine.Rendering.Ocean
         }
 
         /// <summary>
+        /// Shared screen-space world-space trace against the pre-water snapshot, used by the
+        /// above-water SSR reflection, above-water refraction, underwater Snell transmission and
+        /// underwater TIR/Fresnel reflection. Marches from start along dir with exponential steps
+        /// between tStart and maxDist, projects each sample with the same camera basis as the
+        /// primary ray and compares its camera distance with oceanDepthBeforeTex (ray length, not
+        /// view-Z). A crossing (sign change, or an in-slab sample after another surface) is
+        /// accepted when the captured normal faces the ray; it is bisected 4x and then validated
+        /// at the final uv: non-sky normal, facing, thickness slab and CTSS coverage >= 0.85.
+        /// Sky samples keep marching; off-screen/behind-camera samples end the trace as a miss.
+        /// Returns the pre-water base colour (clamped 0..8), hit parameter (distance from start),
+        /// step count, hit screen pixel, scene distance, captured normal, the actual bent-ray hit
+        /// point and the screen-edge fade. Callers own medium ownership (above/below the local
+        /// heightfield) and weighting: reconstruct the captured surface position from the primary
+        /// camera ray and hitSceneDist (TracedHitWorldPosition), never from the bent-ray point.
+        /// </summary>
+        private bool TraceScreenSpaceScene(float3 start, float3 dir, float tStart, float maxDist, int maxSteps,
+            out float3 hitColor, out float hitParam, out float stepsTaken, out float2 hitPx,
+            out float hitSceneDist, out float3 bentHitWorld, out float edgeFade)
+        {
+            hitColor = new float3(0f);
+            hitParam = 0f;
+            stepsTaken = 0f;
+            hitPx = new float2(0f);
+            hitSceneDist = 0f;
+            bentHitWorld = new float3(0f);
+            edgeFade = 0f;
+            if (oceanSsrSceneGeometry == 0 || !(maxDist > tStart)) return false;
+            SDFWorldDTO world = worldData[0];
+            int steps = maxSteps < 2 ? 2 : maxSteps;
+            float depthSpan = math.max(world.farPlane - world.nearPlane, 1e-4f);
+            float aspectR = width / math.max(height, 1f);
+            float3 origin = world.cameraOrigin;
+            float3 traceDir = math.normalize(dir + new float3(1e-7f, 0f, 0f));
+            // Exponential world-space spacing with a fixed step budget: the last sample lands on
+            // maxDist and the 4-step bisection below refines the first crossing.
+            float growth = math.pow(math.max(maxDist / math.max(tStart, 1e-4f), 1.0001f), 1f / (float)(steps - 1));
+            float t = tStart;
+            float prevT = 0f;
+            // Signed "ray behind surface" distance at the previous sample; a sky sample counts as
+            // far in front so entering a silhouette reads as a crossing.
+            float prevDelta = -1e9f;
+            bool found = false;
+            float foundT = 0f;
+            float foundEdge = 0f;
+            float foundThickness = 0f;
+            float2 foundScreen = new float2(0f);
+            for (int i = 0; i < steps; i++)
+            {
+                if (i > 0) t *= growth;
+                float3 p = start + traceDir * t;
+                float3 rel = p - origin;
+                float z = math.dot(rel, world.camForward);
+                if (z <= 0.05f) break;
+                float ndcX = math.dot(rel, world.camRight) / (z * aspectR * world.camScreenDist);
+                float ndcY = math.dot(rel, world.camUp) / (z * world.camScreenDist);
+                if (ndcX < -1f || ndcX > 1f || ndcY < -1f || ndcY > 1f) break;
+                stepsTaken = (float)(i + 1);
+                float2 screen = new float2((ndcX * 0.5f + 0.5f) * width, (ndcY * 0.5f + 0.5f) * height);
+                int tx = (int)math.floor(math.clamp(screen.x, 0f, width - 1f));
+                int ty = (int)math.floor(math.clamp(screen.y, 0f, height - 1f));
+                float4 d = oceanDepthBeforeTex[PreWaterSamplePixel(new int2(tx, ty))];
+                float3 sampleN = d.gba;
+                if (math.dot(sampleN, sampleN) <= 0.01f)
+                {
+                    // Sky: the ray is above the captured geometry here; keep marching.
+                    prevDelta = -1e9f;
+                    prevT = t;
+                    continue;
+                }
+                float sceneDist = d.r * depthSpan;
+                float rayDist = math.length(rel);
+                float delta = rayDist - sceneDist;
+                float thickness = math.max(0.6f, 0.08f * sceneDist);
+                float facing = math.dot(sampleN, -traceDir);
+                // A crossing is either a sign change between samples (the exponential step can
+                // jump over a far hill; the thickness slab is validated after bisection) or a
+                // sample already inside the thin slab after passing another surface. Deep
+                // behind-surface samples with a behind previous sample are overlaps -> skip.
+                bool entering = prevDelta <= 0f && delta > 0f;
+                bool inSlab = prevDelta > 0f && delta > 0f && delta < thickness;
+                if ((entering || inSlab) && facing > 0.02f)
+                {
+                    found = true;
+                    foundT = t;
+                    foundEdge = math.min(math.min(screen.x, width - screen.x), math.min(screen.y, height - screen.y));
+                    foundThickness = thickness;
+                    foundScreen = screen;
+                    break;
+                }
+                prevDelta = facing > 0.02f ? delta : -1e9f;
+                prevT = t;
+            }
+            if (!found) return false;
+
+            // Bisection between the last non-hit sample and the hit sample (same predicate) so the
+            // look-up pixel is stable frame to frame instead of snapping between step endpoints.
+            float lo = prevT;
+            float hi = foundT;
+            float2 hitScreen = new float2(0f);
+            bool haveScreen = false;
+            for (int k = 0; k < 4; k++)
+            {
+                float mid = 0.5f * (lo + hi);
+                float3 p = start + traceDir * mid;
+                float3 rel = p - origin;
+                float z = math.dot(rel, world.camForward);
+                if (z <= 0.05f) break;
+                float ndcX = math.dot(rel, world.camRight) / (z * aspectR * world.camScreenDist);
+                float ndcY = math.dot(rel, world.camUp) / (z * world.camScreenDist);
+                float2 screen = new float2((ndcX * 0.5f + 0.5f) * width, (ndcY * 0.5f + 0.5f) * height);
+                int tx = (int)math.floor(math.clamp(screen.x, 0f, width - 1f));
+                int ty = (int)math.floor(math.clamp(screen.y, 0f, height - 1f));
+                float4 d = oceanDepthBeforeTex[PreWaterSamplePixel(new int2(tx, ty))];
+                float3 sampleN = d.gba;
+                float sceneDist = d.r * depthSpan;
+                float rayDist = math.length(rel);
+                bool crossed = math.dot(sampleN, sampleN) > 0.01f && rayDist > sceneDist + 0.02f;
+                if (crossed)
+                {
+                    hi = mid;
+                    hitScreen = screen;
+                    haveScreen = true;
+                }
+                else lo = mid;
+            }
+            if (!haveScreen) hitScreen = foundScreen;
+            int2 hitPixel = new int2((int)math.floor(math.clamp(hitScreen.x, 0f, width - 1f)),
+                (int)math.floor(math.clamp(hitScreen.y, 0f, height - 1f)));
+            float2 uv;
+            float4 hitDepth4;
+            if (enableCheckerboard != 0)
+            {
+                // Checkerboard: validate against, and return, the fresh parity pixel so the hit
+                // distance, relight and SSR blur all describe the same texel.
+                hitPixel = PreWaterSamplePixel(hitPixel);
+                hitScreen = new float2(hitPixel.x, hitPixel.y) + 0.5f;
+                uv = (new float2(hitPixel.x, hitPixel.y) + 0.5f) / new float2(width, height);
+                hitDepth4 = oceanDepthBeforeTex[hitPixel];
+            }
+            else
+            {
+                uv = math.clamp(hitScreen / new float2(width, height), new float2(0f), new float2(1f));
+                hitDepth4 = oceanDepthBeforeTex.SampleLevel(uv, 0f);
+            }
+            // Validate the refined hit: it must still be inside the thickness slab at the final
+            // screen pixel, its captured normal must face the ray, and CTSS coverage must be full
+            // (a silhouette coverage blend with sky would bleed a bright/dark fringe).
+            float3 refN = hitDepth4.gba;
+            if (math.dot(refN, refN) <= 0.01f || math.dot(refN, -traceDir) <= 0.02f) return false;
+            float3 refRel = start + traceDir * hi - origin;
+            float refDelta = math.length(refRel) - hitDepth4.r * depthSpan;
+            if (refDelta > 2f * foundThickness + 0.05f) return false;
+            float coverage = enableCheckerboard != 0
+                ? oceanMaterialBeforeTex[hitPixel].w
+                : oceanMaterialBeforeTex.SampleLevel(uv, 0f).w;
+            if (coverage < 0.85f) return false;
+            // Pre-water base shading (linear HDR, before SkyDetail's aerial perspective). Clamp
+            // bright sun-lit patches so a traced background never becomes a firefly.
+            float3 color = enableCheckerboard != 0
+                ? oceanColorBeforeTex[hitPixel].rgb
+                : oceanColorBeforeTex.SampleLevel(uv, 0f).rgb;
+            color = math.min(math.max(color, new float3(0f)), new float3(8f));
+            if (!ReflectionFinite3(color)) return false;
+            hitColor = color;
+            hitParam = hi;
+            hitPx = hitScreen;
+            hitSceneDist = hitDepth4.r * depthSpan;
+            bentHitWorld = start + traceDir * hi;
+            edgeFade = math.saturate(foundEdge / 28f);
+            return true;
+        }
+
+        /// <summary>
         /// Screen-space reflection trace against the pre-water SDF snapshot (SDF-depth SSR).
-        /// Marches the mirror ray in world space, projects each sample back to screen space and
-        /// compares its camera distance with the pre-water depth (ray length, not view-Z). A
-        /// crossing is accepted only when the ray point is within a distance-scaled thickness slab
-        /// of the captured surface and the hit normal faces the ray, which rejects ground/seabed
-        /// seen through the water and distant overlaps. Returns the pre-water base radiance of the
-        /// hit; confidence is 0 when the ray escapes the screen, only crosses sky, or fails the
-        /// tests (the caller keeps the sky-LUT reflection). Roughness and screen-edge fades are
-        /// folded into the confidence so rough/storm water stays sky-like.
+        /// Thin wrapper over TraceScreenSpaceScene: starts just
+        /// off the surface, uses the 28-step budget, fades by the unresolved-slope roughness
+        /// (reflRough), applies edge/distance confidence and adds the 2-tap roughness blur for
+        /// distant hits. Returns the pre-water base radiance of the hit; confidence is 0 when the
+        /// ray escapes the screen, only crosses sky, or fails validation (caller keeps sky LUT).
         /// </summary>
         private float3 TraceScreenSpaceReflection(float3 pos, float3 normal, float3 reflectionDir,
             float roughness, float tHit, out float confidence, out float hitDistance, out float stepsTaken,
@@ -2247,154 +3497,36 @@ namespace DivisionEngine.Rendering.Ocean
             SDFWorldDTO world = worldData[0];
             float depthSpan = math.max(world.farPlane - world.nearPlane, 1e-4f);
             float maxDist = math.clamp(oceanSsrMaxDistanceM, 10f, 2000f);
-            float aspectR = width / math.max(height, 1f);
-            // Rough water must not become a mirror: fade the hit out over the same roughness
-            // range the sky-LUT blur already uses (0.35 default -> about 0.72 near the camera).
+            // Rough water must not become a mirror: fade the hit out by the unresolved-slope
+            // reflection angular RMS (the same variance that widens the sky lobe). Negligible
+            // variance keeps the full weight, which is physically the sharp-reflection limit.
             float roughFade = 1f - 0.65f * math.saturate(roughness * 1.35f);
             if (roughFade <= 0.02f) return new float3(0f);
-
-            float3 origin = world.cameraOrigin;
-            float3 dir = math.normalize(reflectionDir);
             // Start just off the surface so the water pixel never self-hits; the start scales a
             // little with distance so far-water depth precision never trips a false crossing.
             float tStart = math.max(0.25f, 0.004f * tHit);
             float3 start = pos + normal * math.max(0.03f, 0.5f * tStart);
-            // Exponential world-space spacing with a fixed step count: the last sample lands on
-            // maxDist and the 4-step bisection below refines the first crossing.
-            const int maxSteps = 28;
-            float growth = math.pow(maxDist / tStart, 1f / (float)(maxSteps - 1));
-            float t = tStart;
-            float prevT = 0f;
-            // Signed "ray behind surface" distance at the previous sample; a sky sample counts as
-            // far in front so entering a silhouette reads as a crossing.
-            float prevDelta = -1e9f;
-            bool found = false;
-            float foundT = 0f;
-            float foundEdge = 0f;
-            float foundThickness = 0f;
-            for (int i = 0; i < maxSteps; i++)
-            {
-                if (i > 0) t *= growth;
-                float3 p = start + dir * t;
-                float3 rel = p - origin;
-                float z = math.dot(rel, world.camForward);
-                if (z <= 0.05f) break;
-                float ndcX = math.dot(rel, world.camRight) / (z * aspectR * world.camScreenDist);
-                float ndcY = math.dot(rel, world.camUp) / (z * world.camScreenDist);
-                if (ndcX < -1f || ndcX > 1f || ndcY < -1f || ndcY > 1f) break;
-                stepsTaken = (float)(i + 1);
-                float2 screen = new float2((ndcX * 0.5f + 0.5f) * width, (ndcY * 0.5f + 0.5f) * height);
-                int tx = (int)math.floor(math.clamp(screen.x, 0f, width - 1f));
-                int ty = (int)math.floor(math.clamp(screen.y, 0f, height - 1f));
-                float4 d = oceanDepthBeforeTex[new int2(tx, ty)];
-                float3 hitN = d.gba;
-                if (math.dot(hitN, hitN) <= 0.01f)
-                {
-                    // Sky: the ray is above the captured geometry here; keep marching.
-                    prevDelta = -1e9f;
-                    prevT = t;
-                    continue;
-                }
-                float sceneDist = d.r * depthSpan;
-                float rayDist = math.length(rel);
-                float delta = rayDist - sceneDist;
-                float thickness = math.max(0.6f, 0.08f * sceneDist);
-                float facing = math.dot(hitN, -dir);
-                // A crossing is either a sign change between samples (the exponential step can
-                // jump over a far hill; the thickness slab is validated after bisection) or a
-                // sample already inside the thin slab after passing another surface. Deep
-                // behind-surface samples with a behind previous sample are overlaps -> skip.
-                bool entering = prevDelta <= 0f && delta > 0f;
-                bool inSlab = prevDelta > 0f && delta > 0f && delta < thickness;
-                if ((entering || inSlab) && facing > 0.02f)
-                {
-                    found = true;
-                    foundT = t;
-                    foundEdge = math.min(math.min(screen.x, width - screen.x), math.min(screen.y, height - screen.y));
-                    foundThickness = thickness;
-                    break;
-                }
-                prevDelta = facing > 0.02f ? delta : -1e9f;
-                prevT = t;
-            }
-            if (!found) return new float3(0f);
-
-            // Bisection between the last non-hit sample and the hit sample (same predicate) so the
-            // look-up pixel is stable frame to frame instead of snapping between step endpoints.
-            float lo = prevT;
-            float hi = foundT;
+            float3 dir = math.normalize(reflectionDir);
+            float3 color = new float3(0f);
+            float hitParam = 0f;
             float2 hitScreen = new float2(0f);
-            bool haveScreen = false;
-            for (int k = 0; k < 4; k++)
-            {
-                float mid = 0.5f * (lo + hi);
-                float3 p = start + dir * mid;
-                float3 rel = p - origin;
-                float z = math.dot(rel, world.camForward);
-                if (z <= 0.05f) break;
-                float ndcX = math.dot(rel, world.camRight) / (z * aspectR * world.camScreenDist);
-                float ndcY = math.dot(rel, world.camUp) / (z * world.camScreenDist);
-                float2 screen = new float2((ndcX * 0.5f + 0.5f) * width, (ndcY * 0.5f + 0.5f) * height);
-                int tx = (int)math.floor(math.clamp(screen.x, 0f, width - 1f));
-                int ty = (int)math.floor(math.clamp(screen.y, 0f, height - 1f));
-                float4 d = oceanDepthBeforeTex[new int2(tx, ty)];
-                float3 hitN = d.gba;
-                float sceneDist = d.r * depthSpan;
-                float rayDist = math.length(rel);
-                bool crossed = math.dot(hitN, hitN) > 0.01f && rayDist > sceneDist + 0.02f;
-                if (crossed)
-                {
-                    hi = mid;
-                    hitScreen = screen;
-                    haveScreen = true;
-                }
-                else lo = mid;
-            }
-            if (!haveScreen)
-            {
-                float3 p = start + dir * foundT;
-                float3 rel = p - origin;
-                float z = math.max(math.dot(rel, world.camForward), 0.05f);
-                float ndcX = math.dot(rel, world.camRight) / (z * aspectR * world.camScreenDist);
-                float ndcY = math.dot(rel, world.camUp) / (z * world.camScreenDist);
-                hitScreen = new float2((ndcX * 0.5f + 0.5f) * width, (ndcY * 0.5f + 0.5f) * height);
-            }
-            hitDistance = hi;
-            float2 uv = math.clamp(hitScreen / new float2(width, height), new float2(0f), new float2(1f));
-            // Validate the refined hit: it must still be inside the thickness slab at the final
-            // screen pixel (a bisected silhouette against near ground is not a valid reflection)
-            // and the captured normal must face the ray. Reject CTSS silhouette pixels too: the
-            // pre-water colour there is a coverage blend with sky, so reflecting it would bleed a
-            // bright fringe onto the water.
-            float4 hitDepth4 = oceanDepthBeforeTex.SampleLevel(uv, 0f);
-            float3 refN = hitDepth4.gba;
-            if (math.dot(refN, refN) <= 0.01f || math.dot(refN, -dir) <= 0.02f) return new float3(0f);
-            float3 refRel = start + dir * hi - origin;
-            float refDelta = math.length(refRel) - hitDepth4.r * depthSpan;
-            if (refDelta > 2f * foundThickness + 0.05f) return new float3(0f);
-            float coverage = oceanMaterialBeforeTex.SampleLevel(uv, 0f).w;
-            if (coverage < 0.85f) return new float3(0f);
-            // Reflected-hit identity for aerial-perspective pre-compensation: the captured
-            // surface's own screen uv and camera distance, as SkyDetail would see it directly.
-            hitUv = uv;
-            hitSceneDist = hitDepth4.r * depthSpan;
-            float edgeFade = math.saturate(foundEdge / 28f);
-            float distFade = 1f - math.smoothstep(0.9f, 1f, hi / maxDist);
-            // The facing test above already rejected back-facing surfaces; accepted hits keep the
-            // full roughness/edge/distance weight (gentle camera-facing hills have small facing).
+            float3 bentHit = new float3(0f);
+            float edgeFade = 0f;
+            bool hit = TraceScreenSpaceScene(start, dir, tStart, maxDist, 28,
+                out color, out hitParam, out stepsTaken, out hitScreen,
+                out hitSceneDist, out bentHit, out edgeFade);
+            if (!hit) return new float3(0f);
+            if (!ReflectionFinite3(bentHit)) return new float3(0f);
+            hitDistance = hitParam;
+            hitUv = math.clamp(hitScreen / new float2(width, height), new float2(0f), new float2(1f));
+            float distFade = 1f - math.smoothstep(0.9f, 1f, hitParam / maxDist);
             confidence = math.saturate(edgeFade * roughFade * distFade);
-            // Pre-water base shading (linear HDR, before SkyDetail's aerial perspective). Clamp
-            // bright sun-lit patches so a reflection never becomes a firefly.
-            float3 color = oceanColorBeforeTex.SampleLevel(uv, 0f).rgb;
-            color = math.min(math.max(color, new float3(0f)), new float3(8f));
             // Roughness blur without tracing extra rays: two validated screen-space taps around
-            // the accepted hit, weighted 2:1:1 against the centre. The radius follows roughness
-            // and hit distance, so near-mirror/close hits stay crisp while rough-water far hills
-            // soften like a rough reflection instead of a hard mirror ghost.
-            // Only distant hits get the extra blur taps (>50 m, full by 100 m): near-shore/near-mirror
-            // reflections stay single-tap, which keeps the terrain SSR overhead inside the +0.7 ms
-            // budget while distant rough hills still soften.
-            float blurPx = math.clamp(1.5f + 9f * roughness, 1.5f, 7f) * math.saturate((hi - 50f) / 50f);
+            // the accepted hit, weighted 2:1:1 against the centre. The radius follows the
+            // slope-RMS-derived roughness and hit distance, so near-mirror/close hits stay crisp
+            // while rough-water far hills soften like a rough reflection instead of a hard mirror.
+            // Only distant hits get the extra blur taps (>50 m, full by 100 m).
+            float blurPx = math.clamp(1.5f + 9f * roughness, 1.5f, 7f) * math.saturate((hitParam - 50f) / 50f);
             if (blurPx > 0.75f)
             {
                 float2 blurOff = new float2(0.78f, 0.62f) * blurPx;
@@ -2531,12 +3663,11 @@ namespace DivisionEngine.Rendering.Ocean
         // ----------------------------------------------------------------------------
 
         /// <summary>
-        /// Wetness for any SDF surface (terrain, primitive or DSDF). The surface is fully wet at
-        /// or below the local spectral water height (including submerged surfaces, so the
-        /// waterline blend, underwater volume and SSR see wet substrate) and feathers into the
-        /// swash run-up band above the waterline. The wet film moderately darkens the substrate
-        /// and reflects the sky with a raised Fresnel floor plus a sun glint, so it reads as a
-        /// wet mirror rather than a black strip; it has no band cut-off at the waterline.
+        /// Subtle wetness for above-water SDF geometry (terrain, primitive or DSDF). Surfaces at
+        /// or below the local spectral water height stay dry: the wet band is only the thin swash
+        /// strip above the waterline, never painted under water for SSR/refraction/underwater
+        /// transport to pick up. Inside the strip it darkens the substrate slightly and adds a
+        /// weak Fresnel sky sheen plus a restrained sun glint, never a mirror.
         /// </summary>
         private float3 ApplyWetBand(int2 pixel, float3 dryCol, float3 pos, float3 rayDir, float seaTime,
             float footprintM, float distanceM, out float wet)
@@ -2551,30 +3682,33 @@ namespace DivisionEngine.Rendering.Ocean
             float tHit = depthNormals[pixel].r * depthSpan;
             float2 qSim = SimAnchoredXZ(worldData[0].cameraOrigin, rayDir, tHit);
             float waveH = OceanHeight(pos.xz, qSim, seaTime, footprintM, distanceM);
+            float waterY = oceanLevel + waveH;
+            // The wet band is strictly above the local water surface. Do not tint submerged
+            // geometry: the water pass, refraction and SSR must see the dry substrate.
+            if (pos.y <= waterY + 0.01f) return dryCol;
             float shoreElev = pos.y - oceanLevel;
             float surge = 0.5f + 0.5f * math.sin(SwashPhase(pos.xz, seaTime));
             float eh = seaAmp;
             float swashBand = 1f - math.smoothstep(0.30f * eh, 1.70f * eh, shoreElev);
             float swash = swashBand * (seaAmp * (0.36f + 0.24f * surge) * surge + 0.35f * waveH);
-            float above = pos.y - (oceanLevel + waveH + swash);
+            float above = pos.y - (waterY + swash);
             float noise = 0.5f + 0.5f * FoamFbm2(pos.xz * 0.35f + new float2(3.7f, 1.9f));
             float reach = SwashReach(seaAmp);
-            float bandReach = reach * (1.95f + 0.85f * surge + 0.28f * noise);
+            float bandWidth = math.max(oceanWetBandWidth, 0.01f);
+            float bandReach = reach * (1.95f + 0.85f * surge + 0.28f * noise) * bandWidth;
             float front = 1f - math.smoothstep(0f, 0.32f, above);
             float wetAbove = math.saturate((1f - math.smoothstep(0.05f, bandReach, above))
                 * (0.70f + 0.30f * surge) + 0.20f * front * surge);
-            // Below the local water surface everything is wet; fade into the swash band above it.
-            float underwater = 1f - math.smoothstep(-0.05f, 0.03f, above);
-            wet = math.saturate(math.lerp(wetAbove, 1f, underwater));
+            wet = math.saturate(wetAbove * math.saturate(oceanWetBandStrength));
             if (wet <= 0.002f) return dryCol;
-            float3 wetMul = new float3(0.50f, 0.54f, 0.58f);
+            float3 wetMul = new float3(1f - math.saturate(oceanWetBandDarkening));
             float3 wetCol = dryCol * math.lerp(new float3(1f), wetMul, wet);
             float3 tn = math.normalize(n + new float3(0f, 1e-4f, 0f));
             float3 vdir = -rayDir;
             float cosV = math.saturate(math.dot(tn, vdir));
-            // Wet film: water Fresnel with a raised floor so the sky reflection reads even from
-            // above; at grazing angles it approaches a mirror.
-            float wetF = math.saturate(0.16f + 0.84f * FresnelWater(cosV));
+            // Thin film: scale physical water Fresnel down so the sheen stays subtle at normal
+            // incidence (no raised floor) while still catching some sky at grazing angles.
+            float wetF = FresnelWater(cosV) * math.saturate(oceanWetBandReflection);
             float3 rd = ReflectionDirection(rayDir, tn);
             rd.y = math.max(rd.y, 0.02f);
             rd = math.normalize(rd);
@@ -2582,25 +3716,24 @@ namespace DivisionEngine.Rendering.Ocean
             float3 sunDir = math.normalize(worldData[0].mainLightDir + new float3(1e-6f, 1e-6f, 1e-6f));
             float3 sunRadiance = worldData[0].sunColor.rgb * worldData[0].sunIntensity;
             float3 halfV = math.normalize(sunDir - rayDir);
-            // Soft, broad sun glint on the wet film: a tight lobe on flat terrain facets read
-            // as a hard rectangular hotspot; the sky reflection carries the mirror look.
+            // Soft, broad sun glint; kept low so the film reads damp, not polished.
             float sunSpec = math.pow(math.saturate(math.dot(tn, halfV)), 96f);
             float reflectK = math.saturate(wetF * wet);
             wetCol = wetCol * (1f - reflectK) + skyRefl * reflectK;
-            wetCol += sunRadiance * (sunSpec * 0.28f * reflectK);
+            wetCol += sunRadiance * (sunSpec * 0.06f * reflectK);
             return math.max(wetCol, new float3(0f));
         }
 
         /// <summary>
-        /// Pre-water wet pass: tints every SDF geometry pixel (terrain, primitives, DSDF) that is
-        /// at/below the local water surface or inside the swash run-up, before the water snapshots
-        /// are refreshed. Submerged surfaces therefore carry wet substrate into the waterline fade,
-        /// underwater volume and SSR, and there is no wet-band cut-off at the waterline. Only the
-        /// colour changes; depth, normals and ids stay as the SDF pass wrote them.
+        /// Pre-water wet pass: tints SDF geometry pixels (terrain, primitives, DSDF) that sit in the
+        /// swash run-up above the local water surface, before the water colour snapshot is
+        /// refreshed. Submerged geometry is left dry. Only colour changes; depth, normals and ids
+        /// stay as the SDF pass wrote them.
         /// </summary>
         [Kernel(8, 8, 1)]
         public void ExecuteWetBand(uint3 id)
         {
+            if (oceanWetBandEnabled == 0) return;
             if (oceanDebug != 0 && oceanDebug != 7) return;
             int2 localPixel = new int2((int)id.x, (int)id.y);
             int2 pixel;
@@ -2622,6 +3755,9 @@ namespace DivisionEngine.Rendering.Ocean
 
             float3 pos = primaryPosition[pixel].xyz;
             float seaAmp = math.max(oceanSeaAmp0, 1e-3f);
+            // Cheap lower cull: geometry below the lowest possible local water height can never
+            // be in the above-water swash band.
+            if (pos.y - oceanLevel <= oceanHeightMin - 0.02f) return;
             // Cheap height cull: geometry clearly above the maximum wave + swash envelope can
             // never be wet; this keeps the wet pass away from most high terrain/objects.
             float top = oceanHeightMax + SwashReach(seaAmp) * 3.4f + seaAmp * 1.2f + 0.5f;
@@ -2716,7 +3852,31 @@ namespace DivisionEngine.Rendering.Ocean
             // and the trace's per-sample footprint/distance fades.
             float pixelAngle = 2f * world.camScreenDist / math.max(height, 1f);
             float cameraH = OceanHeight(origin.xz, oceanSimAnchorXZ, seaTime, 0f, 0f);
-            bool cameraUnderwater = oceanDebug == 0 && origin.y < oceanLevel + cameraH;
+            // Camera depth below the local heightfield (used by the F5 underwater transport
+            // start depth and the in-water illumination reference).
+            float cameraDepthM = math.max(cameraH - (origin.y - oceanLevel), 0f);
+            float3 sunDir = math.normalize(world.mainLightDir + new float3(1e-6f, 1e-6f, 1e-6f));
+            float3 sunBase = world.sunColor.rgb * world.sunIntensity;
+            // Views 10 (underwater transport) and 13 (F5 transport AOV + underwater) must keep
+            // the underwater path; views 1-9 remain above-water diagnostics (their historical
+            // rule disables the branch).
+            bool cameraUnderwater = (oceanDebug == 0 || oceanDebug == 10 || oceanDebug == 13)
+                && origin.y < oceanLevel + cameraH;
+            // F5 in-water light field for all underwater camera paths: cloud shadow + F3 wave
+            // sun/sky visibility evaluated at the local surface above the camera (where the
+            // light enters the water) + the raw cloud-inclusive sky irradiance. Computed once
+            // per pixel and shared by the no-surface, early geometry-in-front and surface-exit
+            // branches. The air-shaded pre-water relight keeps sunVis=skyVis=1 (no double cloud).
+            float uwSunVis = 1f;
+            float uwSkyVis = 1f;
+            float3 uwSkyRaw = new float3(0f);
+            if (cameraUnderwater)
+            {
+                float3 uwRefPos = new float3(origin.x, oceanLevel + cameraH, origin.z);
+                UnderwaterVisibility(uwRefPos, sunDir, rayDir, seaTime, 0f,
+                    math.max(oceanSeaAmp0, 1e-3f), out uwSunVis, out uwSkyVis);
+                uwSkyRaw = SampleOceanSkyIrradiance(new float3(0f, 1f, 0f));
+            }
             float f0 = origin.y - oceanLevel - cameraH;
             float tHit;
             bool hit = TraceOcean(origin, rayDir, seaTime, pixelAngle, f0, tMax, out tHit);
@@ -2745,11 +3905,15 @@ namespace DivisionEngine.Rendering.Ocean
                     float3 blended;
                     if (preIsSky)
                     {
-                        float3 terrainBase = ShadeUnderwaterVolume(preDist, false,
-                            oceanColorBeforeTex[pixel].rgb);
-                        float3 skyAtTerrain = ShadeUnderwaterVolume(preDist, false, skyBase);
-                        float3 skyWater = ShadeUnderwaterVolume(0f, true,
-                            SampleOceanClearSkyView(rayDir));
+                        float3 terrainBase = ShadeUnderwaterVolume(rayDir, preDist, false,
+                            oceanColorBeforeTex[pixel].rgb, seaTime, pixelAngle, sunBase, sunDir,
+                            uwSkyRaw, uwSunVis, uwSkyVis, cameraDepthM);
+                        float3 skyAtTerrain = ShadeUnderwaterVolume(rayDir, preDist, false, skyBase,
+                            seaTime, pixelAngle, sunBase, sunDir, uwSkyRaw, uwSunVis,
+                            uwSkyVis, cameraDepthM);
+                        float3 skyWater = ShadeUnderwaterVolume(rayDir, 0f, true,
+                            SampleOceanClearSkyView(rayDir), seaTime, pixelAngle, sunBase, sunDir,
+                            uwSkyRaw, uwSunVis, uwSkyVis, cameraDepthM);
                         blended = terrainBase + skyFrac * (skyWater - skyAtTerrain);
                     }
                     else
@@ -2762,14 +3926,18 @@ namespace DivisionEngine.Rendering.Ocean
                         float3 otherBase = new float3(0f);
                         if (o > 0.001f && preMat.y > 0f)
                             otherBase = math.max((preCol - w * fgBase - s * skyBase) / o, new float3(0f));
-                        float3 fgWater = ShadeUnderwaterVolume(preDist, false, fgBase);
-                        float3 skyWater = ShadeUnderwaterVolume(0f, true,
-                            SampleOceanClearSkyView(rayDir));
+                        float3 fgWater = ShadeUnderwaterVolume(rayDir, preDist, false, fgBase, seaTime,
+                            pixelAngle, sunBase, sunDir, uwSkyRaw, uwSunVis, uwSkyVis, cameraDepthM);
+                        float3 skyWater = ShadeUnderwaterVolume(rayDir, 0f, true,
+                            SampleOceanClearSkyView(rayDir), seaTime, pixelAngle, sunBase, sunDir,
+                            uwSkyRaw, uwSunVis, uwSkyVis, cameraDepthM);
                         float3 otherWater = new float3(0f);
                         if (o > 0.001f)
                         {
                             float otherD = preMat.y > 0f ? preMat.y * depthSpan : preDist;
-                            otherWater = ShadeUnderwaterVolume(otherD, false, otherBase);
+                            otherWater = ShadeUnderwaterVolume(rayDir, otherD, false, otherBase,
+                                seaTime, pixelAngle, sunBase, sunDir, uwSkyRaw, uwSunVis,
+                                uwSkyVis, cameraDepthM);
                         }
                         blended = w * fgWater + o * otherWater + s * skyWater;
                     }
@@ -2786,13 +3954,23 @@ namespace DivisionEngine.Rendering.Ocean
                 float3 backdrop = preIsSky
                     ? SampleOceanClearSkyView(rayDir)
                     : oceanColorBeforeTex[pixel].rgb;
-                float3 volume = ShadeUnderwaterVolume(preDist, preIsSky, backdrop);
+                float3 volume = ShadeUnderwaterVolume(rayDir, preDist, preIsSky, backdrop, seaTime,
+                    pixelAngle, sunBase, sunDir, uwSkyRaw, uwSunVis, uwSkyVis, cameraDepthM);
                 // A no-surface underwater ray must still be marked as geometry; otherwise
                 // SkyDetail treats the original sky pixel as sky and overwrites the volume.
                 float3 volNormal = preIsSky ? new float3(0f, 1f, 0f) : pre.gba;
                 float volDist = preIsSky ? tMax : preDist;
                 float3 volPos = origin + rayDir * math.min(volDist, tMax);
                 WriteUnderwaterPixel(pixel, volume, volNormal, volDist, depthSpan, volPos);
+                if (oceanDebug == 10) outputTexture[pixel] = new float4(0f, 0f, 0f, 1f);
+                if (oceanDebug == 13)
+                {
+                    float dbgPath = preIsSky
+                        ? math.max(oceanWaterMaxPathM, 1e-3f)
+                        : math.min(math.max(preDist, 0f), math.max(oceanWaterMaxPathM, 1e-3f));
+                    outputTexture[pixel] = new float4(UnderwaterF5Debug(rayDir, dbgPath,
+                        cameraDepthM, sunBase, sunDir, uwSkyRaw, uwSunVis, uwSkyVis), 1f);
+                }
                 return;
             }
 
@@ -2818,17 +3996,25 @@ namespace DivisionEngine.Rendering.Ocean
             {
                 if (!(tHit < preDist - math.max(0.01f, tHit * 1e-4f)))
                 {
-                    // Geometry in front of the water: leave the SDF pixel untouched. The second
-                    // ocean kernel later applies the wet band to the visible SDF surface.
+                    // Geometry in front of the water: leave the SDF pixel untouched. The pre-water
+                    // wet pass already applied the swash film to above-water SDF geometry.
                     if (!cameraUnderwater) return;
                     // From below, this SDF geometry is in front of the surface exit and is
                     // therefore submerged. Returning would leave its raw SDF colour (the
                     // bright band at the waterline); apply the same underwater volume as the
                     // no-surface branch so the depth rule and the water medium agree.
-                    float3 submerged = ShadeUnderwaterVolume(preDist, false,
-                        oceanColorBeforeTex[pixel].rgb);
+                    float3 submerged = ShadeUnderwaterVolume(rayDir, preDist, false,
+                        oceanColorBeforeTex[pixel].rgb, seaTime, pixelAngle, sunBase, sunDir,
+                        uwSkyRaw, uwSunVis, uwSkyVis, cameraDepthM);
                     float3 submergedPos = origin + rayDir * math.min(preDist, tMax);
                     WriteUnderwaterPixel(pixel, submerged, pre.gba, preDist, depthSpan, submergedPos);
+                    if (oceanDebug == 10) outputTexture[pixel] = new float4(0f, 0f, 0f, 1f);
+                    if (oceanDebug == 13)
+                    {
+                        float dbgPath = math.min(math.max(preDist, 0f), math.max(oceanWaterMaxPathM, 1e-3f));
+                        outputTexture[pixel] = new float4(UnderwaterF5Debug(rayDir, dbgPath,
+                            cameraDepthM, sunBase, sunDir, uwSkyRaw, uwSunVis, uwSkyVis), 1f);
+                    }
                     return;
                 }
             }
@@ -2860,13 +4046,34 @@ namespace DivisionEngine.Rendering.Ocean
             float foldCoreAtHit = 0f;
             float foldMicroAtHit = 0f;
             float detailVar = 0f;
+            float unresolvedReflVar = 0f;
             float jacobianAtHit = 1f;
             float hitDepth = 0f;
             float shoreElev = 1e30f;
             h = SpectrumShadeField(q, seaTime, tHit, pixelAngle, footprintM, distanceM,
                 simSample, out normal, out slopeAtHit, out microSlopeAtHit, out localCrestAtHit, out foldAtHit, out foldCoreAtHit,
-                out foldMicroAtHit, out detailVar, out jacobianAtHit, out hitDepth, out shoreElev);
+                out foldMicroAtHit, out detailVar, out unresolvedReflVar, out jacobianAtHit, out hitDepth, out shoreElev);
             float3 pos = new float3(q.x, oceanLevel + h, q.y);
+
+            // Reflection lobe and SSR roughness both come from the unresolved FFT slope
+            // variance (not from a distance/detail heuristic): the slope variance of the
+            // cascades faded out of the rendered normal. oceanReflectionRoughness is only an
+            // optional art gain on that variance (0 = physical, 1 = 2x); resolved macro facets
+            // keep their granular normals, the lobe only accounts for sub-pixel slopes.
+            // Computed before the underwater branch so the TIR/Fresnel reflection shares the
+            // same roughness fade as the above-water SSR.
+            float reflArt = oceanReflectionRoughness;
+            if (!(reflArt > 0f)) reflArt = 0f;
+            if (reflArt > 1f) reflArt = 1f;
+            float reflLobeVar = ReflectionFinite(unresolvedReflVar) && unresolvedReflVar > 0f
+                ? unresolvedReflVar : 0f;
+            reflLobeVar *= 1f + reflArt;
+            // Characteristic RMS angular deflection of the reflected ray: a slope s deflects
+            // the reflection by ~2s, so the angular RMS is ~2*RMS(slope) = 2*sqrt(total var).
+            // Fed to the SSR / TIR reflection confidence fade and hit-blur width.
+            float reflRough = math.saturate(2f * math.sqrt(math.max(reflLobeVar, 0f)));
+            float3 refrDbg = new float3(0f);
+            float3 underDbg = new float3(0f);
 
             if (cameraUnderwater)
             {
@@ -2879,17 +4086,21 @@ namespace DivisionEngine.Rendering.Ocean
                     // is fully resolved here, so write the underwater G-buffer and clear the
                     // SDF secondary channels instead of keeping them for DenoiseResolve to add
                     // unattenuated on top.
-                    float3 belowSky = ShadeUnderwaterSurface(rayDir, normal, tHit, false,
-                        new float3(0f));
+                    float3 belowSky = ShadeUnderwaterSurface(rayDir, normal, pos, tHit, seaTime,
+                        pixelAngle, reflRough, false, new float3(0f), sunBase, sunDir, uwSkyRaw,
+                        uwSunVis, uwSkyVis, cameraDepthM, out underDbg);
                     float3 blended;
                     float3 outNormal = normal;
                     float outDist = tHit;
                     float3 outPos = pos;
                     if (preIsSky)
                     {
-                        float3 terrainBase = ShadeUnderwaterVolume(preDist, false,
-                            oceanColorBeforeTex[pixel].rgb);
-                        float3 skyAtTerrain = ShadeUnderwaterVolume(preDist, false, skyBase);
+                        float3 terrainBase = ShadeUnderwaterVolume(rayDir, preDist, false,
+                            oceanColorBeforeTex[pixel].rgb, seaTime, pixelAngle, sunBase, sunDir,
+                            uwSkyRaw, uwSunVis, uwSkyVis, cameraDepthM);
+                        float3 skyAtTerrain = ShadeUnderwaterVolume(rayDir, preDist, false, skyBase,
+                            seaTime, pixelAngle, sunBase, sunDir, uwSkyRaw, uwSunVis, uwSkyVis,
+                            cameraDepthM);
                         blended = terrainBase + skyFrac * (belowSky - skyAtTerrain);
                     }
                     else
@@ -2905,7 +4116,8 @@ namespace DivisionEngine.Rendering.Ocean
                         float3 fgPart;
                         if (fgInFront)
                         {
-                            fgPart = ShadeUnderwaterVolume(preDist, false, fgBase);
+                            fgPart = ShadeUnderwaterVolume(rayDir, preDist, false, fgBase, seaTime,
+                                pixelAngle, sunBase, sunDir, uwSkyRaw, uwSunVis, uwSkyVis, cameraDepthM);
                             outNormal = pre.gba;
                             outDist = preDist;
                             outPos = origin + rayDir * math.min(preDist, tMax);
@@ -2913,15 +4125,21 @@ namespace DivisionEngine.Rendering.Ocean
                         else
                         {
                             // Captured foreground sits beyond the exit behind the Snell window.
-                            fgPart = ShadeUnderwaterSurface(rayDir, normal, tHit, true, fgBase);
+                            fgPart = ShadeUnderwaterSurface(rayDir, normal, pos, tHit, seaTime, pixelAngle,
+                                reflRough, true, fgBase, sunBase, sunDir, uwSkyRaw, uwSunVis,
+                                uwSkyVis, cameraDepthM, out underDbg);
                         }
                         float3 otherPart = belowSky;
                         if (o > 0.001f)
                         {
                             if (otherInFront && preMat.y > 0f)
-                                otherPart = ShadeUnderwaterVolume(otherDist, false, otherBase);
+                                otherPart = ShadeUnderwaterVolume(rayDir, otherDist, false, otherBase,
+                                    seaTime, pixelAngle, sunBase, sunDir, uwSkyRaw, uwSunVis,
+                                    uwSkyVis, cameraDepthM);
                             else if (preMat.y > 0f)
-                                otherPart = ShadeUnderwaterSurface(rayDir, normal, tHit, true, otherBase);
+                                otherPart = ShadeUnderwaterSurface(rayDir, normal, pos, tHit, seaTime, pixelAngle,
+                                    reflRough, true, otherBase, sunBase, sunDir, uwSkyRaw, uwSunVis,
+                                    uwSkyVis, cameraDepthM, out underDbg);
                         }
                         blended = w * fgPart + o * otherPart + s * belowSky;
                     }
@@ -2932,26 +4150,24 @@ namespace DivisionEngine.Rendering.Ocean
                 // absorption only. No above-water Fresnel sky mirror, foam, or horizon mix.
                 // If captured geometry is behind the surface (it is above the waterline),
                 // transmit it through the window rather than replacing it with sky.
-                float3 below = ShadeUnderwaterSurface(rayDir, normal, tHit, !preIsSky,
-                    oceanColorBeforeTex[pixel].rgb);
+                float3 below = ShadeUnderwaterSurface(rayDir, normal, pos, tHit, seaTime, pixelAngle,
+                    reflRough, !preIsSky, oceanColorBeforeTex[pixel].rgb, sunBase, sunDir, uwSkyRaw,
+                    uwSunVis, uwSkyVis, cameraDepthM, out underDbg);
                 WriteUnderwaterPixel(pixel, below, normal, tHit, depthSpan, pos);
+                if (oceanDebug == 10) outputTexture[pixel] = new float4(underDbg, 1f);
+                if (oceanDebug == 13)
+                {
+                    float dbgPath = math.min(math.max(tHit, 0f), math.max(oceanWaterMaxPathM, 1e-3f));
+                    outputTexture[pixel] = new float4(UnderwaterF5Debug(rayDir, dbgPath,
+                        cameraDepthM, sunBase, sunDir, uwSkyRaw, uwSunVis, uwSkyVis), 1f);
+                }
                 return;
             }
 
             float3 viewDir = -rayDir;
-            float cosV = math.saturate(math.dot(normal, viewDir));
-            float fresnel = FresnelWater(cosV);
 
-            float3 sunDir = math.normalize(world.mainLightDir + new float3(1e-6f, 1e-6f, 1e-6f));
             float3 sunRadiance = world.sunColor.rgb * world.sunIntensity;
             float3 skyUp = SampleOceanSkyView(new float3(0f, 1f, 0f));
-
-            float3 reflectionDir = ReflectionDirection(rayDir, normal);
-            // Roughness grows with distance / unresolved slope variance so the far field reads
-            // as a roughened sky rather than a mirror; 0 keeps the crisp LUT tap exactly.
-            float reflRough = math.saturate(oceanReflectionRoughness * (0.35f + 0.65f * math.saturate(tHit / 160f))
-                + detailVar * 0.35f);
-            float3 skyReflection = SampleOceanSkyReflection(reflectionDir, reflRough);
 
             // Water depth: ray path and vertical column from the pre-water snapshot. The
             // Beer-Lambert body uses the ray-path depth directly; sky pixels keep the
@@ -2981,43 +4197,105 @@ namespace DivisionEngine.Rendering.Ocean
 
             float seaAmp = math.max(oceanSeaAmp0, 1e-3f);
 
-            // Direct-sun visibility and a cheap, visible 2D shading mask. The mask comes
-            // straight from the hit height/normal/sun direction: sun-facing facets brighten,
-            // lee faces and troughs darken (trough/lee AO is the only wave self-shading; the
-            // 2D height-field wave-shadow march was removed 2026-12-29). Cloud transmittance
-            // comes from the SDF cloud shadow map when enabled.
-            float cloudT = cloudShadowEnabled != 0 ? SampleOceanCloudShadow(pos, sunDir) : 1f;
-            float ndl = math.dot(normal, sunDir);
-            float sunFacing = math.saturate(ndl * 1.35f + 0.35f);
-            float lee = 1f - sunFacing;
-            float trough = math.saturate(-h / math.max(0.85f * seaAmp, 1e-3f));
-            float shadeMask = math.saturate(0.62f * lee + 0.55f * trough);
-            float aoStrength = math.saturate(oceanSpectrumWaveAo);
-            float ao = 1f - aoStrength * 0.72f * shadeMask;
-            // Cloud shadow (and lee/trough shading) only affects direct sunlight; sky
-            // reflection is darkened only by the normal-based trough/lee AO below.
-            float sunVis = cloudT;
-            sunRadiance *= sunVis * (1f - 0.22f * shadeMask);
-            skyReflection *= ao;
+            // F3/F3b: real heightfield visibility from the cached hit-LOD geometry weights. The
+            // sun march gives wave self-shadowing only to direct sun; the shared horizon profile
+            // gives V_sky for diffuse sky irradiance. Both sample the actual FFT c0-c2 height field
+            // (no normals/fold, no AO mask) and are deterministic. F3 is grazing-only (Wave Shadows
+            // toggle): quality from the sun dot product with up: full below ~7 deg, fading out by
+            // 15 deg, and fully off at >=15 deg or toggle off (no height sampling, vis = 1).
+            // The mirror azimuth is computed first so the profile azimuths align to it.
+            float f3 = WaveF3ElevationQuality(sunDir);
+            bool f3On = oceanTier >= 1 && f3 > 0f;
+            float g0 = SpectrumGeometryWeightFor(0, footprintM, distanceM, hitDepth);
+            float g1 = SpectrumGeometryWeightFor(1, footprintM, distanceM, hitDepth);
+            float g2 = oceanTier >= 1 ? SpectrumGeometryWeightFor(2, footprintM, distanceM, hitDepth) : 0f;
+            float waveSunHorizon = 0f;
+            float waveSunTBlocker = 1f;
+            float waveSunVis = sunDir.y > 0f ? 1f : 0f;
+            if (f3On && sunDir.y > 0f)
+            {
+                waveSunVis = WaveSunVisibilityEx(pos, sunDir, seaTime, seaAmp, footprintM,
+                    g0, g1, g2, hitDepth, shoreElev, out waveSunHorizon, out waveSunTBlocker);
+            }
+            // Raw mirror direction (NO horizon clamp): below-horizon rays are handled per tap by
+            // the lobe (water stand-in) and SSR traces this raw direction.
+            float3 reflectionDir = ReflectionDirection(rayDir, normal);
+            float2 mirrorAz = new float2(reflectionDir.x, reflectionDir.z);
+            float mirrorLen = math.length(mirrorAz);
+            if (mirrorLen > 1e-4f) mirrorAz = mirrorAz / mirrorLen;
+            else mirrorAz = new float2(0f, 1f);
+            float skyVis = 1f;
+            if (f3On)
+            {
+                float profileSky = WaveSkyHorizonProfile(pos, mirrorAz, seaTime, footprintM,
+                    g0, g1, g2, hitDepth, shoreElev, f3);
+                skyVis = math.lerp(1f, profileSky, f3);
+            }
 
-            // SDF-depth screen-space reflection: trace the mirror ray against the pre-water
-            // snapshot and blend terrain/object radiance over the sky-LUT fallback. The hit is
-            // darkened by the same trough/lee AO as the sky reflection; the sky LUT stays the
-            // fallback when the trace misses, exits the screen or the scene has no geometry (the
-            // host-gated oceanSsrSceneGeometry keeps open-ocean views at zero extra cost).
+            // Direct-sun visibility = cloud shadow * wave self-shadow, composed once. Only the
+            // direct-sun terms use it (sunRadiance -> glint, SSS, foam; lightTerm -> direct-sun
+            // body/in-scatter; F2 relight visibility). The diffuse sky irradiance gets V_sky,
+            // never sunVis; sky reflection/irradiance and SSR geometry never get sunVis.
+            float cloudT = cloudShadowEnabled != 0 ? SampleOceanCloudShadow(pos, sunDir) : 1f;
+            float sunVis = cloudT * waveSunVis;
+            sunRadiance *= sunVis;
+
+            // Water-optics preamble needed before the reflection lobe (blocked-sky stand-in) and
+            // reused by the F5 body below. Extinction c = a + b. The flat-water (up) irradiance
+            // is deliberate: in-scatter is a volume property, not a per-facet shade.
+            // Physical mode (oceanDeepColorFromIops = 1): deepInscatter is the calibrated
+            // IN-WATER asymptotic deep at the surface, R_inf * E_d0- / pi, with E_d0- built
+            // from refracted-sun + diffuse-sky irradiance and the F3 cloud/wave sun + sky
+            // visibilities (sunRadiance is sunColor*sunIntensity before sunVis). Legacy/art mode
+            // (windsea / --ocean-deep-color) keeps the old calibrated deepColor * lightTerm body
+            // and is explicitly not physical.
+            bool physicalTransport = oceanDeepColorFromIops == 1;
+            float3 extinction = OceanGenera.OceanWaterExtinction(
+                oceanWaterAbsorption, oceanWaterScattering);
+            float3 skyIrradianceRaw = SampleOceanSkyIrradiance(new float3(0f, 1f, 0f));
+            float3 skyIrradiance = skyIrradianceRaw * skyVis;
+            float3 lightTerm = new float3(0f);
+            float3 deepInscatter;
+            if (physicalTransport)
+            {
+                deepInscatter = OceanWaterOptics.PhysicalDeepRadianceAtSurface(oceanWaterAbsorption,
+                    oceanWaterScattering, sunBase, sunDir, skyIrradianceRaw, sunVis, skyVis);
+            }
+            else
+            {
+                lightTerm = world.sunColor.rgb * (math.saturate(sunDir.y) * sunVis)
+                    + skyIrradiance / (3.14159265f * math.max(world.sunIntensity, 1e-3f));
+                deepInscatter = oceanDeepColor.rgb * lightTerm;
+            }
+            if (!ReflectionFinite3(deepInscatter)) deepInscatter = new float3(0f);
+            // Default reflection: broad, horizon-clamped blurred sky LUT + Schlick Fresnel,
+            // blended with SSR where the trace hits terrain or objects. The removed F1b lobe's
+            // unresolved slope variance still feeds the SSR/underwater reflection roughness.
+            float cosV = math.saturate(math.dot(normal, viewDir));
+            float fresnel = FresnelWater(cosV);
+            float fEff = fresnel; // debug view 1 / surface metadata now report the legacy Fresnel
+            float reflRoughLegacy = math.saturate(oceanReflectionRoughness * (0.35f + 0.65f * math.saturate(tHit / 160f))
+                + detailVar * 0.35f);
+            float3 goldenReflDir = ReflectionDirectionSkyClamped(rayDir, normal);
+            float3 skyReflection = SampleOceanSkyReflectionLegacy(goldenReflDir, reflRoughLegacy);
+
+            // SDF-depth screen-space reflection (restored golden blend): trace the horizon-clamped
+            // mirror ray against the pre-water snapshot and lerp terrain/object radiance over the
+            // blurred sky reflection. The sky lobe stays the fallback when the trace misses, exits
+            // the screen or the scene has no geometry (host-gated oceanSsrSceneGeometry).
             float ssrWeight = 0f;
             float ssrDistance = 0f;
             float ssrSteps = 0f;
             float3 reflectionColor = skyReflection;
             if (oceanSsrEnabled == 1 && oceanSsrSceneGeometry == 1 && oceanReflectionEnabled == 1 && oceanSsrStrength > 0f)
             {
-                float3 ssrColor = TraceScreenSpaceReflection(pos, normal, reflectionDir, reflRough, tHit,
+                float3 ssrColor = TraceScreenSpaceReflection(pos, normal, goldenReflDir, reflRoughLegacy, tHit,
                     out float ssrConfidence, out ssrDistance, out ssrSteps,
                     out float2 ssrHitUv, out float ssrHitDist);
                 ssrWeight = math.saturate(ssrConfidence * oceanSsrStrength);
                 if (ssrWeight > 0f)
                 {
-                    float3 ssrRadiance = ssrColor * ao;
+                    float3 ssrRadiance = ssrColor;
                     float3 ssrShaded = ssrRadiance;
                     if (oceanAerialEnabled != 0 && oceanAerialStrength > 0f)
                     {
@@ -3025,8 +4303,8 @@ namespace DivisionEngine.Rendering.Ocean
                         // SkyDetail applies aerial perspective at the water pixel's depth tHit.
                         // Pre-compensate so the post-SkyDetail SSR term equals A_hit + T_hit * rad:
                         //   hazed = (A_hit + T_hit * rad - A_water) / T_water,
-                        // and SkyDetail's A_water + T_water * lerp(sky, hazed, w) yields exactly
-                        // w * (A_hit + T_hit * rad) beside the water's own (1-w) sky/body term.
+                        // and SkyDetail's A_water + T_water * lerp(sky_lobe, hazed*F_eff, w) yields
+                        // F_eff*w * (A_hit + T_hit * rad) beside the water's own (1-w) lobe term.
                         // Identity when the LUT is off or no hit was accepted; skip when the water
                         // path is nearly opaque (T_water < 0.15) to avoid amplifying noise.
                         float aerialMaxKm = math.clamp(math.max(world.farPlane * 0.001f, 0.01f) * 1.15f, 8f, 128f);
@@ -3054,25 +4332,136 @@ namespace DivisionEngine.Rendering.Ocean
                 }
             }
 
-            // Body: Beer-Lambert is the only water-body path. Extinction c = a + b,
-            // transmittance exp(-c*path), body = (1-T)*deep*light + T*shallowBottom, with
-            // the ray-path depth capped by oceanWaterMaxPathM. The shallow bottom reads
-            // oceanShallowColor * oceanShallowTint inside the same optics model; the crest
-            // and wrap terms stay additive after the body. Sky pixels take the capped path
-            // and therefore read the deep-scatter limit with no bottom contribution.
-            float3 extinction = OceanGenera.OceanWaterExtinction(
-                oceanWaterAbsorption, oceanWaterScattering);
-            // Same light term as OceanGenera.OceanWaterLightTerm, but the direct-sun part
-            // respects cloud transmittance (sky part untouched).
-            float3 lightTerm = world.sunColor.rgb * (math.saturate(sunDir.y) * sunVis)
-                + skyUp / math.max(world.sunIntensity, 1e-3f);
-            float3 bottom = oceanShallowColor.rgb * oceanShallowTint;
-            float pathM = math.min(depthRay, oceanWaterMaxPathM);
-            float3 body = OceanGenera.OceanWaterBody(extinction, oceanDeepColor.rgb,
-                lightTerm, bottom, pathM);
-            // Trough AO darkens the body (and the sky reflection above) gently; the
-            // Fresnel split and the direct sun terms keep their own shadow handling.
-            body *= ao;
+            // Body water (F5): bodyWater is the IN-WATER radiance just below the surface and
+            // excludes the water->air n^2 and exit Fresnel; the combine below applies both once
+            // (bodyAir = n^2*bodyWater). Physical mode composes
+            // OceanWaterOptics.WaterPathRadiance over the refracted/deep path: (1-e^-Kd d)*L_deep
+            // + weighted direct single scatter + e^-c d * background. Legacy/art mode
+            // (oceanDeepColorFromIops = 0: windsea / --ocean-deep-color) reproduces the old
+            // calibrated deepColor body (not physical). F5 debug state: deep in-water luminance,
+            // representative path, view direction and start depth for view 13.
+            float3 bodyWater;
+            float bodyCap = math.max(oceanWaterMaxPathM, 1e-3f);
+            float f5PathDbg = 0f;
+            float3 f5DeepDbg = deepInscatter;
+            float3 f5ViewDirDbg = new float3(0f, -1f, 0f);
+            float f5StartDepthDbg = 0f;
+            if (oceanRefractionEnabled == 1)
+            {
+                // F2a/F5: screen-space refracted trace to genuinely submerged geometry; misses /
+                // screen exits / above-water rejections / scenes without snapshot geometry fall
+                // back to the deep body (physical asymptotic + single scatter; legacy placeholder).
+                float4 refrView = OceanWaterOptics.SnellAirToWater(rayDir, normal);
+                float3 refrViewDir = math.normalize(refrView.xyz + new float3(1e-7f, 0f, 0f));
+                f5ViewDirDbg = refrViewDir;
+                f5PathDbg = bodyCap;
+                float3 deepBody = physicalTransport
+                    ? OceanWaterOptics.WaterPathRadiance(oceanWaterAbsorption, oceanWaterScattering,
+                        sunBase, sunDir, skyIrradianceRaw, sunVis, skyVis, 0f, refrViewDir,
+                        bodyCap, new float3(0f))
+                    : deepInscatter;
+                bodyWater = deepBody;
+                if (oceanSsrSceneGeometry == 1)
+                {
+                    // Exact Snell air->water refraction at the surface macro normal; start just
+                    // inside the water so the surface itself never self-hits. Path cap = the
+                    // smaller of the SSR distance and the water path cap (beyond the latter the
+                    // transmittance is negligible, so a longer trace cannot change the result).
+                    float3 refrDir = refrViewDir;
+                    float refrMaxDist = math.clamp(math.min(oceanSsrMaxDistanceM, oceanWaterMaxPathM), 10f, 2000f);
+                    float3 refrStart = pos + refrDir * 0.04f;
+                    float3 refrColor = new float3(0f);
+                    float refrParam = 0f;
+                    float refrSteps = 0f;
+                    float2 refrPx = new float2(0f);
+                    float refrSceneDist = 0f;
+                    float3 refrBentHit = new float3(0f);
+                    float refrEdge = 0f;
+                    bool refrHit = TraceScreenSpaceScene(refrStart, refrDir, 0.12f, refrMaxDist, SeaRefractionSteps,
+                        out refrColor, out refrParam, out refrSteps,
+                        out refrPx, out refrSceneDist,
+                        out refrBentHit, out refrEdge);
+                    if (refrHit)
+                    {
+                        // Captured surface position from the PRIMARY camera ray at the hit pixel
+                        // (not the bent-ray point); medium ownership compares it to the local
+                        // heightfield surface oceanLevel + H(hit.xz) and keeps the traced segment
+                        // underwater, rejecting sky and above-water geometry.
+                        float3 refrHitPos = TracedHitWorldPosition(refrPx, refrSceneDist);
+                        float dirXZ = math.length(new float2(refrDir.x, refrDir.z));
+                        float clearance = 0f;
+                        bool submerged = TracedHitMediumOwnership(pos, refrBentHit, refrHitPos, true,
+                            seaTime, pixelAngle, refrSceneDist, refrDir.y, dirXZ, out clearance);
+                        if (submerged)
+                        {
+                            float refrPath = 0.04f + refrParam;
+                            float trackedPath = math.min(refrPath, bodyCap);
+                            float depthHit = math.max(clearance, 0f);
+                            // Re-light the air-shaded pre-water colour for its depth below the
+                            // local surface, then compose the traced water path with the physical
+                            // in-water transport. No n^2 / exit Fresnel: bodyWater is in-water
+                            // radiance and the combine below applies the interface factor once.
+                            float3 objectWater = UnderwaterRelight(refrColor, depthHit, waveSunVis, skyVis);
+                            float3 hitWater;
+                            if (physicalTransport)
+                            {
+                                f5PathDbg = trackedPath;
+                                hitWater = OceanWaterOptics.WaterPathRadiance(oceanWaterAbsorption,
+                                    oceanWaterScattering, sunBase, sunDir, skyIrradianceRaw,
+                                    sunVis, skyVis, 0f, refrDir, trackedPath, objectWater);
+                            }
+                            else
+                            {
+                                f5PathDbg = trackedPath;
+                                hitWater = OceanWaterOptics.MediumPathRadiance(oceanWaterAbsorption,
+                                    oceanWaterScattering, trackedPath, objectWater, deepInscatter);
+                            }
+                            float distFade = 1f - math.smoothstep(0.9f, 1f, refrPath / refrMaxDist);
+                            float w = math.saturate(refrEdge * distFade);
+                            bodyWater = math.lerp(deepBody, hitWater, w);
+                            refrDbg = new float3(1f, math.saturate(refrPath / 64f),
+                                math.saturate(refrSteps / (float)SeaRefractionSteps));
+                        }
+                        else
+                        {
+                            // Trace landed on sky/above-water geometry: deep body fallback; the
+                            // debug view still shows how far the march got.
+                            refrDbg = new float3(0f, 0f, math.saturate(refrSteps / (float)SeaRefractionSteps));
+                        }
+                    }
+                    else if (refrSteps > 0f)
+                    {
+                        refrDbg = new float3(0f, 0f, math.saturate(refrSteps / (float)SeaRefractionSteps));
+                    }
+                }
+            }
+            else
+            {
+                // Refraction A/B off: shallow-bottom stand-in and path. In physical mode the
+                // bottom is the legacy oceanShallowColor*Tint background under F5 transport; in
+                // legacy/art mode this reproduces the old deepColor body exactly.
+                float3 bottom = oceanShallowColor.rgb * oceanShallowTint;
+                float pathM = math.min(depthRay, oceanWaterMaxPathM);
+                f5PathDbg = pathM;
+                if (physicalTransport)
+                {
+                    float4 refrView = OceanWaterOptics.SnellAirToWater(rayDir, normal);
+                    float3 refrViewDir = math.normalize(refrView.xyz + new float3(1e-7f, 0f, 0f));
+                    f5ViewDirDbg = refrViewDir;
+                    bodyWater = OceanWaterOptics.WaterPathRadiance(oceanWaterAbsorption,
+                        oceanWaterScattering, sunBase, sunDir, skyIrradianceRaw, sunVis, skyVis,
+                        0f, refrViewDir, pathM, bottom);
+                }
+                else
+                {
+                    bodyWater = OceanGenera.OceanWaterBody(extinction, oceanDeepColor.rgb,
+                        lightTerm, bottom, pathM);
+                }
+            }
+            // Exit interface: in-water radiance converts to in-air radiance by n^2 = (n_a/n_w)^2
+            // = 1/1.333^2 (SeaWaterToAirRadiance); exit Fresnel enters once via the F_eff split.
+            float3 bodyAir = SeaWaterToAirRadiance * math.max(bodyWater, new float3(0f));
+            if (!ReflectionFinite3(bodyAir)) bodyAir = new float3(0f);
 
             // Shallow weight: exponential in the vertical water column, only when geometry is
             // behind the water (a sky pixel has no bottom and stays deep). The optical body
@@ -3081,32 +4470,72 @@ namespace DivisionEngine.Rendering.Ocean
             float shallow = math.exp(-depthColumn / math.max(oceanShallowDepthM, 0.01f));
             float shallowK = math.saturate(shallow * oceanShallowTint) * shoreLook;
             // Shallow water should read as water, not a white sky sheet: damp the grazing
-            // reflection (and below, the crest foam) by the same shallow-column weight.
-            if (shallowK > 0f) fresnel *= 1f - 0.55f * shallowK;
+            // reflection (and below, the crest foam) by the same shallow-column weight. The art
+            // damping scales both F_eff and the reflected radiance at the combine below.
+            float reflDamp = 1f - 0.55f * shallowK;
 
-            // Crest ScatterColour approximation (OceanEmission.hlsl:29-50, MIT). Crest derives its
-            // SSS mask from the displacement-Jacobian pinch: sss = saturate(0.6 - 0.12 * det), so
-            // flat water is ~0.48 and compressed/overlapping crests approach 0.6. There is no
-            // crest-height mask, the non-directional base defaults to 0, and the term is gated by
-            // the same direct sunlight (clouds + trough/lee shading + wave AO) as the other sun
-            // terms. Foam no longer adds this term a second time.
-            float towardsSun = math.pow(math.saturate(math.dot(sunDir, rayDir)), oceanSssSunFallOff);
-            float sssPinch = math.saturate(0.6f - 0.12f * jacobianAtHit);
-            float sssView = 1f - math.saturate(viewDir.y * viewDir.y);
-            float sunAboveHorizon = sunDir.y > 0f ? 1f : 0f;
-            float3 sss = oceanSssTint.rgb * (oceanSssBase + oceanSssSun * towardsSun)
-                * (sunRadiance * (ao * sunAboveHorizon))
-                * (sssPinch * sssView * oceanSssStrength);
-            body += sss;
-
-            float3 water;
-            if (oceanReflectionEnabled == 1)
-                water = math.lerp(body, reflectionColor * oceanReflectionGain, fresnel);
+            // SSS — user keep/remove decision: old Jacobian-pinch teal tint is the default again
+            // (golden sss=0.10); the physical F4/F4b crest transmission is opt-in via
+            // oceanSssPhysical = 1 (then oceanSssPhysicalStrength 0..4 drives it). The physical
+            // path uses a real heightfield chord (+Lw sun-travel, camera-refracted, or horizontal
+            // crest thickness, shortest real exit) and three IOP-driven components: (A)
+            // backscatter single scatter, (B) forward/thin-slab transmission at the sun->camera
+            // alignment (forward HG g=0.86, one global coupling scalar 3.0, sky single scatter
+            // along the chord, exact Fresnel, n^2, sun visibility at Q); it is added air-side.
+            float3 sssAir = new float3(0f);
+            float3 sssLegacy = new float3(0f);
+            float3 sssDebug = new float3(0f);
+            if (oceanSssPhysical != 0)
+            {
+                float sssStrength = math.max(oceanSssPhysicalStrength, 0f);
+                if (oceanDebug == 12 || sssStrength > 0f)
+                {
+                    float3 sssUnit = CrestSssRadiance(pos, normal, rayDir, sunDir, seaTime, seaAmp,
+                        footprintM, g0, g1, g2, hitDepth, shoreElev,
+                        world.sunColor.rgb * world.sunIntensity, skyIrradiance, oceanWaterScattering, extinction,
+                        out float sssChord, out float sssTau);
+                    sssAir = sssUnit * sssStrength;
+                    if (oceanDebug == 12)
+                    {
+                        float sssLuma = (sssAir.x + sssAir.y + sssAir.z) * 0.33333334f;
+                        sssDebug = new float3(sssTau / (1f + sssTau), math.saturate(sssChord / 8f),
+                            math.saturate(sssLuma / SeaCrestSssDebugScale));
+                    }
+                }
+            }
             else
-                water = body;
-            // Keep the shading readable even where the body dominates: a light facet lift
-            // and lee/trough attenuation on the combined water before the sun highlight.
-            water *= math.lerp(1.06f, 0.88f, shadeMask);
+            {
+                // Legacy golden Crest tint (added to the body before the Fresnel lerp, as pre-F4).
+                float towardsSun = math.pow(math.saturate(math.dot(sunDir, rayDir)), oceanSssSunFallOff);
+                float sssPinch = math.saturate(0.6f - 0.12f * jacobianAtHit);
+                float sssView = 1f - math.saturate(viewDir.y * viewDir.y);
+                float sunAboveHorizon = sunDir.y > 0f ? 1f : 0f;
+                sssLegacy = oceanSssTint.rgb * (oceanSssBase + oceanSssSun * towardsSun)
+                    * (sunRadiance * sunAboveHorizon)
+                    * (sssPinch * sssView * oceanSssStrength);
+                if (oceanDebug == 12)
+                {
+                    float sssLuma = (sssLegacy.x + sssLegacy.y + sssLegacy.z) * 0.33333334f;
+                    sssDebug = new float3(0f, 0f, math.saturate(sssLuma / SeaCrestSssDebugScale));
+                }
+            }
+
+            // Current combine: in-water body (F2 composition with refraction on, legacy
+            // OceanWaterBody with refraction off) + legacy Jacobian SSS tint, lerped toward the
+            // blurred sky/SSR reflection by Schlick Fresnel. Physical F4/F4b SSS (opt-in) is
+            // airborne and added after the lerp. shallowK's damping scales the reflected share.
+            float3 water;
+            float3 bodyPlusSss = bodyWater + sssLegacy;
+            if (oceanReflectionEnabled == 1)
+            {
+                float fUse = math.saturate(fresnel * reflDamp);
+                water = math.lerp(bodyPlusSss, reflectionColor * oceanReflectionGain, fUse);
+            }
+            else
+            {
+                water = bodyPlusSss;
+            }
+            water += sssAir;
             float3 sunTerm;
             if (oceanSunGlitterEnabled == 1 && oceanSunGlitterStrength > 0f)
             {
@@ -3293,9 +4722,8 @@ namespace DivisionEngine.Rendering.Ocean
                 // when looking toward the sun and the forward-scatter term never fired there.)
                 float foamNdl = math.saturate(math.dot(normal, sunDir));
                 float foamBack = math.pow(math.saturate(math.dot(sunDir, rayDir)), 3f);
-                float foamAmbient = math.lerp(1f, 0.72f, shadeMask);
                 float3 foamLight = sunRadiance * (0.36f * foamNdl + 0.06f)
-                    + skyUp * (0.46f * foamAmbient) + skyReflection * 0.06f;
+                    + skyUp * 0.46f + skyReflection * 0.06f;
                 float3 foamOldAlb = new float3(0.70f, 0.77f, 0.79f);
                 float3 foamFreshAlb = new float3(0.98f, 0.975f, 0.955f);
 
@@ -3402,7 +4830,7 @@ namespace DivisionEngine.Rendering.Ocean
             // Debug views replace the radiance only; the G-buffer data is still written for
             // an adopted pixel so downstream TAA / denoise stay consistent.
             float3 outColor = water;
-            if (oceanDebug == 1) outColor = new float3(fresnel, 0f, 1f);
+            if (oceanDebug == 1) outColor = new float3(fEff, 0f, 1f);
             else if (oceanDebug == 2) outColor = new float3(1f, pre.r, tHit / depthSpan);
             else if (oceanDebug == 3) outColor = new float3(foamBreakingDbg, foamFoldCoreDbg, foamSourceDbg);
             else if (oceanDebug == 4) outColor = new float3(0f);
@@ -3410,11 +4838,61 @@ namespace DivisionEngine.Rendering.Ocean
             else if (oceanDebug == 6) outColor = new float3(0f);
             else if (oceanDebug == 7) outColor = new float3(math.saturate(hitDepth / 4f), math.saturate(depthColumn / 4f), shoreBreakDbg);
             else if (oceanDebug == 8) outColor = new float3(ssrWeight, math.saturate(ssrDistance / 64f), math.saturate(ssrSteps / 28f));
+            else if (oceanDebug == 9) outColor = refrDbg;
+            else if (oceanDebug == 10) outColor = new float3(0f);
+            else if (oceanDebug == 11)
+            {
+                // F3/F3b wave visibility AOV: R = wave sun self-shadow (cloud shadow excluded),
+                // G = diffuse-sky visibility V_sky, B = normalized sun-horizon elevation
+                // (horizon/1.5708 rad), 0 when F3 is off or the sun horizon was not marched.
+                // Sun elevation >= 15 deg (or Wave Shadows off) turns F3 fully off => (1, 1, 0) on
+                // sunlit water; the Low tier also reports (1, 1, 0). F3 is grazing-only.
+                float horizonNorm = 0f;
+                if (f3On && sunDir.y > 0f)
+                    horizonNorm = math.saturate(waveSunHorizon / 1.5707963f);
+                outColor = new float3(waveSunVis, skyVis, horizonNorm);
+            }
+            else if (oceanDebug == 12)
+            {
+                // F4/F4b crest SSS AOV: R = green optical depth tau/(1+tau), G = chord d/8 m
+                // (0 = no real chord), B = normalized TOTAL SSS luminance (backscatter + forward
+                // slab + sky) luma(sssAir)/0.05 including strength and gates (0 when
+                // oceanSssStrength = 0). Sky pixels keep SDF shading.
+                outColor = sssDebug;
+            }
+            else if (oceanDebug == 13)
+            {
+                // F5 physical transport AOV: R = calibrated physical deep in-water luminance / 0.3
+                // (legacy deepColor placeholder in art mode), G = representative water path / 200 m
+                // (refracted hit path, else the capped deep path), B = direct single-scatter
+                // fraction SS/(asym+SS) for that path (0 in legacy/art mode; includes the QSS
+                // weight and global calibration scalar). Sky pixels keep SDF shading.
+                float3 lumaW = new float3(0.2126f, 0.7152f, 0.0722f);
+                float dbgD = math.max(f5PathDbg, 0f);
+                float ssFrac = 0f;
+                if (physicalTransport)
+                {
+                    float3 Kd = OceanWaterOptics.DiffuseKd(oceanWaterAbsorption, oceanWaterScattering);
+                    float3 asym = f5DeepDbg * (new float3(1f) - math.exp(-Kd * dbgD));
+                    float3 ss = OceanWaterOptics.TransportCalibration *
+                        OceanWaterOptics.SingleScatterQssWeight *
+                        OceanWaterOptics.SingleScatterSun(oceanWaterAbsorption, oceanWaterScattering,
+                            sunBase, sunDir, f5ViewDirDbg, f5StartDepthDbg, dbgD, sunVis,
+                            OceanWaterOptics.SingleScatterPhaseG);
+                    float asymL = math.dot(asym, lumaW);
+                    float ssL = math.dot(ss, lumaW);
+                    ssFrac = ssL / math.max(asymL + ssL, 1e-5f);
+                }
+                outColor = new float3(
+                    math.saturate(math.dot(f5DeepDbg, lumaW) / SeaF5DebugDeepScale),
+                    math.saturate(dbgD / SeaF5DebugPathM), math.saturate(ssFrac));
+            }
             else if (oceanDebug != 0) outColor = new float3(0f);
 
             outputTexture[pixel] = new float4(outColor, 1f);
             depthNormals[pixel] = new float4(tHit / depthSpan, normal);
-            materialBuffer[pixel] = new float4(SeaWaterRoughness, 0f, (float)OceanSurfaceFlag, 1f);
+            materialBuffer[pixel] = new float4(SeaWaterRoughness,
+                oceanDebug == 1 ? fEff : 0f, (float)OceanSurfaceFlag, 1f);
             reflectionTexture[pixel] = new float4(0f, 0f, 0f, 1f);
             refractionTexture[pixel] = new float4(0f, 0f, 0f, 1f);
             entityIdBuffer[pixel.x + pixel.y * (int)width] = new uint2(uint.MaxValue, uint.MaxValue);
@@ -3559,7 +5037,7 @@ namespace DivisionEngine.Rendering.Ocean
                     float3 sunDir = math.normalize(world.mainLightDir + new float3(1e-6f, 1e-6f, 1e-6f));
                     float3 sunRadiance = world.sunColor.rgb * world.sunIntensity;
                     float3 skyUp = SampleOceanSkyView(new float3(0f, 1f, 0f));
-                    float3 skyReflection = SampleOceanSkyView(ReflectionDirection(rayDir, normal));
+                    float3 skyReflection = SampleOceanSkyView(ReflectionDirectionSkyClamped(rayDir, normal));
                     float sunFacing = math.saturate(math.dot(normal, sunDir) * 1.35f + 0.35f);
                     float shadeMask = math.saturate(0.62f * (1f - sunFacing));
                     float foamBack = math.pow(math.saturate(math.dot(sunDir, rayDir)), 3f);
@@ -3799,7 +5277,7 @@ namespace DivisionEngine.Rendering.Ocean
                     // to foam a second time.
                     // Wet specular lobe from the foam normal (Crest falloff 293 / boost 0.15; widened
                     // here because our work footprint is coarser than Crest's foam texture).
-                    float3 foamRefl = ReflectionDirection(rayDir, foamN);
+                    float3 foamRefl = ReflectionDirectionSkyClamped(rayDir, foamN);
                     float foamSpec = math.pow(math.saturate(math.dot(foamRefl, sunDir)), 220f);
                     foamLit += sunRadiance * (foamSpec * 0.24f * (0.30f + 0.70f * dense) * (0.45f + 0.55f * foamAmbient));
                     foamLit += sunRadiance * (0.08f * micro * dense);              // near-camera wet sparkle
@@ -3842,9 +5320,9 @@ namespace DivisionEngine.Rendering.Ocean
 
                 if (oceanDebug == 1)
                 {
-                    float3 n = depthNormals[pixel].gba;
-                    float fres = FresnelWater(math.saturate(math.dot(n, -rayDir)));
-                    outputTexture[pixel] = new float4(new float3(fres, foamAmount, 1f), 1f);
+                    // Debug view 1: red = effective reflection reflectance (Schlick Fresnel),
+                    // written by Execute into materialBuffer.y; green = foam alpha.
+                    outputTexture[pixel] = new float4(new float3(mat.y, foamAmount, 1f), 1f);
                     return;
                 }
                 if (oceanDebug == 4)

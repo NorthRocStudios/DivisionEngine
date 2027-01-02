@@ -90,11 +90,10 @@
 //     water.
 //     This is a direct field query, not an SDF ray trace, and adds no copied sampler.
 // 12. Wet band: ExecuteWetBand runs after the spectrum is generated and all ocean resources
-//     are bound, before the main Execute. It tints every SDF geometry pixel at/below the local
-//     spectral water height plus the swash band above it (submerged surfaces included), with a
-//     dark substrate + boosted Fresnel sky reflection + sun glint. renderTex is then copied to
-//     oceanColorBeforeTex again so the waterline fade, underwater volume and SSR use wet
-//     substrate; there is no cut-off at the waterline.
+//     are bound, before the main Execute. It tints only above-water SDF geometry in the swash
+//     band above the local spectral water height with a subtle darkening + weak Fresnel sky
+//     sheen; submerged geometry stays dry. renderTex is then copied to oceanColorBeforeTex again
+//     so refraction, the waterline blend and SSR see the wet shoreline and dry seabed.
 //
 using DivisionEngine.Components;
 using DivisionEngine.Graphics;
@@ -186,7 +185,8 @@ namespace DivisionEngine.Rendering
             // sky-view LUTs. BuildAtmosphereLuts rebuilds them before this pass; while the
             // cloud-inclusive map is null we skip the pass rather than sampling a null SRV.
             if (renderTex is null || depthNormalsTex is null || materialTex is null ||
-                ctssEdgeTex is null || atmosphereSkyViewLut is null) return false;
+                ctssEdgeTex is null || atmosphereSkyViewLut is null ||
+                atmosphereSkyIrradianceLut is null) return false;
             if (materialTex.Width != renderTex.Width || materialTex.Height != renderTex.Height) return false;
             return true;
         }

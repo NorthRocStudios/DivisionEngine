@@ -10,13 +10,13 @@
 // ============================================================================
 // What this is (Stage 1, interim)
 // ============================================================================
-// A fixed, world-anchored 48 m x 48 m feedback field (128 x 128, OceanFluidConstants)
+// A fixed, world-anchored 64 m x 64 m feedback field (160 x 160, OceanFluidConstants)
 // carrying a local elevation/velocity/foam state. Each fixed 1/60 s frame the host runs:
 //
 //   Prepare  -> clear the per-frame particle scatter buffers, sample the unperturbed
 //               outer surface Y into feedbackAux
 //   Scatter  -> particles write their column max world Y (fixed point, Atomics.Max) and
-//               a speed / near-surface foam amount (fixed point, saturating atomic add)
+//               a speed / near-surface foam amount (fixed point, Atomics.Add; Drive saturates)
 //   Drive    -> window the particle column height against the outer surface into a
 //               target elevation and foam source over the moving 12 m cage footprint
 //   Wave     -> advance a damped 2D wave equation for eta and a diffusing/decaying foam
@@ -80,7 +80,7 @@
 //   Uniforms:   feedbackRes, feedbackOriginX, feedbackOriginZ, feedbackExtentM,
 //               outerRes, outerOriginX, outerOriginZ, outerExtentM
 //
-// OceanFluidFeedbackScatterShader / Scatter   (per particle; Atomics.Max / saturating add)
+// OceanFluidFeedbackScatterShader / Scatter   (per particle; Atomics.Max / Atomics.Add; Drive saturates)
 //   SRV t0..t1: particlesIn (StructuredBuffer<OceanFluidParticle>), feedbackAux
 //   UAV u0..u1: flipHeight, foamAccum
 //   Uniforms:   feedbackRes, feedbackOriginX, feedbackOriginZ, feedbackExtentM,
@@ -180,7 +180,7 @@ namespace DivisionEngine.Rendering.Ocean
     [Shader]
     public struct OceanFluidFeedbackClearShader
     {
-        /// <summary>Feedback field resolution (128 at the default).</summary>
+        /// <summary>Feedback field resolution (160).</summary>
         public int feedbackRes;
 
         /// <summary>Ping-pong state A (eta, etaVel, foam, spare); UAV.</summary>
@@ -236,13 +236,13 @@ namespace DivisionEngine.Rendering.Ocean
     public struct OceanFluidFeedbackPrepareShader
     {
         // ---- uniforms ----
-        /// <summary>Feedback field resolution (128).</summary>
+        /// <summary>Feedback field resolution (160).</summary>
         public int feedbackRes;
         /// <summary>Feedback field world X origin (metres).</summary>
         public float feedbackOriginX;
         /// <summary>Feedback field world Z origin (metres).</summary>
         public float feedbackOriginZ;
-        /// <summary>Feedback field side in metres (48).</summary>
+        /// <summary>Feedback field side in metres (64).</summary>
         public float feedbackExtentM;
         /// <summary>Outer field resolution (96).</summary>
         public int outerRes;
@@ -321,20 +321,20 @@ namespace DivisionEngine.Rendering.Ocean
 
     /// <summary>
     /// Per-particle feedback scatter: writes the column max world Y (fixed point,
-    /// Atomics.Max) and the speed / near-surface foam contribution (fixed point, saturating
-    /// atomic add). One 64x1x1 dispatch over <c>particleCount</c>.
+    /// Atomics.Max) and the speed / near-surface foam contribution (fixed point, Atomics.Add;
+    /// the Drive kernel saturates the sum). One 64x1x1 dispatch over <c>particleCount</c>.
     /// </summary>
     [Shader]
     public struct OceanFluidFeedbackScatterShader
     {
         // ---- uniforms ----
-        /// <summary>Feedback field resolution (128).</summary>
+        /// <summary>Feedback field resolution (160).</summary>
         public int feedbackRes;
         /// <summary>Feedback field world X origin (metres).</summary>
         public float feedbackOriginX;
         /// <summary>Feedback field world Z origin (metres).</summary>
         public float feedbackOriginZ;
-        /// <summary>Feedback field side in metres (48).</summary>
+        /// <summary>Feedback field side in metres (64).</summary>
         public float feedbackExtentM;
         /// <summary>Number of particles in particlesIn.</summary>
         public int particleCount;
@@ -385,7 +385,7 @@ namespace DivisionEngine.Rendering.Ocean
             float invCell = (float)res / feedbackExtentM;
             float gx = (world.x - feedbackOriginX) * invCell;
             float gz = (world.z - feedbackOriginZ) * invCell;
-            // Negated comparisons make NaN fall out; a particle outside the 48 m field (or
+            // Negated comparisons make NaN fall out; a particle outside the 64 m field (or
             // outside the cage, which lies inside the field) writes nothing.
             if (!(gx >= 0f) || !(gx < (float)res)) return;
             if (!(gz >= 0f) || !(gz < (float)res)) return;
@@ -420,28 +420,6 @@ namespace DivisionEngine.Rendering.Ocean
             // overflow (a 0.4 m cell holds order 10 particles, not 300k).
             Atomics.Add(foamAccum, idx, add);
         }
-
-        /// <summary>
-        /// Saturating fixed-point foam add: clamps the cell sum at <paramref name="cap"/>.
-        /// A CAS loop is used instead of a bare Atomics.Add because an unchecked int add
-        /// can wrap when tens of thousands of fully foamed particles land in one cell in a
-        /// single frame (final value would read back as zero foam). CompareExchange is the
-        /// integer primitive from the backend's Atomics API; final values match what Drive
-        /// expects (saturate(foamAccum / fixedScale)).
-        /// </summary>
-        private void AddFoamSaturating(int idx, int add, int cap)
-        {
-            int current = foamAccum[idx];
-            for (int attempt = 0; attempt < 128; attempt++)
-            {
-                if (current >= cap) return;
-                int next = current + add;
-                if (next > cap) next = cap;
-                int previous = Atomics.CompareExchange(foamAccum, idx, current, next);
-                if (previous == current) return;
-                current = previous;
-            }
-        }
     }
 
     /// <summary>
@@ -453,13 +431,13 @@ namespace DivisionEngine.Rendering.Ocean
     public struct OceanFluidFeedbackDriveShader
     {
         // ---- uniforms ----
-        /// <summary>Feedback field resolution (128).</summary>
+        /// <summary>Feedback field resolution (160).</summary>
         public int feedbackRes;
         /// <summary>Feedback field world X origin (metres).</summary>
         public float feedbackOriginX;
         /// <summary>Feedback field world Z origin (metres).</summary>
         public float feedbackOriginZ;
-        /// <summary>Feedback field side in metres (48).</summary>
+        /// <summary>Feedback field side in metres (64).</summary>
         public float feedbackExtentM;
         /// <summary>Clamp on the local target elevation, metres (0.85).</summary>
         public float feedbackMaxEta;
@@ -559,7 +537,7 @@ namespace DivisionEngine.Rendering.Ocean
     /// <summary>
     /// Advances the Stage-1 interim local field: a damped 2D wave equation for eta driven
     /// toward the cage-windowed target, plus foam diffusion/decay/source, with an absorbing
-    /// sponge and zero edge window at the 48 m feedback boundary. Reads feedbackStateA and
+    /// sponge and zero edge window at the 64 m feedback boundary. Reads feedbackStateA and
     /// feedbackDrive, writes feedbackStateB. One 64x1x1 dispatch over <c>feedbackRes^2</c>.
     /// Stage 2 replaces this kernel with the DNO/FAB/relaxation coupling.
     /// </summary>
@@ -567,9 +545,9 @@ namespace DivisionEngine.Rendering.Ocean
     public struct OceanFluidFeedbackWaveShader
     {
         // ---- uniforms ----
-        /// <summary>Feedback field resolution (128).</summary>
+        /// <summary>Feedback field resolution (160).</summary>
         public int feedbackRes;
-        /// <summary>Feedback field side in metres (48); dx = extent / res.</summary>
+        /// <summary>Feedback field side in metres (64); dx = extent / res.</summary>
         public float feedbackExtentM;
         /// <summary>Clamp on |eta| in metres (0.85).</summary>
         public float feedbackMaxEta;
@@ -694,7 +672,7 @@ namespace DivisionEngine.Rendering.Ocean
 
     /// <summary>
     /// Stage-1 feedback surface writer: central-difference slopes of the new eta and the
-    /// foam coverage, written to the 128 x 128 <c>feedbackSurface</c> texture that the
+    /// foam coverage, written to the 160 x 160 <c>feedbackSurface</c> texture that the
     /// ocean surface shader bilinearly samples. Reads feedbackStateB, writes
     /// feedbackSurface; one 64x1x1 dispatch over <c>feedbackRes^2</c>.
     /// </summary>
@@ -702,9 +680,9 @@ namespace DivisionEngine.Rendering.Ocean
     public struct OceanFluidFeedbackSurfaceShader
     {
         // ---- uniforms ----
-        /// <summary>Feedback field resolution (128).</summary>
+        /// <summary>Feedback field resolution (160).</summary>
         public int feedbackRes;
-        /// <summary>Feedback field side in metres (48); dx = extent / res.</summary>
+        /// <summary>Feedback field side in metres (64); dx = extent / res.</summary>
         public float feedbackExtentM;
 
         // ---- resources: SRV t0, UAV u0 ----

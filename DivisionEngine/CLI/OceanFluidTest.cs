@@ -101,6 +101,7 @@ namespace DivisionEngine.Editor
             {
                 oceanEnabled = true,
                 oceanLevel = 2.5f,
+                oceanRefractionEnabled = false,
                 oceanFluidEnabled = true,
                 oceanFluidQuality = OceanFluidQuality.High,
                 oceanFluidCoupling = false,
@@ -124,11 +125,12 @@ namespace DivisionEngine.Editor
             clone.oceanFluidAnchor = new float3(9f, 9f, 9f);
             clone.oceanFluidDebug = OceanFluidDebugView.None;
             clone.oceanFluidSeed = 1;
+            clone.oceanRefractionEnabled = true;
             bool independent = mutated.oceanFluidEnabled &&
                 mutated.oceanFluidQuality == OceanFluidQuality.High &&
                 Same(mutated.oceanFluidAnchor, new float3(3.5f, 1.25f, -7.75f)) &&
                 mutated.oceanFluidDebug == OceanFluidDebugView.Pressure &&
-                mutated.oceanFluidSeed == 4242;
+                mutated.oceanFluidSeed == 4242 && !mutated.oceanRefractionEnabled;
             Check("OceanSettings.Clone is independent of the original", independent);
             ok &= independent;
 
@@ -188,6 +190,7 @@ namespace DivisionEngine.Editor
             {
                 settings.oceanEnabled = true;
                 settings.oceanLevel = 1.5f;
+                settings.oceanRefractionEnabled = false;
                 settings.oceanFluidEnabled = true;
                 settings.oceanFluidQuality = OceanFluidQuality.High;
                 settings.oceanFluidCoupling = false;
@@ -216,6 +219,7 @@ namespace DivisionEngine.Editor
             string serialized = Serialize.Default(saved);
             bool tokens = serialized.Contains("OceanSettings", StringComparison.Ordinal) &&
                 serialized.Contains("oceanFluidEnabled", StringComparison.Ordinal) &&
+                serialized.Contains("oceanRefractionEnabled", StringComparison.Ordinal) &&
                 serialized.Contains("oceanFluidQuality", StringComparison.Ordinal) &&
                 serialized.Contains("oceanFluidCoupling", StringComparison.Ordinal) &&
                 serialized.Contains("oceanFluidFoam", StringComparison.Ordinal) &&
@@ -247,6 +251,7 @@ namespace DivisionEngine.Editor
 
             bool savedPropertiesOk = savedSettings != null &&
                 savedSettings.Properties.GetValueOrDefault("oceanFluidEnabled") == "True" &&
+                savedSettings.Properties.GetValueOrDefault("oceanRefractionEnabled") == "False" &&
                 savedSettings.Properties.GetValueOrDefault("oceanFluidQuality") == "High" &&
                 savedSettings.Properties.GetValueOrDefault("oceanFluidCoupling") == "False" &&
                 savedSettings.Properties.GetValueOrDefault("oceanFluidFoam") == "False" &&
@@ -263,7 +268,8 @@ namespace DivisionEngine.Editor
             if (savedSettings != null) Deserialize.SetComponentProperties(loadedSettings, savedSettings.Properties);
             bool loadedSettingsOk = settings != null &&
                 OceanFluidFieldsEqual(settings, loadedSettings) &&
-                loadedSettings.oceanEnabled && loadedSettings.oceanLevel == 1.5f;
+                loadedSettings.oceanEnabled && loadedSettings.oceanLevel == 1.5f &&
+                !loadedSettings.oceanRefractionEnabled;
             Check("OceanSettings new fields deserialize into a fresh component (enums + anchor)", loadedSettingsOk);
             ok &= loadedSettingsOk;
 
@@ -356,14 +362,28 @@ namespace DivisionEngine.Editor
                 MathF.Abs(defaults.oceanSwellSpreadDeg - 58.333332f) < 1e-3f &&
                 OceanCurves.IsIdentity(defaults.oceanSpectrumAmplitudeCurve) &&
                 OceanCurves.IsIdentity(defaults.oceanSpectrumWavelengthCurve) &&
-                MathF.Abs(OceanCurves.EvaluateCoverage(defaults.oceanFoamCoverageCurve, 0.75f) - 0.84f) < 1e-5f &&
-                // WaterTest3 defaults (enabled, High, Auto, sun glitter on) with the
-                // always-on Beer-Lambert deep scatter colour (brightened 2026-12-29).
+                MathF.Abs(OceanCurves.EvaluateCoverage(defaults.oceanFoamCoverageCurve, 0.584375024f) - 0.813846231f) < 1e-4f &&
+                // Final keep/remove defaults: TestWater9 motion/foam (gains 3.344/1.447/.5614, Sea State
+                // Off, foam master 1 + TestWater9 coverage curve, gust .127, shallows 1) on top of the
+                // golden pre-F1 look (legacy deepColor body 0.12/0.30/0.55, absorption .30/.07/.02,
+                // scattering .01/.014/.018, max path 200 m, reflection roughness .35, legacy SSS tint
+                // 0.10 with physical SSS opt-in only, F5 opt-in only). The deep-scatter anchor maps
+                // the golden IOP defaults to 0.12/0.30/0.55.
                 defaults.oceanEnabled && defaults.oceanQuality == OceanSettings.OceanQuality.High &&
-                defaults.oceanSeaState == OceanSeaStateMode.Auto &&
+                MathF.Abs(defaults.oceanSpectrumGainSwell - 3.3442624f) < 1e-5f &&
+                MathF.Abs(defaults.oceanSpectrumGainWind - 1.4468085f) < 1e-5f &&
+                MathF.Abs(defaults.oceanSpectrumGainRipple - 0.5614035f) < 1e-5f &&
+                MathF.Abs(defaults.oceanShallowsMaxDepthM - 1f) < 1e-5f &&
+                defaults.oceanSeaState == OceanSeaStateMode.Off &&
+                MathF.Abs(defaults.oceanGustRate - 0.12717392f) < 1e-5f &&
+                MathF.Abs(defaults.oceanFoamCoverage - -1f) < 1e-5f &&
+                !defaults.oceanDeepColorFromIops &&
                 MathF.Abs(defaults.oceanDeepColor.x - 0.12f) < 1e-5f &&
                 MathF.Abs(defaults.oceanDeepColor.y - 0.30f) < 1e-5f &&
                 MathF.Abs(defaults.oceanDeepColor.z - 0.55f) < 1e-5f &&
+                MathF.Abs(OceanGenera.OceanDeepScatterFromIops(defaults.oceanWaterAbsorption, defaults.oceanWaterScattering).x - 0.12f) < 1e-5f &&
+                MathF.Abs(OceanGenera.OceanDeepScatterFromIops(defaults.oceanWaterAbsorption, defaults.oceanWaterScattering).y - 0.30f) < 1e-5f &&
+                MathF.Abs(OceanGenera.OceanDeepScatterFromIops(defaults.oceanWaterAbsorption, defaults.oceanWaterScattering).z - 0.55f) < 1e-5f &&
                 MathF.Abs(defaults.oceanWaterAbsorption.x - 0.30f) < 1e-5f &&
                 MathF.Abs(defaults.oceanWaterAbsorption.y - 0.070f) < 1e-5f &&
                 MathF.Abs(defaults.oceanWaterAbsorption.z - 0.020f) < 1e-5f &&
@@ -371,19 +391,26 @@ namespace DivisionEngine.Editor
                 MathF.Abs(defaults.oceanWaterScattering.y - 0.014f) < 1e-5f &&
                 MathF.Abs(defaults.oceanWaterScattering.z - 0.018f) < 1e-5f &&
                 MathF.Abs(defaults.oceanWaterMaxPathM - 200f) < 1e-5f &&
+                // SSS: legacy golden Jacobian tint 0.10 is the default; physical F4/F4b is opt-in only.
                 MathF.Abs(defaults.oceanSssStrength - 0.10f) < 1e-5f &&
+                !defaults.oceanSssPhysical &&
+                MathF.Abs(defaults.oceanSssPhysicalStrength - 1f) < 1e-5f &&
                 MathF.Abs(defaults.oceanSssTint.x - 0.08850684f) < 1e-5f &&
                 MathF.Abs(defaults.oceanSssTint.y - 0.497f) < 1e-5f &&
                 MathF.Abs(defaults.oceanSssTint.z - 0.45615074f) < 1e-5f &&
                 MathF.Abs(defaults.oceanSssBase - 0f) < 1e-5f &&
                 MathF.Abs(defaults.oceanSssSun - 1.7f) < 1e-5f &&
                 MathF.Abs(defaults.oceanSssSunFallOff - 5f) < 1e-5f &&
-                MathF.Abs(defaults.oceanFresnelCap - 0.70f) < 1e-5f &&
+                MathF.Abs(defaults.oceanSpectrumNormalGain - 1f) < 1e-5f &&
+                MathF.Abs(defaults.oceanReflectionGain - 1f) < 1e-5f &&
+                MathF.Abs(defaults.oceanFresnelCap - 1f) < 1e-5f &&
                 MathF.Abs(defaults.oceanReflectionRoughness - 0.35f) < 1e-5f &&
                 defaults.oceanSsrEnabled &&
                 MathF.Abs(defaults.oceanSsrStrength - 1f) < 1e-5f &&
                 MathF.Abs(defaults.oceanSsrMaxDistanceM - 1000f) < 1e-5f &&
-                MathF.Abs(defaults.oceanFoam - 0f) < 1e-5f &&
+                defaults.oceanRefractionEnabled &&
+                defaults.oceanWaveShadowsEnabled &&
+                MathF.Abs(defaults.oceanFoam - 1f) < 1e-5f &&
                 MathF.Abs(defaults.oceanFoamPatchScaleM - 16f) < 1e-5f &&
                 MathF.Abs(defaults.oceanFoamCapScaleM - 2.2f) < 1e-5f &&
                 MathF.Abs(defaults.oceanFoamResidual - 0f) < 1e-5f &&
@@ -392,9 +419,15 @@ namespace DivisionEngine.Editor
                 MathF.Abs(defaults.oceanFoamDrift - 1f) < 1e-5f &&
                 defaults.oceanOpticsVersion == 1 &&
                 defaults.oceanSunGlitterEnabled &&
-                MathF.Abs(defaults.oceanSunGlitterStrength - 0.5714286f) < 1e-5f &&
-                MathF.Abs(defaults.oceanSunGlitterClamp - 46f) < 1e-5f;
-            Check("OceanSettings defaults match WaterTest3 (enabled/High/Auto, Hs 1.1739/JONSWAP, swell 139.09/58.33, colours, sun glitter 0.571/46)", defaultsOk);
+                MathF.Abs(defaults.oceanSunGlitterStrength - 1f) < 1e-5f &&
+                MathF.Abs(defaults.oceanSunGlitterClamp - 46f) < 1e-5f &&
+                // Wet band: above-water swash film only, subtle darkening + weak Fresnel sheen.
+                defaults.oceanWetBandEnabled &&
+                MathF.Abs(defaults.oceanWetBandStrength - 0.70f) < 1e-5f &&
+                MathF.Abs(defaults.oceanWetBandDarkening - 0.22f) < 1e-5f &&
+                MathF.Abs(defaults.oceanWetBandReflection - 0.35f) < 1e-5f &&
+                MathF.Abs(defaults.oceanWetBandWidth - 0.75f) < 1e-5f;
+            Check("OceanSettings defaults: golden body/reflection/SSS + TestWater9 motion/foam (F5 & physical SSS opt-in only; deepColor anchor)", defaultsOk);
             ok &= defaultsOk;
 
             // SDF-depth SSR controls: defaults + CLI parse/clamp/echo + --no-ocean-ssr alias.
@@ -412,6 +445,157 @@ namespace DivisionEngine.Editor
             bool ssrOffOk = !ssrSettings.oceanSsrEnabled && ssrOffEcho.Contains("ssr=off", StringComparison.Ordinal);
             Check("--no-ocean-ssr disables SSR and echoes ssr=off", ssrOffOk);
             ok &= ssrOffOk;
+
+            // Wet band controls: defaults + CLI parse/clamp/echo + --no-ocean-wet-band alias.
+            string wetEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-wet-band-strength", "0.5", "--ocean-wet-band-darkening", "0.3",
+                 "--ocean-wet-band-reflection", "0.2", "--ocean-wet-band-width", "1.2"]));
+            bool wetParseOk = ssrSettings.oceanWetBandEnabled &&
+                MathF.Abs(ssrSettings.oceanWetBandStrength - 0.5f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanWetBandDarkening - 0.3f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanWetBandReflection - 0.2f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanWetBandWidth - 1.2f) < 1e-5f &&
+                wetEcho.Contains("wetBand=on wetStrength=0.50 wetDarkening=0.30 wetReflection=0.20 wetWidth=1.20", StringComparison.Ordinal);
+            Check("CLI wet-band strength/darkening/reflection/width parse, clamp and echo", wetParseOk);
+            ok &= wetParseOk;
+            string wetOffEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(["--ocean", "on", "--no-ocean-wet-band"]));
+            bool wetOffOk = !ssrSettings.oceanWetBandEnabled && wetOffEcho.Contains("wetBand=off", StringComparison.Ordinal);
+            Check("--no-ocean-wet-band disables the wet pass and echoes wetBand=off", wetOffOk);
+            ok &= wetOffOk;
+
+            // Screen-space refraction controls: off alias, explicit off/on, echo; defaults on.
+            string refrOffEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--no-ocean-refraction"]));
+            bool refrOffOk = !ssrSettings.oceanRefractionEnabled &&
+                refrOffEcho.Contains("refraction=off", StringComparison.Ordinal);
+            Check("--no-ocean-refraction disables refraction tracing and echoes refraction=off", refrOffOk);
+            ok &= refrOffOk;
+            string refrExplicitOffEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-refraction", "off"]));
+            bool refrExplicitOffOk = !ssrSettings.oceanRefractionEnabled &&
+                refrExplicitOffEcho.Contains("refraction=off", StringComparison.Ordinal);
+            Check("--ocean-refraction off disables refraction tracing and echoes refraction=off", refrExplicitOffOk);
+            ok &= refrExplicitOffOk;
+            string refrOnEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-refraction", "on"]));
+            bool refrOnOk = ssrSettings.oceanRefractionEnabled &&
+                refrOnEcho.Contains("refraction=on", StringComparison.Ordinal);
+            Check("--ocean-refraction on enables refraction tracing and echoes refraction=on", refrOnOk);
+            ok &= refrOnOk;
+
+            // F4 crest SSS debug view: 12 is accepted and echoed; 11 (F3 visibility) is preserved;
+            // values above 12 clamp to 12.
+            string sssDebugEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-debug", "12"]));
+            bool sssDebugOk = RenderPipeline.OceanDebugView == 12 &&
+                sssDebugEcho.Contains("debug=12", StringComparison.Ordinal);
+            Check("--ocean-debug 12 selects the F4 crest SSS optical-depth/chord view", sssDebugOk);
+            ok &= sssDebugOk;
+            string waveVisEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-debug", "11"]));
+            bool waveVisOk = RenderPipeline.OceanDebugView == 11 &&
+                waveVisEcho.Contains("debug=11", StringComparison.Ordinal);
+            Check("--ocean-debug 11 still selects the F3 wave sun/sky visibility view", waveVisOk);
+            ok &= waveVisOk;
+            string f5DebugEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-debug", "13"]));
+            bool f5DebugOk = RenderPipeline.OceanDebugView == 13 &&
+                f5DebugEcho.Contains("debug=13", StringComparison.Ordinal);
+            Check("--ocean-debug 13 selects the F5 in-water transport view", f5DebugOk);
+            ok &= f5DebugOk;
+            string sssClampEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-debug", "99"]));
+            bool sssClampOk = RenderPipeline.OceanDebugView == 13 &&
+                sssClampEcho.Contains("debug=13", StringComparison.Ordinal);
+            Check("--ocean-debug values above 13 clamp to the F5 transport view", sssClampOk);
+            ok &= sssClampOk;
+            RenderPipeline.OceanDebugView = 0;
+
+            // F5 physical in-water transport helpers (render-free): IOP closures, asymptotic
+            // deep, path limits, single global calibration scalar and single-scatter gates.
+            float3 f5A = new(0.30f, 0.070f, 0.020f);
+            float3 f5B = new(0.010f, 0.014f, 0.018f);
+            float3 f5C = OceanWaterOptics.Extinction(f5A, f5B);
+            float3 f5BB = OceanWaterOptics.Backscatter(f5B);
+            float3 f5Rinf = OceanWaterOptics.DeepReflectance(f5A, f5B);
+            float3 f5Kd = OceanWaterOptics.DiffuseKd(f5A, f5B);
+            bool f5OpticsOk =
+                MathF.Abs(f5C.x - 0.310f) < 1e-5f && MathF.Abs(f5C.y - 0.084f) < 1e-5f &&
+                MathF.Abs(f5C.z - 0.038f) < 1e-5f &&
+                MathF.Abs(f5BB.x - 0.005f) < 1e-6f && MathF.Abs(f5BB.z - 0.009f) < 1e-6f &&
+                MathF.Abs(f5Kd.x - 0.305f) < 1e-5f && MathF.Abs(f5Kd.z - 0.029f) < 1e-5f &&
+                MathF.Abs(f5Rinf.x - 0.33f * 0.005f / 0.305f) < 1e-5f &&
+                MathF.Abs(f5Rinf.z - 0.33f * 0.009f / 0.029f) < 1e-5f &&
+                OceanWaterOptics.DeepReflectance(f5A * 2f, f5B).x < f5Rinf.x &&
+                OceanWaterOptics.DeepReflectance(f5A, f5B * 2f).x > f5Rinf.x &&
+                OceanWaterOptics.SunRefractedCosine(new float3(0f, 1f, 0f)) == 1f &&
+                OceanWaterOptics.SunRefractedCosine(new float3(1f, 0f, 0f)) == 0f &&
+                OceanWaterOptics.SunBeamCompression(new float3(0f, 1f, 0f)) == 1f &&
+                OceanWaterOptics.SunRefractedCosine(new float3(-0.25f, 0.38f, -1f)) > 0.38f &&
+                OceanWaterOptics.SunRefractedCosine(new float3(-0.25f, 0.38f, -1f)) < 1f &&
+                OceanWaterOptics.SunBeamCompression(new float3(-0.25f, 0.38f, -1f)) < 1f &&
+                OceanWaterOptics.SunBeamCompression(new float3(-0.25f, 0.38f, -1f)) > 0f;
+            Check("F5 optics: c=a+b, b_b=0.5b, K_d=a+b_b, R_inf=0.33 b_b/(a+b_b), refracted sun cosine + beam compression", f5OpticsOk);
+            ok &= f5OpticsOk;
+
+            float3 f5SunBase = new(8f, 7.6f, 6.8f);
+            float3 f5SunDir = new(-0.25f, 0.38f, -1f);
+            float3 f5Sky = new(4f, 4f, 4f);
+            float3 f5Down = OceanWaterOptics.DownwellingIrradianceAtSurface(f5A, f5B, f5SunBase, f5SunDir, f5Sky, 0.7f, 0.95f);
+            float3 f5RawDeep = OceanWaterOptics.DeepRadiance(f5A, f5B, f5Down);
+            float3 f5Deep = OceanWaterOptics.PhysicalDeepRadianceAtSurface(f5A, f5B, f5SunBase, f5SunDir, f5Sky, 0.7f, 0.95f);
+            float3 f5Bg = new(0.2f, 0.1f, 0.05f);
+            float3 f5View = new(0f, -0.8f, 0.6f);
+            float3 f5ZeroPath = OceanWaterOptics.WaterPathRadiance(f5A, f5B, f5SunBase, f5SunDir, f5Sky,
+                0.7f, 0.95f, 0f, f5View, 0f, f5Bg);
+            float3 f5ShortPath = OceanWaterOptics.WaterPathRadiance(f5A, f5B, f5SunBase, f5SunDir, f5Sky,
+                0.7f, 0.95f, 0f, f5View, 5f, new float3(0f));
+            float3 f5LongPath = OceanWaterOptics.WaterPathRadiance(f5A, f5B, f5SunBase, f5SunDir, f5Sky,
+                0.7f, 0.95f, 0f, f5View, 200f, new float3(0f));
+            float3 f5NoScatter = OceanWaterOptics.WaterPathRadiance(f5A, new float3(0f), f5SunBase, f5SunDir,
+                f5Sky, 0.7f, 0.95f, 0f, f5View, 200f, new float3(0f));
+            float3 f5SsNoSun = OceanWaterOptics.SingleScatterSun(f5A, f5B, f5SunBase, new float3(0f, -0.2f, 1f),
+                f5View, 0f, 10f, 1f, 0.82f);
+            float3 f5SsForward = OceanWaterOptics.SingleScatterSun(f5A, f5B, f5SunBase, f5SunDir,
+                new float3(0.25f, 0.38f, -1f), 2f, 10f, 1f, 0.82f);
+            bool f5PathOk =
+                MathF.Abs(f5Deep.x - OceanWaterOptics.TransportCalibration * f5RawDeep.x) < 1e-6f &&
+                MathF.Abs(f5Deep.y - OceanWaterOptics.TransportCalibration * f5RawDeep.y) < 1e-6f &&
+                MathF.Abs(f5Deep.z - OceanWaterOptics.TransportCalibration * f5RawDeep.z) < 1e-6f &&
+                MathF.Abs(f5ZeroPath.x - f5Bg.x) < 1e-6f && MathF.Abs(f5ZeroPath.z - f5Bg.z) < 1e-6f &&
+                f5LongPath.z > f5ShortPath.z && f5LongPath.z >= f5Deep.z * 0.99f &&
+                f5NoScatter.x < 1e-7f && f5NoScatter.y < 1e-7f && f5NoScatter.z < 1e-7f &&
+                f5SsNoSun.x == 0f && f5SsForward.y > 0f;
+            Check("F5 path: d=0 returns background, deep build-up reaches the calibrated asymptotic deep, zero scattering gives no in-scatter, single scatter gated by sun", f5PathOk);
+            ok &= f5PathOk;
+
+            // F5 art/legacy fallback: --ocean-deep-color sets an explicit override and turns the
+            // physical transport off; the echo still reports the legacy colour + deepColorAuto=false.
+            string deepOverrideEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-deep-color", "0.1,0.2,0.3"]));
+            bool deepOverrideOk = !ssrSettings.oceanDeepColorFromIops &&
+                MathF.Abs(ssrSettings.oceanDeepColor.x - 0.1f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanDeepColor.y - 0.2f) < 1e-5f &&
+                MathF.Abs(ssrSettings.oceanDeepColor.z - 0.3f) < 1e-5f &&
+                deepOverrideEcho.Contains("deepColor=0.100,0.200,0.300 deepColorAuto=false", StringComparison.Ordinal);
+            Check("--ocean-deep-color selects the legacy/art body override (deepColorAuto=false) and echoes it", deepOverrideOk);
+            ok &= deepOverrideOk;
+            ssrSettings.oceanDeepColorFromIops = true;
+            ssrSettings.oceanDeepColor = new float4(0.12f, 0.30f, 0.55f, 1f);
+            RenderPipeline.DenoiseChannelDebug = 0;
+
+            // F3 wave shadows toggle: default on; --no-ocean-wave-shadows / --ocean-wave-shadows on
+            // parse and echo. F3 itself only runs at very low grazing sun (< 15 deg).
+            string waveShadowsOffEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--no-ocean-wave-shadows"]));
+            bool waveShadowsOffOk = !ssrSettings.oceanWaveShadowsEnabled &&
+                waveShadowsOffEcho.Contains("waveShadows=off", StringComparison.Ordinal);
+            string waveShadowsOnEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-wave-shadows", "on"]));
+            bool waveShadowsOnOk = ssrSettings.oceanWaveShadowsEnabled &&
+                waveShadowsOnEcho.Contains("waveShadows=on", StringComparison.Ordinal);
+            Check("--no-ocean-wave-shadows / --ocean-wave-shadows on toggle and echo the F3 wave-shadow switch", waveShadowsOffOk && waveShadowsOnOk);
+            ok &= waveShadowsOffOk && waveShadowsOnOk;
 
             // Unified Crest Foam persistence controls: fade/drift parse, clamp and echo.
             string foamEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
@@ -457,8 +641,10 @@ namespace DivisionEngine.Editor
                 contactOk && contactLegacyOk);
             ok &= contactOk && contactLegacyOk;
 
-            // SSS is the Crest ScatterColour approximation (base 0, Jacobian-pinch mask); the
-            // small-caps foam fields are CLI-authorable. Verify parse/clamp/echo for both.
+            // SSS (keep/remove review): --ocean-sss-strength is the legacy golden crest-tint strength
+            // (0..0.5); the old Crest-pinch tint/base/sun/falloff flags now drive the DEFAULT tint.
+            // The physical F4/F4b model is opt-in via --ocean-sss-physical with
+            // --ocean-sss-physical-strength (0..4). Verify parsing, clamping and echo.
             string lookEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
                 ["--ocean", "on", "--ocean-sss-strength", "0.2", "--ocean-sss-tint", "0.1,0.5,0.45",
                  "--ocean-sss-base", "0.1", "--ocean-sss-sun", "2.0", "--ocean-sss-sun-falloff", "6",
@@ -476,6 +662,39 @@ namespace DivisionEngine.Editor
                 lookEcho.Contains("foamCap=4.5", StringComparison.Ordinal);
             Check("CLI --ocean-sss-* and --ocean-foam-cap-scale parse, clamp and echo", lookParseOk);
             ok &= lookParseOk;
+            FieldInfo[] sssLegacyFields =
+            [
+                typeof(OceanSettings).GetField(nameof(OceanSettings.oceanSssTint))!,
+                typeof(OceanSettings).GetField(nameof(OceanSettings.oceanSssBase))!,
+                typeof(OceanSettings).GetField(nameof(OceanSettings.oceanSssSun))!,
+                typeof(OceanSettings).GetField(nameof(OceanSettings.oceanSssSunFallOff))!,
+            ];
+            bool sssLegacyVisibleOk = true;
+            foreach (FieldInfo legacySssField in sssLegacyFields)
+                sssLegacyVisibleOk &= legacySssField.GetCustomAttribute<HideInEditorAttribute>() == null;
+            sssLegacyVisibleOk &=
+                typeof(OceanSettings).GetField(nameof(OceanSettings.oceanSssStrength))?.GetCustomAttribute<HideInEditorAttribute>() == null;
+            sssLegacyVisibleOk &=
+                typeof(OceanSettings).GetField(nameof(OceanSettings.oceanSssPhysical)) != null &&
+                typeof(OceanSettings).GetField(nameof(OceanSettings.oceanSssPhysicalStrength)) != null;
+            Check("legacy golden Crest SSS tint/base/sun/falloff are visible again; Physical Crest SSS is opt-in",
+                sssLegacyVisibleOk);
+            ok &= sssLegacyVisibleOk;
+            string sssStrengthClampEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-sss-strength", "9"]));
+            bool sssStrengthClampOk = MathF.Abs(ssrSettings.oceanSssStrength - 0.5f) < 1e-5f &&
+                sssStrengthClampEcho.Contains("sss=0.50", StringComparison.Ordinal);
+            Check("CLI --ocean-sss-strength clamps to the 0..0.5 legacy tint scale", sssStrengthClampOk);
+            ok &= sssStrengthClampOk;
+            string sssPhysicalEcho = CaptureStdout(() => DivisionCLI.ApplyTestRenderOptions(
+                ["--ocean", "on", "--ocean-sss-physical", "on", "--ocean-sss-physical-strength", "2.5"]));
+            bool sssPhysicalOk = ssrSettings.oceanSssPhysical &&
+                MathF.Abs(ssrSettings.oceanSssPhysicalStrength - 2.5f) < 1e-5f &&
+                sssPhysicalEcho.Contains("sssPhysical=on sssPhysStrength=2.50", StringComparison.Ordinal);
+            Check("CLI --ocean-sss-physical / --ocean-sss-physical-strength parse and echo the opt-in F4/F4b model", sssPhysicalOk);
+            ok &= sssPhysicalOk;
+            ssrSettings.oceanSssPhysical = false;
+            ssrSettings.oceanSssPhysicalStrength = 1f;
 
             FieldInfo? waveScaleField = typeof(OceanSettings).GetField(nameof(OceanSettings.oceanWaveScale));
             DisplayNameAttribute? waveScaleLabel = waveScaleField?.GetCustomAttribute<DisplayNameAttribute>();
@@ -550,6 +769,8 @@ namespace DivisionEngine.Editor
                 MathF.Abs(presetSettings.oceanFoamCapScaleM - 2.2f) < 1e-5f &&
                 MathF.Abs(presetSettings.oceanFoamFadePerS - 0.8f) < 1e-5f &&
                 MathF.Abs(presetSettings.oceanFoamDrift - 1f) < 1e-5f &&
+                MathF.Abs(presetSettings.oceanSssStrength - 0.10f) < 1e-5f &&
+                !presetSettings.oceanSssPhysical &&
                 presetSettings.oceanSpectrumModel == OceanSpectrumModel.PiersonMoskowitz;
             Check("OceanWavePresets.Apply sets tuned swell/storm scales, resets curves and keeps calibrated Hs", presetResetOk);
             ok &= presetResetOk;
@@ -574,6 +795,7 @@ namespace DivisionEngine.Editor
                 MathF.Abs(windseaSettings.oceanSunHighlightStrength - 0.18f) < 1e-5f &&
                 MathF.Abs(windseaSettings.oceanSssStrength - 0.0f) < 1e-5f &&
                 !windseaSettings.oceanSunGlitterEnabled &&
+                !windseaSettings.oceanDeepColorFromIops &&
                 MathF.Abs(windseaSettings.oceanFoam - 0f) < 1e-5f &&
                 MathF.Abs(windseaSettings.oceanDeepColor.x - 0.045f) < 1e-5f &&
                 MathF.Abs(windseaSettings.oceanDeepColor.y - 0.26f) < 1e-5f &&
@@ -582,18 +804,27 @@ namespace DivisionEngine.Editor
             ok &= windseaPresetOk;
 
             OceanWavePresets.Apply(windseaSettings, "swell");
-            bool windseaResetOk = MathF.Abs(windseaSettings.oceanSpectrumNormalGain - 1.35f) < 1e-5f &&
-                MathF.Abs(windseaSettings.oceanReflectionGain - 1.1f) < 1e-5f &&
-                MathF.Abs(windseaSettings.oceanFresnelCap - 0.70f) < 1e-5f &&
+            bool windseaResetOk = MathF.Abs(windseaSettings.oceanSpectrumNormalGain - 1f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanReflectionGain - 1f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanFresnelCap - 1f) < 1e-5f &&
                 MathF.Abs(windseaSettings.oceanReflectionRoughness - 0.35f) < 1e-5f &&
-                MathF.Abs(windseaSettings.oceanSunHighlightStrength - 1.5f) < 1e-5f &&
+                MathF.Abs(windseaSettings.oceanSunHighlightStrength - 1f) < 1e-5f &&
                 MathF.Abs(windseaSettings.oceanSssStrength - 0.10f) < 1e-5f &&
                 windseaSettings.oceanSunGlitterEnabled &&
-                MathF.Abs(windseaSettings.oceanDeepColor.x - 0.12f) < 1e-5f &&
-                MathF.Abs(windseaSettings.oceanDeepColor.y - 0.30f) < 1e-5f &&
-                MathF.Abs(windseaSettings.oceanDeepColor.z - 0.55f) < 1e-5f;
-            Check("OceanWavePresets.Apply restores the default look when switching away from windsea", windseaResetOk);
+                !windseaSettings.oceanDeepColorFromIops;
+            Check("OceanWavePresets.Apply restores the golden look (legacy body, tint 0.10, roughness 0.35) when switching away from windsea", windseaResetOk);
             ok &= windseaResetOk;
+
+            // Golden preset rows (calm/breeze/swell/storm) use the golden sky-reflection blur 0.35;
+            // windsea is the one explicit art preset (0.5, checked above).
+            bool physicalPresetLobeOk = true;
+            foreach (string presetName in new[] { "calm", "breeze", "swell", "storm" })
+            {
+                OceanWavePresets.Apply(windseaSettings, presetName);
+                physicalPresetLobeOk &= MathF.Abs(windseaSettings.oceanReflectionRoughness - 0.35f) < 1e-5f;
+            }
+            Check("OceanWavePresets golden rows use reflection roughness 0.35", physicalPresetLobeOk);
+            ok &= physicalPresetLobeOk;
 
             // CPU setup: identity fast path, amplitude curve targets/seaAmp, wavelength curve +
             // anisotropic scale axes, effective lambda min and detail slope compensation.
@@ -750,7 +981,7 @@ namespace DivisionEngine.Editor
                 oldSave.oceanSpectrumWidthScale4 == 1f &&
                 OceanCurves.IsIdentity(oldSave.oceanSpectrumAmplitudeCurve) &&
                 OceanCurves.IsIdentity(oldSave.oceanSpectrumWavelengthCurve) &&
-                MathF.Abs(OceanCurves.EvaluateCoverage(oldSave.oceanFoamCoverageCurve, 0.75f) - 0.84f) < 1e-5f;
+                MathF.Abs(OceanCurves.EvaluateCoverage(oldSave.oceanFoamCoverageCurve, 0.584375024f) - 0.813846231f) < 1e-4f;
             Check("Old saves without new scale/curve keys load the tuned defaults", oldSaveOk);
             ok &= oldSaveOk;
 
@@ -788,6 +1019,7 @@ namespace DivisionEngine.Editor
                 ["oceanSimEnabled"] = "True", ["oceanSimDomainM"] = "128",
                 ["oceanSimDepthM"] = "8", ["oceanSimAmplitudeM"] = "0.22",
                 ["oceanSpectrumWaveShadow"] = "0.6",
+                ["oceanSpectrumWaveAo"] = "0.23",
                 ["oceanWaterOptics"] = "0.76811594", ["oceanWaterDeepColor"] = "(0.03,0.07,0.09,1)",
                 ["oceanSss"] = "1", ["oceanSssCrestStartM"] = "0.21", ["oceanSssCrestSpanM"] = "0.33",
                 ["oceanSssThicknessM"] = "0.8", ["oceanSssViewPower"] = "4", ["oceanSssGain"] = "3",
@@ -828,13 +1060,16 @@ namespace DivisionEngine.Editor
                 MathF.Abs(retiredLoaded.oceanDeepColor.y - 0.07f) < 1e-5f &&
                 MathF.Abs(retiredLoaded.oceanDeepColor.z - 0.09f) < 1e-5f &&
                 retiredLoaded.oceanOpticsVersion == 1 &&
-                MathF.Abs(retiredLoaded.oceanFoam - 0f) < 1e-5f &&
+                retiredLoaded.oceanRefractionEnabled &&
+                MathF.Abs(retiredLoaded.oceanFoam - 1f) < 1e-5f &&
                 MathF.Abs(retiredLoaded.oceanSssBase - 0f) < 1e-5f &&
+                // Keep/remove review: old worlds that never stored oceanSssStrength take the golden
+                // legacy tint default 0.10 again; old saves that stored 0.10 match the default look.
                 MathF.Abs(retiredLoaded.oceanSssStrength - 0.10f) < 1e-5f &&
                 // Old state fade/flow migrate to unified Crest Foam; state/coverage/strength/cutoff are ignored.
                 MathF.Abs(retiredLoaded.oceanFoamFadePerS - 1.1f) < 1e-5f &&
                 MathF.Abs(retiredLoaded.oceanFoamDrift - 0.5f) < 1e-5f;
-            Check("old saves with 60 retired keys load, keep kept fields, migrate optics deep colour and state fade/flow", retiredOk);
+            Check("old saves with retired keys load, keep kept fields, migrate optics deep colour and state fade/flow", retiredOk);
             ok &= retiredOk;
 
             // A base-body (optics off) old save gets lifted into the brighter light-driven
@@ -867,7 +1102,7 @@ namespace DivisionEngine.Editor
             // Off: manual wind speed/heading, no gust, amplitude scale 1, U10 slope variance follows
             // the manual wind, explicit foam coverage only (-1 = no gate).
             Environment env = new() { windStrength = 0.3f, windDirection = new float2(0.5f, 0.5f) };
-            // OceanSettings now defaults to Auto (WaterTest3); this case is explicitly Off.
+    // OceanSettings defaults to Off; this case explicitly verifies that value survives migration.
             OceanSettings offManual = new() { oceanSeaState = OceanSeaStateMode.Off };
             OceanSeaState offState = OceanSeaState.Evaluate(offManual, env, 0f);
             bool offOk = offState.U10 == 10f && offState.WindDirDeg == 45f &&

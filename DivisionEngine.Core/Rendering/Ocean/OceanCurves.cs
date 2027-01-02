@@ -51,6 +51,25 @@ namespace DivisionEngine.Rendering.Ocean
         }
 
         /// <summary>
+        /// Coverage remap adopted from the user's TestWater9 world (the default water look).
+        /// Sparse targets lift early (0.1375 -> 0.593) and the mid/upper range arrives sooner
+        /// (0.584 -> 0.814, 0.75 -> ~0.888); keys mirror the saved world curve exactly.
+        /// </summary>
+        public static Curve TestWater9CoverageCurve()
+        {
+            Curve curve = new()
+            {
+                PreWrapMode = CurveWrapMode.Clamp,
+                PostWrapMode = CurveWrapMode.Clamp,
+            };
+            curve.AddKey(new CurveKey(0f, 0f, 0.971428573f, 0.971428573f));
+            curve.AddKey(new CurveKey(0.137500018f, 0.592991531f, 0.971428573f, -1.07870078f));
+            curve.AddKey(new CurveKey(0.584375024f, 0.813846231f, 11.1589756f, 0.639999986f));
+            curve.AddKey(new CurveKey(1f, 1f, 0.639999986f, 0f));
+            return curve;
+        }
+
+        /// <summary>
         /// Evaluates the foam coverage remap curve and clamps the result to 0..1. A null,
         /// empty or non-finite curve is the identity y = x; non-finite samples fall back to
         /// the raw target so a malformed curve cannot remove or explode foam.

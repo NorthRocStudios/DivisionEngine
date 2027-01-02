@@ -11,7 +11,7 @@
 // pixel mapping as OceanSeascapeShader, sphere-traces the particle SDF over the 12 m cage,
 // depth-tests against the pre-liquid G-buffer snapshot, shades with the matched ocean surface
 // Fresnel / sky-LUT / GGX / deep-body / optics / foam look and writes the SDF G-buffer
-// records. The pass runs after RunOceanocean surfaceSurface and before SkyDetail. The host only
+// records. The pass runs after RunOceanSeascapeSurface and before SkyDetail. The host only
 // dispatches it for debug views None (0), Mask (3) and Particles (6): OceanOnly (1),
 // Feedback (4) and Pressure (5) skip the liquid pass, and FlipOnly (2) is this same pass
 // with the ocean surface shader's writes suppressed.
@@ -40,7 +40,7 @@
 //    pre-liquid).
 // 6. Normal: central differences of SampleSdf with eps = max(0.015, 0.6*sdfDx), normalized
 //    and flipped to face the camera.
-// 7. Shading (matched to OceanSeascapeShader): Schlick F0 0.0204 capped at 0.55, cloud
+// 7. Shading (matched to OceanSeascapeShader): Schlick F0 0.0204 capped at oceanFresnelCap, cloud
 //    sky-view LUT reflection with gain, always-on Beer-Lambert water body via OceanGenera
 //    (single deep scatter color + shallow bottom = oceanShallowColor * oceanShallowTint),
 //    wrap glow + crest tint (h = pos.y - oceanLevel, default seaAmp 0.6),
@@ -85,6 +85,7 @@
 //   float4 oceanShallowColor
 //   int    oceanReflectionEnabled
 //   float  oceanReflectionGain
+//   float  oceanFresnelCap
 //   float  oceanSunHighlightStrength
 //   float3 oceanWaterAbsorption
 //   float3 oceanWaterScattering
@@ -96,16 +97,15 @@
 //   float  feedbackOriginZ
 //   float  feedbackExtentM
 //
-// SRVs (9, in declaration order):
+// SRVs (8, in declaration order):
 //   StructuredBuffer<SDFWorldDTO>  worldData
 //   Texture2D<float4>              atmosphereSkyView
-//   Texture2D<float4>              atmosphereClearSkyView
 //   StructuredBuffer<float>        oceanFluidSdf      (signed metres, cell-centred)
 //   StructuredBuffer<float>        oceanFluidSpeed    (max contributing speed m/s)
 //   Texture2D<float4>              oceanFluidDepthBefore
 //   Texture2D<float4>              oceanFluidColorBefore
 //   Texture2D<float4>              oceanFluidMaterialBefore
-//   Texture2D<float4>              oceanFluidFeedback (bilinear 48 m feedback field)
+//   Texture2D<float4>              oceanFluidFeedback (bilinear 64 m feedback field)
 //
 // UAVs (7, in declaration order):
 //   RWTexture2D<float4> outputTexture
@@ -127,9 +127,6 @@
 //   surface; the refinement adds at most 18 samples after a hit.
 // * SunHighlight uses the ocean surface baseline GGX alpha formula without the optional
 //   oceanWindRoughness add (those uniforms are not part of this pass's set).
-// * SampleOceanClearSkyView is carried over for parity with OceanSeascapeShader and
-//   atmosphereClearSkyView is bound, while the above-water liquid shading uses the
-//   cloud-inclusive sky-view LUT exactly like the ocean surface.
 //
 using DivisionEngine.Graphics;
 using DivisionEngine.MathLib;
@@ -241,10 +238,10 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Ocean Fluid debug view id: 3 = Mask, 6 = Particles (other values: normal shading).</summary>
         public int oceanFluidDebug;
 
-        /// <summary>World X origin of the 48 m feedback field, metres.</summary>
+        /// <summary>World X origin of the 64 m feedback field, metres.</summary>
         public float feedbackOriginX;
 
-        /// <summary>World Z origin of the 48 m feedback field, metres.</summary>
+        /// <summary>World Z origin of the 64 m feedback field, metres.</summary>
         public float feedbackOriginZ;
 
         /// <summary>Side length of the feedback field, metres.</summary>
@@ -259,9 +256,6 @@ namespace DivisionEngine.Rendering.Ocean
 
         /// <summary>Cloud-inclusive equirect sky-view LUT (same mapping/calibration as the SDF sky).</summary>
         [ShaderResource] public Texture2D<float4> atmosphereSkyView;
-
-        /// <summary>Clear-sky equirect sky-view LUT (bound for parity with the ocean surface pass).</summary>
-        [ShaderResource] public Texture2D<float4> atmosphereClearSkyView;
 
         /// <summary>Particle SDF, signed metres, negative inside; idx = z*res*res + y*res + x, cell-centred.</summary>
         [ShaderResource] public StructuredBuffer<float> oceanFluidSdf;
@@ -278,7 +272,7 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>Pre-liquid material snapshot: w = CTSS captured-surface fraction (&lt; 0.999 = partial).</summary>
         [ShaderResource] public Texture2D<float4> oceanFluidMaterialBefore;
 
-        /// <summary>Local feedback field: (eta, d eta/dx, d eta/dz, foam) over the 48 m world-anchored field.</summary>
+        /// <summary>Local feedback field: (eta, d eta/dx, d eta/dz, foam) over the 64 m world-anchored field.</summary>
         [ShaderResource] public Texture2D<float4> oceanFluidFeedback;
 
         // ----------------------------------------------------------------------------
@@ -624,20 +618,6 @@ namespace DivisionEngine.Rendering.Ocean
             SDFWorldDTO world = worldData[0];
             if (world.skyType != 3) return new float3(0f);
             float4 skySample = atmosphereSkyView.SampleLevel(SkyViewUv(direction), 0f);
-            return skySample.rgb * (world.sunColor.rgb *
-                (world.sunIntensity * world.atmosphereExposure * SeaSkyCalibration));
-        }
-
-        /// <summary>
-        /// Clear-sky lookup with the same mapping and calibration as SampleOceanSkyView;
-        /// carried over for parity with OceanSeascapeShader (the above-water liquid path
-        /// reflects the cloud-inclusive LUT exactly like the ocean surface).
-        /// </summary>
-        private float3 SampleOceanClearSkyView(float3 direction)
-        {
-            SDFWorldDTO world = worldData[0];
-            if (world.skyType != 3) return new float3(0f);
-            float4 skySample = atmosphereClearSkyView.SampleLevel(SkyViewUv(direction), 0f);
             return skySample.rgb * (world.sunColor.rgb *
                 (world.sunIntensity * world.atmosphereExposure * SeaSkyCalibration));
         }

@@ -35,7 +35,7 @@ namespace DivisionEngine.Rendering
 {
     public partial class RenderPipeline
     {
-        /// <summary>Foam history window side at High quality (1024^2 => 0.5 m/texel).</summary>
+        /// <summary>Foam history window side at High quality (2048^2 => 0.25 m/texel).</summary>
         private const float OceanFoamHistoryDomainHighM = 512f;
         /// <summary>Foam history window side at Medium quality (512^2 => 0.5 m/texel).</summary>
         private const float OceanFoamHistoryDomainMediumM = 256f;
@@ -43,10 +43,6 @@ namespace DivisionEngine.Rendering
         private const float OceanFoamHistoryDomainLowM = 128f;
         /// <summary>Fixed foam history update rate in Hz.</summary>
         private const float OceanFoamStateTickHz = 30f;
-        /// <summary>Wind-drift fraction of U10 used by history advection (m/s per m/s).</summary>
-        private const float OceanFoamHistoryWindDrift = 0.06f;
-        /// <summary>Maximum history advection speed in m/s (keeps the backtrace bounded).</summary>
-        private const float OceanFoamHistoryMaxSpeedMps = 4f;
         /// <summary>Camera translation threshold that resets the camera-following window (turns do not; the field is world-anchored).</summary>
         private const float OceanFoamHistoryJumpDomainFraction = 0.25f;
         /// <summary>Unresolved slope-variance RMS normalisation (matches the surface foamVarComp).</summary>

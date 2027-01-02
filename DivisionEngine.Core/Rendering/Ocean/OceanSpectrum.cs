@@ -245,14 +245,13 @@ namespace DivisionEngine.Rendering.Ocean
         private static readonly float K005 = TwoPi / 0.05f;
         private static readonly float K002 = TwoPi / 0.02f;
 
-        /// <summary>Geometric synthesis resolution by quality tier: Low 256, Medium 512, High 1024.</summary>
         /// <summary>
         /// Per-cascade tile phase offset as a fraction of the tile (0..1). Sampling is
         /// evaluated at worldXZ - fraction*tile. Half a tile on c0 moves its clamp-sampler
         /// edge seam out to half the c0 tile (1024 m High / 512 m Medium) instead of world
         /// x=0/z=0 just ahead of the camera; the other cascades use decorrelated phases so
-        /// their tile repetitions do not line up. Mirrored exactly by OceanSpectrumProvider,
-        /// OceanSeascapeShader and OceanFluidOuterShader.
+        /// their tile repetitions do not line up. Mirrored exactly by OceanSeascapeShader
+        /// and OceanFluidOuterShader.
         /// </summary>
         public static float2 TileOriginFraction(int cascade) => cascade switch
         {
@@ -267,6 +266,7 @@ namespace DivisionEngine.Rendering.Ocean
         /// <summary>World-space sampling origin offset in metres for a cascade at a tile length.</summary>
         public static float2 TileOriginM(int cascade, float tileM) => TileOriginFraction(cascade) * MathF.Max(tileM, 1e-3f);
 
+        /// <summary>Geometric synthesis resolution by quality tier: Low 256, Medium 512, High 1024.</summary>
         public static int ResolutionFor(OceanSettings.OceanQuality quality) => quality switch
         {
             OceanSettings.OceanQuality.Low => 256,
@@ -1271,7 +1271,7 @@ namespace DivisionEngine.Rendering.Ocean
 
         /// <summary>Synthesis grid side N; 0 for a cascade disabled at this quality tier (empty arrays).</summary>
         public int Resolution { get; }
-        /// <summary>Cascade index 0..3.</summary>
+        /// <summary>Cascade index 0..5.</summary>
         public int Cascade { get; }
         /// <summary>True when this cascade was generated (Resolution &gt; 0).</summary>
         public bool Enabled => Resolution > 0;

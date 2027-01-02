@@ -35,11 +35,6 @@
 //     outerField.w is exactly 0.
 //
 // This is the Stage-1 outer. It is not the Wang 2026 / Hamiltonian surface of Stage 2.
-// CPU twin: SpectrumOceanSurfaceProvider in OceanSpectrumProvider.cs (FFT c0..c2, same
-// 2-iteration mapping; c3..c5 only affect its normals). outerField.x is intended to match
-// SpectrumOceanSurfaceProvider.SampleHeight at the 96^2 cell centres with FootprintM = 0,
-// and outerField.yz is the central difference of that height at e = 0.15 m; see
-// artifacts/ocean-fft/recon/outer-notes.md for the validation idea.
 //
 // ---------------------------------------------------------------------------
 // Kernel, dispatch and bindings (the host contract; names must match the pipeline)
@@ -58,14 +53,12 @@
 //     float outerOriginZ         field min Z
 //     float outerExtentM         field side in metres (24 m, follows the cage target)
 //     float oceanLevel           world-Y datum of mean sea level, metres
-//     float oceanTime            ocean clock in seconds (unused by the c0..c2 field; kept
-//                                for the uniform contract / future time-dependent outer)
 //     float oceanSpectrumDispBound metres: host clamp on the total horizontal displacement length
 //     float oceanSpectrumTile0..2      c0..c2 world tile lengths (m), OceanSpectrumCascades.TileM
 //     float oceanSpectrumHalfTexel0..2 0.5 / cascade resolution (UV centre offset)
 //
 // ---------------------------------------------------------------------------
-// Field layout and meaning (also used by OceanFluidOuterSurface.cs / Prepare / Scatter)
+// Field layout and meaning (also used by the feedback Prepare / Scatter kernels)
 // ---------------------------------------------------------------------------
 //   outerField[z * outerRes + x] is the surface at the CELL CENTRE
 //     worldX = outerOriginX + (x + 0.5) / outerRes * outerExtentM
@@ -109,9 +102,6 @@ namespace DivisionEngine.Rendering.Ocean
 
         /// <summary>Outer field side in metres (24 m, follows the cage target).</summary>
         public float outerExtentM;
-
-        /// <summary>Ocean clock in seconds (kept in the uniform contract; the c0..c2 field is time-sampled from the FFT targets).</summary>
-        public float oceanTime;
 
         /// <summary>World-Y datum of mean sea level, metres. Added to the height so .x is world surface Y.</summary>
         public float oceanLevel;

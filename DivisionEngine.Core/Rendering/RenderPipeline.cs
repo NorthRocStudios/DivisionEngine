@@ -5705,9 +5705,9 @@ namespace DivisionEngine.Rendering
         public const int SlotOceanReflectionTrace = 26;
         /// <summary>Reserved slot for an SDF-traced ocean refraction kernel.</summary>
         public const int SlotOceanRefractionTrace = 27;
-        /// <summary>Reserved slot (foam advection retired; no dispatches emit this row).</summary>
+        /// <summary>Query slot for the unified persistent foam history update.</summary>
         public const int SlotOceanFoam = 28;
-        /// <summary>Reserved slot for ocean spectrum generation.</summary>
+        /// <summary>Query slot for ocean spectrum generation.</summary>
         public const int SlotOceanSpectrum = 29;
         /// <summary>Reserved slot for the dispersive simulation step.</summary>
         public const int SlotOceanSimulation = 30;
@@ -5738,7 +5738,7 @@ namespace DivisionEngine.Rendering
         // Appended shoreline/SDF-contact block (append only; slots 0-41 above are fixed ids).
         /// <summary>Query slot for the SDF contact proximity query kernel.</summary>
         public const int SlotSdfOceanProximity = 42;
-        /// <summary>Query slot for the second ocean kernel (contact foam + wet band).</summary>
+        /// <summary>Query slot for the second ocean kernel (ExecuteShore contact-foam composite).</summary>
         public const int SlotOceanShore = 43;
         /// <summary>Query slot for the pre-water geometry wet band pass.</summary>
         public const int SlotOceanWetBand = 44;
