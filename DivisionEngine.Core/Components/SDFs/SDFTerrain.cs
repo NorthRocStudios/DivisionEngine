@@ -85,6 +85,25 @@ namespace DivisionEngine.Components.SDFs
         [Range(32, 4096)]
         [EndFoldout] public int heightmapSize = 1024;
 
+        [Foldout("Micro Relief")]
+        [Tooltip("Add fine crags, ledges and rock detail to the baked heightfield on top of the " +
+            "base noise and erosion filter. This is the detail that makes close and mid-range rock " +
+            "read as fractured stone instead of smooth eroded ridges")]
+        public bool microRelief = true;
+
+        [Tooltip("Height of the largest micro-relief features in world units at full strength. " +
+            "Steep rock faces receive the full amount; flatter ground receives a smaller share")]
+        [Range(0f, 12f)] public float microReliefStrength = 2f;
+
+        [Tooltip("World size of the largest micro-relief features (metres per crag). Each " +
+            "following octave halves the size and weakens the contribution")]
+        [Range(2f, 100f)] public float microReliefScale = 11f;
+
+        [Tooltip("Number of micro-relief octaves. More octaves add progressively finer crags; " +
+            "the bake drops octaves that would be finer than a baked texel")]
+        [Range(1, 6)]
+        [EndFoldout] public int microReliefOctaves = 4;
+
         [Foldout("Terrain Quadtree")]
         [Tooltip("Number of LOD levels in the quadtree")]
         [Range(2, 10)] public int levels = 9;
@@ -159,6 +178,10 @@ namespace DivisionEngine.Components.SDFs
             heightCurve = new Curve(heightCurve),
             fixedQuadtree = fixedQuadtree,
             heightmapSize = heightmapSize,
+            microRelief = microRelief,
+            microReliefStrength = microReliefStrength,
+            microReliefScale = microReliefScale,
+            microReliefOctaves = microReliefOctaves,
             levels = levels,
             chunksPerLevel = chunksPerLevel,
             chunkResolution = chunkResolution,

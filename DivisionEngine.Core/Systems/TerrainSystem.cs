@@ -691,6 +691,10 @@ namespace DivisionEngine.Systems
             hash.Add(t.heightOctaves);
             hash.Add(t.heightLacunarity);
             hash.Add(t.heightGain);
+            hash.Add(t.microRelief);
+            hash.Add(t.microReliefStrength);
+            hash.Add(t.microReliefScale);
+            hash.Add(t.microReliefOctaves);
             hash.Add(t.fixedQuadtree);
             hash.Add(t.heightmapSize);
             hash.Add(t.levels);
@@ -853,6 +857,11 @@ namespace DivisionEngine.Systems
                 heightOctaves = System.Math.Clamp(terrain.heightOctaves, 1, 12),
                 heightLacunarity = math.clamp(terrain.heightLacunarity, 1.01f, 8f),
                 heightGain = math.clamp(terrain.heightGain, 0.01f, 1f),
+
+                microReliefEnabled = terrain.microRelief ? 1 : 0,
+                microReliefOctaves = System.Math.Clamp(terrain.microReliefOctaves, 1, 6),
+                microReliefStrength = math.clamp(terrain.microReliefStrength, 0f, 12f),
+                microReliefScale = math.max(terrain.microReliefScale, 0.5f),
 
                 seedOffset = SeedOffset(terrain.seed, 0),
                 erosionOffset = SeedOffset(terrain.seed, 1),

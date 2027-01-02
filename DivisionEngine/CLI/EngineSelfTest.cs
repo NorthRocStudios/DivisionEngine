@@ -50,14 +50,12 @@ namespace DivisionEngine.Editor
             Check("Editor camera applies a mouse delta once while paused", CheckPausedEditorCameraLook);
 
             Check("Vector serialization is culture independent", CheckCultureRoundTrip);
-            Check("Retired terrain interpolation fields are ignored", CheckTerrainInterpolationFieldRetired);
             Check("Matrix accessors write through", CheckMatrixAccessors);
             Check("World snapshot preserves entity ids", CheckSnapshotIds);
             Check("World snapshot leaves the live editor camera alone", CheckSnapshotEditorCamera);
             Check("Restore keeps entity ids stable", CheckRestoreIds);
             Check("Undo keeps the newest commands on top", CheckUndoTrimming);
             Check("Undo coalesces repeated edits of one field", CheckUndoCoalescing);
-            Check("Terrain noise spans a usable range", CheckTerrainNoise);
             Check("Asset types: .cs/.hlsl/.sdfLib", CheckAssetTypes);
             Check("SDF domain repetition components discover and round-trip",
                 CheckRepetitionComponents);
@@ -190,21 +188,6 @@ namespace DivisionEngine.Editor
             {
                 CultureInfo.CurrentCulture = original;
             }
-        }
-
-        /// <summary>
-        /// Terrain sampling is bilinear-only. Older worlds may still save the retired
-        /// interpolation field; loading them must ignore it and keep the other settings.
-        /// </summary>
-        private static bool CheckTerrainInterpolationFieldRetired()
-        {
-            SDFTerrain terrain = new() { height = 70f };
-            Deserialize.SetComponentProperties(terrain, new Dictionary<string, string>
-            {
-                ["interpolation"] = "Bicubic",
-                ["height"] = "123",
-            });
-            return terrain.height == 123f;
         }
 
         /// <summary>
@@ -351,27 +334,6 @@ namespace DivisionEngine.Editor
                     WorldManager.SwitchWorld(previousWorld.Name);
                 }
             }
-        }
-
-        /// <summary>
-        /// Noise2D used a normalisation constant ~25x too small and returned a constant ~0.5,
-        /// which baked every heightmap flat.
-        /// </summary>
-        private static bool CheckTerrainNoise()
-        {
-            float min = float.MaxValue, max = float.MinValue;
-            for (int y = 0; y < 48; y++)
-            {
-                for (int x = 0; x < 48; x++)
-                {
-                    float n = Rendering.ShaderUtilities.SimplexNoise.Noise2D(new float2(x * 0.15f, y * 0.15f));
-                    min = Math.Min(min, n);
-                    max = Math.Max(max, n);
-                }
-            }
-
-            Console.WriteLine($"        noise range = [{min:F4}, {max:F4}]");
-            return min < 0.30f && max > 0.70f;
         }
 
         private static bool CheckAssetTypes()

@@ -105,14 +105,14 @@ namespace DivisionEngine.Components.SDFs
         [Tooltip("Snow roughness, used where no roughness texture is assigned")]
         [Range(0f, 1f)] public float snowRoughness = 0.45f;
         [Tooltip("Altitude where snow starts (0 = terrain origin, 1 = top of the height range)")]
-        [Range(0f, 1f)] public float snowStart = 0.62f;
+        [Range(0f, 1f)] public float snowStart = 0.45f;
         [Tooltip("Altitude where snow is fully blended in")]
-        [Range(0f, 1f)] public float snowEnd = 0.82f;
+        [Range(0f, 1f)] public float snowEnd = 0.66f;
         [Tooltip("Fraction of snow that still sticks to fully steep faces")]
-        [Range(0f, 1f)] public float snowOnCliff = 0.25f;
+        [Range(0f, 1f)] public float snowOnCliff = 0.65f;
         [Tooltip("Normal.y at which snow reaches full coverage (higher = snow only sticks to flatter ground)")]
         [Range(0.05f, 0.9f)]
-        [EndFoldout] public float snowSlopeStart = 0.45f;
+        [EndFoldout] public float snowSlopeStart = 0.25f;
 
         [Foldout("Detail")]
         [Tooltip("Low frequency albedo variation that breaks up texture repetition")]
@@ -122,7 +122,7 @@ namespace DivisionEngine.Components.SDFs
         [Tooltip("Terrain shading detail filter: Off = legacy depth-only mips and crisp masks; " +
             "Footprint = footprint-correct per-map mips plus normal-map fade; Full = Footprint plus " +
             "noise-warped and footprint-widened cliff/snow masks")]
-        [Range(0, 2)] public int terrainDetail = 0;
+        [Range(0, 2)] public int terrainDetail = 2;
         [Tooltip("Full mode: strength of the low-frequency noise warp of the cliff and snow transitions")]
         [Range(0f, 1f)] public float maskWarp = 0.6f;
         [Tooltip("Full mode: mask transition widening per world unit of pixel footprint " +
@@ -130,13 +130,41 @@ namespace DivisionEngine.Components.SDFs
         [Range(0f, 0.1f)]
         [EndFoldout] public float maskFootprint = 0.02f;
 
+        [Foldout("Rock & Snow Detail")]
+        [Tooltip("Master strength of the procedural rock detail pass: strata, joints, cavities, " +
+            "lichen, moss and wet rock. Set to 0 for the legacy flat rock shading")]
+        [Range(0f, 1.5f)] public float rockDetail = 1f;
+        [Tooltip("Strength of world-space strata beds and laminae on rock faces")]
+        [Range(0f, 2f)] public float rockStrata = 0.35f;
+        [Tooltip("Strength of joint/fracture cracks, block tilt and cavity darkening on rock")]
+        [Range(0f, 2f)] public float rockFracture = 0.35f;
+        [Tooltip("Amount of pale lichen crust on exposed rock")]
+        [Range(0f, 1f)] public float rockLichen = 0.30f;
+        [Tooltip("Amount of moss in rock creases and wet ledges")]
+        [Range(0f, 1f)] public float rockMoss = 0.12f;
+        [Tooltip("Wet-dark rock streaking and roughness reduction (lower, wetter areas)")]
+        [Range(0f, 1f)] public float rockWetness = 0.15f;
+        [Tooltip("Rock outcrops breaking through grassy ground (mottled grass/rock boundary)")]
+        [Range(0f, 1f)] public float outcropAmount = 0.55f;
+        [Tooltip("Patchiness of the snowline: ragged tongues, bare wind-scoured ribs and snow in gullies")]
+        [Range(0f, 1f)] public float snowPatchiness = 0.9f;
+        [Tooltip("How strongly sun-facing slopes shed snow and lee slopes hold it")]
+        [Range(0f, 1f)] public float snowAspect = 0.65f;
+        [Tooltip("How much snow fills gullies and creases")]
+        [Range(0f, 1f)] public float snowGully = 0.7f;
+        [Tooltip("Strength of the fine procedural ground normal and colour breakup")]
+        [Range(0f, 1f)] public float groundDetail = 0.7f;
+        [Tooltip("How much high-altitude grass shifts toward warm alpine tundra")]
+        [Range(0f, 0.5f)]
+        [EndFoldout] public float tundraAmount = 0.35f;
+
         [Foldout("Grass")]
         [Tooltip("Grow procedural grass blades on the ground layer (the most expensive terrain feature)")]
         public bool grassEnabled = false;
         [Tooltip("World distance between grass blades. Smaller is denser and more expensive")]
-        [Range(0.02f, 4f)] public float grassSpacing = 0.22f;
+        [Range(0.02f, 4f)] public float grassSpacing = 0.18f;
         [Tooltip("Grass blade height in world units")]
-        [Range(0.02f, 12f)] public float grassHeight = 0.9f;
+        [Range(0.02f, 12f)] public float grassHeight = 0.42f;
         [Tooltip("Blade shape. The crescent is a broad curved blade that reads as a leaf up close " +
             "and needs roughly a quarter of its height between blades; the ribbon is a thin " +
             "tapered strip that can be packed denser but reads as a needle at close range")]
@@ -147,7 +175,7 @@ namespace DivisionEngine.Components.SDFs
             "which is what makes it read as 3D instead of as a paper cutout")]
         [Range(0.0005f, 0.5f)] public float grassBladeThickness = 0.005f;
         [Tooltip("Distance from the camera where the grass fades out entirely (0 = no cutoff)")]
-        [Range(0f, 4000f)] public float grassRadius = 45f;
+        [Range(0f, 4000f)] public float grassRadius = 30f;
         [Tooltip("Fresh grass color")]
         [Color(false)] public float4 grassColorA = new float4(0.09f, 0.18f, 0.045f, 1f);
         [Tooltip("Old / dry grass color, mixed in by low frequency noise")]
@@ -176,12 +204,12 @@ namespace DivisionEngine.Components.SDFs
         [Tooltip("Normal.y where grass has thinned to nothing, i.e. where the bare cliffs take over")]
         [Range(0.1f, 0.95f)] public float grassSlopeEnd = 0.66f;
         [Tooltip("Fraction of grass that still grows on steep cliff faces")]
-        [Range(0f, 1f)] public float grassOnCliff = 0f;
+        [Range(0f, 1f)] public float grassOnCliff = 0.08f;
         [Tooltip("Fraction of grass that still grows through snow")]
-        [Range(0f, 1f)] public float grassOnSnow = 0.15f;
+        [Range(0f, 1f)] public float grassOnSnow = 0.05f;
         [Tooltip("How much the blade height varies across the field: 0 gives every blade the " +
             "same height, higher values grow taller and shorter patches over the terrain")]
-        [Range(0f, 10f)] public float grassHeightVariation = 0.9f;
+        [Range(0f, 10f)] public float grassHeightVariation = 1.1f;
         [Tooltip("World units covered by one grass height variation blob")]
         [Range(0.5f, 500f)] public float grassHeightScale = 12f;
         [Tooltip("Remaps the grass height variation. The horizontal axis is the normalized patch " +
@@ -193,7 +221,7 @@ namespace DivisionEngine.Components.SDFs
         [Tooltip("How much distant blades blend into the ground layer's albedo at the field's " +
             "edge. 0 keeps the grass colors all the way to grassRadius; 1 dissolves the outer " +
             "field into the ground texture")]
-        [Range(0f, 1f)] [EndFoldout] public float grassDistanceColorBlend = 0f;
+        [Range(0f, 1f)] [EndFoldout] public float grassDistanceColorBlend = 0.85f;
 
         /// <summary>Shape of a single grass blade.</summary>
         public enum BladeShape
@@ -262,6 +290,21 @@ namespace DivisionEngine.Components.SDFs
                 math.clamp(maskWarp, 0f, 1f),
                 math.clamp(maskFootprint, 0f, 0.1f),
                 0f);
+            meta.detailParams3 = new float4(
+                math.clamp(rockDetail, 0f, 1.5f),
+                math.clamp(rockStrata, 0f, 2f),
+                math.clamp(rockFracture, 0f, 2f),
+                math.saturate(rockLichen));
+            meta.detailParams4 = new float4(
+                math.saturate(rockMoss),
+                math.saturate(rockWetness),
+                math.saturate(outcropAmount),
+                math.saturate(snowPatchiness));
+            meta.detailParams5 = new float4(
+                math.saturate(snowAspect),
+                math.saturate(snowGully),
+                math.saturate(groundDetail),
+                math.clamp(tundraAmount, 0f, 0.5f));
 
             // A blade cannot be thicker than it is wide, and a cell has to be at least as wide
             // as a blade: values saved by an older material (where the width field meant the
@@ -365,6 +408,18 @@ namespace DivisionEngine.Components.SDFs
             terrainDetail = terrainDetail,
             maskWarp = maskWarp,
             maskFootprint = maskFootprint,
+            rockDetail = rockDetail,
+            rockStrata = rockStrata,
+            rockFracture = rockFracture,
+            rockLichen = rockLichen,
+            rockMoss = rockMoss,
+            rockWetness = rockWetness,
+            outcropAmount = outcropAmount,
+            snowPatchiness = snowPatchiness,
+            snowAspect = snowAspect,
+            snowGully = snowGully,
+            groundDetail = groundDetail,
+            tundraAmount = tundraAmount,
 
             grassEnabled = grassEnabled,
             grassSpacing = grassSpacing,

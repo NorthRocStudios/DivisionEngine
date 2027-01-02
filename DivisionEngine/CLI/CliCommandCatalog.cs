@@ -93,9 +93,10 @@ internal static class CliCommandCatalog
         new(
             "arealighttest",
             "arealighttest [--scene all|sphere|rect|mix|demo] [--width N] [--height N]",
-            "Area-light checks: spherical shadows, rectangular lights and light-rig additivity.",
+            "Area-light numeric checks: spherical shadows, rectangular lights and light-rig additivity; --scene demo is an explicit capture-only scene.",
             [
                 "Options: --scene all|sphere|rect|mix|demo --width N --height N --out-dir <dir>",
+                "         all = the sphere + rect + mix numeric gates; --scene demo writes images only (explicit capture)",
                 "         --samples N --denoise 0|1   (demo scene only)",
                 "Exits 1 on failure.",
             ],

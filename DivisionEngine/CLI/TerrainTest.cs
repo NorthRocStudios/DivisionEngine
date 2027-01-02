@@ -24,6 +24,7 @@ using DivisionEngine.MathLib;
 using DivisionEngine.Projects.Assets;
 using DivisionEngine.Rendering;
 using DivisionEngine.Rendering.Terrain;
+using DivisionEngine.Serialization;
 using DivisionEngine.Systems;
 using SkiaSharp;
 using Environment = DivisionEngine.Components.Environment;
@@ -86,6 +87,12 @@ namespace DivisionEngine.Editor
                            --no-shadows  --show-bounds  --debug-mode N
                            --pos x,y,z --look x,y,z --fov F
                            --terrain-size/height/seed/scale/octaves/curve-power ...
+                           --micro-relief/--no-micro-relief --micro-relief-strength F
+                           --micro-relief-scale F --micro-relief-octaves N
+                           --terrain-detail 0|1|2 --mask-warp F --mask-footprint F
+                           --rock-detail/strata/fracture/lichen/moss/wetness F
+                           --outcrop-amount F --snow-patchiness/aspect/gully F
+                           --ground-detail F --tundra-amount F --alpine-light
                   glass    Refraction-over-terrain regression
                            --width N --height N --out dir --glass-radius F
                   help     Show this message
@@ -111,6 +118,10 @@ namespace DivisionEngine.Editor
                 heightGain = GetFloat(args, "--terrain-persistence", 0.1f),
                 frequency = GetFloat(args, "--terrain-frequency", 0.0015f),
                 heightmapSize = GetInt(args, "--heightmap-size", 1024),
+                microRelief = !HasFlag(args, "--no-micro-relief"),
+                microReliefStrength = GetFloat(args, "--micro-relief-strength", 2f),
+                microReliefScale = GetFloat(args, "--micro-relief-scale", 11f),
+                microReliefOctaves = GetInt(args, "--micro-relief-octaves", 4),
                 fixedQuadtree = HasFlag(args, "--fixed-quadtree"),
                 infinite = HasFlag(args, "--infinite"),
                 erosion = !HasFlag(args, "--no-erosion"),
@@ -234,18 +245,6 @@ namespace DivisionEngine.Editor
                     && math.abs(identity.heightFloor + identity.heightScale * 3f) < 1e-3f
                     && math.abs(curved.heightFloor - expectedFloor) < 1e-2f
                     && curved.heightFloor < -curved.heightScale * 3f;
-            });
-
-            run.Check("Terrain height-curve metadata matches on the GPU", () =>
-            {
-                SDFTerrain t = MakeTerrain(args);
-                t.heightCurve = TerrainCurves.Power(1.7f);
-                SDFTerrainMaterial m = new() { grassHeightCurve = TerrainCurves.Power(0.6f), grassHeightVariation = 1.5f };
-                TerrainDTO probe = TerrainSystem.CreateMetadata(t, default, m);
-                (bool pass, string detail) = ProbeTerrainMaterial(probe);
-                Console.WriteLine($"        {detail}");
-                return pass && probe.terrainCurveEnabled == 1 && probe.grassCurveEnabled == 1
-                    && math.abs(probe.grassParams3.x - 1.5f) < 1e-5f;
             });
 
             run.Check("Editing the terrain height curve rebakes the live heightmap", () =>
@@ -392,7 +391,11 @@ namespace DivisionEngine.Editor
                     float z = (i * 53 % 200 - 100) / 100f * t.size * 0.95f;
                     float4 s = TerrainSampling.Sample(m, data, info, new float2(x, z), out int found, out _);
                     if (found == 0) { missing++; continue; }
-                    float4 truth = TerrainRendering.Heightmap(new float2(x, z), m, out _, out _);
+                    // The bake band-limits micro relief to its texel footprint, so the analytic
+                    // comparison must use the same footprint; otherwise it compares a finer
+                    // unbaked heightfield against the intentionally filtered one.
+                    float texelWorldSize = m.chunkSize / math.max(m.resolution.x - 1, 1);
+                    float4 truth = TerrainRendering.HeightmapLod(new float2(x, z), m, texelWorldSize, out _, out _);
                     float he = math.abs(s.x - truth.x), se = math.max(math.abs(s.y - truth.y), math.abs(s.z - truth.z));
                     maxHeight = math.max(maxHeight, he); maxSlope = math.max(maxSlope, se);
                     sumHeight += he; sumSlope += se;
@@ -408,6 +411,10 @@ namespace DivisionEngine.Editor
                 t.infinite = false; t.fixedQuadtree = true; t.levels = 4; t.chunksPerLevel = 3;
                 t.chunkResolution = 32; t.chunkSize = 8f; t.size = 20f;
                 t.height = 30f; t.frequency = 0.01f; t.erosion = false;
+                // This check measures bilinear quadtree sampling error against the analytic
+                // field; micro relief is covered by its own band-limit check and gputest, so
+                // keep the smooth field here to retain the tight sampling tolerance.
+                t.microRelief = false;
                 TerrainDTO m = TerrainSystem.CreateMetadata(t, default);
                 if (m.worldSpace != 0 || m.levels != 4 || m.gridSize != 3
                     || System.Math.Abs(m.lodBaseRadius - 12f) > 1e-4f) return false;
@@ -445,7 +452,11 @@ namespace DivisionEngine.Editor
                     float z = (i * 53 % 200 - 100) / 100f * t.size * 0.98f;
                     float4 s = TerrainSampling.Sample(m, data, info, new float2(x, z), out int found, out int level);
                     if (found == 0) { missing++; continue; }
-                    float4 truth = TerrainRendering.Heightmap(new float2(x, z), m, out _, out _);
+                    // Compare like for like: the chunk was baked at this LOD's texel footprint,
+                    // which band-limits the micro-relief octaves it can represent.
+                    float levelSizeAtSample = TerrainClipmap.LevelSize(m.chunkSize, level);
+                    float sampleTexel = levelSizeAtSample / math.max(m.resolution.x - 1, 1);
+                    float4 truth = TerrainRendering.HeightmapLod(new float2(x, z), m, sampleTexel, out _, out _);
                     sumHeight += math.abs(s.x - truth.x);
                     levelsSeen.Add(level); usedLevels = math.max(usedLevels, level);
                 }
@@ -655,6 +666,68 @@ namespace DivisionEngine.Editor
                     && math.abs(legacy.cliffMask.y - SDFTerrainMaterial.Default.cliffEnd) < 1e-5f;
             });
 
+            // Moved here from selftest: these are terrain checks, so they belong in the terrain
+            // gate, which is GPU-free and now part of hosted CI.
+            run.Check("Retired terrain interpolation fields are ignored", () =>
+            {
+                SDFTerrain terrain = new() { height = 70f };
+                Deserialize.SetComponentProperties(terrain, new Dictionary<string, string>
+                {
+                    ["interpolation"] = "Bicubic",
+                    ["height"] = "123",
+                });
+                return terrain.height == 123f;
+            });
+
+            run.Check("Terrain noise spans a usable range", () =>
+            {
+                float min = float.MaxValue, max = float.MinValue;
+                for (int y = 0; y < 48; y++)
+                {
+                    for (int x = 0; x < 48; x++)
+                    {
+                        float n = Rendering.ShaderUtilities.SimplexNoise.Noise2D(new float2(x * 0.15f, y * 0.15f));
+                        min = System.Math.Min(min, n);
+                        max = System.Math.Max(max, n);
+                    }
+                }
+                Console.WriteLine($"        noise range = [{min:F4}, {max:F4}]");
+                return min < 0.30f && max > 0.70f;
+            });
+
+            run.Check("Micro relief adds crag detail and band-limits it by texel size", () =>
+            {
+                SDFTerrain smooth = MakeTerrain(args);
+                smooth.erosion = false; smooth.fixedQuadtree = false; smooth.microRelief = false;
+                smooth.height = 90f; smooth.frequency = 0.004f;
+                SDFTerrain crag = MakeTerrain(args);
+                crag.erosion = false; crag.fixedQuadtree = false; crag.microRelief = true;
+                crag.microReliefStrength = 2f; crag.microReliefScale = 11f; crag.microReliefOctaves = 4;
+                crag.height = 90f; crag.frequency = 0.004f;
+                TerrainDTO off = TerrainSystem.CreateMetadata(smooth, default);
+                TerrainDTO on = TerrainSystem.CreateMetadata(crag, default);
+
+                double sumDelta = 0; float maxDelta = 0; int changed = 0; bool finite = true;
+                bool fadeMatches = true;
+                for (int i = 0; i < 400; i++)
+                {
+                    float x = (i % 20 - 10) * 21.3f;
+                    float z = (i / 20 - 10) * 19.7f;
+                    float2 p = new float2(x, z);
+                    float4 a = TerrainRendering.HeightmapLod(p, off, 0f, out _, out _);
+                    float4 b = TerrainRendering.HeightmapLod(p, on, 0f, out _, out _);
+                    float4 far = TerrainRendering.HeightmapLod(p, on, 1000f, out _, out _);
+                    if (!float.IsFinite(b.x) || !float.IsFinite(b.y) || !float.IsFinite(b.z)) finite = false;
+                    float delta = math.abs(b.x - a.x);
+                    maxDelta = System.Math.Max(maxDelta, delta);
+                    sumDelta += delta;
+                    if (delta > 0.02f) changed++;
+                    if (math.abs(far.x - a.x) > 1e-5f) fadeMatches = false;
+                }
+                Console.WriteLine($"        mean |delta|={sumDelta / 400:F3} m, max={maxDelta:F3} m, changed={changed}/400");
+                return finite && changed > 40 && sumDelta / 400 > 0.01 && maxDelta < 12f && fadeMatches;
+            });
+
             return run.Finish("terrain unit");
         }
 
@@ -670,6 +743,8 @@ namespace DivisionEngine.Editor
             float2 origin = new float2(24f, -16f);
 
             using DivisionComputeContext context = new();
+            CheckRun run = new();
+            Console.WriteLine("Terrain GPU checks");
 
             // One CPU/GPU bake comparison. The GPU reads the height function's inputs (frequency,
             // FBM octaves, seed offsets, erosion offsets) from the terrain metadata struct, so a
@@ -718,31 +793,55 @@ namespace DivisionEngine.Editor
             // cell coordinate, so very high octaves at high persistence evaluate it at large
             // coordinates where the two bakers round differently (see the note on
             // TerrainRendering.Hash); that is a precision envelope, not a layout problem.
-            (float Height, float Slope, float Ridge, int Mismatches, double CpuMs, double GpuMs) plain =
-                Compare(MakeTerrain(args));
+            run.Check("CPU and GPU bakes agree: default terrain", () =>
+            {
+                (float Height, float Slope, float Ridge, int Mismatches, double CpuMs, double GpuMs) plain =
+                    Compare(MakeTerrain(args));
+                Console.WriteLine($"        height diff max={plain.Height:E2}, slope diff max={plain.Slope:E2}, " +
+                    $"ridge diff max={plain.Ridge:E2}, mismatches={plain.Mismatches}");
+                return plain.Mismatches == 0;
+            });
 
-            SDFTerrain generated = MakeTerrain(args);
-            generated.seed = 4242;
-            generated.terrainScale = 2.7f;
-            (float Height, float Slope, float Ridge, int Mismatches, double CpuMs, double GpuMs) seeded =
-                Compare(generated);
+            run.Check("CPU and GPU bakes agree: seeded and rescaled terrain", () =>
+            {
+                SDFTerrain generated = MakeTerrain(args);
+                generated.seed = 4242;
+                generated.terrainScale = 2.7f;
+                (float Height, float Slope, float Ridge, int Mismatches, double CpuMs, double GpuMs) seeded =
+                    Compare(generated);
+                Console.WriteLine($"        height diff max={seeded.Height:E2}, slope diff max={seeded.Slope:E2}, " +
+                    $"ridge diff max={seeded.Ridge:E2}, mismatches={seeded.Mismatches}");
+                return seeded.Mismatches == 0;
+            });
 
             // The height curve runs inside the bake shader, so the GPU translation of the curve
             // lookup has to agree with the CPU one.
-            SDFTerrain curved = MakeTerrain(args);
-            curved.heightCurve = TerrainCurves.Power(2f);
-            (float Height, float Slope, float Ridge, int Mismatches, double CpuMs, double GpuMs) curve =
-                Compare(curved);
+            run.Check("CPU and GPU bakes agree: height curve", () =>
+            {
+                SDFTerrain curved = MakeTerrain(args);
+                curved.heightCurve = TerrainCurves.Power(2f);
+                (float Height, float Slope, float Ridge, int Mismatches, double CpuMs, double GpuMs) curve =
+                    Compare(curved);
+                Console.WriteLine($"        height diff max={curve.Height:E2}, slope diff max={curve.Slope:E2}, " +
+                    $"ridge diff max={curve.Ridge:E2}, mismatches={curve.Mismatches}");
+                return curve.Mismatches == 0;
+            });
 
-            bool ok = plain.Mismatches == 0 && seeded.Mismatches == 0 && curve.Mismatches == 0;
-            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "{{\"texels\":{0},\"cpuMs\":{1:F2},\"gpuMs\":{2:F2},\"maxHeightDiff\":{3:E4},\"maxSlopeDiff\":{4:E4},\"maxRidgeDiff\":{5:E4},\"mismatches\":{6},\"seededMaxHeightDiff\":{7:E4},\"seededMismatches\":{8},\"curveMaxHeightDiff\":{9:E4},\"curveMismatches\":{10},\"pass\":{11}}}",
-                stride * stride, plain.CpuMs, plain.GpuMs, plain.Height, plain.Slope, plain.Ridge,
-                plain.Mismatches, seeded.Height, seeded.Mismatches, curve.Height, curve.Mismatches,
-                ok ? "true" : "false"));
-            Console.WriteLine(ok ? "terrain gputest: PASS" : "terrain gputest: FAIL");
-            DivisionCLI.SetExitCode(ok ? 0 : 1);
-            return true;
+            // The GPU metadata probe is a GPU operation, so it lives with the other GPU terrain
+            // checks instead of in `terrain unit`; this keeps the unit gate CPU-only for CI.
+            run.Check("Terrain height-curve metadata matches on the GPU", () =>
+            {
+                SDFTerrain t = MakeTerrain(args);
+                t.heightCurve = TerrainCurves.Power(1.7f);
+                SDFTerrainMaterial m = new() { grassHeightCurve = TerrainCurves.Power(0.6f), grassHeightVariation = 1.5f };
+                TerrainDTO probe = TerrainSystem.CreateMetadata(t, default, m);
+                (bool pass, string detail) = ProbeTerrainMaterial(probe);
+                Console.WriteLine($"        {detail}");
+                return pass && probe.terrainCurveEnabled == 1 && probe.grassCurveEnabled == 1
+                    && math.abs(probe.grassParams3.x - 1.5f) < 1e-5f;
+            });
+
+            return run.Finish("terrain gputest");
         }
 
         #endregion
@@ -1048,12 +1147,27 @@ namespace DivisionEngine.Editor
                 snowNormalStrength = GetFloat(args, "--snow-normal-strength", 0.8f),
                 cliffStart = GetFloat(args, "--cliff-start", 0.15f),
                 cliffEnd = GetFloat(args, "--cliff-end", 0.40f),
-                snowStart = GetFloat(args, "--snow-start", 0.62f),
-                snowEnd = GetFloat(args, "--snow-end", 0.82f),
-                snowOnCliff = GetFloat(args, "--snow-on-cliff", 0.25f),
-                snowSlopeStart = GetFloat(args, "--snow-slope-start", 0.45f),
+                snowStart = GetFloat(args, "--snow-start", 0.45f),
+                snowEnd = GetFloat(args, "--snow-end", 0.66f),
+                snowOnCliff = GetFloat(args, "--snow-on-cliff", 0.65f),
+                snowSlopeStart = GetFloat(args, "--snow-slope-start", 0.25f),
                 macroVariation = GetFloat(args, "--macro-variation", 0.3f),
                 macroScale = GetFloat(args, "--macro-scale", 140f),
+                terrainDetail = GetInt(args, "--terrain-detail", 2),
+                maskWarp = GetFloat(args, "--mask-warp", 0.6f),
+                maskFootprint = GetFloat(args, "--mask-footprint", 0.02f),
+                rockDetail = GetFloat(args, "--rock-detail", 1f),
+                rockStrata = GetFloat(args, "--rock-strata", 0.35f),
+                rockFracture = GetFloat(args, "--rock-fracture", 0.35f),
+                rockLichen = GetFloat(args, "--rock-lichen", 0.30f),
+                rockMoss = GetFloat(args, "--rock-moss", 0.12f),
+                rockWetness = GetFloat(args, "--rock-wetness", 0.15f),
+                outcropAmount = GetFloat(args, "--outcrop-amount", 0.55f),
+                snowPatchiness = GetFloat(args, "--snow-patchiness", 0.9f),
+                snowAspect = GetFloat(args, "--snow-aspect", 0.65f),
+                snowGully = GetFloat(args, "--snow-gully", 0.7f),
+                groundDetail = GetFloat(args, "--ground-detail", 0.7f),
+                tundraAmount = GetFloat(args, "--tundra-amount", 0.35f),
                 grassEnabled = HasFlag(args, "--grass"),
             };
 
@@ -1248,20 +1362,37 @@ namespace DivisionEngine.Editor
                 break;
             }
 
+            bool alpineLight = HasFlag(args, "--alpine-light");
             foreach ((uint _, Environment environment) in world.QueryData<Environment>())
             {
                 environment.skyType = Environment.SkyType.Gradient;
-                environment.bottomSkyColor = new float4(0.20f, 0.24f, 0.29f, 1f);
-                environment.middleSkyColor = new float4(0.32f, 0.38f, 0.46f, 1f);
-                environment.topSkyColor = new float4(0.25f, 0.32f, 0.43f, 1f);
+                environment.bottomSkyColor = alpineLight
+                    ? new float4(0.55f, 0.68f, 0.82f, 1f)
+                    : new float4(0.20f, 0.24f, 0.29f, 1f);
+                environment.middleSkyColor = alpineLight
+                    ? new float4(0.30f, 0.50f, 0.78f, 1f)
+                    : new float4(0.32f, 0.38f, 0.46f, 1f);
+                environment.topSkyColor = alpineLight
+                    ? new float4(0.12f, 0.28f, 0.60f, 1f)
+                    : new float4(0.25f, 0.32f, 0.43f, 1f);
                 environment.skyIntensity = 1f;
-                environment.ambientStrength = 0.44f;
+                environment.ambientStrength = alpineLight ? 0.36f : 0.44f;
                 break;
             }
 
-            foreach ((uint _, DirectionalLight light) in world.QueryData<DirectionalLight>())
+            foreach ((uint _, Transform lightTransform, DirectionalLight light) in world.QueryData<Transform, DirectionalLight>())
             {
-                light.intensity = 1.45f;
+                light.intensity = alpineLight ? 2.15f : 1.45f;
+                if (alpineLight)
+                {
+                    // Direct alpine sun: ~37 degrees elevation, off to the side so rock
+                    // strata, joint cavities and snow patches catch a lit and a shaded face.
+                    light.color = new float4(1.0f, 0.95f, 0.86f, 1f);
+                    float3 sunDir = math.normalize(new float3(-0.25f, 0.68f, 0.69f));
+                    float sunPitch = MathF.Asin(System.Math.Clamp(sunDir.y, -1f, 1f));
+                    float sunYaw = MathF.Atan2(-sunDir.x, -sunDir.z);
+                    lightTransform.rotation = new float3(sunPitch, sunYaw, 0f).EulerToQuaternion().Normalize();
+                }
                 break;
             }
 

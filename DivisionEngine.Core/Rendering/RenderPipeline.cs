@@ -3893,7 +3893,14 @@ namespace DivisionEngine.Rendering
                     RWTexture2D<float4> oceanProximityTarget = EnsureOceanProximityTarget(
                         texWidth, texHeight,
                         oceanForProximity is { oceanEnabled: true } && OceanPassEnabled(worldDTO));
+                    // The SDF shader also declares the ocean coast field (written by
+                    // ExecuteOceanCoastProximity and rebound to the real target inside the
+                    // ocean pass). Always prime it with a live stand-in so a previous
+                    // ocean frame's target can be released when the ocean goes idle without
+                    // leaving a disposed resource bound to this shader for the next dispatch.
+                    RWTexture2D<float4> oceanCoastFieldStandIn = EnsureOceanProximityTarget(0, 0, false);
                     sdfShader.SetRWTexture2D("oceanProximity", oceanProximityTarget);
+                    sdfShader.SetRWTexture2D("oceanCoastField", oceanCoastFieldStandIn);
                     sdfShader.SetFloat("oceanProximityReach",
                         MathF.Max(oceanForProximity?.oceanFoamShoreDepthM ?? 2f, 0.1f));
                     sdfShader.SetStructuredBuffer("lights", lightsBuffer);

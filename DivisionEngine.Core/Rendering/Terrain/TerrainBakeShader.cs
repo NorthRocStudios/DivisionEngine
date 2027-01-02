@@ -57,7 +57,9 @@ namespace DivisionEngine.Rendering.Terrain
 
             float ridge;
             float erosion;
-            float4 terrainSample = TerrainRendering.Heightmap(worldXZ, meta, out ridge, out erosion);
+            float texelWorldSize = levelSize / math.max(resolution - 1, 1);
+            float4 terrainSample = TerrainRendering.HeightmapLod(worldXZ, meta, texelWorldSize,
+                out ridge, out erosion);
 
             output[pixel.y * stride + pixel.x] = terrainSample;
         }

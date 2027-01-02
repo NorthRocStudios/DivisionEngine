@@ -90,22 +90,26 @@ jobs:
           }
 
           # GPU-free headless checks verified not to construct a RenderPipeline or a D3D12
-          # device: project/world state, animation model, property fields, environment
-          # texture-drop lookup, script compilation and the welcome panel. Rendering scenes
-          # stay manual because hosted runners have no hardware GPU.
+          # device: project/world state, terrain CPU math/serialization, animation model,
+          # property fields, environment texture-drop lookup, script compilation and the
+          # welcome panel. `terrain unit` must stay GPU-free: its GPU metadata probe lives
+          # in `terrain gputest`, which needs hardware and is not part of CI. Rendering
+          # scenes stay manual because hosted runners have no hardware GPU.
           $gpuFreeChecks = @(
-              'worldtest', 'animationtest', 'minmaxtest', 'propertiestest',
-              'environmentdroptest', 'scripttest', 'welcometest'
+              @('worldtest'), @('terrain', 'unit'), @('animationtest'), @('minmaxtest'),
+              @('propertiestest'), @('environmentdroptest'), @('scripttest'), @('welcometest')
           )
           foreach ($command in $gpuFreeChecks) {
-              $stdout = Join-Path $logDir "$command.log"
-              $stderr = Join-Path $logDir "$command.err"
-              Write-Host "::group::--cli $command"
+              $label = $command -join ' '
+              $logName = $command -join '-'
+              $stdout = Join-Path $logDir "$logName.log"
+              $stderr = Join-Path $logDir "$logName.err"
+              Write-Host "::group::--cli $label"
 
               # The editor is a WinExe. Start-Process -Wait keeps this step blocked
               # until the check finishes and gives us its real exit code.
               $process = Start-Process -FilePath $exe `
-                  -ArgumentList @('--cli', $command) `
+                  -ArgumentList (@('--cli') + $command) `
                   -WorkingDirectory $workspace `
                   -Wait -NoNewWindow -PassThru `
                   -RedirectStandardOutput $stdout `
@@ -118,8 +122,8 @@ jobs:
               Write-Host '::endgroup::'
 
               if ($process.ExitCode -ne 0) {
-                  Write-Host "::error title=Headless check failed::$command exited with code $($process.ExitCode)."
-                  $failed += "$command ($($process.ExitCode))"
+                  Write-Host "::error title=Headless check failed::$label exited with code $($process.ExitCode)."
+                  $failed += "$label ($($process.ExitCode))"
               }
           }
 

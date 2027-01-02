@@ -229,6 +229,7 @@ namespace DivisionEngine.Rendering.Terrain
         {
             float4[] data = new float4[stride * stride];
             float invResolution = 1.0f / math.max(resolution - 1, 1);
+            float texelWorldSize = levelSize * invResolution;
             float2 positionXZ = new float2(meta.position.x, meta.position.z);
 
             for (int y = 0; y < stride; y++)
@@ -238,7 +239,8 @@ namespace DivisionEngine.Rendering.Terrain
                     float2 local = chunkOrigin + new float2(x - 1, y - 1) * invResolution * levelSize;
                     float ridge;
                     float erosion;
-                    data[y * stride + x] = TerrainRendering.Heightmap(local + positionXZ, meta, out ridge, out erosion);
+                    data[y * stride + x] = TerrainRendering.HeightmapLod(local + positionXZ, meta,
+                        texelWorldSize, out ridge, out erosion);
                 }
             }
 

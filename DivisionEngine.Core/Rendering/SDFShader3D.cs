@@ -523,6 +523,16 @@ namespace DivisionEngine
             return footprint / grazing;
         }
 
+        /// <summary>
+        /// Fade a procedural detail of <paramref name="wavelength"/> metres as the pixel
+        /// footprint grows: full detail at two texels per wavelength or finer, gone by
+        /// half a texel. Keeps the per-hit strata, joints and grain from shimmering.
+        /// </summary>
+        private static float TerrainDetailFade(float footprint, float wavelength)
+        {
+            return math.saturate(1.5f - 2.0f * footprint / math.max(wavelength, 1e-3f));
+        }
+
 
         /// <summary>
         /// Mip level for one terrain map, from the pixel footprint and that map's own
@@ -1077,11 +1087,45 @@ namespace DivisionEngine
         private float TerrainGrassDistance(TerrainDTO meta, float3 worldPos, float3 localPos,
             float4 terrainSample, float surfaceWorldY, float bladeWorldScale)
         {
-            // No blades here at all (bare layer, outside the distance fade): return "nothing"
-            // before touching the band, so terrain that has no grass marches exactly as it did
-            // before the feature existed.
+            // The radius fade is the cheapest and most general cull: beyond grassRadius the
+            // blade height is zero, so no blade exists at any height and every sample can skip
+            // the density, height-variation noise and band math below. This matters because the
+            // raymarcher evaluates this helper for every sample above a grass-enabled terrain,
+            // including distant shots where no blade is visible at all.
+            float distanceFade = GrassDistanceFade(meta, worldPos);
+            if (distanceFade <= 0f) return 1e6f;
+
+            float heightAbove = localPos.y - terrainSample.x;
+
+            // Conservative height bounds: HeightFactorCurved never exceeds 1 + variation (the
+            // curve only remaps a 0..1 input, so its LUT range bounds the multiplier). Using the
+            // maximum keeps the band guard below valid before the height noise is evaluated.
+            float heightVariation = meta.grassParams3.x;
+            float maxHeightFactor = 1f + heightVariation;
+            if (meta.grassCurveEnabled == 1)
+            {
+                float maxCurve = math.max(math.max(meta.grassCurve0.x, meta.grassCurve0.y),
+                    math.max(meta.grassCurve0.z, meta.grassCurve0.w));
+                maxCurve = math.max(maxCurve, math.max(math.max(meta.grassCurve1.x, meta.grassCurve1.y),
+                    math.max(meta.grassCurve1.z, meta.grassCurve1.w)));
+                maxCurve = math.max(maxCurve, math.max(math.max(meta.grassCurve2.x, meta.grassCurve2.y),
+                    math.max(meta.grassCurve2.z, meta.grassCurve2.w)));
+                maxCurve = math.max(maxCurve, math.max(math.max(meta.grassCurve3.x, meta.grassCurve3.y),
+                    math.max(meta.grassCurve3.z, meta.grassCurve3.w)));
+                maxHeightFactor = math.max(1f + heightVariation * (maxCurve * 2f - 1f),
+                    TerrainGrass.MinHeightFactor);
+            }
+            float maxMaterialHeight = meta.grassParams.y * maxHeightFactor;
+            if (heightAbove < -maxMaterialHeight) return 1e6f;
+
+            // No blades here at all (bare layer): return "nothing" before touching the band so
+            // terrain that has no grass marches exactly as it did before the feature existed.
             float density = GrassDensity(meta, terrainSample);
             if (density <= 0.001f) return 1e6f;
+
+            float maxBladeTop = maxMaterialHeight * TerrainGrass.BandTopScale;
+            if (heightAbove > maxBladeTop + maxMaterialHeight * TerrainGrass.BandMarginScale)
+                return heightAbove - maxBladeTop;
 
             // The noise height variation scales the guard band exactly like it scales the
             // blades. The multiplier is constant over a blade cell, so the band still covers
@@ -1098,8 +1142,6 @@ namespace DivisionEngine
                 surfaceWorldY + bladeTop * bladeWorldScale <= worldData[0].waterLevel)
                 return 1e6f;
 
-            float heightAbove = localPos.y - terrainSample.x;
-
             // Above the band: the nearest blade is at least this far away, so stepping by it
             // can never tunnel through a blade.
             if (heightAbove > bladeTop + materialHeight * TerrainGrass.BandMarginScale)
@@ -1108,7 +1150,6 @@ namespace DivisionEngine
             // Below the surface no blade is within one blade height of the sample.
             if (heightAbove < -materialHeight) return 1e6f;
 
-            float distanceFade = GrassDistanceFade(meta, worldPos);
             float bladeHeight = GrassBladeHeight(meta, density, distanceFade, heightFactor);
             if (bladeHeight < TerrainGrass.MinBladeHeight) return 1e6f;
 
@@ -2497,8 +2538,9 @@ namespace DivisionEngine
             // X1: world-space footprint of this pixel on the surface, only when the
             // terrain detail toggle is on (mode 0 keeps footprint 0 = legacy mips).
             float footprint = 0f;
+            float detailFootprint = TerrainFootprint(depth, normal, viewDir);
             if (meta.detailParams2.x > 0.5f)
-                footprint = TerrainFootprint(depth, normal, viewDir);
+                footprint = detailFootprint;
 
             // The ridge map doubles as an occlusion/provenance term: ridges are
             // exposed, creases collect detritus. Using it instead of re-evaluating
@@ -2681,17 +2723,89 @@ namespace DivisionEngine
             float cliffScale = meta.cliffParams.x;
             float snowScale = meta.snowParams.x;
 
+            // Procedural rock / snow / ground detail parameters. These are per-hit shading
+            // terms only; they never feed the marched terrain field.
+            float rockDetail = meta.detailParams3.x;
+            float rockStrata = meta.detailParams3.y;
+            float rockFracture = meta.detailParams3.z;
+            float rockLichenAmount = meta.detailParams3.w;
+            float rockMossAmount = meta.detailParams4.x;
+            float rockWetness = meta.detailParams4.y;
+            float outcropAmount = meta.detailParams4.z;
+            float snowPatchiness = meta.detailParams4.w;
+            float snowAspect = meta.detailParams5.x;
+            float snowGully = meta.detailParams5.y;
+            float groundDetailAmount = meta.detailParams5.z;
+            float tundraAmount = meta.detailParams5.w;
+            bool newSurfaceDetail = rockDetail > 0.001f || groundDetailAmount > 0.001f || snowPatchiness > 0.001f;
+
             // X2: mode 2 reuses the macro noise, so evaluate that single Noised call
             // here. Mode 0/1 keep the old condition. Zero X2 strengths skip the warp.
             float macroNoise = 0f;
             bool warpMasks = meta.detailParams2.x > 1.5f &&
                 (meta.detailParams2.y > 0f || meta.detailParams2.z > 0f);
-            if (meta.detailParams.x > 0.001f || warpMasks)
+            if (meta.detailParams.x > 0.001f || warpMasks || newSurfaceDetail)
                 macroNoise = TerrainRendering.Noised(localPos.xz * meta.detailParams.y).x;
 
-            // Ground / cliff / snow placement, shared with the CPU tools and tests.
+            // Shared breakup noises for masks, lichen/moss and ground detail. The 10 m
+            // scale breaks the layer boundaries and licenses patches; the 2.4 m scale
+            // provides rock grain and the smaller snow edges. Both fade with footprint.
+            float3 midDetail = new float3(0f);
+            float3 fineDetail = new float3(0f);
+            float snowDetail = 0f;
+            if (newSurfaceDetail)
+            {
+                midDetail = TerrainRendering.Noised(localPos.xz * 0.10f + new float2(-5.0f, 1.2f));
+                fineDetail = TerrainRendering.Noised(localPos.xz * 0.42f);
+            }
+            if (snowPatchiness > 0.001f)
+                snowDetail = TerrainRendering.Noised(localPos.xz * 0.034f + new float2(9.1f, 2.3f)).x;
+
+            // Ground / cliff / snow placement. With the procedural detail pass on, the
+            // layer boundaries are mottled by multi-scale noise, rock outcrops break
+            // through grass, and the snowline becomes patchy (gullies hold snow, ridges
+            // scour, sun-facing slopes shed it). Terrains with all new detail at zero
+            // fall through to the exact legacy path.
             float3 weights;
-            if (warpMasks)
+            if (newSurfaceDetail)
+            {
+                float fineFade = TerrainDetailFade(detailFootprint, 2.5f);
+                float warp = macroNoise * 0.060f + midDetail.x * 0.032f + fineDetail.x * 0.018f * fineFade;
+                float steep = (1.0f - normalY) + warp + (ridge - 0.5f) * 0.09f;
+                float cliffW = TerrainRendering.SmoothRange(meta.cliffMask.x, meta.cliffMask.y, steep);
+                float outcrop = math.smoothstep(0.64f, 0.78f,
+                    midDetail.x * 0.5f + 0.5f + 0.22f * ridge - 0.15f * altitude)
+                    * outcropAmount * (1.0f - cliffW);
+                cliffW = math.saturate(cliffW + outcrop);
+
+                float altW = altitude
+                    + snowDetail * 0.060f * snowPatchiness
+                    + midDetail.x * 0.032f * snowPatchiness
+                    + fineDetail.x * 0.014f * snowPatchiness * fineFade
+                    + 0.055f * (1.0f - math.smoothstep(0.30f, 0.55f, ridge)) * snowGully
+                    - 0.045f * ridge * snowPatchiness;
+                float2 sunXZ = worldData[0].mainLightDir.xz;
+                float sunLength = math.length(sunXZ);
+                float2 hN = normal.xz;
+                float hNLength = math.length(hN);
+                float aspect = (hNLength > 1e-3f && sunLength > 1e-4f)
+                    ? math.dot(hN / hNLength, sunXZ / sunLength) : 0f;
+                altW -= 0.050f * aspect * snowAspect * math.saturate((1.0f - normalY) * 2.0f);
+                float snowStart = meta.snowMask.x;
+                float snowEnd = meta.snowMask.y;
+                float slopeStart = math.clamp(meta.snowMask.z, 0.0f, 0.95f);
+                float snowSlope = TerrainRendering.SmoothRange(slopeStart, 0.95f, math.saturate(normalY));
+                snowSlope = math.lerp(math.saturate(meta.snowMask.w), 1.0f, snowSlope);
+                float snowW = TerrainRendering.SmoothRange(snowStart, snowEnd, math.saturate(altW)) * snowSlope;
+                float layerTotal = cliffW + snowW;
+                if (layerTotal > 1.0f)
+                {
+                    cliffW /= layerTotal;
+                    snowW /= layerTotal;
+                }
+                weights = new float3(1.0f - cliffW - snowW, cliffW, snowW);
+            }
+            else if (warpMasks)
             {
                 float wNormalY = normalY;
                 float wAltitude = altitude;
@@ -2777,6 +2891,122 @@ namespace DivisionEngine
                 snow *= math.lerp(0.88f, 1.06f, math.saturate(ridge * 1.1f - 0.05f));
             }
 
+            // --- procedural rock / ground detail -------------------------------
+            // Everything below is per-hit shading: strata beds and laminae, joints and
+            // block tilt, cavity occlusion, lichen/moss/wet streaks, and fine ground grain.
+            // None of it changes the marched heightfield or its conservative step bound.
+            float rockOcclusion = 1.0f;
+            float3 rockGrad = new float3(0f);
+            float3 groundGrad = new float3(0f);
+            float rockDetailWeight = weights.y * rockDetail;
+
+            if (rockDetailWeight > 0.001f)
+            {
+                float rock = weights.y;
+                float bedFade = TerrainDetailFade(detailFootprint, 9.0f);
+                float lamFade = TerrainDetailFade(detailFootprint, 1.2f);
+                float fineFade = TerrainDetailFade(detailFootprint, 2.5f);
+                float strataStrength = rockStrata * rockDetail * rock;
+
+                // World-space sedimentary bedding: low-frequency folds plus a gentle dip.
+                // The two wavelengths (9 m beds, 1.2 m laminae) and the fold warp keep
+                // this from reading as ruler stripes and break the texture-map tiling.
+                float3 foldA = TerrainRendering.Noised(localPos.xz * 0.011f + new float2(7.3f, -2.1f));
+                float3 foldB = TerrainRendering.Noised(localPos.xz * 0.045f + new float2(-3.0f, 5.5f));
+                float2 foldGrad = new float2(foldA.y, foldA.z) * (0.011f * 4.5f)
+                    + new float2(foldB.y, foldB.z) * (0.045f * 1.2f);
+                float s = localPos.y + foldA.x * 4.5f + foldB.x * 1.2f
+                    + localPos.x * 0.16f + localPos.z * 0.07f;
+                float bed = s / 9.0f;
+                float lam = s / 1.2f + foldB.x * 0.35f;
+                float2 phase = new float2(bed, lam) * 6.2831853f;
+                float bedBand = 0.5f + 0.5f * math.sin(phase.x);
+                float lamBand = 0.5f + 0.5f * math.sin(phase.y);
+                float seam = math.saturate(1.0f - math.min(math.frac(bed), 1.0f - math.frac(bed)) * 6.0f);
+                float strataMix = 0.65f * bedBand + 0.35f * lamBand;
+
+                cliff *= 1.0f + (math.lerp(0.80f, 1.18f, strataMix) - 1.0f)
+                    * (0.55f + 0.45f * bedFade) * strataStrength;
+                cliff *= 1.0f - 0.30f * seam * bedFade * strataStrength;
+                // Altitude/wetness rock mix: pale buff limestone high and dry, cooler,
+                // darker stone in lower and wetter ground. The noise breaks the bands.
+                float warmMix = math.saturate(0.30f + 0.50f * altitude + 0.20f * foldA.x
+                    + 0.15f * (0.5f - ridge));
+                float3 rockTint = math.lerp(new float3(0.80f, 0.82f, 0.88f),
+                    new float3(1.12f, 1.02f, 0.90f), warmMix);
+                cliff *= math.lerp(new float3(1f), rockTint, math.saturate(rockDetail));
+                cliffRoughness = math.saturate(cliffRoughness
+                    + 0.06f * (1.0f - bedBand) * bedFade - 0.04f * seam * bedFade);
+
+                // Gradient of the strata relief for the normal tilt (beds + laminae).
+                float2 dS = new float2(0.16f, 0.07f) + foldGrad;
+                float bedDeriv = (6.2831853f / 9.0f) * 0.22f * math.cos(phase.x) * bedFade;
+                float lamDeriv = (6.2831853f / 1.2f) * 0.055f * math.cos(phase.y) * lamFade;
+                rockGrad += new float3(dS.x, 1.0f, dS.y) * (bedDeriv + lamDeriv) * strataStrength;
+
+                // Joints: two crossing families of vertical cracks. The zero crossings of
+                // gradient noise make long curving fissures instead of noisy blobs.
+                float crackFade1 = TerrainDetailFade(detailFootprint, 5.0f);
+                float crackFade2 = TerrainDetailFade(detailFootprint, 1.3f);
+                float3 j1 = TerrainRendering.Noised(localPos.xz * 0.20f + new float2(11.0f, 3.0f));
+                float crack1 = math.saturate(1.0f - math.abs(j1.x) * 9.0f) * crackFade1;
+                float crack2 = 0f;
+                if (crackFade2 > 0.001f)
+                {
+                    float3 j2 = TerrainRendering.Noised(localPos.xz * 0.75f + new float2(-4.0f, 9.0f));
+                    crack2 = math.saturate(1.0f - math.abs(j2.x) * 11.0f) * crackFade2;
+                }
+                float crackAmt = math.saturate(crack1 * 0.85f + crack2 * 0.45f)
+                    * math.saturate(rockFracture) * rockDetail * rock;
+                cliff *= 1.0f - 0.45f * crackAmt;
+                cliff = math.lerp(cliff, new float3(0.10f, 0.11f, 0.13f), crackAmt * 0.25f);
+                cliffRoughness = math.saturate(cliffRoughness + 0.08f * crackAmt);
+                rockGrad += new float3(j1.y, 0f, j1.z)
+                    * (0.20f * 0.30f * math.saturate(rockFracture) * rock);
+
+                // Lichen on exposed ridges, moss in creases and wet ledges.
+                float lichen = math.smoothstep(0.58f, 0.72f, fineDetail.x * 0.5f + 0.5f + 0.15f * ridge)
+                    * rockLichenAmount * rock * fineFade;
+                float moss = math.smoothstep(0.55f, 0.75f,
+                    midDetail.x * 0.5f + 0.5f + 0.35f * (1.0f - ridge) + 0.10f * (1.0f - altitude))
+                    * rockMossAmount * rock * fineFade;
+                float wet = math.saturate(1.0f - ridge * 1.8f + 0.30f * fineDetail.x)
+                    * rockWetness * rock;
+                cliff = math.lerp(cliff, new float3(0.52f, 0.53f, 0.48f),
+                    math.saturate(lichen * (1.0f - moss)));
+                cliff = math.lerp(cliff, new float3(0.09f, 0.15f, 0.05f), math.saturate(moss));
+                cliff *= 1.0f - 0.24f * wet * (1.0f - moss);
+                cliffRoughness = math.saturate(cliffRoughness + 0.07f * lichen - 0.20f * wet - 0.05f * moss);
+                rockOcclusion = 1.0f - 0.28f * crackAmt - 0.10f * seam * bedFade * strataStrength;
+            }
+
+            if (groundDetailAmount > 0.001f && weights.x > 0.002f)
+            {
+                float gFade = TerrainDetailFade(detailFootprint, 2.5f);
+                float gStrength = weights.x * groundDetailAmount;
+                ground *= 1.0f + (0.16f * midDetail.x + 0.11f * fineDetail.x * gFade) * gStrength;
+                float tundra = math.smoothstep(0.50f, 0.72f, altitude) * tundraAmount
+                    * (0.65f + 0.35f * midDetail.x);
+                ground = math.lerp(ground, new float3(0.33f, 0.31f, 0.16f),
+                    math.saturate(tundra) * 0.55f * gStrength);
+                float gLum = math.dot(ground, new float3(0.2126f, 0.7152f, 0.0722f));
+                ground = math.lerp(new float3(gLum, gLum, gLum), ground, 0.86f);
+                groundRoughness = math.saturate(groundRoughness + (0.07f * midDetail.x - 0.03f) * gStrength);
+                float2 gg = new float2(fineDetail.y, fineDetail.z) * (0.42f * 0.60f) * gFade
+                    + new float2(midDetail.y, midDetail.z) * (0.10f * 0.35f);
+                groundGrad = new float3(gg.x, 0f, gg.y) * gStrength;
+            }
+
+            // Ripples and dirt at snow-patch edges keep the snowline from looking painted on.
+            if (snowPatchiness > 0.001f && weights.z > 0.002f)
+            {
+                float edge = math.smoothstep(0.02f, 0.35f, weights.z)
+                    * (1.0f - math.smoothstep(0.45f, 0.85f, weights.z));
+                snow = math.lerp(snow, new float3(0.55f, 0.54f, 0.50f),
+                    edge * 0.35f * math.saturate(0.5f - 0.5f * midDetail.x));
+                snow *= 0.94f + 0.10f * midDetail.x;
+            }
+
             // --- blend --------------------------------------------------------
             // Low frequency variation breaks up obvious texture repetition without
             // washing out the layer detail.
@@ -2833,14 +3063,28 @@ namespace DivisionEngine
                         meta.snowParams.y * TerrainNormalFade(snowNormalSpan)), weights.z);
             }
 
+            // Beds, joints and grain bend the shading normal after the map normals. The
+            // gradient is projected onto the local tangent plane so it tilts the surface
+            // without changing its facing.
+            if (rockDetailWeight > 0.001f)
+            {
+                rockGrad -= localGeoNormal * math.dot(rockGrad, localGeoNormal);
+                mappedNormal = math.normalize(mappedNormal - rockGrad * 0.9f);
+            }
+            if (groundDetailAmount > 0.001f && weights.x > 0.002f)
+            {
+                groundGrad -= localGeoNormal * math.dot(groundGrad, localGeoNormal);
+                mappedNormal = math.normalize(mappedNormal - groundGrad);
+            }
+
             shadeNormal = LocalNormalToWorld(math.normalize(mappedNormal), sdf);
 
             // Terrain self-occlusion. The engine's screen-space AO estimates the
             // second-closest object and therefore cannot occlude an object with
             // itself; the baked ridge map is exactly the missing terrain
             // self-occlusion term (creases shadowed, ridges exposed).
-            ambientOcclusion = math.saturate(0.40f + 0.78f * ridge)
-                * (0.78f + 0.22f * altitude);
+            ambientOcclusion = math.saturate((0.40f + 0.78f * ridge)
+                * (0.78f + 0.22f * altitude) * rockOcclusion);
         }
 
         /// <summary>

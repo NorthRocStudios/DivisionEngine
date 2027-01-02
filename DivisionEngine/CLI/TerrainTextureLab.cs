@@ -138,9 +138,9 @@ namespace DivisionEngine.Editor
                     float blades = Fbm(u, v, 48, 3, 31u);
                     height[y * size + x] = clumps * 0.5f + mid * 0.3f + blades * 0.2f;
 
-                    float3 dark = new float3(0.075f, 0.125f, 0.042f);
-                    float3 green = new float3(0.185f, 0.305f, 0.090f);
-                    float3 dry = new float3(0.315f, 0.290f, 0.130f);
+                    float3 dark = new float3(0.065f, 0.078f, 0.038f);
+                    float3 green = new float3(0.145f, 0.190f, 0.080f);
+                    float3 dry = new float3(0.275f, 0.245f, 0.135f);
 
                     float3 color = math.lerp(dark, green, math.saturate(clumps * 1.6f - 0.15f));
                     color = math.lerp(color, dry, math.saturate(mid * 0.9f - 0.45f) * 0.7f);
@@ -195,12 +195,15 @@ namespace DivisionEngine.Editor
             int bed = (int)math.floor(bedPhase);
             bedShade = Random01(bed, 7, 73u);
 
-            // Thin laminations inside every bed.
-            float laminatePhase = v * 11f + warp * 1.2f;
+            // Thin, broken laminations inside each bed: a second noise warps the phase so
+            // the texture does not read as ruler stripes when tiled over a cliff.
+            float lamWarp = Fbm(u, v, 8, 3, 77u) - 0.5f;
+            float laminatePhase = v * 5.5f + warp * 0.9f + lamWarp * 0.65f;
             lamination = 0.5f + 0.5f * math.sin(laminatePhase * 6.2831853f);
 
             float grain = Fbm(u, v, 14, 4, 79u) - 0.5f;
-            height = bedShade * 0.6f + lamination * 0.12f + grain * 0.12f;
+            float blocks = Fbm(u, v, 6, 4, 80u) - 0.5f;
+            height = bedShade * 0.32f + lamination * 0.07f + grain * 0.10f + blocks * 0.22f;
         }
 
         /// <summary>Layered rock: thick strata, thin laminations, cracks and grain.</summary>
@@ -216,15 +219,18 @@ namespace DivisionEngine.Editor
                     float grain = Fbm(u, v, 14, 4, 81u);
                     float mottle = Fbm(u, v, 3, 3, 85u);
                     float cracks = Fbm(u * 1.6f, v * 0.45f, 6, 3, 83u);
+                    float plates = Fbm(u, v, 6, 4, 91u);
 
-                    float3 dark = new float3(0.155f, 0.145f, 0.130f);
-                    float3 light = new float3(0.375f, 0.350f, 0.315f);
-                    float3 color = math.lerp(dark, light, math.saturate(bedShade * 0.8f + grain * 0.25f));
-                    // Thin dark laminations and a few deep cracks.
-                    color *= 0.86f + 0.14f * lamination;
-                    color *= 0.82f + 0.24f * math.saturate(cracks * 1.4f - 0.15f);
-                    // Large scale mottling breaks up the repetition of the tile.
-                    color *= 0.88f + 0.24f * mottle;
+                    float3 dark = new float3(0.205f, 0.195f, 0.180f);
+                    float3 light = new float3(0.560f, 0.520f, 0.460f);
+                    float tone = math.saturate(0.22f + bedShade * 0.28f + grain * 0.32f + plates * 0.30f);
+                    float3 color = math.lerp(dark, light, tone);
+                    // Subtle bedding and a few dark fractures; the world-space crater/shader
+                    // pass supplies the strong strata and joints.
+                    color *= 0.94f + 0.06f * lamination;
+                    color *= 0.86f + 0.20f * math.saturate(cracks * 1.3f - 0.12f);
+                    // Medium-scale mottling breaks up the repetition of the tile.
+                    color *= 0.86f + 0.26f * mottle;
                     pixels[y * size + x] = Pack(color);
                 }
             }
@@ -241,7 +247,9 @@ namespace DivisionEngine.Editor
                 {
                     float u = x / (float)size, v = y / (float)size;
                     RockLayers(u, v, out float layers, out _, out _);
-                    height[y * size + x] = layers * 0.75f + Fbm(u, v, 22, 4, 87u) * 0.25f;
+                    float grain = Fbm(u, v, 22, 4, 87u);
+                    float plates = Fbm(u, v, 6, 4, 89u);
+                    height[y * size + x] = layers * 0.30f + plates * 0.45f + grain * 0.25f;
                 }
             }
             return NormalFromHeight(height, size, size * 0.04f);

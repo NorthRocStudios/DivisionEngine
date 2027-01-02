@@ -483,5 +483,30 @@ namespace DivisionEngine.Rendering
         // camera-following window or clipmap footprint. The shader adds this to the
         // terrain position and scales it like any other local coordinate.
         public float4 traversalGridOrigin;
+
+        // --- Baked micro relief (SDFTerrain.microRelief*) ----------------------
+        // Appended after every existing field so previous offsets stay put. The detail
+        // is evaluated inside the bake only; the raymarcher samples it from the baked
+        // heightmap exactly like the base terrain and erosion.
+
+        /// <summary>1 when the bake adds micro relief, 0 for the legacy heightfield.</summary>
+        public int microReliefEnabled;
+        /// <summary>Number of micro-relief octaves (1-6).</summary>
+        public int microReliefOctaves;
+        /// <summary>Height of the largest micro-relief features in world units at full strength.</summary>
+        public float microReliefStrength;
+        /// <summary>World size of the largest micro-relief features in world units.</summary>
+        public float microReliefScale;
+
+        // --- Procedural rock / snow / ground detail (SDFTerrainMaterial.rock*) -----
+        // Appended after every existing field so earlier offsets stay put. All of these
+        // are per-hit shading terms; none of them affect the marched terrain field.
+
+        /// <summary>(rock detail master, strata, fracture, lichen).</summary>
+        public float4 detailParams3;
+        /// <summary>(moss, wetness, outcrop amount, snow patchiness).</summary>
+        public float4 detailParams4;
+        /// <summary>(snow aspect, snow gully fill, ground detail, tundra amount).</summary>
+        public float4 detailParams5;
     }
 }

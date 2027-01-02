@@ -78,7 +78,7 @@ DivisionEngine.Editor.exe --cli ctsstest      # cone-traced supersampling
 DivisionEngine.Editor.exe --cli smaatest      # subpixel morphological anti-aliasing
 DivisionEngine.Editor.exe --cli taatest       # temporal anti-aliasing (quality and camera settings round-trip)
 DivisionEngine.Editor.exe --cli denoisetest   # reflection/refraction denoiser
-DivisionEngine.Editor.exe --cli arealighttest # area light soft shadows
+DivisionEngine.Editor.exe --cli arealighttest # area light soft shadows (numeric gates; --scene demo is capture-only)
 DivisionEngine.Editor.exe --cli shadowtest
 DivisionEngine.Editor.exe --cli nodetest      # node graph evaluation
 DivisionEngine.Editor.exe --cli primitivetest # SDF primitive components, including ellipsoid, hex prism and link
@@ -96,7 +96,7 @@ DivisionEngine.Editor.exe --cli curvetest [--ui] # animation curve evaluation an
 DivisionEngine.Editor.exe --cli minmaxtest [--ui] # [MinMaxRange] two-handle sliders for 2D vectors
 DivisionEngine.Editor.exe --cli propertiestest [--ui] # Properties field editors: slider/number sync, range clamping, label wrapping
 DivisionEngine.Editor.exe --cli animationtest [--ui] # animation timeline model, keying, preview, playback (window UI needs --ui)
-DivisionEngine.Editor.exe --cli posttest [--ui] # lens distortion, chromatic aberration and colour curves (inspector previews need --ui)
+DivisionEngine.Editor.exe --cli posttest [--ui] # lens distortion, chromatic aberration and colour curves; known-red/opt-in until fixed
 DivisionEngine.Editor.exe --cli custompost    # custom post-process effects end to end
 DivisionEngine.Editor.exe --cli bench         # timings
 DivisionEngine.Editor.exe --cli compare       # diff against a reference
@@ -112,19 +112,66 @@ If you change anything in `DivisionEngine.Core/Rendering`, run the matching scen
 and after and say so in the PR. A change that looks correct and shifts every pixel is not
 correct.
 
+## Run what your change touches
+
+Do not run every command for every change. Use the gate for the files you touched, and run
+the full CI list before a PR. The terrain split is in place: `terrain unit` is CPU-only and its GPU metadata probe lives in `terrain gputest`.
+
+- **Terrain changes:** `terrain unit`, `terrain gputest`, `terrain stream` (23 checks,
+  ~10-20 s warm). `gputest` and `stream` need a clear GPU (no editor, capture sweep or perf
+  matrix); if the GPU is busy, run `terrain unit` alone (16 checks, ~2-3 s) and defer the
+  other two. `terrain glass` and `terrain shot` are not part of the gate.
+- **General changes:** `selftest`, `nodetest`, `curvetest`, `worldtest`, `terrain unit`
+  (88 checks, ~18 s, GPU-free). Add the matching area command below.
+- **Before a PR / cross-cutting changes:** the full GPU-free CI list, 13 commands and
+  ~288 checks (~82 s).
+
+Deep and opt-in tests run only when the change or the user asks for them: rendering-effect
+suites (`aotest`, `ctsstest`, `smaatest`, `taaatest`, `denoisetest`, `shadowtest`,
+`arealighttest`, `posttest`, `custompost`, `primitivetest`, `dsdfscenetest`), `geometrytest`,
+full `repetitiontest`, `fluidtest`, `oceanfluidtest` (`--pipeline` adds 3 checks),
+`ocean-spectrum`, `compute selftest`/`compute compile`, `multiworldtest`,
+`enabledtest --render`, `newprojecttest` and every `--ui` editor-window check. UI and
+capture suites are never part of a default gate.
+
+Capture budget: for terrain iteration capture **3 representative views** (one aerial, one
+mid, one close); reserve the full 8-view matrix for milestones or visual sign-off. Perf
+matrices need a clean GPU and are separate from correctness captures. `terrain shot` is
+evidence, not a gate: it has no assertions and exits 0 after saving; compare captures with
+`--cli compare` or by review.
+
+`posttest --ui` is known-red (three chronic failures: colour-curve strength, lens
+distortion, chromatic aberration) and stays opt-in until fixed; do not put it in a gate.
+
+Per-area map (condensed; full detail in `artifacts/terrain-research/test-audit.md`):
+
+| Touched | Run by default | Deep/opt-in |
+| --- | --- | --- |
+| Terrain math/curves/sampling/bake/streaming (`Rendering/Terrain/*`, `TerrainSystem.cs`, `SDFTerrain*.cs`) | `terrain unit`, `terrain gputest`, `terrain stream` | `terrain glass`, `terrain shot`, `multiworldtest` |
+| Terrain material/grass/shader binding | `terrain unit`, `terrain gputest`, `terrain stream` | `environmentdroptest`, `terrain glass`, `terrain shot`, `bench` |
+| Terrain/world serialization | `terrain unit`, `worldtest`, `selftest`, `curvetest` | `terrain shot` |
+| Core world/undo/CLI/node graph/curves | `selftest`, `nodetest`, `curvetest`, `worldtest`, `terrain unit` | `geometrytest` if DSDF; rendering suites if shader |
+| DSDF/repetition/primitives | `nodetest`, `repetitiontest --cpu-only` | `geometrytest`, `dsdfscenetest`, full `repetitiontest`, `primitivetest` |
+| Assets/scripts | `assettest` / `scripttest` | `scripttest --project`, `recompile`/`diagnostics` |
+| Editor UI/fields | `windowtest`, `minmaxtest`, `propertiestest`, `animationtest`, `curvetest`, `worldtest`, `welcometest` | all `--ui` variants, `multiworldtest --ui`, `enabledtest --ui` |
+| Rendering effects/post/ocean/fluid/compute | the matching one command | effect suites, `oceanfluidtest`, `fluidtest`, `ocean-spectrum`, `compute selftest`, captures |
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on pull requests, pushes to `master`, and manual
 dispatches. It builds the solution in `Release` on `windows-latest` with the .NET 10 SDK,
-then runs two loops of GPU-free headless checks. The first is `selftest`, `nodetest`,
-`assettest`, `curvetest`, and `windowtest`; the second is `worldtest`, `animationtest`,
-`minmaxtest`, `propertiestest`, `environmentdroptest`, `scripttest`, and `welcometest`.
+then runs two loops of GPU-free headless checks (13 commands, ~288 checks). The first is
+`selftest`, `nodetest`, `assettest`, `curvetest`, and `windowtest`; the second is `worldtest`,
+`terrain unit`, `animationtest`, `minmaxtest`, `propertiestest`, `environmentdroptest`,
+`scripttest`, and `welcometest`. `terrain unit` is CPU-only because its GPU metadata probe
+lives in `terrain gputest`, which needs hardware and is not part of CI.
 The commands run in headless mode: optional `--ui` editor-window checks for `worldtest`,
 `animationtest`, `minmaxtest`, `propertiestest` and `curvetest` are skipped and reported
 in each command's JSON `skipped` count; they are not part of CI. The rendering scenes
-(`taatest`, `aotest`, `ctsstest`, `smaatest`, `denoisetest`, `arealighttest`, `shadowtest` and
-the other capture commands) are not part of CI: they need a hardware D3D12 GPU, and shader
-compilation alone can take minutes on a hosted runner. The migrated engine
+(`taatest`, `aotest`, `ctsstest`, `smaatest`, `denoisetest`, `arealighttest`, `shadowtest`
+and the other capture commands, plus `terrain gputest`, `terrain stream` and `terrain glass`)
+are not part of CI: they need a hardware D3D12 GPU, and shader compilation alone can take
+minutes on a hosted runner. The migrated engine
 requires `NorthRoc.DivisionCompute` 1.0.0 (or the sibling project reference); the older 0.9.0
 and 0.5.1 packages are not API-compatible with the current sources. Hosted CI has no sibling
 checkout, so it forces the packaged 1.0.0 fallback (`-p:UsePackagedDivisionCompute=true` on
@@ -136,12 +183,15 @@ Run the same gate locally from the repository root:
 ```powershell
 dotnet build DivisionEngine.sln --configuration Release
 $cli = 'DivisionEngine\bin\Release\net10.0\DivisionEngine.Editor.exe'
-$checks = 'selftest', 'nodetest', 'assettest', 'curvetest', 'windowtest',
-          'worldtest', 'animationtest', 'minmaxtest', 'propertiestest',
-          'environmentdroptest', 'scripttest', 'welcometest'
-foreach ($check in $checks) {
-    $process = Start-Process -FilePath $cli -ArgumentList '--cli', $check -Wait -NoNewWindow -PassThru
-    if ($process.ExitCode -ne 0) { throw "$check failed (exit $($process.ExitCode))" }
+$checks = @(
+    @('selftest'), @('nodetest'), @('assettest'), @('curvetest'), @('windowtest'),
+    @('worldtest'), @('terrain', 'unit'), @('animationtest'), @('minmaxtest'),
+    @('propertiestest'), @('environmentdroptest'), @('scripttest'), @('welcometest')
+)
+foreach ($command in $checks) {
+    $label = $command -join ' '
+    $process = Start-Process -FilePath $cli -ArgumentList (@('--cli') + $command) -Wait -NoNewWindow -PassThru
+    if ($process.ExitCode -ne 0) { throw "$label failed (exit $($process.ExitCode))" }
 }
 ```
 

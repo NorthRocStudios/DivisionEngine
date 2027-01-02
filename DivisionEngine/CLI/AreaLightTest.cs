@@ -6,6 +6,8 @@
 // for full license terms.
 //
 // `DivisionEngine.Editor.exe --cli arealighttest` - numeric checks for area lights.
+// `--scene all` runs the numeric gates (sphere + rect + mix); the demo scene is an
+// explicit capture-only scene (`--scene demo`) and is not part of `all`.
 //
 // Area lights follow the minimal tangent cone method of
 //
@@ -85,11 +87,13 @@ namespace DivisionEngine.Editor
             Directory.CreateDirectory(outDir);
             DivisionCLI.WarnIfShaderCacheCold();
 
+            // `all` is the numeric gate: sphere + rect + mix. The demo scene only saves
+            // comparison images and has no assertions, so it stays explicit (`--scene demo`).
             bool ok = true;
             if (scene is "all" or "sphere") ok &= RunSphereChecks();
             if (scene is "all" or "rect") ok &= RunRectChecks();
             if (scene is "all" or "mix") ok &= RunMixChecks();
-            if (scene is "all" or "demo") ok &= RunDemoScene();
+            if (scene is "demo") ok &= RunDemoScene();
 
             Console.WriteLine(ok ? "arealighttest: PASS" : "arealighttest: FAIL");
             DivisionCLI.SetExitCode(ok ? 0 : 1);

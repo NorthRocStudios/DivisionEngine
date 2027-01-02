@@ -114,6 +114,121 @@ namespace DivisionEngine.Rendering.Terrain
         }
 
         // ---------------------------------------------------------------------
+        // Precision-safe micro-relief noise
+        // ---------------------------------------------------------------------
+
+        // The base and erosion noises evaluate their hash in a tiny domain (the erosion
+        // map is multiplied by about ten) and stay inside float32's precise range. Crags
+        // need cells hundreds of units from the origin, where Hash's x*x*y*(x+y) term
+        // quantizes into visible blocks. These helpers therefore use the grass field's
+        // hash42 (fractional multiplications, no large polynomial) so the detail stays
+        // stable across the whole terrain and agrees between the CPU and GPU bakers.
+
+        private static float2 DetailGradient(float2 cell)
+        {
+            // Integer lattice hash: unlike the float hashes used for the broad terrain and
+            // grass, this is bit-identical on the CPU and GPU. Float hashes mix rounding
+            // noise into the high bits of the cell value, so a few texels per chunk picked
+            // different gradients on the two bakers and showed up as parity mismatches.
+            int2 c = new int2((int)math.floor(cell.x) + 4096, (int)math.floor(cell.y) + 4096);
+            uint h = (uint)c.x * 374761393u + (uint)c.y * 668265263u + 2246822519u;
+            h = (h ^ (h >> 13)) * 1274126177u;
+            h ^= h >> 16;
+            float x = (float)(h & 0xFFFFFFu) / 16777215.0f;
+            h = h * 1664525u + 1013904223u;
+            h ^= h >> 15;
+            float y = (float)(h & 0xFFFFFFu) / 16777215.0f;
+            return new float2(x, y) * 2.0f - new float2(1.0f, 1.0f);
+        }
+
+        /// <summary>
+        /// Gradient noise with its derivatives, using the precision-safe detail hash.
+        /// Same shape as <see cref="Noised"/>; returns (value, d/dx, d/dy).
+        /// </summary>
+        private static float3 DetailNoised(float2 p)
+        {
+            float2 i = math.floor(p);
+            float2 f = math.frac(p);
+
+            float2 u = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
+            float2 du = 30.0f * f * f * (f * (f - 2.0f) + 1.0f);
+
+            float2 ga = DetailGradient(i);
+            float2 gb = DetailGradient(i + new float2(1.0f, 0.0f));
+            float2 gc = DetailGradient(i + new float2(0.0f, 1.0f));
+            float2 gd = DetailGradient(i + new float2(1.0f, 1.0f));
+
+            float va = math.dot(ga, f);
+            float vb = math.dot(gb, f - new float2(1.0f, 0.0f));
+            float vc = math.dot(gc, f - new float2(0.0f, 1.0f));
+            float vd = math.dot(gd, f - new float2(1.0f, 1.0f));
+
+            float value = va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * (va - vb - vc + vd);
+            float2 derivative = ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd)
+                + du * (new float2(u.y, u.x) * (va - vb - vc + vd) + new float2(vb, vc) - va);
+
+            return new float3(value, derivative.x, derivative.y);
+        }
+
+        /// <summary>
+        /// Micro-relief displacement and its world-space slope at a world XZ position.
+        /// Returns (height in world units, dHeight/dx, dHeight/dz).
+        /// </summary>
+        /// <remarks>
+        /// The function is ridged: each octave turns the zero crossings of gradient noise
+        /// into sharp crests (r = 0.35 - |noise|), so the detail reads as fractured crags
+        /// and ledges instead of the rounded blobs ordinary fBm produces. Octaves whose
+        /// wavelength falls below a few baked texels fade out smoothly; this is the same
+        /// footprint band-limit IQ uses for fBm SDFs, and it keeps the coarse LOD chunks
+        /// from aliasing the fine octaves.
+        /// </remarks>
+        /// <param name="worldXZ">World XZ position</param>
+        /// <param name="meta">Terrain metadata</param>
+        /// <param name="texelWorldSize">World size of one baked texel; 0 disables the LOD fade</param>
+        public static float3 MicroRelief(float2 worldXZ, TerrainDTO meta, float texelWorldSize)
+        {
+            float scale = math.max(meta.microReliefScale, 0.5f);
+            int octaves = meta.microReliefOctaves;
+            if (octaves < 1) octaves = 1;
+            if (octaves > 6) octaves = 6;
+
+            // Shift the detail domain per seed and per octave. The offsets are in noise
+            // cells, so neighbouring octaves and seeds never share the same lattice.
+            float2 p = worldXZ / scale + new float2(
+                meta.seedOffset.x * 2.37f + meta.erosionOffset.x * 11.3f + 5.17f,
+                meta.seedOffset.y * 3.71f + meta.erosionOffset.y * 7.9f + 9.43f);
+
+            float amplitude = meta.microReliefStrength;
+            float freq = 1.0f;
+            float height = 0.0f;
+            float2 slope = new float2(0.0f);
+
+            for (int i = 0; i < octaves; i++)
+            {
+                float wavelength = scale / freq;
+                float fade = 1.0f;
+                if (texelWorldSize > 1e-5f)
+                    fade = math.saturate((wavelength / texelWorldSize - 2.0f) * 0.5f);
+                if (fade <= 0.001f) break;
+
+                float3 n = DetailNoised(p * freq + new float2(i * 3.17f, i * 5.31f));
+                float ridge = 0.35f - math.abs(n.x);
+                float ridgeSlope = -math.sign(n.x);
+                float weight = amplitude * fade;
+
+                height += weight * ridge;
+                // n's derivative is with respect to p*freq, so scale by the world
+                // frequency of this octave (freq / scale).
+                slope += weight * ridgeSlope * new float2(n.y, n.z) * (freq / scale);
+
+                amplitude *= 0.55f;
+                freq *= 2.0f;
+            }
+
+            return new float3(height, slope.x, slope.y);
+        }
+
+        // ---------------------------------------------------------------------
         // Utility functions used by the erosion filter
         // ---------------------------------------------------------------------
 
@@ -354,6 +469,23 @@ namespace DivisionEngine.Rendering.Terrain
         /// </summary>
         public static float4 Heightmap(float2 worldXZ, TerrainDTO meta, out float ridgeMap, out float erosionAmount)
         {
+            return HeightmapLod(worldXZ, meta, 0f, out ridgeMap, out erosionAmount);
+        }
+
+        /// <summary>
+        /// Full terrain sample at a world XZ position, band-limited for one baked texel.
+        /// Same as <see cref="Heightmap"/> but drops micro-relief octaves that would be
+        /// finer than <paramref name="texelWorldSize"/>; the GPU and CPU chunk bakers pass
+        /// the texel footprint so distant LOD chunks do not alias high-frequency crags.
+        /// </summary>
+        /// <param name="worldXZ">World XZ position</param>
+        /// <param name="meta">Terrain metadata</param>
+        /// <param name="texelWorldSize">World size of one baked texel; 0 keeps every octave</param>
+        /// <param name="ridgeMap">Normalized 0..1 ridge map (1 on ridges, 0 in creases)</param>
+        /// <param name="erosionAmount">0..1 measure of how much the erosion raised or lowered the surface</param>
+        public static float4 HeightmapLod(float2 worldXZ, TerrainDTO meta, float texelWorldSize,
+            out float ridgeMap, out float erosionAmount)
+        {
             float2 domain = worldXZ * meta.frequency;
             float2 p = domain + meta.seedOffset;
             float3 n = FractalNoise(p, meta.heightFrequency, meta.heightOctaves,
@@ -393,6 +525,21 @@ namespace DivisionEngine.Rendering.Terrain
             else
             {
                 erosionAmount = 0.5f;
+            }
+
+            // Micro relief is applied before the height curve, so the curve shapes the
+            // crags with the rest of the surface and the slope math stays consistent. The
+            // mask gives steep rock faces the full displacement and leaves flatter ground
+            // with a smaller amount of undulation.
+            if (meta.microReliefEnabled == 1 && meta.microReliefStrength > 1e-5f)
+            {
+                float2 worldSlope = unitSlope * unitToWorld * meta.frequency;
+                float steepness = math.length(worldSlope);
+                float cragMask = 0.25f + 0.75f * math.smoothstep(0.18f, 0.70f, steepness);
+                float3 micro = MicroRelief(worldXZ, meta, texelWorldSize);
+                unitHeight += micro.x * cragMask / unitToWorld;
+                unitSlope += new float2(micro.y, micro.z)
+                    * (cragMask / math.max(unitToWorld * meta.frequency, 1e-6f));
             }
 
             // The terrain's height curve remaps the normalized height at the very end, so it
