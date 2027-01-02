@@ -9,7 +9,7 @@
 [![.NET](https://img.shields.io/badge/.NET-10.0-purple)](https://dotnet.microsoft.com/)
 [![Build](https://github.com/NorthRocStudios/DivisionEngine/actions/workflows/ci.yml/badge.svg?branch=master&event=push)](https://github.com/NorthRocStudios/DivisionEngine/actions/workflows/ci.yml)
 
-<img width="1200" alt="A scene rendered in Division Engine" src="https://github.com/user-attachments/assets/86eef4fe-ce94-424f-ae7b-82191af02d26" />
+<img width="2546" height="1390" alt="Screenshot 2027-01-01 235436" src="https://github.com/user-attachments/assets/2906595f-7bb3-43b6-990e-b9b258842319" />
 
 > [NorthRoc Studios](https://northroc.org/#/about) is an AI computer graphics research studio. This project uses DeepSeek Harness for code generation and testing. Division Engine is Windows-only for now.
 
